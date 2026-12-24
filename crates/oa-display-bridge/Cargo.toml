@@ -14,6 +14,7 @@ workspace = true
 [dependencies]
 oa-display-stream = { path = "../oa-display-stream" }
 oa-display-interface = { path = "../oa-display-interface" }
+oa-display-kit = { path = "../oa-display-kit" }
 oa-reference-adapter = { path = "../oa-reference-adapter" }
 
 [package.metadata.openatca]

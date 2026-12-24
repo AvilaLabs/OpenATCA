@@ -381,6 +381,10 @@ pub(crate) fn start_run(
         power_status: "not read",
         given: vec![
             (
+                "package_approval",
+                crate::runtime::package_approval::regional_approval_text(runtime),
+            ),
+            (
                 "crda_config",
                 digest(options.crda.as_ref().map(|c| c.sha256())),
             ),

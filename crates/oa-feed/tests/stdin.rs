@@ -65,14 +65,15 @@ fn fed(args: &[&str], data: &[u8]) -> (bool, String) {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(data).unwrap();
+    // A feed that refuses to start closes the pipe, and the write may fail.
+    let _ = child.stdin.take().unwrap().write_all(data);
     let out = child.wait_with_output().unwrap();
     let said = String::from_utf8_lossy(&out.stderr).into_owned();
     (out.status.success(), said)
 }
 
 // Derivation: a recorded feed has its start and its end on the chain beside the recording, not in it,
-// and one with nowhere to record says so and runs. A chain whose last record a crash cut short is
+// and one with nowhere to record starts only when that is asked for, and says so both times. A chain whose last record a crash cut short is
 // put right and goes on; one that is no chain is left as it is, and the feed is recorded all the same.
 // REQ: OA-AUDIT-023
 #[test]
@@ -110,8 +111,10 @@ fn a_feed_says_who_ran_it_on_a_chain_and_never_waits_for_one() {
     assert_eq!(std::fs::read(&chain).unwrap(), b"no chain");
 
     let (ok, said) = fed(&[], &data);
+    assert!(!ok && said.contains("--no-audit to go without"), "{said}");
+    let (ok, said) = fed(&["--no-audit"], &data);
     assert!(ok, "{said}");
-    assert!(said.contains("--audit FILE names no chain"), "{said}");
+    assert_eq!(said.matches("--no-audit was given").count(), 2, "{said}");
     let named = dir.join("named.audit");
     let (ok, said) = fed(&["--audit", named.to_str().unwrap()], &data);
     assert!(ok && !said.contains("NOT AUDITED"), "{said}");
@@ -119,6 +122,23 @@ fn a_feed_says_who_ran_it_on_a_chain_and_never_waits_for_one() {
     let text = String::from_utf8_lossy(&std::fs::read(&named).unwrap()).into_owned();
     assert!(text.contains("\nrecording\tNOT RECORDED\n"));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// Derivation: a run that would leave no record of who started it is refused by name unless that is
+// asked for, and asking for it beside a recording or a chain is a contradiction.
+// REQ: OA-AUDIT-023
+#[test]
+fn a_feed_with_no_record_of_who_ran_it_has_to_be_asked_for() {
+    let parse = |s: &str| oa_feed::cli::parse(&s.split(' ').map(String::from).collect::<Vec<_>>());
+    for source in ["--stdin", "--env /x/f.env"] {
+        let refused = parse(source).unwrap_err();
+        assert!(refused.contains("--no-audit to go without"), "{refused}");
+        assert!(parse(&format!("{source} --no-audit")).is_ok());
+        for kept in ["--record /r", "--record-raw /r", "--audit /a"] {
+            assert!(parse(&format!("{source} {kept}")).is_ok(), "{kept}");
+            assert!(parse(&format!("{source} {kept} --no-audit")).is_err());
+        }
+    }
 }
 
 // REQ: OA-FEED-023, OA-FEED-026, OA-SEAL-014
@@ -238,7 +258,7 @@ fn duration_arguments_at_the_limit_run_and_above_it_are_refused_without_a_panic(
     let bin = env!("CARGO_BIN_EXE_oa-feed");
     let run = |flag: &str, v: u64| {
         let mut child = Command::new(bin)
-            .args(["--stdin", flag, &v.to_string()])
+            .args(["--stdin", "--no-audit", flag, &v.to_string()])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

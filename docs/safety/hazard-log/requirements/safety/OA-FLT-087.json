@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-087",
+  "function": "holds_table",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "An aircraft that reaches its holding fix with no EFC or altitude entered may hold with no agreed time to leave or level to keep; a row that came and went with the estimate, or a time shown as sure when the way to the fix is not known, could be missed or trusted wrongly."
+}

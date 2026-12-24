@@ -457,6 +457,7 @@ fn synthetic(a: u32, b: u32, start: i64, end: i64) -> Alert {
         ticks_unevaluated: 2,
         flags: AF_COAST,
         ground_either: 0,
+        later_ds: 0,
         area_shown: 0,
     }
 }

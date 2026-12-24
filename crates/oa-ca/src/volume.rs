@@ -2,7 +2,7 @@
 
 use oa_safety::geom::polygon_contains;
 
-use crate::types::{Area, CaConfig, Volume, FIVE_NM_M, THREE_NM_M};
+use crate::types::{Area, CaConfig, Volume, FIVE_NM_M, MAX_VOLUMES, THREE_NM_M};
 
 fn in_area(a: &Area, lat_e7: i32, lon_e7: i32) -> bool {
     match a {
@@ -63,6 +63,71 @@ pub fn volume_minima(cfg: &CaConfig, lat_e7: i32, lon_e7: i32, alt_ft: Option<f6
     }
 }
 
+/// Some of the volumes of a configuration: bit `k` for volume `k`.
+pub(crate) type VolumeSet = u32;
+pub(crate) const ALL_VOLUMES: VolumeSet = VolumeSet::MAX;
+const _: () = assert!(MAX_VOLUMES <= VolumeSet::BITS as usize);
+
+/// The volumes `among`, in the order of the list, each with its own bit.
+pub(crate) fn volumes_among(
+    cfg: &CaConfig,
+    among: VolumeSet,
+) -> impl Iterator<Item = (&Volume, VolumeSet)> {
+    let all = cfg.volumes.iter().take(cfg.n_volumes).zip(0u32..);
+    all.map(|(v, k)| (v, 1 << k))
+        .filter(move |(_, own)| among & own != 0)
+}
+
+/// The work of one lookup of a place in every one of `among`: a unit for each corner of a polygon and for each box.
+pub(crate) fn lookup_work(cfg: &CaConfig, among: VolumeSet) -> u64 {
+    volumes_among(cfg, among)
+        .map(|(v, _)| match &v.area {
+            Area::Box { .. } => 1,
+            Area::Polygon(p) => u64::from(p.n),
+        })
+        .sum()
+}
+
+/// The largest minima, each by itself, that [`volume_minima`] gives at the point for any altitude from
+/// `low` to `high`, or for an unknown one, when only the volumes `among` can hold it. They change only where a
+/// band begins, or just over the end of one; the ends are whole
+/// feet, so half a foot over one is in no band that begins at the next.
+/// Work: each area at most once, none after one that holds the point at every altitude, and, for a range, each band
+/// against the changes in it, at most two a volume.
+pub(crate) fn largest_minima_at(
+    cfg: &CaConfig,
+    among: VolumeSet,
+    (lat_e7, lon_e7): (i32, i32),
+    altitudes: Option<(f64, f64)>,
+) -> (f64, f64) {
+    let larger =
+        |a: (f64, f64), b: (f64, f64)| (oa_math::max_f64(a.0, b.0), oa_math::max_f64(a.1, b.1));
+    let of = |v: &Volume| (v.h_m, v.v_ft);
+    let Some((low, high)) = altitudes else {
+        return volumes_among(cfg, among)
+            .filter(|(v, _)| in_area(&v.area, lat_e7, lon_e7))
+            .fold(of(&cfg.default_volume), |m, (v, _)| larger(m, of(v)));
+    };
+    let mut holding = 0;
+    for (v, own) in volumes_among(cfg, among) {
+        let (floor, ceiling) = (f64::from(v.alt_lo_ft), f64::from(v.alt_hi_ft));
+        if ceiling >= low && floor <= high && in_area(&v.area, lat_e7, lon_e7) {
+            holding |= own;
+            if floor <= low && high <= ceiling {
+                break;
+            }
+        }
+    }
+    let at = |alt: f64| {
+        let first = volumes_among(cfg, holding).find(|(v, _)| in_band(v, alt));
+        of(first.map_or(&cfg.default_volume, |(v, _)| v))
+    };
+    volumes_among(cfg, holding)
+        .flat_map(|(v, _)| [f64::from(v.alt_lo_ft), f64::from(v.alt_hi_ft) + 0.5])
+        .filter(|alt| low < *alt && *alt <= high)
+        .fold(at(low), |m, alt| larger(m, at(alt)))
+}
+
 /// Whether a horizontal minimum of this configuration is one only a pair of eligible tracks may
 /// be given (OA-CA-070): below 5 NM, and not of the built-in development settings.
 fn is_reduced_minimum(cfg: &CaConfig, h_m: f64) -> bool {
@@ -103,12 +168,15 @@ pub fn has_reduced_minimum(cfg: &CaConfig) -> bool {
             .any(|v| is_reduced_minimum(cfg, v.h_m))
 }
 
-/// Whether two volumes of `cfg`, the default included, have different vertical minima.
-pub fn vertical_minima_differ(cfg: &CaConfig) -> bool {
+/// Whether two volumes of `cfg`, the default included, have different horizontal minima, and whether
+/// two have different vertical ones.
+pub fn minima_differ(cfg: &CaConfig) -> (bool, bool) {
     let n = cfg.n_volumes.min(cfg.volumes.len());
-    let first = cfg.default_volume.v_ft;
-    let same = |v: &Volume| v.v_ft == first;
-    !cfg.volumes.iter().take(n).all(same)
+    let differ = |minimum: fn(&Volume) -> f64| {
+        let first = minimum(&cfg.default_volume);
+        cfg.volumes.iter().take(n).any(|v| minimum(v) != first)
+    };
+    (differ(|v| v.h_m), differ(|v| v.v_ft))
 }
 
 /// [`volume_minima`], raised to 5 NM horizontally when `either_ineligible` and the minimum is

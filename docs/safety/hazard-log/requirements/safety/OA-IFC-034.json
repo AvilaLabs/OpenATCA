@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-034",
+  "function": "interfacility_logged_exchange",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "An exchange that is not in the log is lost when an engine is rebuilt from it: a handoff is then with nobody, or one neighbour that floods holds up the picture of every flight."
+}

@@ -368,7 +368,8 @@ const ALLOW: &str = "seal-allow:";
 // Supervised engines (w5-04): an engine and its supervisor each hear the words on their own input, +2.
 // Offline programs (w5-09): the /proc file that says whose process this is, +1; a test's reads of the clips
 // and the chain its own run wrote, +3.
-const ALLOW_COUNT: usize = 200;
+// The backup's adapter (w5-09): the append to its own log, +1; the /proc files that say who runs it, +1.
+const ALLOW_COUNT: usize = 202;
 
 /// Text that names the real data root: a file that holds one must read through `oa_sealed`.
 /// Written in two pieces so this file does not name the root itself.

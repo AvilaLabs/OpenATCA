@@ -4,8 +4,8 @@
 use oa_display_stream::{Config, Server};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 /// How often an engine that has taken a session over tries for the path. The old engine's lock can be
 /// free a moment before the system has closed its socket.
@@ -13,43 +13,60 @@ const TRY_AGAIN: Duration = Duration::from_millis(10);
 
 /// The displays of one engine, or none.
 #[derive(Default)]
-pub(crate) struct Offer {
-    /// Empty until the path is open, which an engine that takes over does only then.
-    server: Arc<OnceLock<Server>>,
+pub(crate) struct Offer(Arc<Mutex<State>>);
+
+/// Where the path of an engine is.
+#[derive(Default)]
+enum State {
+    /// It has none, or has not taken the session over.
+    #[default]
+    None,
+    /// It is being opened. The newest frame made meanwhile is kept, for the first display that connects.
+    Opening(Option<(Vec<u8>, Instant)>),
+    Open(Server),
 }
 
 impl Offer {
     /// Offers at `path` from the start of a session, or not at all; an error when the path is not free.
     pub(crate) fn start(path: Option<&Path>) -> Result<Self, String> {
-        let server = OnceLock::new();
-        if let Some(path) = path {
-            let bound = Server::bind(path, Config::default());
-            let _ = server.set(bound.map_err(|why| format!("displays: {why}"))?);
-        }
-        Ok(Self {
-            server: Arc::new(server),
-        })
+        let state = match path {
+            Some(path) => {
+                let bound = Server::bind(path, Config::default());
+                State::Open(bound.map_err(|why| format!("displays: {why}"))?)
+            }
+            None => State::None,
+        };
+        Ok(Self(Arc::new(Mutex::new(state))))
     }
 
     /// Offers at `path` from now on, for an engine that has just taken a session over. It does not wait
     /// for the path.
     pub(crate) fn take_over(&self, path: PathBuf) {
-        let server = Arc::clone(&self.server);
-        std::thread::spawn(move || open(&path, &server));
+        *lock(&self.0) = State::Opening(None);
+        let state = Arc::clone(&self.0);
+        std::thread::spawn(move || open(&path, &state));
     }
 
-    /// Hands `frame` to the displays that are connected. What they have sent is let go: this program
-    /// takes no entries, and no reports.
+    /// Hands `frame` to the displays that are connected, and to the next that connects. What they have sent
+    /// is let go: this program takes no entries, and no reports.
     pub(crate) fn frame(&self, frame: &[u8]) {
-        if let Some(server) = self.server.get() {
-            server.publish(frame);
-            server.take_incoming(&mut Vec::new());
+        match &mut *lock(&self.0) {
+            State::None => {}
+            State::Opening(newest) => *newest = Some((frame.to_vec(), Instant::now())),
+            State::Open(server) => {
+                server.publish(frame);
+                server.take_incoming(&mut Vec::new());
+            }
         }
     }
 
     /// Lets the displays and the path go, and says in one line what came of them.
     pub(crate) fn end(self) -> String {
-        let stats = self.server.get().map(Server::stats).unwrap_or_default();
+        // An opening that has not come to its end is let go with the program.
+        let stats = match std::mem::take(&mut *lock(&self.0)) {
+            State::Open(server) => server.stats(),
+            State::None | State::Opening(_) => Vec::new(),
+        };
         let sum =
             |of: fn(&oa_display_stream::DisplayStats) -> u64| stats.iter().map(of).sum::<u64>();
         format!(
@@ -70,13 +87,25 @@ pub(crate) fn where_line(path: Option<&Path>) -> String {
     )
 }
 
+fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
+    // Nothing that is done under the lock leaves the state half made.
+    state.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Opens the path as soon as the engine that had it is gone, and says once why it cannot yet.
-fn open(path: &Path, server: &OnceLock<Server>) {
+fn open(path: &Path, state: &Mutex<State>) {
     let mut said = false;
     loop {
         match Server::bind(path, Config::default()) {
-            Ok(bound) => {
-                let _ = server.set(bound);
+            Ok(server) => {
+                let mut state = lock(state);
+                if let State::Opening(Some((frame, made))) = &*state {
+                    server.publish_made(frame, Some(*made));
+                }
+                // The session may have ended meanwhile.
+                if matches!(*state, State::Opening(_)) {
+                    *state = State::Open(server);
+                }
                 return;
             }
             Err(why) => {

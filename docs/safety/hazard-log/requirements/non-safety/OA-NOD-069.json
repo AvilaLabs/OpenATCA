@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-069",
+  "function": "node_program_join",
+  "rationale": "This is a rule of a test program on recorded traffic, a shell that the controller's picture does not read from; it changes nothing a controller is shown.",
+  "register_clause": "A node that joins late is not trusted before its results have matched its peers'."
+}

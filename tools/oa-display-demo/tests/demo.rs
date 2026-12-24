@@ -269,17 +269,17 @@ fn a_slow_display_costs_the_session_nothing_and_loses_only_its_own_frames() {
         s.offered, s.sent, s.dropped
     );
     // Its two queued frames and the one in the write are all it has; the rest are dropped.
-    assert_eq!(s.offered, 80);
+    assert_eq!(s.offered, 81, "the newest as it connected, and 80 after it");
     assert!(s.dropped >= 30, "dropped {}", s.dropped);
     assert!(publish_max < 50_000_000, "publish {publish_max} ns");
     // It is told on the next frame it reads.
     let mut told = 0u64;
     while told == 0 {
-        let Some(oa_display_stream::FromEngine::Frame { skipped, .. }) = slow.receive().unwrap()
-        else {
-            panic!("a frame");
-        };
-        told += u64::from(skipped);
+        match slow.receive().unwrap().expect("a frame") {
+            oa_display_stream::FromEngine::Frame { skipped, .. } => told += u64::from(skipped),
+            oa_display_stream::FromEngine::Newest { .. } => {}
+            other => panic!("{other:?}"),
+        }
     }
     drop(engine);
     let _ = std::fs::remove_dir_all(dir);
@@ -443,8 +443,8 @@ fn a_page_on_the_bridge_is_sent_the_frames_and_its_report_and_entry_reach_the_en
 
 // Derivation: the page's connection is to the bridge, which outlives the engine: the page hears that the
 // engine is gone, an entry made then is not sent and is not held for the next engine, and the next
-// engine's frame comes on the same connection.
-// REQ: OA-DIF-057
+// engine's frame comes on the same connection. A page opened then has that frame at once, with its age.
+// REQ: OA-DIF-057, OA-DIF-059
 #[test]
 fn a_page_stays_over_a_switch_and_an_entry_made_with_no_engine_is_said_not_to_be_sent() {
     let dir = scratch("page-switch");
@@ -469,8 +469,13 @@ fn a_page_stays_over_a_switch_and_an_entry_made_with_no_engine_is_said_not_to_be
     let mut engine = Engine::new(&socket, Config::default()).unwrap();
     assert_eq!(page.hear(), "{\"t\":\"link\",\"up\":true}");
     wait_for("the bridge's display again", || connected(&engine));
-    engine.tick().unwrap();
-    assert!(page.hear().starts_with("{\"t\":\"frame\""));
+    let tick = engine.tick().unwrap();
+    let frame = page.hear();
+    assert!(frame.starts_with("{\"t\":\"frame\""));
+    assert!(frame.contains("\"late_ns\":\"0\""));
+    let newest = Page::open(port).hear();
+    assert!(newest.contains(&format!("\"seq\":{}", tick.sequence)));
+    assert!(!newest.contains("\"late_ns\":\"0\""), "{newest}");
     engine.pump();
     assert!(engine.peek_entries().is_empty());
     drop(engine);

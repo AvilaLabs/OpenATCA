@@ -179,7 +179,12 @@ impl Host {
             },
         )?;
         host.longest = Duration::ZERO;
-        if !past.fresh {
+        if !past.fresh && read == 0 {
+            host.says.push(
+                "NO LOG: THE RECORD IS TAKEN FROM THE PEERS AND REPLAYED FROM THE FIRST WINDOW, NOT FROM A CHECKPOINT."
+                    .into(),
+            );
+        } else if !past.fresh {
             host.say_made_again(read);
         }
         Ok(host)

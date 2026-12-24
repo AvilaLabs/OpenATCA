@@ -59,6 +59,15 @@ pub trait DisplayUnderTest {
     /// gives back its report. The kit times the call with its own clock.
     fn present(&mut self, frame: &[u8]) -> Reply;
 
+    /// Takes a frame that is not the engine's next but its newest, made `late_ns` ago, which a display is
+    /// given as it connects. `None` when the display draws nothing for it: it has shown that frame or a
+    /// later one, or (the default) it does not count a frame's age from when it was made and waits for
+    /// the next.
+    fn present_late(&mut self, frame: &[u8], late_ns: u64) -> Option<Reply> {
+        let _ = (frame, late_ns);
+        None
+    }
+
     /// The controller makes `entry` at the display: the display builds the request for it and
     /// gives the encoded request back. A display that cannot be driven in process returns `None`
     /// (the default); the kit then reads the requests the display sends in its replies and says

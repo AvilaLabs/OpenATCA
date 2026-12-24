@@ -270,17 +270,20 @@ pub struct Alert {
     pub flags: u16,
     /// 1 if either aircraft was on the ground at the peak cycle, else 0.
     pub ground_either: u8,
+    /// How long by the last cycle in conflict the pair has been in conflict by the minima of a later place
+    /// only (OA-CA-070), tenths of a second: 0 when it was by those of now, 255 when it never was.
+    pub later_ds: u8,
     /// Whether an area inhibit hid the alert, and since when none does (OA-CA-035): 0 until one first
     /// hides it, 1 while one does, and from then on, while it is shown, the second (Unix, plus 2)
     /// of the last cycle no area held the pair.
     pub area_shown: u32,
 }
-// Budget: one per open alert, searched every evaluated pair. The last field is in what was padding.
+// Budget: one per open alert, searched every evaluated pair. The last two fields are in what was padding.
 const _: () = assert!(core::mem::size_of::<Alert>() == 96);
 
-/// Every field by name, as a derive prints them, but `area_shown` only once an area inhibit has hidden
-/// the alert: the text of every other alert, and each digest recorded over it, is what it was before the
-/// field was.
+/// Every field by name, as a derive prints them, but `later_ds` only where it is not 0 and `area_shown` only once
+/// an area inhibit has hidden the alert: the text of every other alert, and each digest recorded over it, is
+/// what it was before the fields were.
 impl core::fmt::Debug for Alert {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let Self {
@@ -305,6 +308,7 @@ impl core::fmt::Debug for Alert {
             ticks_unevaluated,
             flags,
             ground_either,
+            later_ds,
             area_shown,
         } = self;
         let mut out = f.debug_struct("Alert");
@@ -329,6 +333,9 @@ impl core::fmt::Debug for Alert {
             .field("ticks_unevaluated", ticks_unevaluated)
             .field("flags", flags)
             .field("ground_either", ground_either);
+        if *later_ds != 0 {
+            out.field("later_ds", later_ds);
+        }
         if *area_shown != 0 {
             out.field("area_shown", area_shown);
         }
@@ -375,7 +382,7 @@ pub struct EventLog {
 /// rule 5). A7.2: cold struct, size guard waived.
 // A7.1: add six overlapping rejection-reason totals (48 bytes, 272 -> 320) so a bad row remains
 // one rejected row while reports can identify every failed validation predicate without samples.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct CycleStats {
     pub cycles: u64,
     /// A cycle refused because its time was not after the previous cycle's.
@@ -422,6 +429,14 @@ pub struct CycleStats {
     pub not_evaluated: u64,
     /// Of `not_evaluated`: pairs whose projection or velocity conversion failed.
     pub eval_failed: u64,
+    /// Evaluated pairs whose look-ahead was walked for a loss by the minima of a later place (OA-CA-070), the
+    /// walks of them that ran out of parts and went on in steps, and the work of all, against `ahead::WORK_MAX`.
+    pub ahead_pairs: u64,
+    pub ahead_stepped: u64,
+    pub ahead_work: u64,
+    /// Evaluated pairs judged by the minima of where they are now only, because the work of the cycle for
+    /// later places was done.
+    pub not_looked_ahead: u64,
     /// Candidate pairs left out because either endpoint was explicitly on the ground.
     pub ground_excluded: u64,
     /// Evaluated pairs found farther apart than they can close in the look-ahead.
@@ -445,8 +460,9 @@ pub struct CycleStats {
     pub ground_closed: u64,
     /// Alerts not opened because the open table was full.
     pub open_dropped: u64,
-    /// Held alerts (out of conflict, inside the hold) finished early to make room for a pair that
-    /// entered conflict while the open table was full. Counted in `closed` too; not a shortfall.
+    /// Alerts finished early to make room for a pair that entered conflict while the open table was full:
+    /// held ones (out of conflict, inside the hold), which are not a shortfall, and ones there for a later
+    /// place only, which are counted in `open_dropped` too. Counted in `closed`.
     pub open_evicted: u64,
     /// Altitude losses raised; and those the event log could not hold.
     pub alt_lost: u64,
@@ -467,7 +483,123 @@ pub struct CycleStats {
     pub count_overflow: bool,
 }
 
+/// Prints the named fields as a derive does, and those of the look-ahead by later places only once a pair was
+/// looked ahead for or could not be: the text of every other cycle, and each digest recorded over it, is what
+/// it was before those were counted.
+impl core::fmt::Debug for CycleStats {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let Self {
+            cycles,
+            out_of_order,
+            tracks,
+            rows_bad,
+            rows_bad_lat,
+            rows_bad_lon,
+            rows_bad_velocity_component,
+            rows_bad_speed,
+            rows_bad_altitude,
+            rows_bad_vrate,
+            rows_duplicate,
+            rows_over_capacity,
+            rows_high_lat,
+            r95_clamped,
+            grid_work,
+            tracks_unscanned,
+            pairs_chord,
+            candidates,
+            pairs_skipped_vertical,
+            candidates_dropped,
+            evaluated,
+            not_evaluated,
+            eval_failed,
+            ahead_pairs,
+            ahead_stepped,
+            ahead_work,
+            not_looked_ahead,
+            ground_excluded,
+            beyond_reach,
+            alt_unknown_pairs,
+            in_conflict,
+            suppressed,
+            untracked_pairs,
+            suppressions_dropped,
+            control_lookup_refused,
+            opened,
+            closed,
+            ground_closed,
+            open_dropped,
+            open_evicted,
+            alt_lost,
+            alt_lost_dropped,
+            alerts_dropped,
+            net_refused,
+            rate_unknown_pairs,
+            rows_lost_upstream,
+            finish_dropped,
+            count_overflow,
+        } = self;
+        let counts = [
+            ("cycles", cycles),
+            ("out_of_order", out_of_order),
+            ("tracks", tracks),
+            ("rows_bad", rows_bad),
+            ("rows_bad_lat", rows_bad_lat),
+            ("rows_bad_lon", rows_bad_lon),
+            ("rows_bad_velocity_component", rows_bad_velocity_component),
+            ("rows_bad_speed", rows_bad_speed),
+            ("rows_bad_altitude", rows_bad_altitude),
+            ("rows_bad_vrate", rows_bad_vrate),
+            ("rows_duplicate", rows_duplicate),
+            ("rows_over_capacity", rows_over_capacity),
+            ("rows_high_lat", rows_high_lat),
+            ("r95_clamped", r95_clamped),
+            ("grid_work", grid_work),
+            ("tracks_unscanned", tracks_unscanned),
+            ("pairs_chord", pairs_chord),
+            ("candidates", candidates),
+            ("pairs_skipped_vertical", pairs_skipped_vertical),
+            ("candidates_dropped", candidates_dropped),
+            ("evaluated", evaluated),
+            ("not_evaluated", not_evaluated),
+            ("eval_failed", eval_failed),
+            ("ground_excluded", ground_excluded),
+            ("beyond_reach", beyond_reach),
+            ("alt_unknown_pairs", alt_unknown_pairs),
+            ("in_conflict", in_conflict),
+            ("suppressed", suppressed),
+            ("untracked_pairs", untracked_pairs),
+            ("suppressions_dropped", suppressions_dropped),
+            ("control_lookup_refused", control_lookup_refused),
+            ("opened", opened),
+            ("closed", closed),
+            ("ground_closed", ground_closed),
+            ("open_dropped", open_dropped),
+            ("open_evicted", open_evicted),
+            ("alt_lost", alt_lost),
+            ("alt_lost_dropped", alt_lost_dropped),
+            ("alerts_dropped", alerts_dropped),
+            ("net_refused", net_refused),
+            ("rate_unknown_pairs", rate_unknown_pairs),
+            ("rows_lost_upstream", rows_lost_upstream),
+            ("finish_dropped", finish_dropped),
+        ];
+        let mut out = f.debug_struct("CycleStats");
+        for (name, count) in counts {
+            out.field(name, count);
+        }
+        out.field("count_overflow", count_overflow);
+        if *ahead_work != 0 || *not_looked_ahead != 0 {
+            out.field("ahead_pairs", ahead_pairs)
+                .field("ahead_stepped", ahead_stepped)
+                .field("ahead_work", ahead_work)
+                .field("not_looked_ahead", not_looked_ahead);
+        }
+        out.finish()
+    }
+}
+
 // A7.1: add one explicit aggregate-overflow flag (8 bytes including alignment, 320 -> 328) so
 // lifetime counter saturation cannot be reported as a complete run. The per-cycle ground-close
-// count adds another eight bytes to this bounded aggregate, and the untracked-pair count eight more.
-const _: () = assert!(core::mem::size_of::<CycleStats>() == 352);
+// count adds another eight bytes to this bounded aggregate, the untracked-pair count eight more, and the
+// four counts of the look-ahead by later places 32 more.
+const _: () = assert!(core::mem::size_of::<CycleStats>() == 384);

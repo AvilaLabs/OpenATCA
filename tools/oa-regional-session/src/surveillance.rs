@@ -3422,8 +3422,7 @@ pub(crate) fn surveillance_set_mci(
         .collect();
 }
 
-/// The intruder alerts as open alerts the control table can name: the pair and the time it was
-/// first seen, nothing else.
+/// The intruder alerts as open alerts the control table can name: the pair and when it was first seen.
 fn mci_as_open(open: &[McOpen]) -> impl Iterator<Item = oa_ca::Alert> + '_ {
     open.iter().map(|o| oa_ca::Alert {
         addr_a: o.lo,
@@ -3447,6 +3446,7 @@ fn mci_as_open(open: &[McOpen]) -> impl Iterator<Item = oa_ca::Alert> + '_ {
         ticks_unevaluated: 0,
         flags: 0,
         ground_either: 0,
+        later_ds: 0,
         area_shown: 0,
     })
 }

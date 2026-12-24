@@ -288,11 +288,93 @@ fn a_frame_over_the_size_bound_is_not_queued_and_is_counted() {
 
 // REQ: OA-DIF-024
 #[test]
-fn publishing_with_no_display_connected_does_nothing() {
+fn publishing_with_no_display_connected_makes_none() {
     let (path, dir) = socket("none");
     let server = Server::bind(&path, Config::default()).unwrap();
     server.publish(&[0u8; 100]);
     assert!(server.stats().is_empty());
+    drop(server);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The next message, which is the newest frame: how long ago it was made, and its bytes.
+fn newest(client: &mut Client) -> (Duration, Vec<u8>) {
+    let Some(FromEngine::Newest { late_ns, frame }) = client.receive().unwrap() else {
+        panic!("the newest frame");
+    };
+    (Duration::from_nanos(late_ns), frame)
+}
+
+// Derivation: three frames are made before a display connects. It is given the third alone, with the time
+// since it was made, and then each frame as it is made. The same to one that connects again and again: one
+// frame each time and no other, which is that display's one place in its queue.
+// REQ: OA-DIF-059
+#[test]
+fn a_display_that_connects_is_given_the_newest_frame_once_with_its_age_and_then_the_next() {
+    let (path, dir) = socket("newest");
+    let server = Server::bind(&path, Config::default()).unwrap();
+    for n in 1..=3u8 {
+        server.publish(&[n; 10]);
+    }
+    let made = Instant::now();
+    std::thread::sleep(Duration::from_millis(50));
+    let connecting = Instant::now();
+    let mut client = Client::connect(&path, 1).unwrap();
+    let (late, frame) = newest(&mut client);
+    assert_eq!(frame, [3; 10]);
+    assert!((connecting - made..=made.elapsed() + Duration::from_millis(1)).contains(&late));
+    wait_for("the display", || server.connected().len() == 1);
+    server.publish(&[4; 10]);
+    assert_eq!(
+        client.receive().unwrap(),
+        Some(FromEngine::Frame {
+            skipped: 0,
+            frame: vec![4; 10]
+        })
+    );
+    drop(client);
+    for _ in 0..20 {
+        let mut again = Client::connect(&path, 1).unwrap();
+        assert_eq!(newest(&mut again).1, [4; 10]);
+    }
+    wait_for("their end", || server.connected().is_empty());
+    // A frame is counted as sent just after its display can have read it and gone.
+    let counts = || -> Vec<_> { server.stats().iter().map(|s| (s.offered, s.sent)).collect() };
+    let due: Vec<_> = std::iter::once((2, 2)).chain([(1, 1); 20]).collect();
+    wait_for("each frame sent to be counted", || counts() == due);
+    // A frame no display can be sent leaves none that is the newest.
+    server.publish(&vec![0; Config::default().max_frame + 1]);
+    let mut client = Client::connect(&path, 1).unwrap();
+    wait_for("the display", || server.connected().len() == 1);
+    server.publish(b"next");
+    assert!(matches!(
+        client.receive().unwrap(),
+        Some(FromEngine::Frame { .. })
+    ));
+    drop(server);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// Derivation: a display of stream version 1 closes the stream at a kind it does not know, so it is sent
+// none and has the next frame, as before. A version that is not made yet is not taken.
+// REQ: OA-DIF-059
+#[test]
+fn a_display_of_stream_version_1_is_given_no_newest_frame_and_waits_for_the_next() {
+    let (path, dir) = socket("version");
+    let server = Server::bind(&path, Config::default()).unwrap();
+    server.publish(b"old");
+    let hello = |version: u8| {
+        let mut stream = std::os::unix::net::UnixStream::connect(&path).unwrap();
+        write_message(&mut stream, Kind::Hello, &[b"OADS", &[version, 0], &[0; 4]]).unwrap();
+        stream
+    };
+    let _later = hello(3);
+    let mut first = hello(1);
+    wait_for("the display", || server.connected().len() == 1);
+    server.publish(b"next");
+    let (kind, body) = read_message(&mut first, 64).unwrap();
+    assert_eq!((kind, &body[..]), (Kind::Frame, &b"\0\0\0\0next"[..]));
+    assert_eq!(server.stats().len(), 1);
     drop(server);
     let _ = std::fs::remove_dir_all(dir);
 }

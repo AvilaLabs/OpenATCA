@@ -330,6 +330,7 @@ mod tests {
             ticks_unevaluated: 0,
             flags: 0,
             ground_either: 0,
+            later_ds: 0,
             area_shown: 0,
         }
     }

@@ -1,20 +1,15 @@
-//! The live conflict-alert cycle against the oracle (`cycle_oracle`, the cycle before the
-//! evaluation sort cached its key and the frames were made at first use): over generated traffic
-//! every output must be equal, floats by bit pattern: the cycle result, the finished alerts, the
-//! altitude events, the open alerts, the totals, the state table and the order of the candidates
-//! left in the state. The one output that differs is the grid work counter, which is never more
-//! than the oracle's (the new scan does not pay for cells with no track); a cycle in which the
-//! oracle ran out of its budget is the other exception, and is compared against the unlimited
-//! oracle (`a_cycle_that_ran_the_oracle_out_of_budget_...`). Every configuration value below is a
-//! SYNTHETIC TEST VALUE.
+//! The live conflict-alert cycle against a reference that looks at every pair of tracks
+//! (`cycle_oracle`, whose header says what is written apart and what the two share). Over generated
+//! traffic, after each cycle: the rows used are those the requirements say; every pair in reach is a
+//! candidate or skipped for its altitudes; the pairs in conflict are the reference's, and each has an
+//! alert that began, goes on and is hidden or shown as its rules say ([`check`]). Where a budget left
+//! something undone, the live cycle has no conflict the reference has not, and says that it was short.
+//! Which pairs a budget leaves out, the altitude events, the state table and the totals are not the
+//! reference's: `tests/ca.rs` has their tests. Every configuration value below is a SYNTHETIC TEST VALUE.
 //!
-//! Half of the scenarios run both cycles with a table of area inhibits and a group suppression, and
-//! the suppression receipts must be equal too. The oracle's rule for an area is its own: which
-//! places it must hold, now and at the predicted loss, the band, the time, the polygon, and how long an
-//! alert it has let go stays shown. What the two
-//! share, so that a fault in it is not found here: the prediction and its rate ranges (`predict_pair`,
-//! `track_ranges`), the projection and its inverse (`oa_geo::aeqd`), the pair and group controls
-//! (`alert_control_suppress`), and the writing of a receipt (`inhibit_log_pair`).
+//! Half of the scenarios run with a table of area inhibits and a group suppression. A third have
+//! volumes whose edges cut through the traffic: there the loss at the minima of a later place is held
+//! against a dense walk (`ahead_oracle`).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -25,7 +20,6 @@
 )]
 
 use alloc::vec::Vec;
-use std::time::Instant;
 use std::{eprintln, format};
 
 use oa_safety::inhibit::{
@@ -35,11 +29,13 @@ use oa_safety::inhibit::{
 };
 use oa_safety::net::{state_table_new, NetId, StateTable, NET_COUNT};
 
+use crate::cycle::{CycleOut, Seen as Judged};
+use crate::standing::LostBy;
 use crate::state::Cand;
 use crate::types::{
-    Alert, AlertLog, AltLost, Area, CaConfig, CaTrack, CycleStats, EventLog, Volume, AIRBORNE,
-    COAST_V_ALLOWANCE_FT, F_COAST, F_RADAR_ONLY, F_SEP_INELIGIBLE, F_UNCERTAIN, MAX_VOLUMES,
-    ON_GROUND,
+    Alert, AlertLog, Area, CaConfig, CaTrack, CycleStats, EventLog, Volume, AF_GROUND_CLOSED,
+    AF_SUPPRESSED, AIRBORNE, COAST_V_ALLOWANCE_FT, F_COAST, F_RADAR_ONLY, F_SEP_INELIGIBLE,
+    F_UNCERTAIN, F_UNSCANNED, MAX_VOLUMES, ON_GROUND,
 };
 use crate::{
     alert_log_clear, alert_log_new, ca_new, ca_open, ca_totals, event_log_clear, event_log_new,
@@ -58,7 +54,7 @@ impl Lcg {
             .wrapping_add(1_442_695_040_888_963_407);
         (self.0 >> 11) as f64 / (1u64 << 53) as f64
     }
-    fn below(&mut self, n: u64) -> u64 {
+    pub(crate) fn below(&mut self, n: u64) -> u64 {
         ((self.next() * n as f64) as u64).min(n - 1)
     }
     pub(crate) fn range(&mut self, lo: f64, hi: f64) -> f64 {
@@ -66,7 +62,7 @@ impl Lcg {
     }
 }
 
-fn vol(h_m: f64, v_ft: f64) -> Volume {
+pub(crate) fn vol(h_m: f64, v_ft: f64) -> Volume {
     Volume {
         area: Area::Box {
             lat_min_e7: -1,
@@ -111,8 +107,8 @@ enum Kind {
     Fast,
 }
 
-struct Rig {
-    st: CaState,
+pub(crate) struct Rig {
+    pub(crate) st: CaState,
     alerts: AlertLog,
     events: EventLog,
     net: StateTable,
@@ -423,7 +419,7 @@ fn bits32(x: f32) -> u64 {
     u64::from(x.to_bits())
 }
 
-fn alert_bits(a: &Alert) -> [u64; 21] {
+fn alert_bits(a: &Alert) -> [u64; 22] {
     [
         u64::from(a.addr_a),
         u64::from(a.addr_b),
@@ -445,116 +441,330 @@ fn alert_bits(a: &Alert) -> [u64; 21] {
         u64::from(a.ticks_unevaluated),
         u64::from(a.flags),
         u64::from(a.ground_either),
+        u64::from(a.later_ds),
         u64::from(a.area_shown),
     ]
 }
 
-fn event_bits(e: &AltLost) -> [u64; 7] {
+/// Every field of a row; a new one does not compile until it is here.
+fn row_bits(o: &CaTrack) -> [u64; 15] {
+    let CaTrack {
+        lat_deg,
+        lon_deg,
+        addr,
+        vel_east_mps,
+        vel_north_mps,
+        r95_m,
+        alt_ft,
+        vrate_fpm,
+        flags,
+        ground,
+        alt_age_ds,
+        bound_fpm,
+        report_rate_q4,
+        tracker_rate_q4,
+        tracker_half_q4,
+    } = *o;
     [
-        e.t_ns as u64,
-        u64::from(e.addr),
-        bits32(e.last_alt_ft),
-        e.lat_e7 as u64,
-        e.lon_e7 as u64,
-        u64::from(e.flags),
-        u64::from(e.ground),
+        lat_deg.to_bits(),
+        lon_deg.to_bits(),
+        u64::from(addr),
+        bits32(vel_east_mps),
+        bits32(vel_north_mps),
+        bits32(r95_m),
+        bits32(alt_ft),
+        bits32(vrate_fpm),
+        u64::from(flags),
+        u64::from(ground),
+        u64::from(alt_age_ds),
+        u64::from(bound_fpm),
+        report_rate_q4 as u64,
+        tracker_rate_q4 as u64,
+        u64::from(tracker_half_q4),
     ]
 }
 
-fn same_alerts(a: &[Alert], b: &[Alert], what: &str, ctx: &str) {
-    assert_eq!(a.len(), b.len(), "{what} count {ctx}");
-    for (k, (x, y)) in a.iter().zip(b).enumerate() {
-        assert_eq!(alert_bits(x), alert_bits(y), "{what} {k} {ctx}");
-    }
-}
-
-/// The candidates the cycle evaluated are in the oracle's order; the rest, which only keep their
-/// alerts alive whatever their order, are the same set.
-fn same_cands(a: &[Cand], b: &[Cand], eval_budget: usize, ctx: &str) {
-    assert_eq!(a.len(), b.len(), "candidate count {ctx}");
-    let n = eval_budget.min(a.len());
-    assert_eq!(a[..n], b[..n], "candidate order {ctx}");
-    let (mut ta, mut tb) = (a[n..].to_vec(), b[n..].to_vec());
-    ta.sort_unstable();
-    tb.sort_unstable();
-    assert_eq!(ta, tb, "candidates past the budget {ctx}");
-}
-
-/// `out` with the two counters of what the scan looked at cleared: the work, and the pairs it
-/// tested by the chord (a count of the pairs met in the windows, which differ), are the outputs
-/// the two scans differ in. Every other count, and every alert, is the same.
-fn without_work(mut out: crate::cycle::CycleOut) -> crate::cycle::CycleOut {
-    out.stats.grid_work = 0;
-    out.stats.pairs_chord = 0;
-    out
-}
-
-/// Everything one cycle left in the two rigs, equal or the test fails (the work counter is at
-/// most the oracle's).
-fn compare(
-    new: &Rig,
-    old: &Rig,
-    out_new: &crate::cycle::CycleOut,
-    out_old: &crate::cycle::CycleOut,
-    ctx: &str,
-) {
-    assert!(
-        out_new.stats.grid_work <= out_old.stats.grid_work,
-        "work {} against {} {ctx}",
-        out_new.stats.grid_work,
-        out_old.stats.grid_work
-    );
-    assert_eq!(
-        without_work(*out_new),
-        without_work(*out_old),
-        "cycle result {ctx}"
-    );
-    same_alerts(&new.alerts.items, &old.alerts.items, "finished alert", ctx);
-    assert_eq!(
-        new.alerts.overflow, old.alerts.overflow,
-        "log overflow {ctx}"
-    );
-    assert_eq!(
-        new.events.items.len(),
-        old.events.items.len(),
-        "events {ctx}"
-    );
-    for (x, y) in new.events.items.iter().zip(&old.events.items) {
-        assert_eq!(event_bits(x), event_bits(y), "event {ctx}");
-    }
-    assert_eq!(
-        new.events.overflow, old.events.overflow,
-        "event overflow {ctx}"
-    );
-    same_alerts(ca_open(&new.st), ca_open(&old.st), "open alert", ctx);
-    let (mut tn, mut to): (CycleStats, CycleStats) = (ca_totals(&new.st), ca_totals(&old.st));
-    assert!(tn.grid_work <= to.grid_work, "total work {ctx}");
-    (tn.grid_work, to.grid_work) = (0, 0);
-    (tn.pairs_chord, to.pairs_chord) = (0, 0);
-    assert_eq!(tn, to, "totals {ctx}");
-    assert_eq!(
-        format!("{:?}", new.net),
-        format!("{:?}", old.net),
-        "state table {ctx}"
-    );
-    let receipts = |r: &Rig| {
-        let table = r.inhibits.as_ref()?;
-        Some((suppressed_log(table).to_vec(), suppressed_overflow(table)))
+/// The counts of `s`, all of them: those of the look-ahead, which its text has only when it has any, and the
+/// others in the order of its fields.
+fn counts(s: &CycleStats) -> Vec<u64> {
+    let ahead = [
+        s.ahead_pairs,
+        s.ahead_stepped,
+        s.ahead_work,
+        s.not_looked_ahead,
+    ];
+    let others = CycleStats {
+        ahead_pairs: 0,
+        ahead_stepped: 0,
+        ahead_work: 0,
+        not_looked_ahead: 0,
+        ..*s
     };
-    assert_eq!(receipts(new), receipts(old), "receipts {ctx}");
-    same_cands(&new.st.cands, &old.st.cands, new.st.cfg.eval_budget, ctx);
-    assert_eq!(new.st.obs.len(), old.st.obs.len(), "tracks {ctx}");
+    let text = format!("{others:?}");
+    let words = text.split([' ', ',']);
+    let others = words.filter_map(|n| n.parse().ok());
+    ahead.into_iter().chain(others).collect()
+}
+
+/// What a cycle was given, kept to check it.
+struct Before {
+    open: Vec<Alert>,
+    finished: usize,
+    inhibits: Option<InhibitTable>,
+}
+
+fn before(r: &Rig) -> Before {
+    Before {
+        open: ca_open(&r.st).to_vec(),
+        finished: r.alerts.items.len(),
+        inhibits: r.inhibits.clone(),
+    }
+}
+
+/// An alert that the cycle at `t` found in conflict as `now` says: `was` is the alert before it.
+fn check_found(was: Option<&Alert>, a: &Alert, now: &Judged, t: i64, ctx: &str) {
+    let ctx = format!("{ctx}: {a:?} was {was:?} now {now:?}");
+    assert_eq!(a.start_ns, was.map_or(t, |w| w.start_ns), "{ctx}");
+    let ticks = was.map_or((0, 0, 0), |w| {
+        (w.ticks_conflict, w.ticks_current, w.ticks_unevaluated)
+    });
+    let current = ticks.1 + u32::from(now.p.now);
+    assert_eq!(
+        (a.ticks_conflict, a.ticks_current, a.ticks_unevaluated),
+        (ticks.0 + 1, current, ticks.2),
+        "{ctx}"
+    );
+    let kept = was.map_or(0, |w| w.flags & !AF_SUPPRESSED);
+    assert_eq!((a.end_ns, a.flags), (t, kept | now.flags), "{ctx}");
+    assert_eq!(a.area_shown, now.area_shown, "{ctx}");
+    // How long it has been in conflict by a later place only, in whole tenths of a second, rounded up.
+    let later = was.map_or(255, |w| {
+        i64::from(w.later_ds) + (t - w.end_ns + S / 10 - 1).div_euclid(S / 10)
+    });
+    let later = if now.by == LostBy::Later {
+        later.min(255)
+    } else {
+        0
+    };
+    assert_eq!(i64::from(a.later_ds), later, "{ctx}");
+    // The least separations of the alert, and the numbers of the cycle nearest to the loss.
+    let least = |was: Option<f32>, now: f64| was.map_or(now as f32, |w| w.min(now as f32));
+    let (h_miss, v_miss) = (was.map(|w| w.min_h_miss_m), was.map(|w| w.min_v_miss_ft));
+    assert_eq!(a.min_h_miss_m, least(h_miss, now.p.h_miss_m), "{ctx}");
+    let v_least = least(v_miss, now.p.v_miss_ft);
+    assert_eq!(bits32(a.min_v_miss_ft), bits32(v_least), "{ctx}");
+    let ttl = now.p.ttl_s as f32;
+    let first = was.map_or(ttl, |w| w.ttl_first_s);
+    assert_eq!(bits32(a.ttl_first_s), bits32(first), "{ctx}");
+    let nearest = |a: &Alert| (a.ttl_peak_s, a.h_miss_peak_m);
+    let nearer = was.is_none_or(|w| (ttl, now.p.h_miss_m as f32) < nearest(w));
+    assert_eq!(
+        a.peak_ns,
+        if nearer { t } else { was.unwrap().peak_ns },
+        "{ctx}"
+    );
+    let of_peak = |a: &Alert| {
+        let limits = [a.h_now_peak_m, a.h_eff_m, a.v_eff_ft, a.alt_ft].map(bits32);
+        (limits, nearest(a), a.lat_e7, a.lon_e7)
+    };
+    let expected = if nearer {
+        let limits = [now.h_now_m, now.h_eff_m, now.v_eff_ft, now.alt_ft];
+        let nearest = (ttl, now.p.h_miss_m as f32);
+        (
+            limits.map(|x| bits32(x as f32)),
+            nearest,
+            now.lat_e7,
+            now.lon_e7,
+        )
+    } else {
+        of_peak(was.unwrap())
+    };
+    assert_eq!(of_peak(a), expected, "{ctx}");
+}
+
+/// Holds the rows the cycle used against those of `rows` it can use.
+fn check_rows(st: &CaState, rows: &[CaTrack], ctx: &str) {
+    // The scan marks the tracks it does not reach, later than the rows are taken.
+    let as_taken = |o: &CaTrack| CaTrack {
+        flags: o.flags & !F_UNSCANNED,
+        ..*o
+    };
+    let used: Vec<_> = st.obs.iter().map(|o| row_bits(&as_taken(o))).collect();
+    let expected: Vec<_> = crate::cycle_oracle::usable(&st.cfg, rows)
+        .iter()
+        .map(row_bits)
+        .collect();
+    assert_eq!(used, expected, "rows used {ctx}");
+}
+
+/// Holds what the cycle at `t` did to `r` against what looking at every pair finds, `was` being the
+/// state before it.
+fn check(r: &Rig, was: &Before, rows: &[CaTrack], out: &CycleOut, ctx: &str) {
+    let (st, s, t) = (&r.st, &out.stats, r.st.last_ns);
+    check_rows(st, rows, ctx);
+    let mut table = was.inhibits.clone();
+    let found = crate::cycle_oracle::every_pair(st, &was.open, t, table.as_mut());
+    // What the budgets left undone.
+    let short = s.tracks_unscanned + s.candidates_dropped + s.not_evaluated > 0;
+    // The reference looks ahead for every pair: `ahead_work_tests` has the cycle that does not.
+    assert_eq!(s.not_looked_ahead, 0, "{ctx}");
+    let mut cands: Vec<_> = st.cands.iter().map(|c| (c.i, c.j)).collect();
+    cands.sort_unstable();
+    let missed = found
+        .near
+        .iter()
+        .filter(|p| cands.binary_search(p).is_err());
+    let missed = missed.count() as u64;
+    assert!(short || missed <= s.pairs_skipped_vertical, "pairs {ctx}");
+
+    let open = |a: u32, b: u32| ca_open(st).iter().find(|o| (o.addr_a, o.addr_b) == (a, b));
+    let opened_before = |a, b| was.open.iter().find(|o| (o.addr_a, o.addr_b) == (a, b));
+    let (mut evaluated, mut no_room, mut hidden) = (0, 0, 0);
+    for (a, b, now) in &found.conflicts {
+        let was = opened_before(*a, *b);
+        let count = was.map_or(0, |w| w.ticks_conflict);
+        match open(*a, *b) {
+            Some(alert) if alert.ticks_conflict > count => {
+                check_found(was, alert, now, t, ctx);
+                evaluated += 1;
+                hidden += u64::from(now.flags & AF_SUPPRESSED != 0);
+            }
+            // Not evaluated: an open alert is kept, and counts the cycle.
+            Some(alert) => {
+                assert!(short, "a conflict missed {ctx}: {a} {b} {now:?}");
+                let missed = was.unwrap().ticks_unevaluated + 1;
+                assert_eq!(
+                    (alert.end_ns, alert.ticks_unevaluated),
+                    (t, missed),
+                    "{ctx}"
+                );
+            }
+            None => {
+                // One there for a later place only gives its place up to a pair lost by the minima of now.
+                let gave_up = now.by == LostBy::Later && s.open_evicted > 0;
+                assert!(was.is_none() || gave_up, "an alert lost {ctx}: {a} {b}");
+                no_room += 1;
+            }
+        }
+    }
+    let all = found.conflicts.len() as u64;
+    assert!(s.in_conflict >= evaluated && s.in_conflict <= all, "{ctx}");
+
+    // An alert whose pair is not in conflict is as it was, or kept for a row that was left out, until
+    // it closes: its hold is over, an aircraft of it is on the ground, or a new conflict needs its place.
+    let in_conflict = |o: &Alert| {
+        let key = (o.addr_a, o.addr_b);
+        found
+            .conflicts
+            .binary_search_by_key(&key, |c| (c.0, c.1))
+            .is_ok()
+    };
+    let left_out = s.rows_bad + s.rows_duplicate + s.rows_over_capacity > 0;
+    let finished = &r.alerts.items[was.finished..];
+    let track = |addr| st.obs.iter().find(|o| o.addr == addr);
+    // Alerts kept for a row that was left out that gave their place up as there for a later place only, and those
+    // that did or landed.
+    let (mut closed, mut gave_up, mut or_landed) = (0, 0, 0);
+    for w in was.open.iter().filter(|w| !in_conflict(w)) {
+        let pair = [w.addr_a, w.addr_b].map(track);
+        let landed = pair.iter().flatten().any(|o| o.ground == ON_GROUND);
+        let gone = pair.iter().any(Option::is_none);
+        let hold = if gone {
+            (5 * S).min(st.cfg.hysteresis_ns)
+        } else {
+            st.cfg.hysteresis_ns
+        };
+        match open(w.addr_a, w.addr_b) {
+            Some(o) if o.end_ns == t => {
+                assert!(
+                    !landed && (short || (left_out && gone)),
+                    "kept {ctx}: {o:?}"
+                );
+                assert_eq!(o.ticks_unevaluated, w.ticks_unevaluated + 1, "{ctx}");
+            }
+            Some(o) => {
+                assert_eq!(alert_bits(o), alert_bits(w), "{ctx}");
+                assert!(!landed && t - o.end_ns < hold, "not closed {ctx}: {o:?}");
+            }
+            None => {
+                closed += 1;
+                let over = landed || t - w.end_ns >= hold;
+                assert!(over || s.open_evicted > 0, "closed {ctx}: {w:?}");
+                if left_out && gone && (!landed || w.later_ds != 0) {
+                    assert!(short || w.later_ds != 0, "closed {ctx}: {w:?}");
+                    gave_up += u64::from(!landed);
+                    or_landed += u64::from(landed);
+                }
+            }
+        }
+    }
+    assert!(s.closed >= closed, "{ctx}");
+    if !short {
+        assert_eq!(s.in_conflict, all, "{ctx}");
+        let dropped = no_room + gave_up..=no_room + gave_up + or_landed;
+        assert!(
+            dropped.contains(&s.open_dropped),
+            "{ctx}: {dropped:?} {s:?}"
+        );
+        assert!(no_room > 0 || s.suppressed == hidden, "suppressed {ctx}");
+    }
+    let listed = finished.len() as u64;
+    assert_eq!(listed + s.alerts_dropped, s.closed, "finished {ctx}");
+    // A finished alert is as it was open, but for a cycle it was kept through and a landing; one that gave
+    // up its place did so before a landing was looked for.
+    for a in finished {
+        if in_conflict(a) {
+            assert!(
+                a.later_ds != 0 && s.open_evicted > 0,
+                "finished {ctx}: {a:?}"
+            );
+            continue;
+        }
+        let mut expected = *opened_before(a.addr_a, a.addr_b).unwrap();
+        if a.ticks_unevaluated > expected.ticks_unevaluated {
+            assert!(short || left_out, "{ctx}: {a:?}");
+            (expected.ticks_unevaluated, expected.end_ns) = (expected.ticks_unevaluated + 1, t);
+        }
+        let mut ends = [a.addr_a, a.addr_b].map(track).into_iter().flatten();
+        let evicted = s.open_evicted > 0 && a.flags & AF_GROUND_CLOSED == 0;
+        if ends.any(|o| o.ground == ON_GROUND) && !evicted {
+            (expected.end_ns, expected.flags) = (t, expected.flags | AF_GROUND_CLOSED);
+        }
+        assert_eq!(alert_bits(a), alert_bits(&expected), "finished {ctx}");
+    }
+    assert!(
+        ca_open(st)
+            .iter()
+            .all(|o| in_conflict(o) || opened_before(o.addr_a, o.addr_b).is_some()),
+        "an alert of no conflict {ctx}"
+    );
+
+    if let (Some(live), Some(table)) = (&r.inhibits, &table) {
+        let receipts = |t: &InhibitTable| {
+            let mut all: Vec<_> = suppressed_log(t).iter().map(|x| format!("{x:?}")).collect();
+            all.sort();
+            all
+        };
+        let (live_receipts, expected) = (receipts(live), receipts(table));
+        if short || suppressed_overflow(table) > 0 {
+            let known = |x| expected.binary_search(x).is_ok();
+            assert!(
+                suppressed_overflow(table) > 0 || live_receipts.iter().all(known),
+                "{ctx}"
+            );
+        } else {
+            assert_eq!(live_receipts, expected, "receipts {ctx}");
+        }
+    }
 }
 
 #[derive(Default)]
-struct Seen {
+struct Reached {
     cycles: u64,
     evaluated: u64,
     in_conflict: u64,
     candidates_dropped: u64,
     tracks_unscanned: u64,
-    old_capped: u64,
-    new_finished_where_old_capped: u64,
     not_evaluated: u64,
     ground_excluded: u64,
     rows_duplicate: u64,
@@ -575,7 +785,7 @@ struct Seen {
     hidden_again: u64,
 }
 
-fn run_scenario(seed: u64, kind: Kind, cycles: u32, seen: &mut Seen) {
+fn run_scenario(seed: u64, kind: Kind, cycles: u32, seen: &mut Reached) {
     let mut g = Lcg(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut c = config();
     c.grid_band_m = [5_000.0, 10_000.0, 40_000.0][g.below(3) as usize];
@@ -593,19 +803,24 @@ fn run_scenario(seed: u64, kind: Kind, cycles: u32, seen: &mut Seen) {
         c.max_open = 3;
     }
     let capacity = if g.below(4) == 0 { 2 } else { 256 };
+    let no_key_table = g.below(5) == 0;
+    let mut rows = make_rows(&mut g, kind, &ca_new(&c).unwrap());
+    if seed % 3 == 1 {
+        let mut g = Lcg(seed ^ 0xA7);
+        cut_about(&mut g, &mut c, |g| {
+            let o = rows[g.below(rows.len() as u64) as usize];
+            (o.lat_deg, o.lon_deg)
+        });
+    }
     let mut new = rig(&c, capacity);
-    let mut old = rig(&c, capacity);
     // A fifth of the runs sort with no key table: the comparator that recomputes the key.
-    if g.below(5) == 0 {
+    if no_key_table {
         new.st.sort_keys = Vec::new();
         new.st.sort_keys_max = 0;
         seen.fallback_runs += 1;
     }
-    let mut rows = make_rows(&mut g, kind, &new.st);
     if seed % 12 < 6 {
-        let table = inhibits_about(&mut Lcg(seed ^ 0x51), &rows, 1_005 * S);
-        new.inhibits = Some(table.clone());
-        old.inhibits = Some(table);
+        new.inhibits = Some(inhibits_about(&mut Lcg(seed ^ 0x51), &rows, 1_005 * S));
     }
     let mut addr_max = rows.len() as u32 + 10;
     let mut t = 1_000 * S;
@@ -617,7 +832,9 @@ fn run_scenario(seed: u64, kind: Kind, cycles: u32, seen: &mut Seen) {
         // The same time twice is refused: the out-of-order path is part of the cycle.
         t = if g.below(40) == 0 { t } else { t + step };
         let ctx = format!("seed {seed} {kind:?} cycle {cycle}");
-        let out_new = crate::cycle::ca_cycle_inner(
+        let was = before(&new);
+        let totals = counts(&ca_totals(&new.st));
+        let out = crate::cycle::ca_cycle_inner(
             &mut new.st,
             t,
             &rows,
@@ -626,33 +843,13 @@ fn run_scenario(seed: u64, kind: Kind, cycles: u32, seen: &mut Seen) {
             &mut new.net,
             new.inhibits.as_mut(),
         );
-        let out_old = crate::cycle_oracle::ca_cycle_inner(
-            &mut old.st,
-            t,
-            &rows,
-            &mut old.alerts,
-            &mut old.events,
-            &mut old.net,
-            old.inhibits.as_mut(),
-        );
-        if out_old.stats.tracks_unscanned > 0 {
-            // The oracle ran out of work: the new scan, which needs less, reached at least as
-            // many tracks and found at least the pairs the oracle found. The two states part
-            // here (the oracle's keep-alives are not the new cycle's alerts), so the scenario ends.
-            let (a, b) = (out_new.stats, out_old.stats);
-            assert!(a.tracks_unscanned <= b.tracks_unscanned, "{ctx}");
-            assert!(
-                a.grid_work <= c.work_budget && b.grid_work <= c.work_budget,
-                "{ctx}"
-            );
-            seen.old_capped += 1;
-            seen.tracks_unscanned += b.tracks_unscanned;
-            if a.tracks_unscanned == 0 {
-                seen.new_finished_where_old_capped += 1;
-            }
-            return;
+        // Every count of the cycle is in the totals, a refused cycle's too.
+        let counted = totals.iter().zip(counts(&out.stats)).map(|(a, b)| a + b);
+        let counted: Vec<_> = counted.collect();
+        assert_eq!(counts(&ca_totals(&new.st)), counted, "totals {ctx}");
+        if out.stats.out_of_order == 0 {
+            check(&new, &was, &rows, &out, &ctx);
         }
-        compare(&new, &old, &out_new, &out_old, &ctx);
         // Hidden now by an area, and shown after one at the cycle before.
         let hidden = ca_open(&new.st).iter().filter(|a| a.area_shown == 1);
         seen.hidden_again += hidden
@@ -668,10 +865,11 @@ fn run_scenario(seed: u64, kind: Kind, cycles: u32, seen: &mut Seen) {
             let by_area = suppressed_log(table).iter().filter(|r| r.source == 0);
             seen.receipts_by_area += by_area.count() as u64;
         }
-        let s = out_new.stats;
+        let s = out.stats;
+        seen.tracks_unscanned += s.tracks_unscanned;
         seen.cycles += 1;
         seen.suppressed += s.suppressed;
-        for table in [&mut new.inhibits, &mut old.inhibits].into_iter().flatten() {
+        if let Some(table) = &mut new.inhibits {
             suppressed_clear(table);
         }
         seen.evaluated += s.evaluated;
@@ -696,9 +894,7 @@ fn run_scenario(seed: u64, kind: Kind, cycles: u32, seen: &mut Seen) {
             .sum::<u64>();
         if cycle % 3 == 2 {
             alert_log_clear(&mut new.alerts);
-            alert_log_clear(&mut old.alerts);
             event_log_clear(&mut new.events);
-            event_log_clear(&mut old.events);
         }
         advance(&mut g, &mut rows, &mut addr_max);
     }
@@ -707,7 +903,7 @@ fn run_scenario(seed: u64, kind: Kind, cycles: u32, seen: &mut Seen) {
 // REQ: OA-CA-011, OA-CA-035
 #[test]
 fn the_cycle_equals_the_oracle_over_generated_traffic() {
-    let mut seen = Seen::default();
+    let mut seen = Reached::default();
     let kinds = [
         Kind::Hubs,
         Kind::Spread,
@@ -729,15 +925,9 @@ fn the_cycle_equals_the_oracle_over_generated_traffic() {
         seen.candidates_dropped
     );
     assert!(
-        seen.tracks_unscanned > 100 && seen.old_capped > 20,
-        "unscanned {} cycles {}",
-        seen.tracks_unscanned,
-        seen.old_capped
-    );
-    assert!(
-        seen.new_finished_where_old_capped > 5,
-        "finished {}",
-        seen.new_finished_where_old_capped
+        seen.tracks_unscanned > 100,
+        "unscanned {}",
+        seen.tracks_unscanned
     );
     assert!(
         seen.not_evaluated > 100,
@@ -870,88 +1060,6 @@ fn a_frame_is_made_only_for_a_track_whose_pair_is_evaluated() {
     );
 }
 
-/// Timing: one cycle at 1,000, 4,000 and 10,000 tracks, old against new, release build.
-/// `cargo test --release -p oa-ca timing -- --ignored --nocapture`
-#[test]
-#[ignore = "timing harness, run in release"]
-fn timing_of_one_cycle_old_against_new() {
-    // The last kind evaluates 5,000 of the dense candidates (the partial sort's case).
-    for (name, hub, budget) in [
-        ("dense", 100usize, 1usize << 22),
-        ("spread", 1, 1 << 22),
-        ("dense-budget-5000", 100, 5_000),
-    ] {
-        for n in [1_000usize, 4_000, 10_000] {
-            let mut g = Lcg(99);
-            let mut c = config();
-            c.max_tracks = n;
-            c.max_open = 4_096;
-            c.max_candidates = 1 << 22;
-            c.eval_budget = budget;
-            c.work_budget = u64::MAX / 2;
-            let mut rows = Vec::new();
-            for h in 0..n.div_ceil(hub) {
-                let (hl, ho) = (g.range(25.0, 48.0), g.range(-120.0, -70.0));
-                for _ in 0..hub.min(n - h * hub) {
-                    let (dy, dx) = if hub > 1 {
-                        (g.range(-0.2, 0.2), g.range(-0.25, 0.25))
-                    } else {
-                        (0.0, 0.0)
-                    };
-                    let k = rows.len() as u32 + 1;
-                    rows.push(track(&mut g, hl + dy, ho + dx, k, true));
-                }
-            }
-            let mut new = rig(&c, 4_096);
-            let mut old = rig(&c, 4_096);
-            let reps = 5u32;
-            let (mut t_new, mut t_old) = (0.0f64, 0.0f64);
-            let mut cands = 0;
-            let mut work = (0, 0);
-            for rep in 0..=reps {
-                let t = (10 + i64::from(rep) * 5) * S;
-                let s0 = Instant::now();
-                let a = crate::cycle::ca_cycle(
-                    &mut new.st,
-                    t,
-                    &rows,
-                    &mut new.alerts,
-                    &mut new.events,
-                    &mut new.net,
-                );
-                let d_new = s0.elapsed().as_secs_f64();
-                let s1 = Instant::now();
-                let b = crate::cycle_oracle::ca_cycle(
-                    &mut old.st,
-                    t,
-                    &rows,
-                    &mut old.alerts,
-                    &mut old.events,
-                    &mut old.net,
-                );
-                let d_old = s1.elapsed().as_secs_f64();
-                assert_eq!(without_work(a), without_work(b));
-                work = (b.stats.grid_work, a.stats.grid_work);
-                cands = a.stats.candidates;
-                alert_log_clear(&mut new.alerts);
-                alert_log_clear(&mut old.alerts);
-                // The first cycle warms the tables and the pages.
-                if rep > 0 {
-                    t_new += d_new;
-                    t_old += d_old;
-                }
-            }
-            eprintln!(
-                "TIMING {name} n={n} candidates={cands} work old {} new {}: old {:.3} ms  new {:.3} ms  per cycle",
-                work.0,
-                work.1,
-                t_old * 1e3 / f64::from(reps),
-                t_new * 1e3 / f64::from(reps)
-            );
-        }
-    }
-}
-
 /// A level, known-altitude, stationary track for the hand-made pairs.
 fn still(g: &mut Lcg, lat: f64, lon: f64, addr: u32, alt: f32) -> CaTrack {
     let mut o = track(g, lat, lon, addr, false);
@@ -963,47 +1071,60 @@ fn still(g: &mut Lcg, lat: f64, lon: f64, addr: u32, alt: f32) -> CaTrack {
     o
 }
 
-/// One cycle of the new code and the oracle over `rows`, compared in full.
-fn both(c: &CaConfig, rows: &[CaTrack]) -> (Rig, crate::cycle::CycleOut) {
-    let (mut new, mut old) = (rig(c, 64), rig(c, 64));
-    let a = crate::cycle::ca_cycle(
-        &mut new.st,
-        10 * S,
-        rows,
-        &mut new.alerts,
-        &mut new.events,
-        &mut new.net,
-    );
-    let b = crate::cycle_oracle::ca_cycle(
-        &mut old.st,
-        10 * S,
-        rows,
-        &mut old.alerts,
-        &mut old.events,
-        &mut old.net,
-    );
-    compare(&new, &old, &a, &b, "hand-made");
-    (new, a)
+/// One cycle over `rows`, held against the reference.
+pub(crate) fn both(c: &CaConfig, rows: &[CaTrack]) -> (Rig, CycleOut) {
+    let was = before(&rig(c, 64));
+    let (r, out) = run_new(c, rows);
+    check(&r, &was, rows, &out, "hand-made");
+    (r, out)
 }
 
-/// A configuration of one to five overlapping volumes of 4,000 m, 3 NM, 5 NM or 12,000 m, whose
-/// edges and altitude bands cut through the traffic [`track`] makes within 0.2 degree of
-/// 41 N 88 W, over a default of any of them.
+/// The time of the live cycle alone over `rows`, microseconds, and its work for later places.
+pub(crate) fn live_us(c: &CaConfig, rows: &[CaTrack]) -> (f64, u64) {
+    let mut r = rig(c, 64);
+    let start = std::time::Instant::now();
+    crate::cycle::ca_cycle(
+        &mut r.st,
+        10 * S,
+        rows,
+        &mut r.alerts,
+        &mut r.events,
+        &mut r.net,
+    );
+    let us = start.elapsed().as_secs_f64() * 1.0e6;
+    (us, crate::ca_totals(&r.st).ahead_work)
+}
+
+/// A configuration of one to five overlapping volumes that cut through the traffic [`track`] makes
+/// within 0.2 degree of 41 N 88 W ([`cut_about`]).
 fn cut_config(g: &mut Lcg) -> CaConfig {
-    let minima = [4_000.0, 5_556.0, 9_260.0, 12_000.0];
     let mut c = config();
+    cut_about(g, &mut c, |g| (g.range(40.8, 41.2), g.range(-88.2, -87.8)));
+    c
+}
+
+/// Gives `c` one to five overlapping volumes of 4,000 m, 3 NM, 5 NM or 12,000 m, each about a
+/// place of `centre`, whose altitude bands cut through the traffic [`track`] makes, over a default of
+/// any of them.
+pub(crate) fn cut_about(
+    g: &mut Lcg,
+    c: &mut CaConfig,
+    mut centre: impl FnMut(&mut Lcg) -> (f64, f64),
+) {
+    let minima = [4_000.0, 5_556.0, 9_260.0, 12_000.0];
     c.default_volume = vol(minima[g.below(4) as usize], 300.0);
     c.n_volumes = 1 + g.below(5) as usize;
     for v in c.volumes.iter_mut().take(5) {
-        let (lat, lon) = (g.range(40.8, 41.2), g.range(-88.2, -87.8));
+        let (lat, lon) = centre(g);
         let (tall, wide) = (g.range(0.02, 0.3), g.range(0.02, 0.3));
         let floor = g.range(8_500.0, 9_800.0);
+        let e7 = |deg: f64, limit: f64| (deg.clamp(-limit, limit) * 1e7) as i32;
         *v = Volume {
             area: Area::Box {
-                lat_min_e7: ((lat - tall) * 1e7) as i32,
-                lat_max_e7: ((lat + tall) * 1e7) as i32,
-                lon_min_e7: ((lon - wide) * 1e7) as i32,
-                lon_max_e7: ((lon + wide) * 1e7) as i32,
+                lat_min_e7: e7(lat - tall, 90.0),
+                lat_max_e7: e7(lat + tall, 90.0),
+                lon_min_e7: e7(lon - wide, 180.0),
+                lon_max_e7: e7(lon + wide, 180.0),
             },
             alt_lo_ft: floor as i32,
             alt_hi_ft: (floor + g.range(50.0, 1_500.0)) as i32,
@@ -1013,7 +1134,6 @@ fn cut_config(g: &mut Lcg) -> CaConfig {
             )
         };
     }
-    c
 }
 
 // Derivation: the oracle's minimum of a pair is written apart from the cycle's, and the limit of
@@ -1070,12 +1190,12 @@ fn the_minimum_of_a_pair_equals_the_oracles_over_overlapping_volumes_and_bands()
     assert!(taller > 500 && as_tall > 500, "{taller} {as_tall}");
 }
 
-/// A configuration whose largest vertical minimum (5,000 ft, in a box the pairs are not in) lets a
+/// A configuration whose largest vertical minimum (5,000 ft, in a band the pairs do not reach) lets a
 /// pair 1,000 ft apart through the grid, while the default (300 ft) is what the pair gets.
 fn tall_config() -> CaConfig {
     let mut c = config();
     c.volumes[0] = Volume {
-        v_ft: 5_000.0,
+        alt_lo_ft: 90_000,
         ..vol(5_000.0, 5_000.0)
     };
     c.n_volumes = 1;
@@ -1325,8 +1445,8 @@ fn a_coast_or_uncertain_track_widens_the_vertical_limit_by_the_allowance_once_pe
     }
 }
 
-/// One cycle of the new code alone.
-fn run_new(c: &CaConfig, rows: &[CaTrack]) -> (Rig, crate::cycle::CycleOut) {
+/// One cycle alone.
+fn run_new(c: &CaConfig, rows: &[CaTrack]) -> (Rig, CycleOut) {
     let mut r = rig(c, 64);
     let out = crate::cycle::ca_cycle(
         &mut r.st,
@@ -1341,66 +1461,38 @@ fn run_new(c: &CaConfig, rows: &[CaTrack]) -> (Rig, crate::cycle::CycleOut) {
 
 // REQ: OA-CA-010, OA-CA-011
 #[test]
-fn a_big_airport_gives_the_oracles_alerts_with_less_work() {
-    // Rows stacked in altitude over a small area, a cycle at a time against the oracle: every
-    // output but the work equal (the comparison inside `both`), the work less, and the vertical
-    // skip and the ground exclusion both taken.
-    let (mut new_work, mut old_work, mut skipped, mut grounded, mut conflicts) = (0, 0, 0, 0, 0);
+fn a_big_airport_gives_the_references_alerts() {
+    // Rows stacked in altitude over a small area: the comparison is inside `both`, and the vertical
+    // skip and the ground exclusion are both taken.
+    let (mut skipped, mut grounded, mut conflicts) = (0, 0, 0);
     for seed in 0..40u64 {
         let mut g = Lcg(1_000 + seed);
         let mut c = config();
         c.grid_band_m = [5_000.0, 10_000.0, 40_000.0][(seed % 3) as usize];
         let rows = make_rows(&mut g, Kind::Airport, &ca_new(&c).unwrap());
         let (r, out) = both(&c, &rows);
-        let mut old = rig(&c, 64);
-        let b = crate::cycle_oracle::ca_cycle(
-            &mut old.st,
-            10 * S,
-            &rows,
-            &mut old.alerts,
-            &mut old.events,
-            &mut old.net,
-        );
-        assert!(out.stats.grid_work < b.stats.grid_work, "{seed}");
         assert_eq!(out.stats.tracks_unscanned, 0, "{seed}");
-        new_work += out.stats.grid_work;
-        old_work += b.stats.grid_work;
         skipped += out.stats.pairs_skipped_vertical;
         grounded += out.stats.ground_excluded;
         conflicts += out.stats.in_conflict;
         assert!(!r.st.cands.is_empty(), "{seed}");
     }
     assert!(skipped > 1_000 && grounded > 1_000 && conflicts > 100);
-    // The cells of the window with no aircraft in them were most of the old scan's work.
-    assert!(new_work * 2 < old_work, "{new_work} against {old_work}");
 }
 
 // REQ: OA-CA-010, OA-CA-011
 #[test]
 fn a_few_fast_tracks_leave_the_windows_of_the_rest_alone() {
     // Over a hundred aircraft in a few degrees, up to forty-five of them fast or uncertain: the
-    // oracle's alerts and candidates (the comparison inside `both`), with less work than the old
-    // scan, which stretches every window to the fastest track and the widest radius. The tracks
-    // that are not fast are searched with a reach of their own.
-    let (mut new_work, mut old_work, mut some_fast, mut cycles) = (0u64, 0u64, 0u64, 0u64);
+    // reference's alerts and pairs (the comparison inside `both`). The tracks that are not fast are
+    // searched with a reach of their own.
+    let (mut some_fast, mut cycles) = (0u64, 0u64);
     for seed in 0..60u64 {
         let mut g = Lcg(5_000 + seed);
         let mut c = config();
         c.grid_band_m = [5_000.0, 10_000.0, 40_000.0][(seed % 3) as usize];
         let rows = make_rows(&mut g, Kind::Fast, &ca_new(&c).unwrap());
-        let (r, out) = both(&c, &rows);
-        let mut old = rig(&c, 64);
-        let b = crate::cycle_oracle::ca_cycle(
-            &mut old.st,
-            10 * S,
-            &rows,
-            &mut old.alerts,
-            &mut old.events,
-            &mut old.net,
-        );
-        assert!(out.stats.grid_work <= b.stats.grid_work, "{seed}");
-        new_work += out.stats.grid_work;
-        old_work += b.stats.grid_work;
+        let (r, _) = both(&c, &rows);
         let (cut, vslow, rslow) = crate::grid::reach_of_slow(&r.st);
         let fast = (0..r.st.obs.len())
             .filter(|&k| crate::grid::weight(&r.st, r.st.speed[k], r.st.obs[k].r95_m) > cut)
@@ -1415,7 +1507,6 @@ fn a_few_fast_tracks_leave_the_windows_of_the_rest_alone() {
         cycles += 1;
     }
     assert!(some_fast > 40, "{some_fast} of {cycles}");
-    assert!(new_work < old_work, "{new_work} against {old_work}");
 }
 
 // REQ: OA-CA-010, OA-CA-011
@@ -1442,7 +1533,7 @@ fn the_window_of_a_track_that_is_not_fast_holds_every_pair_it_finds_and_no_more_
             let wide = crate::grid::cheap_radius(st, vi, vslow, ri, rslow);
             assert!(search <= wide, "{seed}: {search} over {wide}");
             // The radius is exactly twice the weight and the horizontal minimum, the flat
-            // test's margin and the slack, or the old one where that is less.
+            // test's margin and the slack, or the wide one where that is less.
             let own = (2.0 * weight(i) + st.h_max_m) * 1.02 * (1.0 + 1e-9);
             assert_eq!(search, wide.min(own), "{seed}");
             tighter += u64::from(search < wide);
@@ -1595,8 +1686,7 @@ fn a_pair_just_inside_the_margin_of_the_radius_is_found_wherever_it_lies_in_its_
     // Two tracks that can each close the whole look-ahead (250 m/s, 120 s): the pair radius is
     // 65 km and a pair is accepted to 1 % more. A pair 0.5 % beyond the radius is in the margin,
     // both along a parallel and along a meridian, and the first track is moved across a cell so
-    // that some positions have the second at the very edge of the window. The old scan finds
-    // it (the comparison inside `both`); so must this.
+    // that some positions have the second at the very edge of the window. `both` looks at every pair.
     let mut found = 0;
     for dir in 0..2 {
         for step in 0..260 {

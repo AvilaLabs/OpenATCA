@@ -3,8 +3,8 @@
 use oa_geo::aeqd::{unproject, Frame};
 use oa_safety::inhibit::InhibitPlace;
 
+use crate::ahead::Loss;
 use crate::cycle::{mid_lon, track_ranges};
-use crate::solve::Prediction;
 use crate::types::CaTrack;
 
 /// How long after the last cycle in conflict that no area held a pair an area may hide again an
@@ -46,25 +46,25 @@ pub(crate) struct Motion {
     pub(crate) velocities: ((f64, f64), (f64, f64)),
     /// The bound of a vertical rate nothing else bounds, feet per minute.
     pub(crate) vrate_bound_fpm: f64,
-    /// The predictions with less than what the coasting or uncertain tracks add to the vertical limit:
-    /// without it, and with that of one track when both add it. None for one that finds no conflict.
-    pub(crate) lesser: [Option<Prediction>; 2],
 }
 
-/// The places an area must hold for the predicted loss: those of [`loss_places`] for the prediction `p`
-/// and for each with less of the coast allowance, six for each whose loss is not now, and how many such
-/// predictions there are. The allowance makes a loss sooner, so nearer, and must not bring it into an
-/// area that a loss with less of it is out of.
+/// The places an area must hold for the predicted loss: those of [`loss_places`] for each of `losses`,
+/// the pair's and those of [`crate::ahead::Pair::lesser_losses`], and for the later loss each has by the
+/// minima of where the pair is now: six for each that is not now, and how many such there are. The coast allowance and the minima ahead make a loss sooner, so
+/// nearer, and must not bring it into an area that a loss without them is out of.
 pub(crate) fn all_loss_places(
     motion: &Motion,
     tracks: [&CaTrack; 2],
-    p: &Prediction,
-) -> ([[InhibitPlace; 6]; 3], usize) {
-    let mut places = [[(0, 0, None); 6]; 3];
+    losses: [Option<Loss>; 3],
+) -> ([[InhibitPlace; 6]; 6], usize) {
+    let mut places = [[(0, 0, None); 6]; 6];
     let mut n = 0;
-    let to_come = core::iter::once(p).chain(motion.lesser.iter().flatten());
-    for (six, p) in places.iter_mut().zip(to_come.filter(|p| !p.now)) {
-        *six = loss_places(motion, tracks, p.ttl_s);
+    let to_come = losses.iter().flatten().flat_map(|loss| {
+        let first = (!loss.p.now).then_some(loss.p.ttl_s);
+        first.into_iter().chain(loss.present_loss_s)
+    });
+    for (six, ttl_s) in places.iter_mut().zip(to_come) {
+        *six = loss_places(motion, tracks, ttl_s);
         n += 1;
     }
     (places, n)

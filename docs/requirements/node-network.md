@@ -1154,3 +1154,10 @@ a test program: nothing is signed, its links are Unix sockets on one machine, an
   Limit: a node that was started again is trusted after matches with two peers that agree (`AGREEING_PEERS`), so in a
   network of two it never is, and says so.
   Tests: `tests/network.rs`.
+- **OA-NOD-069** A member that comes to a network that has run for a while (`start = join`, with the network on and no log)
+  takes the reports and summaries of every window from its peers, computes each window itself from the first, and is not
+  trusted until 12 of its checkpoints in a row matched two peers that agree. It has every window its peers have. It says
+  at its start that it replays from the first window.
+  Limit: it does not start at a checkpoint. The longer the network has run, the longer it takes and the more its peers read
+  of their logs. A start from a saved state at a checkpoint is not built.
+  Tests: `tests/sim_join.rs`, `tests/network.rs`.

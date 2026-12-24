@@ -83,12 +83,20 @@ pub struct DisplayStats {
 }
 
 enum Out {
-    Frame(Arc<[u8]>),
+    Frame(Arc<Vec<u8>>),
+    /// A frame made at this time, for a display that has just connected.
+    Newest(Arc<Vec<u8>>, Instant),
     Drive(Vec<u8>),
     /// The display's clock reads this from now on (the kit's).
     Clock(u64),
     /// Say what the silence rule shows (the kit's).
     Ask,
+}
+
+impl Out {
+    fn is_frame(&self) -> bool {
+        matches!(self, Out::Frame(_) | Out::Newest(..))
+    }
 }
 
 struct Queue {
@@ -113,6 +121,8 @@ struct Counters {
 
 struct Display {
     id: u64,
+    /// It knows [`Kind::Newest`], by the version in its hello.
+    takes_newest: bool,
     queue: Mutex<Queue>,
     wake: Condvar,
     counters: Counters,
@@ -138,28 +148,31 @@ impl Display {
 
     /// Queues a frame for the display, dropping the oldest frame when the queue is full. The lock
     /// is held for a push and nothing else: the writer takes it for a pop.
-    fn offer(&self, frame: Arc<[u8]>, depth: usize) {
+    fn offer(&self, frame: Out, depth: usize) {
         let c = &self.counters;
         c.offered.fetch_add(1, Ordering::Relaxed);
         let mut q = lock(&self.queue);
         if q.closed {
             return;
         }
-        let queued = q
-            .items
-            .iter()
-            .filter(|o| matches!(o, Out::Frame(_)))
-            .count();
+        let queued = q.items.iter().filter(|o| o.is_frame()).count();
         if queued >= depth.max(1) {
-            if let Some(at) = q.items.iter().position(|o| matches!(o, Out::Frame(_))) {
+            if let Some(at) = q.items.iter().position(Out::is_frame) {
                 q.items.remove(at);
             }
             c.dropped.fetch_add(1, Ordering::Relaxed);
             c.skipped.fetch_add(1, Ordering::Relaxed);
         }
-        q.items.push_back(Out::Frame(frame));
+        q.items.push_back(frame);
         drop(q);
         self.wake.notify_one();
+    }
+
+    fn count_sent(&self, bytes: usize) {
+        self.counters.sent.fetch_add(1, Ordering::Relaxed);
+        self.counters
+            .bytes_sent
+            .fetch_add(bytes as u64, Ordering::Relaxed);
     }
 
     fn close(&self) {
@@ -179,9 +192,17 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// through a long session must not fill the memory.
 const GONE_KEPT: usize = 256;
 
+/// The displays that are connected, and the frame the next one is given. One lock holds both, so a display
+/// is given every frame after its first, in order.
+#[derive(Default)]
+struct Room {
+    displays: Vec<Arc<Display>>,
+    newest: Option<(Arc<Vec<u8>>, Instant)>,
+}
+
 struct Shared {
     config: Config,
-    displays: Mutex<Vec<Arc<Display>>>,
+    room: Mutex<Room>,
     finished: Mutex<VecDeque<DisplayStats>>,
     incoming: Mutex<VecDeque<Incoming>>,
     stopping: AtomicBool,
@@ -211,7 +232,7 @@ impl Shared {
             return;
         }
         display.close();
-        lock(&self.displays).retain(|d| d.id != display.id);
+        lock(&self.room).displays.retain(|d| d.id != display.id);
         let mut stats = display.stats();
         stats.connected = false;
         let mut finished = lock(&self.finished);
@@ -239,7 +260,7 @@ impl Server {
         listener.set_nonblocking(true)?;
         let shared = Arc::new(Shared {
             config,
-            displays: Mutex::new(Vec::new()),
+            room: Mutex::default(),
             finished: Mutex::new(VecDeque::new()),
             incoming: Mutex::new(VecDeque::new()),
             stopping: AtomicBool::new(false),
@@ -253,25 +274,43 @@ impl Server {
         })
     }
 
-    /// Offers `frame` to every display that is connected and returns. With no display connected it
-    /// does nothing at all. It takes a lock for each display for the length of a push; it never
-    /// waits for a socket.
+    /// Offers `frame`, just made, to every display that is connected, keeps it for one that connects
+    /// before the next, and returns. It copies the frame once, whatever the number of displays, and into the
+    /// same memory while none holds the last. It takes a lock for each display for the length of a push;
+    /// it never waits for a socket.
     pub fn publish(&self, frame: &[u8]) {
-        let displays = lock(&self.shared.displays);
-        if displays.is_empty() {
-            return;
-        }
+        self.publish_made(frame, None);
+    }
+
+    /// [`Server::publish`] of a frame made at `made`, before this path was open.
+    pub fn publish_made(&self, frame: &[u8], made: Option<Instant>) {
+        let mut room = lock(&self.shared.room);
+        let Room { displays, newest } = &mut *room;
         if frame.len() > self.shared.config.max_frame {
+            // The one before it is no longer the newest.
+            *newest = None;
             for d in displays.iter() {
                 d.counters.offered.fetch_add(1, Ordering::Relaxed);
                 d.counters.oversize.fetch_add(1, Ordering::Relaxed);
             }
             return;
         }
-        let shared: Arc<[u8]> = Arc::from(frame);
-        for d in displays.iter() {
-            d.offer(Arc::clone(&shared), self.shared.config.queue_depth);
+        let mut kept = newest.take().map(|(kept, _)| kept).unwrap_or_default();
+        if let Some(bytes) = Arc::get_mut(&mut kept) {
+            bytes.clear();
+            bytes.extend_from_slice(frame);
+        } else {
+            kept = Arc::new(frame.to_vec());
         }
+        for d in displays.iter() {
+            let bytes = Arc::clone(&kept);
+            let out = match made {
+                Some(made) if d.takes_newest => Out::Newest(bytes, made),
+                _ => Out::Frame(bytes),
+            };
+            d.offer(out, self.shared.config.queue_depth);
+        }
+        *newest = Some((kept, made.unwrap_or_else(Instant::now)));
     }
 
     /// Asks a display to make an entry (for the conformance kit); false when it is not connected.
@@ -292,8 +331,8 @@ impl Server {
     }
 
     fn queue_for(&self, display: u64, item: Out) -> bool {
-        let displays = lock(&self.shared.displays);
-        let Some(d) = displays.iter().find(|d| d.id == display) else {
+        let room = lock(&self.shared.room);
+        let Some(d) = room.displays.iter().find(|d| d.id == display) else {
             return false;
         };
         lock(&d.queue).items.push_back(item);
@@ -308,14 +347,18 @@ impl Server {
 
     /// The ids of the displays connected now.
     pub fn connected(&self) -> Vec<u64> {
-        lock(&self.shared.displays).iter().map(|d| d.id).collect()
+        lock(&self.shared.room)
+            .displays
+            .iter()
+            .map(|d| d.id)
+            .collect()
     }
 
     /// What the server counts for each display connected and for the last 256 gone, in the order they
     /// came.
     pub fn stats(&self) -> Vec<DisplayStats> {
         let mut all: Vec<_> = lock(&self.shared.finished).iter().copied().collect();
-        all.extend(lock(&self.shared.displays).iter().map(|d| d.stats()));
+        all.extend(lock(&self.shared.room).displays.iter().map(|d| d.stats()));
         all.sort_by_key(|s| s.display);
         all
     }
@@ -324,7 +367,7 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         self.shared.stopping.store(true, Ordering::Relaxed);
-        let displays: Vec<_> = lock(&self.shared.displays).clone();
+        let displays: Vec<_> = lock(&self.shared.room).displays.clone();
         for d in displays {
             d.close();
         }
@@ -367,13 +410,17 @@ fn handshake(stream: UnixStream, shared: &Arc<Shared>) {
         .get(6..10)
         .and_then(|b| <[u8; 4]>::try_from(b).ok())
         .map(u32::from_le_bytes);
-    if hello.get(..4) != Some(&HELLO_MAGIC[..]) || version != Some(HELLO_VERSION) {
+    let Some(version @ 1..=HELLO_VERSION) = version else {
+        return;
+    };
+    if hello.get(..4) != Some(&HELLO_MAGIC[..]) {
         return;
     }
     let _ = reader.set_read_timeout(None);
     let _ = stream.set_write_timeout(Some(shared.config.write_timeout));
     let display = Arc::new(Display {
         id: shared.next_id.fetch_add(1, Ordering::Relaxed),
+        takes_newest: version > 1,
         queue: Mutex::new(Queue {
             items: VecDeque::new(),
             closed: false,
@@ -386,7 +433,14 @@ fn handshake(stream: UnixStream, shared: &Arc<Shared>) {
         .counters
         .position
         .store(position.unwrap_or(0), Ordering::Relaxed);
-    lock(&shared.displays).push(Arc::clone(&display));
+    {
+        let mut room = lock(&shared.room);
+        if let Some((frame, made)) = room.newest.as_ref().filter(|_| display.takes_newest) {
+            let newest = Out::Newest(Arc::clone(frame), *made);
+            display.offer(newest, shared.config.queue_depth);
+        }
+        room.displays.push(Arc::clone(&display));
+    }
     shared.push_incoming(&display, IncomingKind::Connected, Vec::new());
     let writer = Arc::clone(&display);
     let for_writer = Arc::clone(shared);
@@ -417,14 +471,12 @@ fn write_loop(display: &Arc<Display>, shared: &Arc<Shared>) {
             Out::Frame(frame) => {
                 let skipped = display.counters.skipped.swap(0, Ordering::Relaxed);
                 let r = write_message(&mut stream, Kind::Frame, &[&skipped.to_le_bytes(), frame]);
-                if r.is_ok() {
-                    display.counters.sent.fetch_add(1, Ordering::Relaxed);
-                    display
-                        .counters
-                        .bytes_sent
-                        .fetch_add(frame.len() as u64, Ordering::Relaxed);
-                }
-                r
+                r.map(|()| display.count_sent(frame.len()))
+            }
+            Out::Newest(frame, made) => {
+                let late = u64::try_from(made.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                let r = write_message(&mut stream, Kind::Newest, &[&late.to_le_bytes(), frame]);
+                r.map(|()| display.count_sent(frame.len()))
             }
             Out::Drive(request) => write_message(&mut stream, Kind::Drive, &[request]),
             Out::Clock(ns) => write_message(&mut stream, Kind::Clock, &[&ns.to_le_bytes()]),

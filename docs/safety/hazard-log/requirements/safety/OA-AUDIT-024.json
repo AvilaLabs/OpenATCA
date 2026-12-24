@@ -1,0 +1,6 @@
+{
+  "id": "OA-AUDIT-024",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "The backup's picture is served when the main system is lost, and who started it and when is asked after the event. The record is never worth the picture itself."
+}

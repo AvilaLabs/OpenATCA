@@ -219,6 +219,10 @@ pub(crate) fn begin_own_run(
     let now = std::time::UNIX_EPOCH
         .elapsed()
         .map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(0));
+    // The old engine's links to the neighbours went with it.
+    if let Some(input) = crate::interfacility::logged::own_run(log.side_mut(), runtime, now) {
+        log.apply_strict(runtime, &input)?;
+    }
     log.apply_strict(
         runtime,
         &LogInput::HostNotice {
@@ -243,6 +247,7 @@ pub fn resume(
     mut log: crate::input_log_file::FileLog,
     runtime: &mut crate::runtime::RegionalRuntime,
 ) -> Result<(crate::input_log_file::FileLog, Resumed), String> {
+    crate::runtime::package_approval::regional_may_go_on(runtime)?;
     // The restart is of a live run: the log of a training run is simulated input (OA-TRN-008),
     // refused before anything is written beside it.
     let mut head = Vec::with_capacity(crate::training::LOG_HEAD_BYTES);

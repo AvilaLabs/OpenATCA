@@ -16,7 +16,9 @@ use oa_regional_session::flight::{
     flight_apply_event, flight_driver_new_bounded, FlightDriver, FlightDriverConfig,
     MAX_OFFLINE_DRIVER_FLIGHTS,
 };
-use oa_regional_session::interfacility::{unit8, Interfacility, MAX_BOUND, MAX_NEIGHBOURS};
+use oa_regional_session::interfacility::{
+    unit8, Interfacility, MAX_BOUND, MAX_FRAMES_A_STEP, MAX_NEIGHBOURS,
+};
 use oa_regional_session::{EventKind, FlightOperation, Identity, NormalizedEvent, SourceKind};
 
 const FLIGHTS: usize = MAX_OFFLINE_DRIVER_FLIGHTS;
@@ -121,14 +123,14 @@ fn a_call_with_every_check_and_the_table_full_is_in_its_time() {
         peer.open(0, now).expect("open");
     }
     let mut told = BTreeSet::new();
-    let mut longest = [Duration::ZERO; 3];
+    let mut longest = [Duration::ZERO; 4];
     for second in 0..=NAMED_S + 60 {
         now += 1_000 * NS;
         let started = Instant::now();
         ifc.tick(now, &mut flights);
         let tick = started.elapsed();
         let mut heard = Duration::ZERO;
-        let mut one = Duration::ZERO;
+        let mut each = Vec::new();
         for (peer, table) in &mut peers {
             peer.take_notices();
             peer.tick(now, table);
@@ -148,7 +150,7 @@ fn a_call_with_every_check_and_the_table_full_is_in_its_time() {
                     ifc.receive(n, now, &frame, &mut flights).expect("receive");
                     let took = started.elapsed();
                     heard += took;
-                    one = one.max(took);
+                    each.push(took);
                 }
             }
             if quiet {
@@ -167,7 +169,11 @@ fn a_call_with_every_check_and_the_table_full_is_in_its_time() {
             assert_eq!(told.len(), MAX_BOUND + MAX_NEIGHBOURS * MAX_BOUND);
         }
         if second > NAMED_S {
-            for (all, took) in longest.iter_mut().zip([tick, one, heard]) {
+            // No cutoff of a session can cost more: it takes that many frames, whichever they are.
+            each.sort_unstable_by(|a, b| b.cmp(a));
+            let one = each.first().copied().unwrap_or_default();
+            let step = each.iter().take(MAX_FRAMES_A_STEP).sum();
+            for (all, took) in longest.iter_mut().zip([tick, one, heard, step]) {
                 *all = (*all).max(took);
             }
         }
@@ -175,10 +181,12 @@ fn a_call_with_every_check_and_the_table_full_is_in_its_time() {
     // Written past the test harness, which keeps what a passing test prints.
     writeln!(
         std::io::stderr(),
-        "the longest of 60 s: a tick {:?}, a frame {:?}, the frames of a second {:?}",
+        "the longest of 60 s: a tick {:?}, a frame {:?}, the frames of a second {:?}, the \
+         {MAX_FRAMES_A_STEP} costliest of a second {:?}",
         longest[0],
         longest[1],
-        longest[2]
+        longest[2],
+        longest[3]
     )
     .expect("written");
     assert!(longest[0] < LIMIT && longest[1] < LIMIT, "{longest:?}");

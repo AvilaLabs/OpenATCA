@@ -10,6 +10,9 @@ use super::*;
 use oa_audit_core::{Action as Audited, CONSOLE_PRINCIPAL};
 use oa_audit_log::shell::test_hooks;
 
+#[path = "operator_package_approval_tests.rs"]
+mod package_approval_tests;
+
 /// The session records of the chain `path`: the target, the principal and the details of each, and
 /// whether the last record of the chain is one of them.
 pub(super) struct Told {

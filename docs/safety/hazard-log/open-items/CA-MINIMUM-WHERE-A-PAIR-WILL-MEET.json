@@ -1,6 +1,0 @@
-{
-  "type": "UNMET",
-  "id": "CA-MINIMUM-WHERE-A-PAIR-WILL-MEET",
-  "revisit": true,
-  "detail": "The minima of a pair are those of where its aircraft and midpoint are now (OA-CA-008), not of where they are predicted to meet. A pair inside a 3 NM area that will meet outside it is judged at 3 NM until one aircraft has left, and a pair below FL 410 that will meet above it at 1,000 ft until one is over the level, so the larger minimum can come with little or no warning. What it would take to judge at the predicted place is in OA-CA-070."
-}

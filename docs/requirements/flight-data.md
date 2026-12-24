@@ -815,3 +815,34 @@ wording therefore stay ours, and a source found in one of those documents replac
     `a_hold_a_release_time_and_a_void_time_follow_4_3_4_and_the_status_is_read_at_a_time`,
     `the_release_table_holds_sixty_four_and_forgets_the_flights_that_have_gone`); `operator_track_control.rs`
     (`a_departure_release_is_taken_once_and_withdrawn`).
+- **OA-FLT-087** The console says when each held aircraft reaches the fix of its hold, and the strip says what is not entered
+  for the hold from 5 minutes before (`hold_fix_time.rs`, `hold_watch.rs`).
+  - **Source.** JO 7110.65BB, Change 3, paragraph 4-6-1: "When delay is expected, issue items in subparagraphs a and b at
+    least 5 minutes before the aircraft is estimated to reach the clearance limit. If the traffic situation requires holding
+    an aircraft that is less than 5 minutes from the holding fix, issue these items immediately." It was read from a copy,
+    since the FAA's site refuses automated reads. The subparagraphs were not read, so which items they hold is open here,
+    and the text is to be checked against edition CC.
+  - **The time.** The trajectory library's: the distance along the stored route to the fix, at the present groundspeed. It has
+    no wind and no slowing for the hold, so an aircraft that slows arrives later. The leg the aircraft is on is the source's,
+    or derived from its track as for the conflict probe (OA-REG-073), which needs route conformance. When the way to the fix
+    is not known (no leg, vectors before the fix, or the fix twice on the route), the time is `NOT BEFORE`: the straight line
+    to the fix at the present speed. A fix not on the route, no usable route, no track, an old one or one with no speed gives
+    `TIME NOT KNOWN`.
+  - **`HOLDS`.** Each line ends with `FIX IN 4M`, `FIX NOT BEFORE 4M`, `FIX REACHED`, `FIX TIME NOT KNOWN: ` and why, or
+    `FIX TIME AT NEXT FRAME` for a hold entered since the last. The hold list of the presentation frame does not have it.
+  - **The strip.** `UAL123 KUBBS IN 4M: NO EFC ENTERED` (`NO ALT ENTERED`, `NO EFC OR ALT ENTERED`), in the holds notice (OA-DSP-125).
+    It says what is not entered. It does not say that an instruction was not issued, or that one is due: the session does not
+    know what was said, and an EFC is not given when no delay is expected.
+  - **From when, until when.** From the first cutoff with the time inside 5 minutes, or with none known, so a hold entered inside
+    them is told of at the first cutoff after it. A time once known stands while there is no newer one. The row then stays,
+    wherever the estimate goes, until the item is entered, the aircraft reaches the fix or the hold is cancelled. The
+    fix is reached within 2 NM of it (ours), or when an aircraft inside the 5 minutes is past it on its route.
+  - **Several.** The hold told of longest is named and the others are counted: `+2 IN HOLDS`.
+  - **Not told.** A flight that nears the last fix of its route with no hold entered. The session does not know its clearance
+    limit, so no row about it means that nothing was checked, not that all is well.
+  - **Not covered.** The leg times by altitude, which are the pilot's; the report of arrival delays of 30 minutes (4-6-3 b),
+    which is the facility's. The time before an EFC at which it is due stays the run's option, ours (OA-FLT-061).
+  - **Rules.** Session rules 8 (OA-REG-136). Without the hold limits, or with every hold entered in full, frames are unchanged.
+  - **Memory and work.** One row of about 80 bytes a hold. One pass over the tracks a cutoff, and for each held one a trajectory.
+  - **Tests.** `hold_fix_time_tests.rs`; `hold_watch_tests.rs`; `runtime/hold_entries_tests.rs`; `tests/operator_holds.rs`
+    (`a_hold_with_no_efc_is_told_of_from_five_minutes_before_the_fix_until_the_efc_is_entered`).

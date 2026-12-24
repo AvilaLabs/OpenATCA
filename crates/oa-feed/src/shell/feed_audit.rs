@@ -3,10 +3,8 @@
 //! never held for them: what cannot be recorded is said on standard error, and the frames go on.
 
 use crate::shell::cli::{Live, Source};
-use oa_audit_log::offline::{chain_beside, plain, record_offline};
-use oa_audit_log::shell::cut_torn_tail;
-use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use oa_audit_log::offline::{chain_beside, mend, plain, record_offline};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 /// Runs `run` between the record of its start and that of its end, which has what `run` leaves in the
@@ -15,7 +13,8 @@ pub fn between_records(
     cfg: &Live,
     run: impl FnOnce(&mut String) -> Result<ExitCode, String>,
 ) -> Result<ExitCode, String> {
-    let chain = chain_of(cfg).and_then(|chain| whole(&chain).map(|()| chain));
+    // Whatever starts a feed again after a crash has nobody to mend its chain by hand.
+    let chain = chain_of(cfg).and_then(|chain| mend(&chain).map(|()| chain));
     let put = |what: &str, fields: &str| {
         let done = chain
             .clone()
@@ -37,21 +36,7 @@ fn chain_of(cfg: &Live) -> Result<PathBuf, String> {
     match (&cfg.audit, &cfg.record) {
         (Some(chain), _) => Ok(chain.clone()),
         (None, Some(dir)) => chain_beside(dir),
-        (None, None) => Err("nothing is recorded, and --audit FILE names no chain".to_owned()),
-    }
-}
-
-/// Cuts off a last record that a crash cut short, kept beside the chain: a feed is started again
-/// after a crash by whatever watches it, and has nobody to do that by hand.
-fn whole(chain: &Path) -> Result<(), String> {
-    use oa_audit_log::shell::LogError;
-    match oa_audit_log::shell::chain_end(chain) {
-        Ok(end) if end.torn_bytes > 0 => cut_torn_tail(chain)
-            .map(|_| ())
-            .map_err(|error| format!("{}: {error:?}", chain.display())),
-        Ok(_) => Ok(()),
-        Err(LogError::Io(error)) if error.kind() == ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!("{}: {error:?}", chain.display())),
+        (None, None) => Err("--no-audit was given".to_owned()),
     }
 }
 

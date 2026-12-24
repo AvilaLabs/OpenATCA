@@ -284,7 +284,7 @@ impl Followed {
 
 /// Follows the live log at `log` until it ends, on `runtime`, built as the live session's was, and
 /// writes what it applies to a log ([`LOG_FILE`]) and audit chains of its own in the new directory
-/// `own_dir`. With `own` it goes on with the session when [`goes_on`] says so, until its feed ends. An
+/// `own_dir`. One on an issued package has its approval first (OA-AUDIT-025). With `own` it goes on with the session when [`goes_on`] says so, until its feed ends. An
 /// error is a fault of the live log, a session the standby cannot be in step with, or an engine that
 /// is gone and that another standby went on from.
 pub fn stand_by(
@@ -293,6 +293,7 @@ pub fn stand_by(
     own_dir: &Path,
     own: Option<Own<'_>>,
 ) -> Result<Followed, String> {
+    crate::runtime::package_approval::regional_may_go_on(&runtime)?;
     let (file, _) = oa_sealed::open_regular(log).map_err(|e| format!("guarded input: {e}"))?;
     refuse_training(&file, log, Mode::Live)?;
     let mut live = Watch::new(log)?;

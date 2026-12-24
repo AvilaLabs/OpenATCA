@@ -38,6 +38,8 @@ pub struct Settings {
     pub time_zero_ms: i64,
     /// Seconds of the recording in a second.
     pub rate: u32,
+    /// A node with no log yet joins a network that has run for a while, and is not trusted at once.
+    pub joins: bool,
     /// The peers of a node whose network is on.
     pub network: Option<BTreeMap<usize, End>>,
 }
@@ -97,6 +99,7 @@ pub fn parse(text: &str) -> Result<Settings, String> {
             Some(_) => number(&given, "rate")?,
             None => 1,
         },
+        joins: wanted(&given, "start")? == "join",
         network: None,
     };
     if !(2..=MAX_MEMBERS).contains(&settings.members) || settings.member >= settings.members {
@@ -116,6 +119,8 @@ pub fn parse(text: &str) -> Result<Settings, String> {
     }
     match wanted(&given, "start")? {
         "new" => {}
+        "join" if given.get("network") == Some(&"on") => {}
+        "join" => return Err("start = join: it needs its peers, so network = on".into()),
         // The place of a start from a saved state of the engine at a checkpoint, which nothing writes yet.
         "checkpoint" => {
             return Err(
@@ -123,7 +128,7 @@ pub fn parse(text: &str) -> Result<Settings, String> {
                     .into(),
             )
         }
-        other => return Err(format!("start = {other}: only `new` is built")),
+        other => return Err(format!("start = {other}: it is `new` or `join`")),
     }
     match given.get("network").copied() {
         None | Some("off") => {}

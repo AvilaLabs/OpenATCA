@@ -71,17 +71,18 @@ pub fn begins_in(dir: &Fresh, starts_in_s: i64) -> i64 {
 }
 
 /// The settings of the node `name` of `dir`, which is `member` of `members`. Its recording begins at
-/// `time_zero_ms` and is played at four times its speed, and `network` is the rest of the file.
+/// `time_zero_ms` and is played at four times its speed, and `start_and_network` is
+/// the rest of the file.
 pub fn settings(
     dir: &Fresh,
     name: &str,
     (member, members): (usize, usize),
     time_zero_ms: i64,
-    network: &str,
+    start_and_network: &str,
 ) -> PathBuf {
     let file = dir.path(&format!("{name}.conf"));
     let text = format!(
-        "member = {member}\nmembers = {members}\ndirectory = {}\ninput_log = {}\ntime_zero_ms = {time_zero_ms}\nrate = 4\nstart = new\n{network}",
+        "member = {member}\nmembers = {members}\ndirectory = {}\ninput_log = {}\ntime_zero_ms = {time_zero_ms}\nrate = 4\n{start_and_network}",
         dir.path(name).display(),
         dir.path("input.oalog").display()
     );

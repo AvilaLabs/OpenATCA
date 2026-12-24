@@ -82,7 +82,7 @@ fn crossing(second: i64) -> crate::ReceiptBatch {
 // and none at 1,000, and conflict alert, which looks 120 s ahead, has nothing to say of them. So what a
 // run under rules 1 recorded on the preset with 2,000 ft above 41,300 ft is what a run records now on
 // the preset with 1,000 ft there. Its log, naming rules 1, replays on the 2,000 ft preset with the notice
-// first. The probe's list is in no digest, so the evidence matches although two flights have an alert the
+// first, then that of rules 7. The probe's list is in no digest, so the evidence matches although two flights have an alert the
 // run did not give them. With no work allowed the pair is one the banner counts as not evaluated, which
 // the run's did not, and the evidence differs from the first probe cycle, the fifth frame. On the
 // 1,000 ft preset the old log replays with nothing said, and so does one of the present rules on the
@@ -159,7 +159,7 @@ fn a_log_of_rules_1_says_the_probe_rule_changed_and_what_the_evidence_leaves_out
     assert!(differs.contains("(frame 5) differs"), "{differs}");
     for said in [&matched, &differs] {
         assert!(said.starts_with(CHANGED), "{said}");
-        assert_eq!(said.matches("RULE CHANGED").count(), 1, "{said}");
+        assert_eq!(said.matches("RULE CHANGED").count(), 2, "{said}");
     }
     for (log, preset) in [(&old, &flat), (&new, &two)] {
         let said = replay(log, preset, true).unwrap();

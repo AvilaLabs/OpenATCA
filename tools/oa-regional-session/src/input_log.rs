@@ -334,6 +334,8 @@ pub enum LogInput {
     /// The rule the entry records follow, or a record queued with no one waiting for it (kinds 55
     /// and 56, see [`crate::input_log_audit`]).
     Audit(crate::input_log_audit::AuditInput),
+    /// One input of the exchange with the neighbouring facilities (OA-IFC-034).
+    Neighbour(crate::interfacility::NeighbourInput),
 }
 
 pub(crate) fn encode_input(input: &LogInput) -> Result<(u8, Vec<u8>), CodecError> {
@@ -665,6 +667,7 @@ fn encode_entry_flow(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> 
         LogInput::Node => NODE_RECORD_KIND,
         LogInput::GoesOn => crate::input_log_set::encode(enc),
         LogInput::Audit(input) => crate::input_log_audit::encode(enc, input)?,
+        LogInput::Neighbour(input) => crate::interfacility::logged::encode(enc, input)?,
         _ => return Err(CodecError::BadValue("input kind")),
     })
 }
@@ -724,6 +727,9 @@ pub(crate) fn decode_input(kind: u8, body: &[u8]) -> Result<LogInput, CodecError
             now_micros: dec.u64()?,
         },
         9 => LogInput::TakeCancel,
+        crate::interfacility::logged::NEIGHBOUR_RECORD_KIND => {
+            LogInput::Neighbour(crate::interfacility::logged::decode(&mut dec)?)
+        }
         crate::input_log_set::KIND => crate::input_log_set::decode(&mut dec)?,
         _ => decode_more(&mut dec, kind)?,
     };
@@ -858,7 +864,7 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
             },
             runtime_left_s: dec.u32()?,
         },
-        51..=53 => decode_weather(dec, kind)?,
+        51..=53 => crate::input_log_codec_ext::decode_weather(dec, kind)?,
         NODE_RECORD_KIND => LogInput::Node,
         45 => LogInput::DeferEntries,
         crate::training::TRAINING_RECORD_KIND => LogInput::Training,
@@ -882,50 +888,6 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
             None => return Err(CodecError::UnknownTag("input", kind)),
         },
     })
-}
-
-/// The weather records (OA-WX-021): kind 51 the settings, kind 52 one file, kind 53 a trouble.
-fn decode_weather(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
-    if kind == 51 {
-        return Ok(LogInput::WeatherSetup(crate::weather::WeatherSetup {
-            mode: match dec.u8()? {
-                1 => oa_wx::Mode::EnRoute,
-                2 => oa_wx::Mode::Terminal,
-                _ => return Err(CodecError::BadValue("weather mode")),
-            },
-            stale_s: dec.u32()?,
-            max_cells: dec.u32()?,
-        }));
-    }
-    if kind == 53 {
-        let trouble = dec.u8()?;
-        let trouble = oa_wx::Trouble::ALL
-            .into_iter()
-            .find(|t| *t as u8 == trouble)
-            .ok_or(CodecError::BadValue("weather trouble"))?;
-        let on = flag(dec)?;
-        return Ok(LogInput::WeatherTrouble { trouble, on });
-    }
-    let size = dec.u64()?;
-    let sha256 = dec
-        .rest(32)?
-        .try_into()
-        .map_err(|_| CodecError::BadValue("weather digest"))?;
-    let stored = flag(dec)?;
-    Ok(LogInput::WeatherFile(crate::weather::WeatherFile {
-        size,
-        sha256,
-        stored,
-    }))
-}
-
-/// A byte that is 0 or 1.
-fn flag(dec: &mut Dec<'_>) -> Result<bool, CodecError> {
-    match dec.u8()? {
-        0 => Ok(false),
-        1 => Ok(true),
-        _ => Err(CodecError::BadValue("weather flag")),
-    }
 }
 
 fn decode_set_audit(dec: &mut Dec<'_>) -> Result<LogInput, CodecError> {
@@ -1305,6 +1267,8 @@ pub struct InputSide {
     pub quarantine_chain: Option<oa_audit_core::Checkpoint>,
     /// The NAM peer session, once a `NamPeer` record configured it.
     pub nam_ingress: Option<crate::nam_handoff::NamSessionIngress>,
+    /// The bridge to the neighbouring facilities, once a record configured them.
+    pub neighbours: Option<Box<crate::interfacility::Neighbours>>,
 }
 
 impl InputSide {
@@ -1317,6 +1281,7 @@ impl InputSide {
             quarantine_audit_path: None,
             quarantine_chain: None,
             nam_ingress: None,
+            neighbours: None,
         }
     }
 
@@ -1606,6 +1571,7 @@ pub fn apply_with(
         LogInput::EnableMsaw { cutoff_ms } => enable_msaw(runtime, side, *cutoff_ms),
         LogInput::RecordEntry(entry) => apply_entry(runtime, entry),
         LogInput::NamPeer(config) => apply_nam_peer(side, config),
+        LogInput::Neighbour(input) => crate::interfacility::logged::apply(runtime, side, input),
         LogInput::NamLocal { event, now_ms } => apply_nam_local(side, event, *now_ms),
         LogInput::NamReceive(message) => apply_nam_receive(runtime, side, message),
         LogInput::NamHandoff(message) => apply_nam_handoff(runtime, side, message),

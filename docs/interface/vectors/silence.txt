@@ -6,6 +6,7 @@
 #
 #   reset                        a display that has taken no frame
 #   take NOW SEQUENCE LIMIT      a decoded frame arrives; the result is `new` or `repeat`
+#   late NOW LATE SEQUENCE LIMIT the same, of a frame the engine had made LATE nanoseconds before
 #   at NOW                       the state is `noframe`, `live` or `silent AGE`
 #   words AGE                    the notice for a silence of AGE nanoseconds
 #
@@ -83,3 +84,27 @@ words 7999999999 => PICTURE NOT UPDATING - NO FRAME FOR 7.9 S - REPORT TO TECHNI
 words 100000000 => PICTURE NOT UPDATING - NO FRAME FOR 0.1 S - REPORT TO TECHNICIAN
 words 99999999 => PICTURE NOT UPDATING - NO FRAME FOR 0.0 S - REPORT TO TECHNICIAN
 words 3600500000000 => PICTURE NOT UPDATING - NO FRAME FOR 3600.5 S - REPORT TO TECHNICIAN
+
+# A display that connects is given the newest frame, made 0.8 s before: its age runs from then.
+reset
+late 10000000000 800000000 50 - => new
+at 10000000000 => live
+at 14199999999 => live
+at 14200000000 => silent 5000000000
+# It connects again and is given the same frame, now 6 s old: a repeat, and the age runs on.
+late 15200000000 6000000000 50 - => repeat
+at 15200000000 => silent 6000000000
+# The next comes as it is made.
+take 16000000000 51 - => new
+at 20999999999 => live
+# A frame made before it is older than what is shown, whatever its number, and is not new.
+late 17000000000 1800000000 50 - => repeat
+late 17000000000 1000000001 52 - => repeat
+# Another engine's, made after it, is new.
+late 17000000000 300000000 1048627 - => new
+at 21699999999 => live
+at 21700000000 => silent 5000000000
+# The newest frame of an engine whose step hangs, made 60 s before: silent at once.
+reset
+late 1000000000 60000000000 7 - => new
+at 1000000000 => silent 60000000000

@@ -72,6 +72,10 @@ impl Facility {
         self.name
     }
 
+    pub(super) fn codes(&self) -> &[FeedCode] {
+        &self.codes
+    }
+
     /// Whether a unit of the table that starts with `code` is of this facility. The bridge writes
     /// the designator, and the feed one of the codes.
     fn is(&self, code: FeedCode) -> bool {

@@ -15,6 +15,8 @@
 //!                 --audit-log <file> --audit-count <n> --audit-tail <sha256>
 //!                 --audit-principal <numeric-id> --audit-role monitor|operate|configure
 //!                 --audit-time-ns <n>
+//! oa-adapt approve --package-root <dir> --expected-manifest-sha256 <hex>
+//!                  --audit-registry <file> --audit-registry-sha256 <hex> --audit-principal <id>
 //! oa-adapt fleet-check --issued-package-root <dir> --expected-manifest-sha256 <hex>
 //!                       --expected <processor-list.tsv> --reports-dir <dir>
 //!                       --previous-epoch <number> --epoch <number> --clock-domain-id <number>
@@ -105,6 +107,8 @@ pub const USAGE: &str = "usage:
                  --audit-log <file> --audit-count <n> --audit-tail <sha256>
                  --audit-principal <numeric-id> --audit-role monitor|operate|configure
                  --audit-time-ns <n>
+  oa-adapt approve --package-root <dir> --expected-manifest-sha256 <hex>
+                   --audit-registry <file> --audit-registry-sha256 <hex> --audit-principal <id>
   oa-adapt fleet-check --issued-package-root <dir> --expected-manifest-sha256 <hex>
                        --expected <processor-list.tsv> --reports-dir <dir>
                        --previous-epoch <number> --epoch <number> --clock-domain-id <number>
@@ -788,6 +792,7 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
         Some((cmd, rest)) if cmd == "diff" => run_diff(rest, out),
         Some((cmd, rest)) if cmd == "package" => run_package(rest, out),
         Some((cmd, rest)) if cmd == "issue" => run_issue(rest, out),
+        Some((cmd, rest)) if cmd == "approve" => crate::approval::run_approve(rest, out),
         Some((cmd, rest)) if cmd == "route" => crate::route_cli::run_route(rest, out),
         Some((cmd, _)) if cmd == "--help" || cmd == "-h" => {
             let _ = writeln!(out, "{USAGE}");
@@ -797,7 +802,8 @@ pub fn run(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
             crate::fleet_cli::run(rest, out).map_err(|error| CliError::Failed(error.to_string()))
         }
         _ => Err(CliError::Usage(
-            "expected a command: build, diff, package, issue, fleet-check, or route".into(),
+            "expected a command: build, diff, package, issue, approve, fleet-check, or route"
+                .into(),
         )),
     }
 }

@@ -4,6 +4,7 @@
 //! log, what each kind of line does at 128, 129 and 1,024 bytes (OA-REG-078).
 
 use super::*;
+use crate::session_rules::PRESENT;
 
 #[path = "operator_probe_rule_tests.rs"]
 mod probe_rule;
@@ -327,9 +328,12 @@ fn an_accepted_control_line_of_128_129_and_1024_bytes_is_logged_and_replays_to_t
 /// How the notice of a log that names no rules begins (OA-REG-136).
 const RULE_CHANGED: &str = "CONFLICT ALERT RULE CHANGED: ";
 
-/// A log of a session on `preset`: a registry and an area inhibit when `inhibit`, and the rules named
-/// as a session's start names them when `named`. Then what an unchecked replay of it says.
-fn replay_said(name: &str, preset: &str, inhibit: bool, named: bool) -> String {
+/// How that of the coast rule of an area inhibit begins.
+const AREA_CHANGED: &str = "AREA INHIBIT RULE CHANGED: ";
+
+/// A log of a session on `preset`: a registry and an area inhibit when `inhibit`, and the rules
+/// `named`, the present ones as a session's start names them. Then what an unchecked replay of it says.
+fn replay_said(name: &str, preset: &str, inhibit: bool, named: Option<u16>) -> String {
     let dir = std::env::temp_dir().join(format!("oa-rules-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir(&dir).unwrap();
@@ -338,8 +342,13 @@ fn replay_said(name: &str, preset: &str, inhibit: bool, named: bool) -> String {
     let model_sha = crate::runtime::regional_adaptation_sha256(&runtime);
     let mut file = FileLog::create(&log, model_sha).unwrap();
     *file.side_mut() = InputSide::in_dir(&dir);
-    if named {
-        crate::input_log_audit::start(&mut file, &mut runtime).unwrap();
+    match named {
+        Some(PRESENT) => crate::input_log_audit::start(&mut file, &mut runtime).unwrap(),
+        Some(number) => file
+            .apply_strict(&mut runtime, &LogInput::SessionRules { number })
+            .map(|_| ())
+            .unwrap(),
+        None => {}
     }
     if inhibit {
         let registry = b"OACERT-LOCAL-PRINCIPALS-V1\n53\tconfigure\n".to_vec();
@@ -382,7 +391,9 @@ fn replay_said(name: &str, preset: &str, inhibit: bool, named: bool) -> String {
 // rules give the same alerts, so nothing is said. With a second vertical minimum, or with an area
 // inhibit made in the log, a log that names no rules is said to be replayed under others; one whose
 // session named them is not. The rules before 2 probed at 1,000 ft, so any minimum over it is said
-// too, also where it is the only one. 9,260 m is 5 NM, so the 3 NM notice has no part in it.
+// too, also where it is the only one. The rules before 7 took the minima of where a pair is, so any two
+// that differ are said, the horizontal ones too, and hid other alerts of coasting tracks under an area
+// inhibit, so one is said again for that. 9,260 m is 5 NM, so the 3 NM notice has no part in it.
 // REQ: OA-REG-136, OA-CA-008, OA-CA-035
 #[test]
 fn a_replay_says_the_conflict_alert_rule_changed_only_when_it_can_have_mattered() {
@@ -390,22 +401,27 @@ fn a_replay_says_the_conflict_alert_rule_changed_only_when_it_can_have_mattered(
     let upper = "volume=box,-900000000,900000000,-1800000000,1800000000,41300,60000,9260,";
     let two = format!("{one}{upper}2000\n");
     let same = format!("{one}{upper}1000\n");
+    let wide = format!("{one}{}1000\n", upper.replace("9260", "12000"));
     let high = ACCEPTING_PRESET.replace(",5556,1000", ",9260,2000");
     let none: &[&str] = &[];
     for (name, preset, inhibit, named, expected) in [
-        ("one", &one, false, false, none),
-        ("same", &same, false, false, none),
+        ("one", &one, false, None, none),
+        ("same", &same, false, None, none),
         (
             "two",
             &two,
             false,
-            false,
-            &[RULE_CHANGED, probe_rule::CHANGED],
+            None,
+            &[RULE_CHANGED, probe_rule::CHANGED, RULE_CHANGED],
         ),
-        ("two-named", &two, false, true, none),
-        ("high", &high, false, false, &[probe_rule::CHANGED]),
-        ("inhibit", &one, true, false, &[RULE_CHANGED]),
-        ("inhibit-named", &one, true, true, none),
+        ("wide", &wide, false, None, &[RULE_CHANGED]),
+        ("wide-named", &wide, false, Some(PRESENT), none),
+        ("two-named", &two, false, Some(PRESENT), none),
+        ("high", &high, false, None, &[probe_rule::CHANGED]),
+        ("inhibit", &one, true, None, &[RULE_CHANGED, AREA_CHANGED]),
+        ("wide-6", &wide, false, Some(6), &[RULE_CHANGED]),
+        ("inhibit-6", &one, true, Some(6), &[AREA_CHANGED]),
+        ("inhibit-named", &one, true, Some(PRESENT), none),
     ] {
         let said = replay_said(name, preset, inhibit, named);
         for (line, begins) in said.lines().zip(expected) {

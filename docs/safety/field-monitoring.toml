@@ -63,7 +63,7 @@ id = "HZ-ARCHIVE-001"
 id = "HZ-CA-001"
   [[hazard.indicator]]
   means = "Conflict alert work left undone or inputs lost: the net reads degraded."
-  names = ["out_of_order", "rows_over_capacity", "tracks_unscanned", "candidates_dropped", "not_evaluated", "eval_failed", "suppressions_dropped", "rows_bad"]
+  names = ["out_of_order", "rows_over_capacity", "tracks_unscanned", "candidates_dropped", "not_evaluated", "not_looked_ahead", "eval_failed", "suppressions_dropped", "rows_bad"]
   kind = "field"
   file = "crates/oa-ca/src/types.rs"
   target = "Any shortfall in a cycle degrades the net and is published as degraded; the alarm is the published state."
@@ -703,6 +703,12 @@ id = "HZ-SURV-IDENT-001"
   basis = "ours"
   why = "OA-TRK-448 defines the claims and sets no rate; the real hour of 17 Nov 2026 gave 2 address claims and 9 callsign changes back, which is one hour and not service traffic."
   next = "Set the figures from the first quarter of reports."
+  [[hazard.gap]]
+  missing = "Whether each radar sends its own account of a plot (ASTERIX category 048 item 130: run length, number of replies, amplitude, primary less secondary position), the input the two-aircraft flag lacks to tell a second aircraft from one radar's error on one aircraft (OA-TRK-431, Limits)."
+  counter = "plots_with_characteristics"
+  counts = "Category 048 records of each radar that carry item 130, beside those that do not, counted where the records become plots (crates/oa-track/src/core/cat048.rs). The decoder reads the item today (OA-AST-009); the converter drops it and counts nothing of it."
+  hole = "FIELD-MON-RADAR-PLOT-ACCOUNT"
+  next = "Ask each facility's radar maintenance before connection whether its radars fill item 130, and count it on the first feed; with a feed that fills it and the ADS-B reports of the same hours, count the item on real pairs of aircraft and on the single tracks flagged before any rule is built on it."
 
 [[hazard]]
 id = "HZ-DISSIMILAR-001"

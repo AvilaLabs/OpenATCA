@@ -352,9 +352,33 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
   ran it, the feed, the source, and whether it is recorded, where and under what limits; and `FEED ENDED`, with why.
   They are on the chain `--audit` names, or on `<dir>.audit` beside the recording directory. A run that is killed has no end.
   - **The feed does not wait.** Without a record the feed runs all the same, and standard error says
-    `FEED STARTED NOT AUDITED` or `FEED ENDED NOT AUDITED` and why. So does a run with neither `--record` nor `--audit`.
+    `FEED STARTED NOT AUDITED` or `FEED ENDED NOT AUDITED` and why.
+  - **A run with no record is a choice.** With neither `--record` nor `--record-raw` nor `--audit` the feed refuses to start,
+    unless `--no-audit` is given, which both of those lines then say. Beside any of the three `--no-audit` is refused.
   - **After a crash.** A last record that a crash cut short is moved to a file beside the chain and the chain goes on,
     since whatever starts the feed again has nobody to do it. A chain that is broken is left as it is.
+- **OA-AUDIT-024** Each run of the backup's adapter, `oa-dis-adapter` (OA-DIF-041), appends a line at its start and one at its
+  end to a plain text file of its own: `--log FILE`, or `<socket>.log`. The start has the time, the process, who the
+  operating system says runs it and who logged in, the socket and the source of the stream. The end has the frames served and why.
+  - **No chain.** The adapter shares no code with the engine's records, so a fault there cannot take the backup's picture.
+    The file has no digest: a changed or missing line does not show.
+  - **The picture does not wait.** A line that cannot be written is said on standard error, `START NOT LOGGED` or
+    `END NOT LOGGED`, and the frames go on. The end of the program waits for its last line for half a second at most.
+- **OA-AUDIT-025** An authorized person approves each new or changed issued adaptation package once, and a live session
+  does not start on one that has not been approved.
+  - **The approval.** `oa-adapt approve` verifies the package under the digest given, checks that the person named has the
+    configure role in the principal registry, and writes `PACKAGE APPROVED` on the chain `<package>.audit` beside the
+    package: the SHA-256 of its manifest, which has that of each of its files, the person and the time. A person without
+    the role is refused, and `PACKAGE NOT APPROVED` says who asked and why not. Approved again, it is the same approval.
+  - **The start.** The console looks for the approval before it opens anything. A start, a restart, a rebuild and a
+    standby on an approved digest ask nobody. `SESSION START` (OA-AUDIT-019) says which approval the session runs on.
+  - **No approval.** With none, with one of another digest, or with a chain that cannot be read, the start is refused with
+    one line: the reason, who may approve, and the command to run. Nothing looks for the approval once a session runs, so none is stopped by it.
+  - **A standby** is refused when it starts to follow, never at the switch.
+  - **Exempt.** Scripted sessions, `oa-regional-session` runs, replays, training, and sessions on a synthetic model or a
+    snapshot. Their start record says that none was asked for.
+  - **What it is not.** The approval has no key and is not a signature. It shows who was named, and proves nothing
+    against someone who can write the files beside the package.
 
 ## Release build (A1)
 

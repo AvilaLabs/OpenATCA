@@ -639,6 +639,8 @@ pub struct FileLog {
     stop_file: StopFile,
     /// The session's time of the last second given to a log that had not stopped before it.
     last_second: Option<i64>,
+    /// The records the log held at its last sync, for a log that syncs in the step.
+    synced: u64,
     /// Whether the writer was given up before the close of the session began, once it has.
     given_up_before_close: Option<bool>,
     /// Where the line that states what was durable is written when the log finishes.
@@ -765,6 +767,7 @@ impl FileLog {
             note: None,
             stop_file: StopFile::new(stop_path),
             last_second: None,
+            synced: 0,
             given_up_before_close: None,
             durable_path,
             deferring: false,
@@ -843,6 +846,13 @@ impl FileLog {
     /// Where the file beside the log that states the stop stands.
     pub fn stop_file(&self) -> crate::log_stop::Progress {
         self.stop_file.progress()
+    }
+
+    /// The records the log holds, and how many of them, from the first, are known to be on disk.
+    pub fn records_on_disk(&self) -> (u64, u64) {
+        let on_disk = self.session.durable_watermark();
+        let records = self.session.log().records();
+        (records, on_disk.map_or(self.synced, |d| d.1))
     }
 
     /// The side state of the log's session.
@@ -1047,7 +1057,7 @@ impl FileLog {
         if self.session.stop().is_none() {
             self.last_second = crate::input_log::second_of(input).or(self.last_second);
         }
-        let record = self.session.log().records();
+        let (record, syncs) = (self.session.log().records(), self.session.log().syncs());
         let held = regional_held_digests(runtime);
         // The runtime holds only while this is on; it was made ready by `defer_digests`.
         let _ = regional_defer_digests(runtime, deferrable);
@@ -1059,6 +1069,9 @@ impl FileLog {
             self.settle(runtime);
             self.write_evidence(record, &notice);
             record = record.saturating_add(1);
+        }
+        if self.session.log().syncs() > syncs && self.session.stop().is_none() {
+            self.synced = record.saturating_add(1);
         }
         // The record is in the log (its evidence belongs beside it) unless the append failed.
         if self.session.log().records() > record {

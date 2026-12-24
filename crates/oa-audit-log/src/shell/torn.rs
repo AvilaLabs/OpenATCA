@@ -3,7 +3,7 @@ use super::{
     file_format, open_directory, open_log_append_at, open_log_read, read_record, LogError, Verified,
 };
 use crate::encoding::{chain_in, checkpoint, Format, DOMAIN_V2};
-use oa_audit_core::AuditError;
+use oa_audit_core::{AuditError, Record};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -31,7 +31,12 @@ const MAX_KEPT: u32 = 99;
 /// Reads the chain at `path` from its first record to its end and changes nothing. A record that is
 /// whole and does not verify is an error, wherever it is, as is a file that is no chain.
 pub fn chain_end(path: &Path) -> Result<ChainEnd, LogError> {
-    walk(&mut open_log_read(path)?).map(|(end, _)| end)
+    whole_records(path, &mut |_| {})
+}
+
+/// As [`chain_end`], giving `visitor` each whole record in turn.
+pub fn whole_records(path: &Path, visitor: &mut impl FnMut(&Record)) -> Result<ChainEnd, LogError> {
+    walk(&mut open_log_read(path)?, visitor).map(|(end, _)| end)
 }
 
 /// Recovers a chain after a crash in the middle of an append: a last record the file ends in the
@@ -42,7 +47,7 @@ pub fn chain_end(path: &Path) -> Result<ChainEnd, LogError> {
 /// is the one to go on from.
 pub fn cut_torn_tail(path: &Path) -> Result<TornTail, LogError> {
     let (mut file, directory) = open_locked(path)?;
-    let (end, tail) = walk(&mut file)?;
+    let (end, tail) = walk(&mut file, &mut |_| {})?;
     let kept = if tail.is_empty() {
         None
     } else {
@@ -90,14 +95,17 @@ fn open_locked(path: &Path) -> io::Result<(File, File)> {
 }
 
 /// The whole records of the chain in `file`, and the bytes of the one it ends in the middle of.
-fn walk(file: &mut File) -> Result<(ChainEnd, Vec<u8>), LogError> {
+fn walk(
+    file: &mut File,
+    visitor: &mut impl FnMut(&Record),
+) -> Result<(ChainEnd, Vec<u8>), LogError> {
     let mut at = Verified::genesis();
     let whole = match file_format(file) {
         Ok(None) => true,
         Ok(Some(Format::V1)) => return Err(LogError::LegacyFormat),
         Ok(Some(Format::V2)) => {
             file.seek(SeekFrom::Start(0))?;
-            walk_records(file, &mut at)?
+            walk_records(file, &mut at, visitor)?
         }
         // Fewer bytes than a chain begins with.
         Err(LogError::IncompleteRecord { .. }) => false,
@@ -124,7 +132,11 @@ fn walk(file: &mut File) -> Result<(ChainEnd, Vec<u8>), LogError> {
 }
 
 /// Moves `at` over the whole records of `file`. `false` when the file ends inside the next one.
-fn walk_records(file: &mut File, at: &mut Verified) -> Result<bool, LogError> {
+fn walk_records(
+    file: &mut File,
+    at: &mut Verified,
+    visitor: &mut impl FnMut(&Record),
+) -> Result<bool, LogError> {
     loop {
         let sequence = at.checkpoint.count.saturating_add(1);
         let (record, length) = match read_record(file, Format::V2, sequence) {
@@ -140,6 +152,7 @@ fn walk_records(file: &mut File, at: &mut Verified) -> Result<bool, LogError> {
         if record.digest != next.digest {
             return Err(broken(AuditError::InvalidChain));
         }
+        visitor(&record);
         at.checkpoint = checkpoint(&record);
         at.bytes = at.bytes.saturating_add(length);
     }

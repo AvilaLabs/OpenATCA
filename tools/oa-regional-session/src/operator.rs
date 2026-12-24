@@ -1,12 +1,15 @@
 //! Operated recorded-session console (shell, B1/B3/C6). Recorded source times remain replay
 //! cutoffs; command receipt times are the next recorded cutoff, never a live-clock assertion.
 
+#[path = "operator_neighbour.rs"]
+mod neighbour;
 #[path = "operator_refusals.rs"]
 mod refusals;
 #[path = "operator_session.rs"]
 mod session;
 #[path = "operator_terminal.rs"]
 mod terminal;
+pub(crate) use session::TRAINING_WEATHER;
 
 use crate::frame_text::{bounded, FRAME_TEXT_BYTES};
 use crate::input::{
@@ -236,6 +239,8 @@ pub struct ConsoleOptions {
     /// `--training FILE`: the session is a training session on the scenario in `FILE`, with
     /// simulated traffic and no `--input` (OA-TRN-001, OA-REG-125).
     pub training: Option<PathBuf>,
+    /// `--simulated-neighbour OURS=CODE,THEIRS=CODE` (OA-IFC-034); none has no neighbour.
+    pub simulated_neighbour: Option<String>,
     /// `--scalar-sha256`: hash the frames on the portable rounds, not the SHA extensions, for a run
     /// compared against one on them (OA-SHA-005). It covers the frame digests only: every other
     /// hash is on the portable rounds already.
@@ -265,6 +270,8 @@ pub struct ConsoleFiles<'a> {
     /// The scenario of a training session, as [`ConsoleOptions::training`]; the run's `input` is
     /// then not read.
     pub training: Option<&'a Path>,
+    /// As [`ConsoleOptions::simulated_neighbour`].
+    pub simulated_neighbour: Option<&'a str>,
 }
 
 /// A7.2: cold explicit device configuration, checked before device access.
@@ -281,68 +288,22 @@ const CONTROL_FOR_ANOTHER: &str =
 const MISSING_OPTION: &str = "missing option; give the option a value and start again";
 const ARGUMENT_OVERFLOW: &str = "argument index overflow; REPORT TO TECHNICIAN";
 
-/// How the weather directory is named when training refuses it, with why.
-pub(crate) const TRAINING_WEATHER: &str =
-    "--weather (REAL WEATHER ON SIMULATED TRAFFIC READS AS REAL)";
-
-/// A training session takes simulated input only and writes nothing a live session reads: any
-/// `--input` is a live source, so is `--weather`, whose files are real weather that would make the
-/// simulated traffic under it read as real, and `--preferences` is a file the live sessions share,
-/// each refused by the link check with a reason and counted (OA-TRN-005, OA-TRN-006).
-fn admit_training_start(
-    input: Option<&Path>,
-    weather: bool,
-    preferences: Option<&Path>,
-) -> Result<(), String> {
-    let preferences_name = preferences.map(|p| format!("--preferences {}", p.display()));
-    let input_name = input.map(|p| format!("--input {}", p.display()));
-    let mut links = vec![crate::training::Link::Input {
-        source: crate::training::InputSource::Simulated,
-        name: "--training",
-    }];
-    if let Some(name) = &input_name {
-        links.push(crate::training::Link::Input {
-            source: crate::training::InputSource::Live,
-            name,
-        });
-    }
-    if weather {
-        links.push(crate::training::Link::Input {
-            source: crate::training::InputSource::Live,
-            name: TRAINING_WEATHER,
-        });
-    }
-    if let Some(name) = &preferences_name {
-        links.push(crate::training::Link::Output {
-            to: crate::training::OutputTo::Live,
-            name,
-        });
-    }
-    crate::training::LinkGuard::new(crate::training::SessionMode::Training)
-        .admit_all(&links)
-        .map_err(|refused| crate::training::refusals_text(&refused))
-}
-
 /// Parse the minimal explicit console CLI. Exactly one model and one operating mode are required.
 pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
     let (mut input, mut output) = (None, None);
     let mut model: Option<crate::cli::ModelSource> = None;
     let mut issued_package = None;
     let mut issued_manifest_pin = None;
-    let mut processor_id = None;
-    let mut script = None;
-    let mut input_log = None;
+    let (mut processor_id, mut script, mut input_log) = (None, None, None);
     let (mut replay_log, mut check_evidence) = (None, None);
     let (mut drm, mut tty, mut connector, mut input_device) = (None, None, None, None);
     let mut idle = DEFAULT_IDLE_LIMIT_SECONDS;
     let (mut hold_warn_ns, mut hold_ahead_ns, mut sector_config) = (None, None, None);
     let (mut code_bank, mut sua_file, mut terrain_volumes) = (None, None, None);
     let (mut weather_dir, mut weather_mode) = (None, None);
-    let mut acquisition_file = None;
+    let (mut acquisition_file, mut power_status, mut scope) = (None, None, None);
     let (mut controllers, mut preferences) = (None, None);
-    let mut power_status = None;
-    let mut scope = None;
-    let mut training = None;
+    let (mut training, mut simulated_neighbour) = (None, None);
     let (mut scalar_sha256, mut no_sign_in) = (false, false);
     let mut index = 0usize;
     while index < args.len() {
@@ -361,9 +322,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
                 model = Some(crate::cli::ModelSource::Synthetic)
             }
             "--snapshot" if model.is_none() => {
-                model = Some(crate::cli::ModelSource::Snapshot(PathBuf::from(value(
-                    &mut index,
-                )?)))
+                model = Some(crate::cli::ModelSource::Snapshot(path(&mut index)?))
             }
             "--issued-package" if issued_package.is_none() => {
                 issued_package = Some(PathBuf::from(value(&mut index)?))
@@ -415,6 +374,9 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
             "--scalar-sha256" if !scalar_sha256 => scalar_sha256 = true,
             "--no-sign-in" if !no_sign_in => no_sign_in = true,
             "--training" if training.is_none() => training = Some(path(&mut index)?),
+            "--simulated-neighbour" if simulated_neighbour.is_none() => {
+                simulated_neighbour = Some(value(&mut index)?.to_owned())
+            }
             "--scope-size" if scope.is_none() => {
                 scope = Some(parse_scope_size(value(&mut index)?)?)
             }
@@ -454,7 +416,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
     if preferences.is_some() && controllers.is_none() {
         return Err("--preferences needs --controllers".into());
     }
-    Ok(ConsoleOptions {
+    let options = ConsoleOptions {
         input,
         output,
         model,
@@ -473,8 +435,11 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
         power_status,
         scope,
         training,
+        simulated_neighbour,
         scalar_sha256,
-    })
+    };
+    neighbour::admit(&options)?;
+    Ok(options)
 }
 
 /// The `--weather-mode` word of the console.
@@ -493,7 +458,7 @@ fn session_paths(
     check_evidence: bool,
 ) -> Result<(PathBuf, PathBuf), String> {
     if training {
-        admit_training_start(input.as_deref(), weather, preferences)?;
+        session::admit_training_start(input.as_deref(), weather, preferences)?;
     }
     if check_evidence && !replaying {
         return Err("--check-evidence needs --replay-log".into());
@@ -1466,6 +1431,8 @@ struct SessionRunner {
     archive_told: [u64; 4],
     /// The simulator of a training session; none in a live one (OA-TRN-002).
     trainer: Option<crate::training::Trainer>,
+    /// The simulated neighbouring facility; none without the option (OA-IFC-034).
+    neighbour: Option<Box<neighbour::NeighbourAtEdge>>,
     /// The check that keeps training and live traffic apart, and its refusals so far
     /// (OA-TRN-005, OA-REG-127).
     links: crate::training::LinkGuard,
@@ -2671,6 +2638,7 @@ impl SessionRunner {
         }
         let began = Instant::now();
         let stepped = self.strict(&LogInput::Step { batch, stamp })?;
+        self.exchange()?;
         let done = clock_stamp(self.wall_start)?.monotonic_ns;
         let done = (self.frame_time_ns).map_or(done, |ns| stamp.monotonic_ns + ns);
         self.host.after_frame(stamp.monotonic_ns, done);
@@ -3337,7 +3305,7 @@ impl SessionRunner {
             Ok(None) => self.refusal(ordinal, crate::holds::NOT_CONFIGURED),
             Ok(Some(list)) => {
                 let head = list.row().unwrap_or_else(|| "HOLDS 0".to_owned());
-                self.show_hold_lines(&head, &list.lines, "HOLDLIST", ordinal, stamp)
+                self.show_hold_lines(&head, &list.timed(), "HOLDLIST", ordinal, stamp)
             }
             Err(reason) => self.refusal(
                 ordinal,
@@ -4898,7 +4866,7 @@ impl Loaded<'_> {
         if let Some(setup) = self.signin {
             crate::runtime::regional_enable_signin(runtime, &setup.registry)?;
         }
-        Ok(())
+        self.given.enable(runtime)
     }
 }
 
@@ -5157,6 +5125,7 @@ fn init_runner_with_holds(
         markers_omitted: 0,
         later: Vec::new(),
         relief_pages: [Vec::new(), Vec::new()],
+        neighbour: None,
     };
     runner.log_files()?;
     Ok((runner, model_sha, executable_sha))
@@ -5884,7 +5853,7 @@ fn start_input(input: &Path, files: &ConsoleFiles<'_>) -> Result<StartInput, Str
         // are a weather directory, and a preferences file, which training would write and a live
         // session then take.
         let given = Some(input).filter(|p| !p.as_os_str().is_empty());
-        admit_training_start(given, files.weather.is_some(), files.preferences)?;
+        session::admit_training_start(given, files.weather.is_some(), files.preferences)?;
         let bytes = crate::cli::read_guarded(scenario, crate::training::MAX_SCENARIO_BYTES)
             .map_err(|e| format!("{}: {e}", scenario.display()))?;
         let parsed = crate::training::parse_scenario(&bytes)
@@ -6114,6 +6083,7 @@ pub fn run_script_session_with_files(
     )?;
     runner.set_aside = started.set_aside;
     runner.trainer = started.trainer;
+    runner.start_neighbour(files.simulated_neighbour)?;
     runner.start_weather(files.weather, true)?;
     runner.power = files
         .power_status
@@ -6386,7 +6356,7 @@ pub fn run_device_session(
     holds: Option<oa_hold::Config>,
     files: &ConsoleFiles<'_>,
 ) -> Result<(), String> {
-    session::sign_in_settled(files)?;
+    let approval = session::start_settled(files, model_source)?;
     let sectors = load_sector_config(files.sector_config)?;
     let code_bank = load_code_bank(files.code_bank)?;
     let sua = load_sua(files.sua_file)?;
@@ -6433,7 +6403,7 @@ pub fn run_device_session(
             return Err(error);
         }
     };
-    let given = session::Given::of(files, &started, Some(idle_limit_seconds));
+    let given = session::Given::of(files, &started, Some(idle_limit_seconds)).on(approval);
     let init = init_runner_with_holds(
         output,
         model_source,
@@ -6462,6 +6432,7 @@ pub fn run_device_session(
     };
     runner.set_aside = started.set_aside;
     runner.trainer = started.trainer;
+    runner.start_neighbour(files.simulated_neighbour)?;
     // A live console never waits for the reading thread.
     runner.start_weather(files.weather, false)?;
     runner.power = Some(crate::power_status::PowerWatch::new(

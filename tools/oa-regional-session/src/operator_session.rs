@@ -25,6 +25,9 @@ pub(super) struct Given {
     /// The idle limit of a session on a display.
     idle_limit_seconds: Option<u64>,
     no_sign_in: bool,
+    simulated_neighbour: bool,
+    /// The approval of the issued package of a live session.
+    approval: Option<oa_adapt::approval::Approval>,
 }
 
 impl Given {
@@ -45,7 +48,19 @@ impl Given {
             preferences: files.preferences.is_some(),
             idle_limit_seconds: idle,
             no_sign_in: files.no_sign_in,
+            simulated_neighbour: files.simulated_neighbour.is_some(),
+            approval: None,
         }
+    }
+
+    /// The same, for a session that runs on `approval`.
+    pub(super) fn on(self, approval: Option<oa_adapt::approval::Approval>) -> Self {
+        Self { approval, ..self }
+    }
+
+    /// Gives a new runtime the approval it runs on.
+    pub(super) fn enable(&self, runtime: &mut RegionalRuntime) -> Result<(), String> {
+        crate::runtime::package_approval::regional_set_package_approval(runtime, self.approval)
     }
 }
 
@@ -59,7 +74,7 @@ pub(super) fn start_of(
 ) -> SessionChange {
     use crate::runtime as rt;
     let given = loaded.given;
-    let started = Started {
+    let mut started = Started {
         program: "console",
         model,
         input_sha256: given.input_sha256,
@@ -73,6 +88,10 @@ pub(super) fn start_of(
         holds,
         power_status: given.power_status,
         given: vec![
+            (
+                "package_approval",
+                rt::package_approval::regional_approval_text(runtime),
+            ),
             (
                 "sector_config",
                 digest(rt::regional_sector_config_sha256(runtime)),
@@ -96,6 +115,12 @@ pub(super) fn start_of(
             ),
         ],
     };
+    // The facilities are in the input log, which such a session always has.
+    if given.simulated_neighbour {
+        started
+            .given
+            .push(("simulated_neighbour", "given".to_owned()));
+    }
     let fields = started.fields(runtime);
     let user = oa_audit_log::offline::OsUser::of_this_process();
     let stamp = crate::commands::read_stamp();
@@ -104,7 +129,7 @@ pub(super) fn start_of(
 
 /// A live session at a display has a controller in front of it, who signs in: it is given the
 /// registry, or the option that says it goes without. A script and a training session need neither.
-pub(super) fn sign_in_settled(files: &ConsoleFiles<'_>) -> Result<(), String> {
+fn sign_in_settled(files: &ConsoleFiles<'_>) -> Result<(), String> {
     match (files.controllers, files.no_sign_in, files.training) {
         (Some(_), true, _) => {
             Err("--controllers and --no-sign-in were both given; give one and start again".into())
@@ -113,6 +138,61 @@ pub(super) fn sign_in_settled(files: &ConsoleFiles<'_>) -> Result<(), String> {
             "a live session needs --controllers FILE for its sign-in; give it, or --no-sign-in to start without one".into(),
         ),
         _ => Ok(()),
+    }
+}
+
+/// How the weather directory is named when training refuses it, with why.
+pub(crate) const TRAINING_WEATHER: &str =
+    "--weather (REAL WEATHER ON SIMULATED TRAFFIC READS AS REAL)";
+
+/// A training session takes simulated input only and writes nothing a live session reads: any
+/// `--input` is a live source, so is `--weather`, whose files are real weather that would make the
+/// simulated traffic under it read as real, and `--preferences` is a file the live sessions share,
+/// each refused by the link check with a reason and counted (OA-TRN-005, OA-TRN-006).
+pub(super) fn admit_training_start(
+    input: Option<&Path>,
+    weather: bool,
+    preferences: Option<&Path>,
+) -> Result<(), String> {
+    let preferences_name = preferences.map(|p| format!("--preferences {}", p.display()));
+    let input_name = input.map(|p| format!("--input {}", p.display()));
+    let mut links = vec![crate::training::Link::Input {
+        source: crate::training::InputSource::Simulated,
+        name: "--training",
+    }];
+    if let Some(name) = &input_name {
+        links.push(crate::training::Link::Input {
+            source: crate::training::InputSource::Live,
+            name,
+        });
+    }
+    if weather {
+        links.push(crate::training::Link::Input {
+            source: crate::training::InputSource::Live,
+            name: TRAINING_WEATHER,
+        });
+    }
+    if let Some(name) = &preferences_name {
+        links.push(crate::training::Link::Output {
+            to: crate::training::OutputTo::Live,
+            name,
+        });
+    }
+    crate::training::LinkGuard::new(crate::training::SessionMode::Training)
+        .admit_all(&links)
+        .map_err(|refused| crate::training::refusals_text(&refused))
+}
+
+/// What a session at a display settles before it opens anything: its sign-in, and the approval of its
+/// package (OA-AUDIT-025). A training session is no live one, and needs none.
+pub(super) fn start_settled(
+    files: &ConsoleFiles<'_>,
+    model: &crate::cli::ModelSource,
+) -> Result<Option<oa_adapt::approval::Approval>, String> {
+    sign_in_settled(files)?;
+    match files.training {
+        None => crate::runtime::package_approval::live_approval(model),
+        Some(_) => Ok(None),
     }
 }
 

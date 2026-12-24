@@ -885,6 +885,27 @@
       "reason": "The person is at the other facility and its system records them. No program of this repository opens such a link today; the adapters and the replay use it. A program that does needs its own row."
     },
     {
+      "name": "simulated_neighbour",
+      "class": "RECORDED",
+      "what": "A console started with --simulated-neighbour, in a script or a training session: a simulated facility offers handoffs and point-outs and answers ours.",
+      "file": "tools/oa-regional-session/src/operator_neighbour.rs",
+      "function": "start_neighbour",
+      "inputs": [
+        "Neighbour"
+      ],
+      "options": {
+        "console": [
+          "--simulated-neighbour"
+        ]
+      },
+      "record": "the entry chain, SESSION START, that it was given; the facilities, each frame received and each link are in the input log",
+      "when": "before",
+      "named": "the operating system's user who started it",
+      "on_failure": "The session does not start, and says that its start could not be recorded.",
+      "test": "tools/oa-regional-session/tests/operator_neighbour.rs::a_console_with_a_simulated_neighbour_logs_the_exchange_and_its_log_replays",
+      "reason": "A live session at a display refuses the option. What the neighbour does is no action of a person here: it is logged and a replay repeats it. No entry of our controller goes to a neighbour yet; one that does is a row of its own."
+    },
+    {
       "name": "chain_setup",
       "class": "NOT NEEDED",
       "what": "The session starts its chain, says that entries wait for their records, and says which rule its log follows for entry records and which rules it judges traffic by.",
@@ -910,7 +931,7 @@
       "name": "training_mode",
       "class": "RECORDED",
       "what": "A console started with --training: simulated traffic, TRAINING on every frame.",
-      "file": "tools/oa-regional-session/src/operator.rs",
+      "file": "tools/oa-regional-session/src/operator_session.rs",
       "function": "admit_training_start",
       "inputs": [
         "Training"
@@ -973,19 +994,20 @@
       "named": "the operating system's user who started it",
       "on_failure": "The session does not start, and says that its start could not be recorded.",
       "test": "tools/oa-adapt/src/local_inventory.rs::startup_refuses_a_package_with_no_issue_record_but_offline_verify_reads_it",
-      "reason": "The package names who issued and who approved it (OA-AUDIT-016 refuses one that does not). Who put it in force on this machine is the row package_put_in_force. A run has a chain when it is given --entry-audit, and one without it takes no entry. The record names the user of the operating system who started the program, by number: nobody has signed in when a session starts, and which person that user is only the machine's own accounts say."
+      "reason": "The package names who issued and who approved it (OA-AUDIT-016 refuses one that does not). Who approved it for this machine is the row package_put_in_force. A run has a chain when it is given --entry-audit, and one without it takes no entry. The record names the user of the operating system who started the program, by number: nobody has signed in when a session starts, and which person that user is only the machine's own accounts say."
     },
     {
       "name": "package_put_in_force",
-      "class": "GAP",
-      "what": "Who put an issued adaptation package in force on this machine: the person who chose it for a console or a run.",
-      "file": "tools/oa-regional-session/src/operator_session.rs",
-      "function": "start_of",
-      "record": "the package and the operating system's user who started the session on it are on the entry chain (issued_package_activated); that this user may put it in force is checked and written nowhere",
-      "when": "none",
-      "named": "nobody",
-      "on_failure": "Does not apply: no audit record is made.",
-      "reason": "No option names a person who may put a package in force, and none is checked against a registry: the user the chain names is an account of the machine. The package's own issue record names its issuer and approver, who need not be who started it."
+      "class": "RECORDED",
+      "what": "A person approves an issued adaptation package, or is refused, before a live session can start on it.",
+      "file": "tools/oa-adapt/src/approval.rs",
+      "function": "run_approve",
+      "record": "the chain beside the package, <package>.audit: PACKAGE APPROVED, or PACKAGE NOT APPROVED with why; the entry chain's SESSION START says which approval a session runs on",
+      "when": "before",
+      "named": "the person given by --audit-principal, checked for the configure role in the principal registry; and the operating system's user who ran the command",
+      "on_failure": "The package is not approved, and a live session does not start on it.",
+      "reason": "The approval has no key: it shows who was named, and proves nothing against someone who can write the files. Scripts, runs, replays, training and unissued models need none (OA-AUDIT-025).",
+      "test": "tools/oa-adapt/tests/approval.rs::a_person_with_the_role_approves_once_and_another_is_refused_and_recorded"
     },
     {
       "name": "unissued_model",
@@ -1384,7 +1406,7 @@
     {
       "name": "feed_recording",
       "class": "RECORDED",
-      "what": "oa-feed started with or without --record, and its retention limits.",
+      "what": "oa-feed started with a recording or with --audit, and its retention limits.",
       "file": "crates/oa-feed/src/shell/feed_audit.rs",
       "function": "between_records",
       "options": {
@@ -1412,20 +1434,22 @@
     },
     {
       "name": "feed_not_recorded",
-      "class": "GAP",
-      "what": "oa-feed started with neither --record nor --audit.",
+      "class": "NOT NEEDED",
+      "what": "oa-feed started with --no-audit, or with neither a recording nor --audit, which is refused.",
       "file": "crates/oa-feed/src/shell/feed_audit.rs",
       "function": "chain_of",
       "options": {
         "feed": [
-          "--audit"
+          "--audit",
+          "--no-audit"
         ]
       },
-      "record": "standard error, NOT AUDITED",
+      "record": "standard error, NOT AUDITED and that --no-audit was given, at the start and at the end",
       "when": "none",
       "named": "nobody",
-      "on_failure": "Does not apply: no audit record is made.",
-      "reason": "A feed that is not recorded has no directory to put a chain beside. With --audit it has one; requiring it would stop the starts there are today."
+      "on_failure": "Without --no-audit the feed does not start.",
+      "reason": "Going without a record is somebody's choice, made at the start and said by the feed. It names nobody.",
+      "test": "crates/oa-feed/tests/stdin.rs::a_feed_says_who_ran_it_on_a_chain_and_never_waits_for_one"
     },
     {
       "name": "migration_switch",
@@ -1562,11 +1586,11 @@
       "what": "oa-dis-adapter serves displays the picture of the dissimilar backup in place of the engine's.",
       "file": "tools/oa-dis-adapter/src/main.rs",
       "function": "run",
-      "record": "standard error, for a block it drops",
-      "when": "none",
-      "named": "nobody",
-      "on_failure": "Does not apply: no audit record is made.",
-      "reason": "It changes what a controller sees. No program of this repository starts it; a person or a drill does, and nothing says who or when. The frames say that they are the backup's (status kind 23)."
+      "record": "no chain: the adapter's own text file, --log or <socket>.log, a line at the start and one at the end",
+      "when": "after",
+      "named": "the operating system's user who started it, in that file",
+      "on_failure": "The picture goes on, and standard error says START NOT LOGGED or END NOT LOGGED.",
+      "reason": "The adapter has none of the engine's code on purpose, so its lines are on no chain and a changed one does not show (OA-AUDIT-024). What is left of the gap: a tool on the engine's side could put the file on a chain later. The frames say that they are the backup's (status kind 23)."
     },
     {
       "name": "offline_tools_loosened",

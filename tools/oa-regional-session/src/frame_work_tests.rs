@@ -284,16 +284,19 @@ fn a_record_of_a_node_is_tag_58_with_no_body_and_a_tag_past_it_is_refused() {
     use crate::input_log::{decode_input, encode_input, LogInput};
     use crate::input_log_codec::CodecError;
     use crate::input_log_host::NODE_RECORD_KIND;
+    use crate::interfacility::logged::NEIGHBOUR_RECORD_KIND;
     assert_eq!(NODE_RECORD_KIND, 58);
     assert_eq!(encode_input(&LogInput::Node).unwrap(), (58, vec![]));
     assert_eq!(decode_input(58, &[]).unwrap(), LogInput::Node);
     assert!(decode_input(58, &[0]).is_err());
     // Tag 57 is the record of the rules, 59 is of what the session itself does, the one after it says
-    // that the log goes on in a new file, and none past it is a record of this log.
+    // that the log goes on in a new file, 61 is of the exchange with a neighbour, and none past it is a
+    // record of this log.
     let rules = LogInput::SessionRules { number: 1 };
     assert_eq!(decode_input(57, &[1, 0]).unwrap(), rules);
     assert_eq!(encode_input(&rules).unwrap(), (57, vec![1, 0]));
-    for tag in crate::input_log_set::KIND + 1..=u8::MAX {
+    assert_eq!(crate::input_log_set::KIND + 1, NEIGHBOUR_RECORD_KIND);
+    for tag in NEIGHBOUR_RECORD_KIND + 1..=u8::MAX {
         assert_eq!(
             decode_input(tag, &[]),
             Err(CodecError::UnknownTag("input", tag))

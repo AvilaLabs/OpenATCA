@@ -17,7 +17,7 @@ says both, and no setting changes that.
 | `input_log` | an input log of the committed ZAU excerpt, as `oa-node-checkpoints` leaves it in its scratch folder |
 | `time_zero_ms` | when the recording begins to be played, in milliseconds since 1970, the same at every node |
 | `rate` | seconds of the recording in a second, 1 to 20; 1 when it is left out |
-| `start` | `new`. A folder that has a log goes on from it |
+| `start` | `new` for the members a network begins with, `join` for one that comes later with no log. A folder that has a log goes on from it |
 | `network` | `on` or `off`; off when it is left out |
 | `peer` | one for each peer, `1 listen` or `1 dial /its/folder/peer-0.sock`. Of a pair, one listens, at `peer-N.sock` in its folder, and the other dials that |
 

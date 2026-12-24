@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 //! The frames of a served session offered to displays (OA-DIF-056).
 
@@ -39,12 +39,17 @@ fn number_of(frame: &[u8]) -> (u64, i64) {
     (header.sequence, header.engine_time_ns / 1_000_000_000)
 }
 
+/// The next frame a display is sent, the newest as it connects or one just made; none at the stream's end.
+fn next_frame(client: &mut Client) -> Option<Vec<u8>> {
+    match client.receive() {
+        Ok(Some(FromEngine::Frame { frame, .. } | FromEngine::Newest { frame, .. })) => Some(frame),
+        _ => None,
+    }
+}
+
 /// The number of the next frame a display is sent.
 fn number(client: &mut Client) -> u64 {
-    let Some(FromEngine::Frame { frame, .. }) = client.receive().unwrap() else {
-        panic!("a frame");
-    };
-    number_of(&frame).0
+    number_of(&next_frame(client).unwrap()).0
 }
 
 fn connect(path: &Path) -> Client {
@@ -104,13 +109,13 @@ fn a_display_hears_the_engine_that_serves_and_then_the_standby_at_the_same_path(
     last = last.max(number(&mut display));
     live.child.kill().unwrap();
     let killed = Instant::now();
-    while let Ok(Some(FromEngine::Frame { frame, .. })) = display.receive() {
+    while let Some(frame) = next_frame(&mut display) {
         last = number_of(&frame).0;
     }
     let first = loop {
         // The dead engine's socket refuses a display until the standby has the path.
         let mut display = connect(Path::new(&path));
-        if let Ok(Some(FromEngine::Frame { frame, .. })) = display.receive() {
+        if let Some(frame) = next_frame(&mut display) {
             break number_of(&frame).0;
         }
     };
@@ -161,7 +166,21 @@ struct Numbered {
 
 impl DisplayUnderTest for Numbered {
     fn present(&mut self, frame: &[u8]) -> Reply {
+        self.came(frame, Instant::now());
+        self.display.present(frame)
+    }
+
+    fn present_late(&mut self, frame: &[u8], late_ns: u64) -> Option<Reply> {
         let at = Instant::now();
+        let reply = self.display.present_late(frame, late_ns)?;
+        self.came(frame, at);
+        Some(reply)
+    }
+}
+
+impl Numbered {
+    /// Notes a frame that came at `at`.
+    fn came(&mut self, frame: &[u8], at: Instant) {
         let (number, second) = number_of(frame);
         if number != self.seen.number {
             (self.seen.number, self.last) = (number, at);
@@ -175,7 +194,6 @@ impl DisplayUnderTest for Numbered {
             };
             self.arrivals.lock().unwrap().push(arrival);
         }
-        self.display.present(frame)
     }
 }
 

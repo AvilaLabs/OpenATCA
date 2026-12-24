@@ -104,6 +104,24 @@ impl Display {
         Ok(drawn)
     }
 
+    /// [`Display::draw_at`] of a frame the engine had made `late_ns` before it came. One that is not new
+    /// (the frame shown, or one made before it) is not drawn: `None`.
+    pub fn draw_late(
+        &mut self,
+        now_ns: u64,
+        late_ns: u64,
+        frame: &dif::PresentationFrame,
+    ) -> Result<Option<Drawn>, String> {
+        let sequence = frame.header.sequence;
+        if !dif::silence_is_new(&self.silence.watch, now_ns, late_ns, sequence) {
+            return Ok(None);
+        }
+        let drawn = self.draw_at(now_ns, frame)?;
+        self.silence.watch.late_ns = late_ns;
+        silence_screen_refresh(&mut self.silence, now_ns)?;
+        Ok(Some(drawn))
+    }
+
     /// A controller entry made at `now_ns`: shown as not confirmed while the picture is not live.
     pub fn entered(&mut self, now_ns: u64) -> Result<(), String> {
         silence_screen_entry(&mut self.silence, now_ns);

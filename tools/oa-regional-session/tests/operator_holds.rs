@@ -80,12 +80,12 @@ fn a_controller_enters_amends_lists_and_cancels_a_hold_and_a_replay_agrees() {
         "HOLD KUBBS ACCEPTED V1 AUDIT 3",
         "HOLD KUBBS REFUSED: the flight already has a hold; amend it",
         "HOLD EFC ACCEPTED V2 AUDIT 5",
-        "HOLDS 1 EFC PASSED 0 DUE 0 | ABC101 KUBBS ALT 5000 EFC 1245Z EFC AHEAD",
+        "HOLDS 1 EFC PASSED 0 DUE 0 | ABC101 KUBBS ALT 5000 EFC 1245Z EFC AHEAD FIX TIME AT NEXT FRAME",
         "HOLDS KUBBS 1 | ABC101 ALT 5000 EFC 1245Z",
         "HOLD NOEFC ACCEPTED V3 AUDIT 6",
         "HOLD NOEFC REFUSED: the hold has no EFC to withdraw",
         "HOLD AMEND KUBBS ACCEPTED V4 AUDIT 8",
-        "HOLDS 1 EFC PASSED 0 DUE 0 | ABC101 KUBBS ALT NONE EFC NONE NO EFC",
+        "HOLDS 1 EFC PASSED 0 DUE 0 | ABC101 KUBBS ALT NONE EFC NONE NO EFC FIX TIME AT NEXT FRAME",
         "HOLD CANCEL ACCEPTED V4 AUDIT 9",
         "HOLDS 0",
         "HOLD CANCEL REFUSED: the flight has no hold; enter the hold first",
@@ -337,4 +337,102 @@ fn a_passed_efc_shows_on_the_strip_from_the_cutoff_it_passes_and_a_session_witho
         let evidence = PathBuf::from(format!("{}.evidence", l.display()));
         cleanup(&[l, &evidence], o);
     }
+}
+
+/// The first second of the example recording, with ABC101 31 km west of FIXB, the end of its route, and
+/// then a position each second: at 100 m/s to 6 s, 130 m/s to 14 s and 70 m/s to 40 s.
+fn toward_fixb() -> PathBuf {
+    let example = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/synthetic-session.tsv"),
+    )
+    .unwrap();
+    let mut rows: String = example
+        .lines()
+        .filter(|l| l.starts_with("OA-RS") || l.starts_with("v1\t1000000000\t"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let west = "POS\t410000000\t-870000000";
+    assert_eq!(rows.matches(west).count(), 1);
+    rows = rows.replace(west, "POS\t410000000\t-853700000");
+    // A degree of longitude at 41 N is 83.92 km on the sphere.
+    let mut lon_e7 = -853_700_000.0 + 100.0 / 83_920.0 * 1e7;
+    for t in 2..=40u64 {
+        let speed = match t {
+            2..=6 => 100.0,
+            7..=14 => 130.0,
+            _ => 70.0,
+        };
+        let ns = t * 1_000_000_000;
+        let row = |rest: &str| format!("v1\t{ns}\t{ns}\t{}\t{rest}\n", 100 + t);
+        let flight = "00000000000000000000000000000001\tABC101\tZAU1";
+        rows.push_str(&row(&format!(
+            "SURVEILLANCE\t{flight}\tPOS\t410000000\t{lon_e7:.0}\t10000\t{:.0}\t0\t0\tCALLSIGN\tABC101",
+            speed * 1000.0
+        )));
+        rows.push_str(&row(&format!("FLIGHT\t{flight}\tFLIGHT\tADDRESS")));
+        lon_e7 += speed / 83_920.0 * 1e7;
+    }
+    let path = temp_path("fixb-input");
+    fs::write(&path, rows).unwrap();
+    path
+}
+
+// Derivation: FIXB is 31.05 km ahead, 310 s at 100 m/s, so the hold entered then is not told of. At 130
+// m/s it is under 240 s away, inside the 5 minutes, and at 70 m/s 420 s, outside them: the row stays,
+// with the longer time, until the EFC is entered.
+// REQ: OA-FLT-087
+#[test]
+fn a_hold_with_no_efc_is_told_of_from_five_minutes_before_the_fix_until_the_efc_is_entered() {
+    let input = toward_fixb();
+    let script_path = temp_path("fixb-script");
+    let script = format!(
+        "NEXT\nNEXT\nSELECT ABC101\nACTOR 1\nHOLD FIX=FIXB CRS=90 TURN=R LEG=60S ALT=10000\n{}\
+         HOLDS\nSELECT ABC101\nHOLD EFC 0030\n{}QUIT\n",
+        "NEXT\n".repeat(20),
+        "NEXT\n".repeat(10)
+    );
+    fs::write(&script_path, script).unwrap();
+    let (output, log) = (temp_path("fixb-out"), temp_path("fixb-log"));
+    run_script_session_with_holds(
+        &input,
+        &output,
+        &ModelSource::Synthetic,
+        &script_path,
+        Some(&log),
+        limits(),
+    )
+    .expect("the console session runs");
+    let mut names: Vec<_> = fs::read_dir(&output)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.starts_with("frame-") && n.ends_with(".txt"))
+        .collect();
+    names.sort();
+    let told: Vec<Option<String>> = names
+        .iter()
+        .map(|n| {
+            let text = fs::read_to_string(output.join(n)).unwrap();
+            let at = text.find("ABC101 FIXB IN ")?;
+            let row = text[at..].lines().next().unwrap();
+            assert!(row.contains(": NO EFC ENTERED"), "{row}");
+            Some(row.to_owned())
+        })
+        .collect();
+    let first = told.iter().position(Option::is_some).expect("told of");
+    let last = told.iter().rposition(Option::is_some).unwrap();
+    assert!(first > 2, "not told of while over 5 minutes: {told:#?}");
+    assert!(told[first..=last].iter().all(Option::is_some), "{told:#?}");
+    assert!(told[last].as_ref().unwrap().contains(" IN 6M"), "{told:#?}");
+    let journal = fs::read_to_string(output.join("operator.tsv")).unwrap();
+    assert!(
+        last + 1 < told.len(),
+        "it ends once the EFC is entered: {journal}"
+    );
+    assert!(journal.contains("NO EFC FIX IN 6M"), "{journal}");
+    let evidence = PathBuf::from(format!("{}.evidence", log.display()));
+    let report =
+        replay_input_log_with_holds(&log, &ModelSource::Synthetic, Some(&evidence), limits())
+            .expect("the replay matches");
+    assert!(report.contains("replay matches live evidence"), "{report}");
+    cleanup(&[&input, &script_path, &log, &evidence], &output);
 }

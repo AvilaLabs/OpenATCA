@@ -10,6 +10,7 @@
 
 use crate::json::{field_str, field_u64, quote};
 use oa_display_interface as dif;
+use oa_display_kit::DisplayUnderTest;
 use oa_display_stream::websocket::{handshake_reply, read_frame, write_frame, Opcode};
 use oa_display_stream::{Client, FromEngine, CONNECT_EVERY};
 use oa_reference_adapter::{encode_report, refusal_words, Adaptation, Drawn, ReferenceDisplay};
@@ -127,6 +128,8 @@ fn connection(
 struct Pending {
     sequence: u64,
     arrived: Instant,
+    /// How long before that the engine had made it, when it was not sent as it was made.
+    late_ns: u64,
     engine_time_ns: i64,
     report: dif::PresentationReport,
 }
@@ -140,6 +143,11 @@ struct Shared {
     ws: Mutex<TcpStream>,
     pending: Mutex<VecDeque<Pending>>,
     next_request: Mutex<u64>,
+}
+
+/// A time by a clock of this program, in nanoseconds.
+fn nanos(time: Duration) -> u64 {
+    u64::try_from(time.as_nanos()).unwrap_or(u64::MAX)
 }
 
 /// Sends the engine what `say` says; false when no engine is connected or it did not take it.
@@ -176,6 +184,7 @@ fn page_session(
     let mut seen = notes.len();
     let mut result = Ok(());
     let mut lost = false;
+    let began = Instant::now();
     while result.is_ok() && !shared.gone.load(Ordering::SeqCst) {
         if let Ok(mut client) = Client::connect(socket, POSITION) {
             *lock(&shared.out) = client.try_clone().ok();
@@ -189,10 +198,14 @@ fn page_session(
                     lost = true;
                     break;
                 };
-                let FromEngine::Frame { skipped, frame } = message else {
-                    continue;
+                display.at(nanos(began.elapsed()));
+                let (skipped, frame, late_ns) = match message {
+                    FromEngine::Frame { skipped, frame } => (skipped, frame, None),
+                    FromEngine::Newest { late_ns, frame } => (0, frame, Some(late_ns)),
+                    _ => continue,
                 };
-                result = take_frame(&shared, &mut display, skipped, &frame).and_then(|()| {
+                let taken = take_frame(&shared, &mut display, skipped, &frame, late_ns);
+                result = taken.and_then(|()| {
                     let lines = notes.from(seen);
                     seen += lines.len();
                     lines.iter().try_for_each(|line| send_text(&shared, line))
@@ -211,15 +224,26 @@ fn page_session(
 }
 
 /// Draws a frame and sends the page what was placed, or tells the engine and the page that the frame
-/// was refused. An error is the page's.
+/// was refused. The engine's newest frame, made `late_ns` ago, is passed over when the display has shown it
+/// or a later one. An error is the page's.
 fn take_frame(
     shared: &Shared,
     display: &mut ReferenceDisplay,
     skipped: u32,
     frame: &[u8],
+    late_ns: Option<u64>,
 ) -> io::Result<()> {
     let arrived = Instant::now();
-    let Ok(drawn) = display.draw(frame) else {
+    let drawn = match late_ns {
+        None => display.draw(frame),
+        Some(late_ns) => match display.draw_late(frame, late_ns) {
+            Ok(None) => return Ok(()),
+            Ok(Some(drawn)) => Ok(drawn),
+            Err(why) => Err(why),
+        },
+    };
+    let late_ns = late_ns.unwrap_or(0);
+    let Ok(drawn) = drawn else {
         let words = dif::decode(frame)
             .err()
             .map_or_else(|| "FRAME NOT DRAWN".to_owned(), refusal_words);
@@ -231,7 +255,7 @@ fn take_frame(
     };
     // The frame is waiting for its report before the page is sent it: a page that answers at once
     // must find it, or its report is dropped unanswered.
-    let json = frame_json(&drawn, skipped, &lock(&shared.pending));
+    let json = frame_json(&drawn, skipped, late_ns, &lock(&shared.pending));
     {
         let mut pending = lock(&shared.pending);
         if pending.len() >= PENDING_MAX {
@@ -240,6 +264,7 @@ fn take_frame(
         pending.push_back(Pending {
             sequence: drawn.frame.header.sequence,
             arrived,
+            late_ns,
             engine_time_ns: drawn.frame.header.engine_time_ns,
             report: drawn.report,
         });
@@ -288,7 +313,8 @@ fn report_drawn(shared: &Shared, sequence: u64) -> io::Result<()> {
     };
     let Some(mut p) = found else { return Ok(()) };
     let took = i64::try_from(p.arrived.elapsed().as_nanos()).unwrap_or(i64::MAX);
-    p.report.visible_ns = p.engine_time_ns.saturating_add(took);
+    let late = i64::try_from(p.late_ns).unwrap_or(i64::MAX);
+    p.report.visible_ns = p.engine_time_ns.saturating_add(late).saturating_add(took);
     let bytes =
         encode_report(&p.report).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     if !tell_engine(shared, |engine| engine.send_report(&bytes)) {
@@ -345,10 +371,10 @@ fn make_entry(shared: &Shared, text: &str) -> io::Result<()> {
 
 /// What the page is sent of a frame: the tracks, the alerts and statuses, and the rows of the
 /// lists as the reference display placed them.
-fn frame_json(drawn: &Drawn, skipped: u32, waiting: &VecDeque<Pending>) -> String {
+fn frame_json(drawn: &Drawn, skipped: u32, late_ns: u64, waiting: &VecDeque<Pending>) -> String {
     let f = &drawn.frame;
     let mut out = format!(
-        "{{\"t\":\"frame\",\"seq\":{},\"engine_ns\":{},\"limit_ns\":\"{}\",\"skipped\":{skipped},\"waiting\":{},\"tracks\":[",
+        "{{\"t\":\"frame\",\"seq\":{},\"engine_ns\":{},\"limit_ns\":\"{}\",\"late_ns\":\"{late_ns}\",\"skipped\":{skipped},\"waiting\":{},\"tracks\":[",
         f.header.sequence,
         f.header.engine_time_ns,
         f.facts.map_or(0, |facts| facts.frozen_limit_ns),
