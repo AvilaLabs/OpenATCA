@@ -65,10 +65,10 @@ pub const AURAL_NOTICE_BYTES: usize = 64;
 /// other text of a dense scope.
 pub const CA_LABEL_BYTES: usize = 4;
 
-/// Bytes of the list heading (`CA 4294967295 (+4294967295 NOT LISTED)` is 38) and of one row (the
+/// Bytes of the list heading (`CA 65535 MCI 65535 (+65535 NOT LISTED, 65535 YOURS)` is 51) and of one row (the
 /// grade word of four characters and a space, two eight-character identities, `/`, `?` and
 /// ` NO POSITION`).
-pub const CA_LIST_HEADING_BYTES: usize = 40;
+pub const CA_LIST_HEADING_BYTES: usize = 52;
 
 pub const CA_LIST_ROW_BYTES: usize = 38;
 
@@ -77,7 +77,7 @@ pub const CA_DOUBT_NOTE_BYTES: usize = 32;
 
 /// Bytes of the MSAW heading and of one row: an identity of at most eight characters, ` WARNING`
 /// (or ` CAUTION`, ` LOST`), `?` and ` NO POSITION`.
-pub const MSAW_LIST_HEADING_BYTES: usize = 40;
+pub const MSAW_LIST_HEADING_BYTES: usize = 52;
 
 pub const MSAW_LIST_ROW_BYTES: usize = 32;
 

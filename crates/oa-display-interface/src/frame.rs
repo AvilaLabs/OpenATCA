@@ -382,6 +382,9 @@ pub const ACK_SUPPRESSED: u8 = 2;
 /// `AlertRecord::flags`, `StatusRecord::flags`: the engine marks the item required, and a
 /// display may not drop, merge or reorder it.
 pub const FLAG_REQUIRED: u8 = 1;
+/// `AlertRecord::flags`: the alert is the business of the position this scope is. The engine sets it
+/// on none when it does not know the position. The engine's order has these first within a grade.
+pub const FLAG_POSITION: u8 = 2;
 
 /// `AlertRecord::margin` when there is no time to loss or margin to state.
 pub const NO_MARGIN: i32 = i32::MIN;

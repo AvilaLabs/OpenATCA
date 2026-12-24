@@ -98,7 +98,8 @@ pub(crate) use oa_reference_display::setup::{
     furniture_layout, NOTE_TEXT_BYTES, NOTE_TEXT_ROWS, STATUS_AUX_TEXT_BYTES,
 };
 pub(crate) use publish::{
-    ownership_piece, position_doubtful, publish_overlays, ring_eligible, OverlayOut,
+    ownership_piece, position_doubtful, publish_overlays, ring_eligible, set_scope_sectors,
+    surveillance_scope_sectors, OverlayOut,
 };
 
 /// The ownership line of the followed flight, as the last redraw is to draw it.
@@ -8036,11 +8037,6 @@ fn loss_row_with_lead_lines(
     let isr_buf = isr_text(s.notice_isr);
     let isr = (s.notice_isr > 0).then(|| oa_display::core::text::text_str(&isr_buf));
     controls::loss_row_with_lead_lines(&lead, isr, lost.as_deref(), loss, max)
-}
-
-/// Sets the sectors the position of this scope holds, or none (OA-FLT-063).
-pub(crate) fn set_scope_sectors(s: &mut Surveillance, held: Option<Vec<[u8; 8]>>) {
-    s.scope_sectors = held;
 }
 
 /// Sets the point-outs left open this cutoff because their end could not be recorded (OA-FLT-071).

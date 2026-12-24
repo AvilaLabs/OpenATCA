@@ -55,7 +55,8 @@
     "OA-DIF-029",
     "OA-DIF-053",
     "OA-DIF-054",
-    "OA-DSP-202"
+    "OA-DSP-202",
+    "OA-DSP-203"
   ],
   "source_refs": [
     {
@@ -88,7 +89,7 @@
     },
     {
       "document": "docs/requirements/display.md",
-      "locator": "OA-DIF-054, OA-DSP-202"
+      "locator": "OA-DIF-054, OA-DSP-202, OA-DSP-203"
     }
   ],
   "verification_refs": [
@@ -991,6 +992,31 @@
       "requirement_id": "OA-DIF-053",
       "file": "crates/oa-display-kit/tests/left_out.rs",
       "test_name": "a_report_that_keeps_a_warning_or_a_newer_level_bust_for_one_of_the_oldest_128_fails"
+    },
+    {
+      "requirement_id": "OA-DSP-203",
+      "file": "tools/oa-regional-session/src/alert_position.rs",
+      "test_name": "an_alert_is_the_positions_when_it_owns_an_aircraft_of_it_or_nobody_does"
+    },
+    {
+      "requirement_id": "OA-DSP-203",
+      "file": "tools/oa-regional-session/src/alert_position.rs",
+      "test_name": "a_hand_off_a_point_out_and_every_doubt_make_an_alert_the_positions"
+    },
+    {
+      "requirement_id": "OA-DSP-203",
+      "file": "tools/oa-regional-session/src/alert_position.rs",
+      "test_name": "the_positions_alerts_go_first_within_a_grade_and_never_above_a_higher_one"
+    },
+    {
+      "requirement_id": "OA-DSP-203",
+      "file": "tools/oa-regional-session/src/operator_crowded_tests.rs",
+      "test_name": "the_conflict_list_of_a_position_has_its_own_first_within_each_grade_and_every_other_after"
+    },
+    {
+      "requirement_id": "OA-DSP-203",
+      "file": "crates/oa-reference-display/tests/alert_lists.rs",
+      "test_name": "the_heading_of_each_list_says_how_many_of_the_alerts_it_leaves_off_are_the_positions"
     }
   ],
   "proof_refs": []

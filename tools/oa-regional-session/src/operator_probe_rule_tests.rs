@@ -224,7 +224,7 @@ fn a_replay_says_the_sua_line_is_new_only_for_a_log_of_earlier_rules_with_such_a
                 .unwrap();
         }
         assert_eq!(log.finish().stop, None);
-        assert_eq!(runtime.sent_sua_alert(), area, "{number:?}");
+        assert_eq!(runtime.alerts_sent().0, area, "{number:?}");
         let msaw = crate::cli::MsawSource::Disabled;
         let text = crate::cli::replay_runtime_log(session(area), &path, &msaw, None).unwrap();
         assert_eq!(text.contains(SUA_LINE_ADDED), said, "{number:?} {area}");

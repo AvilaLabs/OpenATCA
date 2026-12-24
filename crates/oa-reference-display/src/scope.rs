@@ -1172,6 +1172,20 @@ impl<I: Iterator> Iterator for ExactIter<I> {
 
 impl<I: Iterator> ExactSizeIterator for ExactIter<I> {}
 
+/// What a list heading says of the `count` alerts it has no row for (`left_off`, their places in the
+/// frame): ` (+<k> NOT LISTED)`, and how many of them are this position's when any is (OA-DSP-203).
+fn not_listed_text(
+    frame: &dif::PresentationFrame,
+    count: u32,
+    left_off: impl Iterator<Item = u32>,
+) -> String {
+    let alerts = left_off.filter_map(|at| frame.alerts.get(at as usize));
+    match alerts.filter(|a| a.flags & dif::FLAG_POSITION != 0).count() {
+        0 => format!(" (+{count} NOT LISTED)"),
+        ours => format!(" (+{count} NOT LISTED, {ours} YOURS)"),
+    }
+}
+
 /// The CA list: a heading `CA <n>` (n the total active pairs, drawn or not) and one row for each
 /// pair, at the top right of the scope below the status band, in the engine's order with the pairs
 /// that cannot be seen first within a run of equals. When the rows run out the heading says
@@ -1204,7 +1218,8 @@ pub fn draw_ca_list(
         heading.push_str(&format!(" MCI {intruders}"));
     }
     if not_listed > 0 {
-        heading.push_str(&format!(" (+{not_listed} NOT LISTED)"));
+        let left_off = pairs.iter().skip(listed).map(|(at, _)| *at);
+        heading.push_str(&not_listed_text(frame, not_listed, left_off));
     }
     let x = (i32::try_from(projection.width).map_err(|_| "scope width")? - CA_LIST_MARGIN_PX) * 16;
     let top = alert_list_band_top(projection, sizes)? + CA_LIST_MARGIN_PX;
@@ -1348,7 +1363,8 @@ pub fn draw_terrain_list(
     let heading = if not_listed == 0 {
         format!("LA {total}")
     } else {
-        format!("LA {total} (+{not_listed} NOT LISTED)")
+        let left_off = entries.iter().skip(listed).map(|(at, _)| *at);
+        format!("LA {total}{}", not_listed_text(frame, not_listed, left_off))
     };
     let x = CA_LIST_MARGIN_PX * 16;
     let top = alert_list_band_top(projection, sizes)? + CA_LIST_MARGIN_PX;

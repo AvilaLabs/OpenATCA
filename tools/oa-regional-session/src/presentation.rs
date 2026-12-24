@@ -269,6 +269,7 @@ pub(crate) struct Presentation {
     monitor: crate::display_report::ReportMonitor,
     /// The digest of the frame the monitor was last told of.
     noted: [u8; 32],
+    positions: crate::alert_position::AlertPositions,
     /// The report being made, or read: its items are reserved for the most a frame holds.
     report: dif::PresentationReport,
     report_bytes: Vec<u8>,
@@ -325,6 +326,7 @@ impl Presentation {
             published_sua: 0,
             monitor: crate::display_report::ReportMonitor::new(),
             noted: [0; 32],
+            positions: Default::default(),
             report: dif::PresentationReport {
                 items: Vec::with_capacity(ALERT_ROOM + STATUS_ROOM),
                 rows: Vec::with_capacity(REPORT_ROW_ROOM),
@@ -392,6 +394,7 @@ impl Presentation {
             &self.frame.route_points,
         );
         rows.vec(RUNTIME, "presentation: conflict pairs", &self.pairs);
+        self.positions.memory_rows(rows);
         rows.vec(RUNTIME, "presentation: held codes", &self.codes);
         rows.vec(RUNTIME, "presentation: clamped addresses", &self.clamped);
         rows.vec(RUNTIME, "presentation: terrain rows", &self.terrain);
@@ -611,33 +614,29 @@ impl RegionalRuntime {
         )
     }
 
-    /// The conflict alerts and the other items that raise REQUIRED NOT PRESENTED in the newest
-    /// report on time.
+    fn reports(&self) -> Option<&crate::display_report::ReportMonitor> {
+        self.presentation.as_deref().map(|p| &p.monitor)
+    }
+
+    /// What raises REQUIRED NOT PRESENTED in the newest report on time: conflict alerts, other items.
     pub fn display_report_causes(&self) -> (u32, u32) {
-        self.presentation
-            .as_deref()
-            .map_or((0, 0), |p| p.monitor.latest_causes())
+        self.reports().map_or((0, 0), |m| m.latest_causes())
     }
 
     /// What the engine counts of the reports it has taken and refused.
     pub fn display_report_counts(&self) -> crate::display_report::ReportCounts {
-        self.presentation
-            .as_deref()
-            .map_or_else(Default::default, |p| *p.monitor.counts())
+        self.reports().map(|m| *m.counts()).unwrap_or_default()
     }
 
-    /// Whether a frame of the session has held a special use airspace alert.
-    pub(crate) fn sent_sua_alert(&self) -> bool {
-        let p = self.presentation.as_deref();
-        p.is_some_and(|p| p.monitor.sua_alert())
+    /// [`crate::display_report::ReportMonitor::alerts_sent`] of the session.
+    pub(crate) fn alerts_sent(&self) -> (bool, bool) {
+        self.reports().map(|m| m.alerts_sent()).unwrap_or_default()
     }
 
     /// Frames sent since the newest frame a good report answered, while a display that reports is
     /// watched: the frame just sent waits for its report and counts.
     pub fn display_reports_missed(&self) -> u64 {
-        self.presentation
-            .as_deref()
-            .map_or(0, |p| p.monitor.missed())
+        self.reports().map_or(0, |m| m.missed())
     }
 
     /// Binds the console's number of an entry to the display sequence of its request, so the
@@ -1520,6 +1519,7 @@ fn alerts(
     sort_net(p, first, |a| (0, a.key_a));
     probe_alerts(p, frame, now);
     emergency_alerts(p, &mut rt.surveillance, input);
+    p.positions.mark(&mut p.frame, &rt.surveillance);
     rank_alerts(p);
 }
 

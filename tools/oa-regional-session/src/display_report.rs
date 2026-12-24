@@ -183,6 +183,8 @@ pub struct ReportMonitor {
     latest_causes: (u32, u32),
     /// A frame sent held a special use airspace alert.
     sua_alert: bool,
+    /// A frame sent held an alert marked as the position's.
+    position_alert: bool,
     counts: ReportCounts,
 }
 
@@ -212,6 +214,7 @@ impl ReportMonitor {
             latest: [0; CAUSES],
             latest_causes: (0, 0),
             sua_alert: false,
+            position_alert: false,
             counts: ReportCounts {
                 taken: 0,
                 on_time: 0,
@@ -258,8 +261,9 @@ impl ReportMonitor {
         self.latest_causes
     }
 
-    pub(crate) const fn sua_alert(&self) -> bool {
-        self.sua_alert
+    /// Whether a frame sent held a special use airspace alert, and one marked as the position's.
+    pub(crate) const fn alerts_sent(&self) -> (bool, bool) {
+        (self.sua_alert, self.position_alert)
     }
 
     pub const fn counts(&self) -> &ReportCounts {
@@ -274,8 +278,10 @@ impl ReportMonitor {
         let required = |flags: &mut dyn Iterator<Item = u8>| {
             flags.filter(|f| f & dif::FLAG_REQUIRED != 0).count() as u64
         };
-        let mut alerts = frame.alerts.iter();
-        self.sua_alert |= alerts.any(|a| a.net == dif::NET_SPECIAL_USE_AIRSPACE);
+        for alert in &frame.alerts {
+            self.sua_alert |= alert.net == dif::NET_SPECIAL_USE_AIRSPACE;
+            self.position_alert |= alert.flags & dif::FLAG_POSITION != 0;
+        }
         let same = self
             .ring
             .iter()

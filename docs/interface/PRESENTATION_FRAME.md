@@ -160,7 +160,7 @@ engine's own (OA-FLT-083, OA-FLT-084); a code join the position check has not co
 | 9 | 8 | start_ns | i64; the start of the alert (below) |
 | 17 | 1 | grade | 0 net without grades; else 1 advisory, 2 caution, 3 warning |
 | 18 | 1 | ack | 0 not acknowledged, 1 acknowledged, 2 suppressed (still open, still listed). An emergency code alert a controller has acknowledged (entry kind 56, `ENTRY_REQUEST.md`) is listed as 1 for as long as it stands, with its words and its start unchanged |
-| 19 | 1 | flags | bit 0 required: every alert but a conflict probe result, which is a planning aid (`PRESENTATION_REPORT.md`, section 3) |
+| 19 | 1 | flags | bit 0 required: every alert but a conflict probe result, which is a planning aid (`PRESENTATION_REPORT.md`, section 3); bit 1 the alert is this position's (below). The other bits are 0 and a reader ignores them |
 | 20 | 2 | rank | place among the alerts of the same net, 0 first |
 | 22 | 4 | mark_a | the aircraft the alert marks on the scope; 0 for none |
 | 26 | 4 | mark_b | same |
@@ -185,6 +185,16 @@ of the records and says nothing of urgency. Within a net:
   address (the controlled aircraft first for mode C).
 - conflict probe and special use airspace: shortest time to loss first, those with none last, then
   by address. Only predicted losses and predicted losses with an unknown schedule are sent.
+
+The position's alerts. When the engine knows which position the scope is, bit 1 of flags marks each alert
+that is its own: it owns an aircraft of the alert, is being handed one, or is a party to a point-out of
+one. An aircraft whose owner or hand-off is in doubt, that several flights claim or whose match with its
+flight is not confirmed counts as its own, and so does an alert none of whose aircraft has a stated owner.
+The order of conflict alert, terrain and mode C intruder then has the marked ones first within each grade
+(for terrain within each of the two tiers), and is otherwise the order above; an alert of a higher grade
+stays before one of a lower grade whoever owns it. When no position is known no alert is marked and the
+order is the one above. Every alert is in the frame either way, and a display lists every alert it has room
+for: one that shows a row count says how many marked alerts have no row.
 
 Start. Conflict alert and terrain carry the engine's own start. The other nets keep none, so
 start_ns is the engine time of the first update that published the alert, and stays the same for

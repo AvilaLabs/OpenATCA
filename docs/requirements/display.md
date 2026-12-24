@@ -916,7 +916,7 @@ frame of their feed has been fed (as the ADS-B table is).
   the aircraft, labelled `CA`. The first 64 doubted connectors of a frame are dashed.
 - **OA-DSP-091** The CA list has one row per active pair, `<A>/<B>` (callsign, or the address), `?` for
   doubt, and `OFF MAP`, `NO POSITION` or `SUPPRESSED` when the pair is not drawn. Its heading is
-  `CA <n>`, with `(+k NOT LISTED)` for rows that do not fit. Doubted pairs drawn solid past the dash
+  `CA <n>`, with `(+k NOT LISTED)` for rows that do not fit (with a position known, OA-DSP-203). Doubted pairs drawn solid past the dash
   cap are shown as `CA DOUBT NOT DASHED <n>` in the alert colour.
 - **OA-DSP-092** The frame shows `DATA hh:mm:ss AGE n S`, the newest track update and its age, in the
   alert colour at and after the frozen limit, at the same instant as `PICTURE FROZEN`. No update, or
@@ -927,7 +927,7 @@ frame of their feed has been fed (as the ADS-B table is).
   text size, centred in the scope area; text that does not fit refuses the frame.
 - **OA-DSP-095** The MSAW list, headed `LA <n>`, has one row per retained open alert: callsign or
   address, WARNING, CAUTION or LOST, `?` for doubt, and `OFF MAP` or `NO POSITION`. It lists alerts
-  in the engine's order (severity, sooner time to impact, longer open, address; where a marker stands is no key); rows that do not fit are counted as `(+k NOT LISTED)`.
+  in the engine's order (severity, sooner time to impact, longer open, address; where a marker stands is no key; with a position known, OA-DSP-203); rows that do not fit are counted as `(+k NOT LISTED)`.
 - **OA-DSP-096** Status-strip notices that share a row are joined with ` | ` in the alert colour and
   fit within the profile's minimum width.
 - **OA-DSP-097** Track-loss notices (`TRACKS NOT SHOWN`, `ALERT TRACK LOST`, `DATA BLOCK +<m>
@@ -1226,6 +1226,23 @@ frame of their feed has been fed (as the ADS-B table is).
   alerts of the frame: the frame has no strip piece for it, and no byte of a frame changes.
   - **Hazard.** HZ-DISPLAY-003.
   - **Tests.** `crates/oa-reference-display/tests/placement.rs`; `crates/oa-reference-display/src/strip_row.rs`.
+- **OA-DSP-203** On a scope with a sector config and a position named (OA-FLT-063), the conflict list, its Mode C intruder
+  rows and the terrain list have the position's own alerts first within each grade (terrain: warnings and lost protections,
+  then cautions; intruders have no grade). The order is otherwise the written one (OA-DSP-091, OA-DSP-095), and an alert of
+  a higher grade stands above one of a lower grade whoever owns it.
+  - **Its own.** The position holds the owner sector of an aircraft of the alert, is handed it, or is a party to a point-out
+    of it. Doubt counts as its own: an owner or hand-off in doubt, several flights at the address, or a match by code that
+    is not confirmed. So does an alert none of whose aircraft has a stated owner, since no other position would take it.
+    An aircraft stated to belong to another unit, in the config or not, is not the position's.
+  - **Nothing is hidden.** Every alert is in the frame, marked at its aircraft, sounded and reported as without a position;
+    the alerts of others take the rows left. A list with more alerts than rows says how many of those left off are the
+    position's: `CA 14 (+6 NOT LISTED, 1 YOURS)`. The sounds of a frame are stated in the order of its alerts.
+  - **Unchanged.** With no sector config or no position the frame and the picture are those of a session without them.
+  - **Why not the position's alone.** An alert whose owner is wrong in the flight data would leave the list of the controller
+    who has the aircraft. The rule is ours: no FAA text we have read states which sector's list an alert is in.
+  - **Hazard.** HZ-DISPLAY-003.
+  - **Tests.** `tools/oa-regional-session/src/alert_position.rs`; `tools/oa-regional-session/src/operator_crowded_tests.rs`;
+    `crates/oa-reference-display/tests/alert_lists.rs`.
 - **OA-DSP-127** The regional session and the scope replay take an optional position profile (`--position-profile FILE`: lines
   `pitch_um`, `distance_mm` and `brightness_pct`, the first two required). Without one every frame, log and digest is
   today's byte for byte.

@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-203",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "If the lists put the position's alerts above a more urgent alert, left another position's out, or took an aircraft of doubtful ownership for another's, a controller could miss an alert; and if a full list did not say that it leaves off one of the position's own, the controller would not know to look for it."
+}

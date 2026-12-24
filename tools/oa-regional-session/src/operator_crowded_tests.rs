@@ -222,3 +222,150 @@ fn a_replay_says_the_report_rule_changed_only_for_a_long_report_in_a_log_of_earl
         let _ = fs::remove_dir_all(&dir);
     }
 }
+
+/// The crowd with a flight for each aircraft in its first second: the first ten owned by `SECTOR1` and
+/// the others by `SECTOR2`.
+fn owned_crowd() -> Vec<ReceiptBatch> {
+    let batches = parse_recording(crowd().as_bytes()).unwrap();
+    let mut out: Vec<ReceiptBatch> = Vec::new();
+    for batch in batches {
+        let mut events: Vec<_> = batch.events.iter().map(|e| e.event).collect();
+        let ns = batch.receipt_ns;
+        for n in (0..AIRCRAFT).filter(|_| out.is_empty()) {
+            let bodies = [
+                format!("FLIGHT\tPLAN\tPLAN{n:08}\t2"),
+                "FLIGHT\tADDRESS".to_owned(),
+                format!("FLIGHT\tIDENTITY_PARTIAL\tCRD{n:03}\t-\t-"),
+                format!("FLIGHT\tOWNER\tSECTOR{}", if n < 10 { 1 } else { 2 }),
+            ];
+            for (at, body) in (1..).zip(bodies) {
+                events.push(
+                    crate::test_texts::parse(&format!(
+                        "v1\t{ns}\t{ns}\t{}\tFLIGHT\t{:032X}\t{:06X}\tZAU1\t{body}",
+                        n * 4 + at,
+                        n + 1,
+                        0xAB_0000 + n,
+                    ))
+                    .unwrap(),
+                );
+            }
+        }
+        out.push(ReceiptBatch {
+            receipt_ns: ns,
+            source_clock_regressions: 0,
+            route_text: crate::test_texts::compact(&mut events),
+            events,
+        });
+    }
+    out
+}
+
+/// A session on the crowd with two sectors, one at each of two positions.
+fn sector_session() -> crate::runtime::RegionalRuntime {
+    let view = crate::scale_run::centre_for(crate::scale_load::LoadVariant::Dense);
+    let profile = crate::scale_run::profile_for(true);
+    let mut runtime = crate::scale_run::new_runtime(view, profile, false).unwrap();
+    let config = b"sector SECTOR1\nsector SECTOR2\nposition POS1\nposition POS2\n\
+        assign SECTOR1 POS1\nassign SECTOR2 POS2\n";
+    let config = crate::sectors::parse_config(config).unwrap();
+    crate::runtime::regional_enable_sectors(&mut runtime, &config).unwrap();
+    runtime
+}
+
+fn at_position(name: &str) -> LogInput {
+    LogInput::Sector(crate::sectors::SectorCommand {
+        principal: 1,
+        time_ns: 1,
+        request: crate::sectors::SectorRequest::Scope {
+            position: Some(crate::sectors::parse_name(name).unwrap()),
+        },
+    })
+}
+
+// Derivation: the position holds the sector of the first ten of the sixty, so its alerts are the pairs
+// with one of them. The session with no position gives the written order; the position's is that order
+// with its own first inside each grade, the same alerts and no other difference but the mark and rank.
+// REQ: OA-DSP-203
+#[test]
+fn the_conflict_list_of_a_position_has_its_own_first_within_each_grade_and_every_other_after() {
+    use crate::runtime::regional_step;
+    let (mut nobody, mut first) = (sector_session(), sector_session());
+    crate::input_log::apply_input(&mut first, &at_position("POS1"));
+    let (mut both, mut most) = (0, 0);
+    for batch in owned_crowd() {
+        regional_step(&mut nobody, &batch).unwrap();
+        regional_step(&mut first, &batch).unwrap();
+        let conflicts = |r: &crate::runtime::RegionalRuntime| -> Vec<dif::AlertRecord> {
+            let alerts = &r.presentation_frame().unwrap().alerts;
+            let pairs = alerts.iter().filter(|a| a.net == dif::NET_CONFLICT_ALERT);
+            pairs.copied().collect()
+        };
+        let mut expected = conflicts(&nobody);
+        assert!(expected.iter().all(|a| a.flags == dif::FLAG_REQUIRED));
+        let mine = |a: &dif::AlertRecord| a.key_a.min(a.key_b) < 0xAB_0000 + 10;
+        expected.sort_by_key(|a| (std::cmp::Reverse(a.grade), !mine(a)));
+        let shown = conflicts(&first);
+        assert_eq!(shown.len(), expected.len());
+        for (rank, (is, was)) in shown.iter().zip(&expected).enumerate() {
+            let marked = is.flags & dif::FLAG_POSITION != 0;
+            assert_eq!(marked, mine(is), "{:06X}/{:06X}", is.key_a, is.key_b);
+            assert_eq!(usize::from(is.rank), rank);
+            let as_was = dif::AlertRecord {
+                rank: was.rank,
+                tie: was.tie,
+                flags: was.flags,
+                ..*is
+            };
+            assert_eq!(as_was, *was);
+        }
+        let own = shown.iter().filter(|a| mine(a)).count();
+        both += usize::from(own > 0 && own < shown.len());
+        most = most.max(shown.len());
+    }
+    assert!(both > 0 && most > 8, "{both} {most}");
+}
+
+// Derivation: the lists of a log of earlier rules were the same for every position, so its replay says
+// that they changed when the session had a position with an alert of its own, and not otherwise.
+// REQ: OA-REG-136, OA-DSP-203
+#[test]
+fn a_replay_says_the_lists_changed_only_for_a_log_of_earlier_rules_with_a_position() {
+    use crate::input_log_file::FileLog;
+    use crate::session_rules::{OWN_FIRST, OWN_FIRST_CHANGED, PRESENT};
+    let batches = owned_crowd();
+    for (number, position, said) in [
+        (OWN_FIRST - 1, true, true),
+        (OWN_FIRST - 1, false, false),
+        (PRESENT, true, false),
+    ] {
+        let name = format!("oa-own-first-{}-{number}-{position}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("run.oalog");
+        let mut runtime = sector_session();
+        let model = crate::runtime::regional_adaptation_sha256(&runtime);
+        let mut log = FileLog::create(&path, model).unwrap();
+        log.apply_strict(&mut runtime, &LogInput::SessionRules { number })
+            .unwrap();
+        if position {
+            log.apply_strict(&mut runtime, &at_position("POS1"))
+                .unwrap();
+        }
+        for batch in &batches {
+            let (batch, stamp) = (batch.clone(), Default::default());
+            log.apply_strict(&mut runtime, &LogInput::Step { batch, stamp })
+                .unwrap();
+        }
+        assert_eq!(log.finish().stop, None);
+        assert_eq!(runtime.alerts_sent().1, position);
+        let msaw = crate::cli::MsawSource::Disabled;
+        let text = crate::cli::replay_runtime_log(sector_session(), &path, &msaw, None).unwrap();
+        assert_eq!(
+            text.contains(OWN_FIRST_CHANGED),
+            said,
+            "{number} {position}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

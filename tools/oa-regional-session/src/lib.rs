@@ -11,6 +11,7 @@
 mod active_leg;
 pub mod adsb_check;
 pub mod alert_control;
+mod alert_position;
 pub(crate) mod archive_writer;
 pub mod aural_events;
 mod block_marks;

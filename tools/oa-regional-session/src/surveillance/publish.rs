@@ -249,6 +249,16 @@ pub(crate) fn publish_overlays(s: &Surveillance, out: &mut OverlayOut<'_>) {
     }
 }
 
+/// Sets the sectors the position of this scope holds, or none (OA-FLT-063).
+pub(crate) fn set_scope_sectors(s: &mut Surveillance, held: Option<Vec<[u8; 8]>>) {
+    s.scope_sectors = held;
+}
+
+/// The sectors the position of this scope holds; none when no position is known.
+pub(crate) fn surveillance_scope_sectors(s: &Surveillance) -> Option<&[[u8; 8]]> {
+    s.scope_sectors.as_deref()
+}
+
 /// Whether 3 NM separation applies to the aircraft as the last frame classified it: eligible, and
 /// 3 NM the minimum where it is.
 pub(crate) fn ring_eligible(s: &Surveillance, address: u32) -> bool {

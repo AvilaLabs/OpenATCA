@@ -361,3 +361,37 @@ fn the_report_states_the_terrain_rows_the_list_drew() {
         assert_eq!(said[8], LIST_FULL, "state {state}");
     }
 }
+
+// Derivation: ten pairs and eight rows, so the last two have none. The heading says how many of those are
+// this position's, and nothing of the ones that have a row; with none marked it is as it was.
+// REQ: OA-DSP-203
+#[test]
+fn the_heading_of_each_list_says_how_many_of_the_alerts_it_leaves_off_are_the_positions() {
+    let mut display = display();
+    let marked = |ours: &[usize], alerts: Vec<dif::AlertRecord>| {
+        let mark = |(at, mut a): (usize, dif::AlertRecord)| {
+            if ours.contains(&at) {
+                a.flags |= dif::FLAG_POSITION;
+            }
+            a
+        };
+        alerts.into_iter().enumerate().map(mark).collect::<Vec<_>>()
+    };
+    let pairs = || {
+        (0..10)
+            .map(|i| pair(ON_MAP, &format!("PAIR {i}")))
+            .collect()
+    };
+    let low = || (1..=10).map(|k| terrain(k, dif::MARK_WARNING)).collect();
+    for (ours, says) in [
+        (&[][..], "(+2 NOT LISTED)"),
+        (&[0, 7], "(+2 NOT LISTED)"),
+        (&[0, 9], "(+2 NOT LISTED, 1 YOURS)"),
+        (&[8, 9], "(+2 NOT LISTED, 2 YOURS)"),
+    ] {
+        let conflict = ca_list(&mut display, marked(ours, pairs()));
+        assert_eq!(conflict[0], format!("CA 10 {says}"));
+        let terrain = terrain_list(&mut display, marked(ours, low()));
+        assert_eq!(terrain[0], format!("LA 10 {says}"));
+    }
+}
