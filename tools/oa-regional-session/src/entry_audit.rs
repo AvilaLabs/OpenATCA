@@ -125,31 +125,15 @@ pub(crate) fn landed_rows(
     };
     let mut next = 0;
     if let Some((mut file, mut at)) = open_at(path, expected, slot.gap.length()) {
-        let mut marked = false;
-        while next < rows.len() {
-            let Ok(Some((record, reached))) = record_after(&mut file, at) else {
-                break;
-            };
+        while let Some((passed, reached)) = next_landed(&mut file, at, rows.get(next..)) {
             at = reached;
-            if record.event.action == Action::ChainGap {
-                marked = true;
-                continue;
+            next = next.saturating_add(passed);
+            if let Some(found) = landed.get_mut(next) {
+                *found = Some(at.checkpoint);
             }
-            let left = rows.iter().skip(next);
-            let passed = left
-                .take_while(|(_, row, _)| *row.event() != record.event)
-                .count();
-            let Some(found) = landed.get_mut(next.saturating_add(passed)) else {
-                break;
-            };
-            if passed > 0 && !marked {
-                break;
-            }
-            *found = Some(at.checkpoint);
             slot.gap = oa_audit_log::shell::Gap::resumed_at(at.bytes);
             slot.lost_total = slot.lost_total.saturating_add(passed as u64);
-            next = next.saturating_add(passed).saturating_add(1);
-            marked = false;
+            next = next.saturating_add(1);
         }
     }
     for (_, row, tally) in rows.iter().skip(next) {
@@ -166,11 +150,36 @@ pub(crate) fn landed_rows(
     landed
 }
 
+/// The next record of the chain after `at` that is one of `rows`, a gap marker ahead of it passed over:
+/// how many of the rows were lost before it, and the position after it. `None` at the chain's end, at a
+/// torn record and at a record that is none of them, or is one with rows missing ahead of it and no
+/// marker that says so.
+pub(crate) fn next_landed(
+    file: &mut std::fs::File,
+    mut at: oa_audit_log::shell::Verified,
+    rows: Option<&[crate::entry_pending::OutboxRow]>,
+) -> Option<(usize, oa_audit_log::shell::Verified)> {
+    let rows = rows.filter(|rows| !rows.is_empty())?;
+    let mut marked = false;
+    while let Ok(Some((record, reached))) = record_after(file, at) {
+        at = reached;
+        if record.event.action == Action::ChainGap {
+            marked = true;
+            continue;
+        }
+        let passed = rows
+            .iter()
+            .position(|(_, row, _)| *row.event() == record.event)?;
+        return (passed == 0 || marked).then_some((passed, at));
+    }
+    None
+}
+
 /// The chain at `path` open at `expected`, by its `length` there when this process knows it. A
 /// restarted process that has written nothing to the chain does not, and one that the replay left at
 /// another length is wrong: the chain is then walked from its start. `None` when the chain does not
 /// hold `expected`.
-fn open_at(
+pub(crate) fn open_at(
     path: &std::path::Path,
     expected: oa_audit_core::Checkpoint,
     length: Option<u64>,
@@ -239,7 +248,7 @@ pub(crate) fn walk_chain(
 }
 
 /// The record after `at`, when it is whole and follows it, and the position after it.
-fn record_after(
+pub(crate) fn record_after(
     file: &mut std::fs::File,
     at: oa_audit_log::shell::Verified,
 ) -> Result<

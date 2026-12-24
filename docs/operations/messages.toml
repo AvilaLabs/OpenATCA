@@ -11124,6 +11124,34 @@ no_action = false
 held = false
 technician = false
 
+[[message]]
+id = "MSG-843"
+text = "records of the audit file before this session may be missing here; REPORT TO TECHNICIAN"
+condition = "an engine that takes over could not read the audit file of the one before, or could not write its own; why follows. An entry refused as not recorded may be on the old file"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/entry_chain_start.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the two files have to be compared, which is not the controller's to do"
+
+[[message]]
+id = "MSG-844"
+text = "records of the old audit file are of entries not in its log and not in force; REPORT TO TECHNICIAN"
+condition = "an engine that takes over finds records on the audit file of the one before that the old input log knows nothing of; their count is ahead of the text"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/entry_chain_start.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the input log ended before the audit file did, which is a fault of the old session's disk or log"
+
 [[label]]
 source = "crates/oa-ifc/src/notice.rs"
 text = " - COORDINATE BY VOICE"

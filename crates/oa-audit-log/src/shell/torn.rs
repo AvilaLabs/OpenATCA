@@ -41,19 +41,7 @@ pub fn chain_end(path: &Path) -> Result<ChainEnd, LogError> {
 /// the file is left as it is: a forgery is never made to look like a crash. The checkpoint returned
 /// is the one to go on from.
 pub fn cut_torn_tail(path: &Path) -> Result<TornTail, LogError> {
-    let parent = path
-        .parent()
-        .filter(|candidate| !candidate.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let directory = open_directory(parent)?;
-    let mut file = open_log_append_at(path, &directory)?;
-    match file.try_lock() {
-        Ok(()) => {}
-        Err(std::fs::TryLockError::WouldBlock) => {
-            return Err(io::Error::new(io::ErrorKind::WouldBlock, "audit log is locked").into());
-        }
-        Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
-    }
+    let (mut file, directory) = open_locked(path)?;
     let (end, tail) = walk(&mut file)?;
     let kept = if tail.is_empty() {
         None
@@ -68,6 +56,37 @@ pub fn cut_torn_tail(path: &Path) -> Result<TornTail, LogError> {
         cut_bytes: end.torn_bytes,
         kept,
     })
+}
+
+/// Adds `records`, the bytes of whole records another chain has behind the same position, to the chain
+/// at `path`, which must be `length` bytes long. They are on disk when this returns. A chain of another
+/// length is left as it is.
+pub fn extend(path: &Path, length: u64, records: &[u8]) -> io::Result<()> {
+    let (mut file, directory) = open_locked(path)?;
+    if file.metadata()?.len() != length {
+        return Err(io::Error::other("the chain is not of the length given"));
+    }
+    file.write_all(records)?;
+    file.sync_all()?;
+    directory.sync_all()
+}
+
+/// The chain at `path` open to append, with its lock held, and its directory.
+fn open_locked(path: &Path) -> io::Result<(File, File)> {
+    let parent = path
+        .parent()
+        .filter(|candidate| !candidate.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let directory = open_directory(parent)?;
+    let file = open_log_append_at(path, &directory)?;
+    match file.try_lock() {
+        Ok(()) => Ok((file, directory)),
+        Err(std::fs::TryLockError::WouldBlock) => Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "audit log is locked",
+        )),
+        Err(std::fs::TryLockError::Error(error)) => Err(error),
+    }
 }
 
 /// The whole records of the chain in `file`, and the bytes of the one it ends in the middle of.
@@ -164,4 +183,45 @@ fn keep(path: &Path, directory: &File, tail: &[u8]) -> io::Result<PathBuf> {
         return Ok(name);
     }
     Err(io::Error::other("no name is left for the bytes cut off"))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+    use crate::shell::append;
+    use oa_audit_core::{details, target, Action, Event, Role};
+
+    // Derivation: a chain cut back to its first record and given the bytes of its second is the chain it
+    // was, byte for byte. A length that is not the file's is another chain's, and the file is not touched.
+    // REQ: OA-REG-116
+    #[test]
+    fn a_chain_takes_the_records_another_has_behind_it_and_only_at_its_own_length() {
+        let path = std::env::temp_dir().join(format!("oa-audit-extend-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let (target, target_len) = target(b"svc-1").unwrap();
+        let (details, details_len) = details(b"approved").unwrap();
+        let event = Event {
+            principal: 4,
+            role: Role::Configure,
+            action: Action::Verify,
+            target,
+            target_len,
+            time_ns: 99,
+            details,
+            details_len,
+        };
+        let first = append(&path, Verified::genesis().checkpoint, event).unwrap();
+        let one = std::fs::read(&path).unwrap();
+        append(&path, first, event).unwrap();
+        let two = std::fs::read(&path).unwrap();
+        std::fs::write(&path, &one).unwrap();
+        let length = one.len() as u64;
+        extend(&path, length + 1, &two[one.len()..]).unwrap_err();
+        assert_eq!(std::fs::read(&path).unwrap(), one);
+        extend(&path, length, &two[one.len()..]).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), two);
+        assert_eq!(chain_end(&path).unwrap().verified.checkpoint.count, 2);
+        let _ = std::fs::remove_file(&path);
+    }
 }

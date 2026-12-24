@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-793 texts, 719 of them failures or refusals: 238 already named a next action, 422 changed to name one (264 of them say REPORT TO TECHNICIAN), 58 need none, 1 are held (their text is not changed yet, see the why of each row).
+795 texts, 721 of them failures or refusals: 238 already named a next action, 424 changed to name one (266 of them say REPORT TO TECHNICIAN), 58 need none, 1 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -802,3 +802,5 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-768 | `{what} {flight} TO {peer} NOT COMPLETED, NO ANSWER - COORDINATE BY VOICE` | a neighbour did not answer a plan transfer, handoff or point-out after it was sent again twice | COORDINATE BY VOICE | `crates/oa-ifc/src/notice.rs` |
 | MSG-769 | `{what} {flight} TO {peer} REFUSED: {reason} - COORDINATE BY VOICE` | a neighbour answered a plan transfer, handoff or point-out with a refusal and gave its reason | COORDINATE BY VOICE | `crates/oa-ifc/src/notice.rs` |
 | MSG-770 | `{what} {flight} TO {peer}: NEIGHBOUR HOLDS A DIFFERENT PICTURE - COORDINATE BY VOICE` | a neighbour acknowledged an exchange but stated a state, or a sector, other than the one sent | COORDINATE BY VOICE | `crates/oa-ifc/src/notice.rs` |
+| MSG-843 | `records of the audit file before this session may be missing here; REPORT TO TECHNICIAN` | an engine that takes over could not read the audit file of the one before, or could not write its own; why follows. An entry refused as not recorded may be on the old file | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/entry_chain_start.rs` |
+| MSG-844 | `records of the old audit file are of entries not in its log and not in force; REPORT TO TECHNICIAN` | an engine that takes over finds records on the audit file of the one before that the old input log knows nothing of; their count is ahead of the text | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/entry_chain_start.rs` |

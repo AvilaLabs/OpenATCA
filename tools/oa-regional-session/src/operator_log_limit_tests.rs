@@ -440,7 +440,7 @@ fn a_session_resumed_from_a_log_that_names_no_rules_names_them_in_its_own() {
     assert_eq!(file.finish().stop, None);
     let mut runtime = runtime_on(&preset);
     let file = FileLog::create(&new, sha).unwrap();
-    let (file, _) = crate::input_log_recover::resume(&old, file, &mut runtime).unwrap();
+    let (file, _) = crate::input_log_recover::resume(&old, None, file, &mut runtime).unwrap();
     assert_eq!(file.finish().stop, None);
     for (log, says) in [(&old, true), (&new, false)] {
         let said = crate::cli::replay_runtime_log(

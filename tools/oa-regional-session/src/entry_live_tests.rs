@@ -2030,7 +2030,7 @@ fn a_resumed_log_keeps_the_mode_its_own_records_gave_it() {
         )
         .unwrap();
         fresh.side_mut().entry_audit_path = Some(resume_dir.join("entry-audit.log"));
-        let (log, resumed) = crate::input_log_recover::resume(&old, fresh, &mut rt).unwrap();
+        let (log, resumed) = crate::input_log_recover::resume(&old, None, fresh, &mut rt).unwrap();
         assert!(resumed.records > 0);
         // It is rebuilt with nobody at it and goes on as the caller drives it; what was rebuilt is
         // on disk, and the chain is the old run's, written once.
@@ -3630,7 +3630,7 @@ fn a_resumed_log_names_the_rule_the_run_goes_on_under() {
         let mut fresh = FileLog::create(&dir.join("new.log"), adaptation).unwrap();
         fresh.side_mut().entry_audit_path = Some(dir.join("new-audit.log"));
         let old = dir.join("run.log");
-        let (log, _) = crate::input_log_recover::resume(&old, fresh, &mut rt).unwrap();
+        let (log, _) = crate::input_log_recover::resume(&old, None, fresh, &mut rt).unwrap();
         let now = crate::input_log_audit::EntryRule::Now;
         assert_eq!(crate::runtime::regional_entry_rule(&rt), now);
         let _ = log.finish();

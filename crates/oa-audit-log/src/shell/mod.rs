@@ -15,7 +15,7 @@ use oa_audit_core::{
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-pub use torn::{chain_end, cut_torn_tail, ChainEnd, TornTail};
+pub use torn::{chain_end, cut_torn_tail, extend, ChainEnd, TornTail};
 
 #[derive(Debug)]
 pub enum LogError {

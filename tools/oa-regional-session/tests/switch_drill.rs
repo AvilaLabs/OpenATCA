@@ -92,7 +92,8 @@ fn engine_child() {
     let mut first = 1;
     if let Some(old) = std::env::var_os("OA_SWITCH_OLD") {
         let began = Instant::now();
-        let (taken, resumed) = resume(Path::new(&old), log, &mut rt).expect("resume");
+        let (old, chain) = (Path::new(&old), Path::new(&old).with_file_name("chain"));
+        let (taken, resumed) = resume(old, Some(&chain), log, &mut rt).expect("resume");
         log = taken;
         first = u32::try_from(resumed.cutoffs).unwrap() + 1;
         println!("resumed\t{}\t{}", first - 1, began.elapsed().as_millis());
@@ -520,11 +521,11 @@ fn an_acknowledged_alert_over_a_switch() {
         let chain = |dir: &Path| std::fs::read(dir.join("chain")).unwrap_or_default();
         let (old, new) = (chain(&a), chain(&b));
         say!(
-            "ack\tshown first {shown_first}\tcutoffs suppressed after the switch {with}\tchain bytes {} then {}, the old is its start {}",
+            "ack\tshown first {shown_first}\tcutoffs suppressed after the switch {with}\tchain bytes {} then {}",
             old.len(),
-            new.len(),
-            new.starts_with(&old)
+            new.len()
         );
+        assert!(!old.is_empty() && new.starts_with(&old));
         assert_eq!(with > 0, shown_first);
         let _ = std::fs::remove_dir_all(a);
         let _ = std::fs::remove_dir_all(b);

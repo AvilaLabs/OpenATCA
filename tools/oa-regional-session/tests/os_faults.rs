@@ -140,7 +140,7 @@ fn engine_child() {
         if mode == "resume" {
             let old = PathBuf::from(env("OA_OS_FAULT_OLD").expect("the old log"));
             let fresh = make_log(&dir, &runtime, rolling);
-            let (log, resumed) = resume(&old, fresh, &mut runtime).expect("resume");
+            let (log, resumed) = resume(&old, None, fresh, &mut runtime).expect("resume");
             println!(
             "resumed\trecords\t{}\tcut_bytes\t{}\tcutoffs\t{}\tstate\t{}\tpanic\t{}\tstopped\t{}",
             resumed.records,

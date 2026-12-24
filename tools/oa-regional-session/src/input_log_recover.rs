@@ -90,6 +90,8 @@ pub struct Resumed {
     /// Where and why the new log stopped in the rebuild, if it did: it holds a part of the session,
     /// and another restart from it would lose the rest.
     pub new_log_stop: Option<crate::input_log::LogStop>,
+    /// What the old run's entry audit chain held behind the last flush its log holds.
+    pub chain: crate::entry_chain_start::Carried,
     /// Why the old run ended, when it ended by a panic: the line its panic hook wrote beside its
     /// log (`host_faults::install_panic_abort`).
     pub panic: Option<String>,
@@ -217,8 +219,12 @@ pub(crate) fn begin_own_run(
 /// recovered prefix is applied to `runtime` and written to `log`, a new log the caller made for the
 /// adaptation of `runtime`, as it is applied, so that the new log alone rebuilds the same session
 /// and the run goes on in it. The returned log takes the first input of the restarted run.
+///
+/// `old_chain` is the entry audit chain of that run, for a run that had one: a record it holds and its
+/// log does not is carried to the new chain, which is the file `log` was given.
 pub fn resume(
     old: &Path,
+    old_chain: Option<&Path>,
     mut log: crate::input_log_file::FileLog,
     runtime: &mut crate::runtime::RegionalRuntime,
 ) -> Result<(crate::input_log_file::FileLog, Resumed), String> {
@@ -251,6 +257,7 @@ pub fn resume(
     }
     begin_own_run(&mut log, runtime, &carried)?;
     log.end_rebuild();
+    let chain = carry_chain(old_chain, runtime);
     let new_log_stop = log.stop().cloned();
     Ok((
         log,
@@ -262,9 +269,30 @@ pub fn resume(
             last_state: carried.last_state,
             stopped: crate::log_stop::known(old),
             new_log_stop,
+            chain,
             panic: panic_reason(old),
         },
     ))
+}
+
+/// Has the rows that wait in the rebuilt session looked for on the old run's chain
+/// ([`crate::entry_chain_start::carry`]): the session's first input then takes those as recorded and
+/// the others as lost.
+fn carry_chain(
+    old: Option<&Path>,
+    runtime: &crate::runtime::RegionalRuntime,
+) -> crate::entry_chain_start::Carried {
+    let (Some((path, at)), Some(pending)) = (
+        crate::runtime::regional_entry_chain(runtime),
+        crate::runtime::regional_pending_entries(runtime),
+    ) else {
+        return crate::entry_chain_start::Carried::default();
+    };
+    let rows: Vec<_> = pending
+        .rows_from(pending.flushed())
+        .map(|(abs, row)| (abs, row.clone(), None))
+        .collect();
+    crate::entry_chain_start::carry(old, &path, at, &rows)
 }
 
 /// The reason the run that wrote `old` ended by a panic, if its hook left one beside the log.

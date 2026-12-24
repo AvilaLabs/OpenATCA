@@ -738,7 +738,7 @@ fn a_session_rebuilt_on_a_slow_disk_has_its_whole_log_on_disk_before_it_goes_on(
     fresh.side_mut().entry_audit_path = Some(again.join("entry-audit.log"));
     assert_eq!(fresh.pacing(), Some(crate::durable_sync::Pacing::Paced));
     slow_down_in(&again, Slow::EveryCall, Duration::from_millis(100));
-    let (log, resumed) = crate::input_log_recover::resume(&old, fresh, &mut rt).unwrap();
+    let (log, resumed) = crate::input_log_recover::resume(&old, None, fresh, &mut rt).unwrap();
     assert_eq!(log.session.stop(), None);
     assert_eq!(resumed.records, old_summary.records);
     let records = log.session.log().records();
@@ -777,7 +777,7 @@ fn a_restart_is_told_that_its_new_log_stopped_in_the_rebuild() {
     fresh.set_writer_limit_for_test(Duration::from_millis(300));
     // The sync of the last second: nothing after it in the rebuild would have found the failure.
     let held = crate::step_io::arm_held_after(&again, "input-log-sync", 9);
-    let (log, resumed) = crate::input_log_recover::resume(&old, fresh, &mut rt).unwrap();
+    let (log, resumed) = crate::input_log_recover::resume(&old, None, fresh, &mut rt).unwrap();
     assert!(held.held());
     assert_eq!(resumed.stopped, None, "the old log is whole");
     assert_eq!(

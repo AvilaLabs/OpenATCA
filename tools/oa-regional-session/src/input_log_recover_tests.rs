@@ -163,7 +163,7 @@ fn a_whole_record_of_a_kind_not_known_refuses_the_log_and_is_not_cut() {
     let mut runtime = runtime();
     let adaptation = regional_adaptation_sha256(&runtime);
     let new = FileLog::create(&dir.join("new.oalog"), adaptation).unwrap();
-    let refused = crate::input_log_recover::resume(&later, new, &mut runtime)
+    let refused = crate::input_log_recover::resume(&later, None, new, &mut runtime)
         .map(|_| ())
         .unwrap_err();
     assert!(refused.contains("kind 200"), "{refused}");
@@ -286,7 +286,7 @@ fn the_first_frame_after_a_restart_is_new_to_a_display_when_the_log_lost_the_las
         let new = dir.join(format!("run-{restart}.log"));
         let fresh = FileLog::create(&new, model).unwrap();
         let (mut log, resumed) =
-            crate::input_log_recover::resume(&old, fresh, &mut runtime).unwrap();
+            crate::input_log_recover::resume(&old, None, fresh, &mut runtime).unwrap();
         assert_eq!(resumed.cutoffs, 4);
         let input = LogInput::Step {
             batch: load.batch(5).unwrap(),
@@ -361,7 +361,7 @@ fn what_the_old_engine_said_of_itself_does_not_stand_after_a_resume() {
     let mut runtime = self::runtime();
     let new = dir.join("new.log");
     let fresh = FileLog::create(&new, model).unwrap();
-    let (mut log, _) = crate::input_log_recover::resume(&old, fresh, &mut runtime).unwrap();
+    let (mut log, _) = crate::input_log_recover::resume(&old, None, fresh, &mut runtime).unwrap();
     log.apply(&mut runtime, &step(3));
     assert_eq!(said(&runtime), [""; 0]);
     assert_eq!(log.finish().stop, None);

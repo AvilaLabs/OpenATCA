@@ -16,26 +16,54 @@ struct Restarted {
     kept: Option<Vec<u8>>,
 }
 
-/// A session with one record on its chain is killed with an entry waiting: the log holds the entry
-/// and no flush of its record. `left` makes the chain the crash leaves of the whole one, given where
-/// the last record begins. The restart takes two more commands.
-fn restarted(name: &str, left: impl Fn(&[u8], usize) -> Vec<u8>) -> Restarted {
+/// What a session with one record on its chain left when it was killed with an entry waiting.
+struct Killed {
+    /// Its log to the entry, with no flush of its record, and to the cutoff before the entry.
+    log: Vec<u8>,
+    log_before: Vec<u8>,
+    /// The chain with the entry's record on it, and where that begins.
+    chain: Vec<u8>,
+    first: usize,
+    /// The second after the last it stepped.
+    next: i64,
+}
+
+fn killed(name: &str) -> Killed {
     let mut live = Live::start(&format!("torn-{name}"), None, None, &[]);
     live.refused_commands(1);
     live.settle(Duration::from_secs(5));
     until_flushed(&mut live);
     let chain = live.dir.join("entry-audit.log");
     let first = bytes_of(&chain).len();
+    let before = live.log.session.log().records();
     live.enter(SECOND);
-    let kept_records = live.log.session.log().records();
+    let entered = live.log.session.log().records();
     until_flushed(&mut live);
-    let whole = bytes_of(&chain);
+    let chain = bytes_of(&chain);
     let next = live.now_ns + SECOND;
     let log_path = live.dir.join("run.log");
     let (_, dir) = live.finish();
-    let kept = prefix(&bytes_of(&log_path), kept_records);
+    let log = bytes_of(&log_path);
     let _ = std::fs::remove_dir_all(dir);
+    Killed {
+        log: prefix(&log, entered),
+        log_before: prefix(&log, before),
+        chain,
+        first,
+        next,
+    }
+}
 
+/// The session of [`killed`] goes on from its log. `left` makes the chain the crash leaves of the
+/// whole one, given where the last record begins. The restart takes two more commands.
+fn restarted(name: &str, left: impl Fn(&[u8], usize) -> Vec<u8>) -> Restarted {
+    let Killed {
+        log: kept,
+        chain: whole,
+        first,
+        next,
+        ..
+    } = killed(name);
     let dir = scratch(&format!("torn-{name}-again"));
     let chain = dir.join("entry-audit.log");
     let mut side = InputSide::in_dir(&dir);
@@ -141,6 +169,109 @@ fn an_entry_whose_record_the_crash_cut_short_is_refused_as_one_that_was_never_re
     }
 }
 
+// Derivation: an engine is killed with an entry waiting, and another takes over on a chain file of its
+// own. The entry's record is on the old chain whole, not at all, or cut short; or the old chain is
+// another session's, or not given; or it holds a record its log knows nothing of. A record that is
+// there is on the new chain too, whose start is then the old chain; one that is not is lost on both.
+// The entry is refused once in each case and changes nothing, what could not be carried is said, and
+// the old file is as it was.
+// REQ: OA-REG-109, OA-REG-116
+#[test]
+fn the_record_of_a_waiting_entry_is_on_the_chains_of_both_engines_or_on_neither() {
+    let old = killed("carry");
+    let whole = old.chain.len();
+    let another = another_sessions();
+    // The log and the chain left, the length of the old chain that the new one has, and the records on
+    // the old chain that the log does not know.
+    type Case<'a> = (&'a str, &'a [u8], Option<&'a [u8]>, usize, u64);
+    let cases: [Case<'_>; 6] = [
+        ("whole", &old.log, Some(&old.chain), whole, 0),
+        (
+            "absent",
+            &old.log,
+            Some(&old.chain[..old.first]),
+            old.first,
+            0,
+        ),
+        (
+            "torn",
+            &old.log,
+            Some(&old.chain[..whole - 9]),
+            old.first,
+            0,
+        ),
+        ("another", &old.log, Some(&another), old.first, 0),
+        ("not-given", &old.log, None, old.first, 0),
+        (
+            "not-logged",
+            &old.log_before,
+            Some(&old.chain),
+            old.first,
+            1,
+        ),
+    ];
+    let _alone = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for (name, log, chain, same, unknown) in cases {
+        let dir = scratch(&format!("carry-{name}"));
+        let (log_path, old_chain) = (dir.join("run.log"), dir.join("old-audit.log"));
+        std::fs::write(&log_path, log).unwrap();
+        if let Some(chain) = chain {
+            std::fs::write(&old_chain, chain).unwrap();
+        }
+        let new_chain = dir.join("entry-audit.log");
+        let mut rt = runtime();
+        let adaptation = crate::runtime::regional_adaptation_sha256(&rt);
+        let mut fresh = FileLog::create(&dir.join("new.log"), adaptation).unwrap();
+        fresh.side_mut().entry_audit_path = Some(new_chain.clone());
+        let given = chain.map(|_| old_chain.as_path());
+        let (mut session, resumed) =
+            crate::input_log_recover::resume(&log_path, given, fresh, &mut rt).unwrap();
+        let carried = &resumed.chain;
+        let landed = u64::from(same == whole);
+        assert_eq!(
+            (carried.records, carried.unknown),
+            (landed, unknown),
+            "{name}"
+        );
+        let faulted = matches!(name, "another" | "not-given");
+        assert_eq!(carried.fault.is_some(), faulted, "{name}: {carried:?}");
+        assert!(
+            bytes_of(&new_chain) == old.chain[..same],
+            "{name}: the new chain"
+        );
+
+        session.apply(&mut rt, &batch(old.next, vec![position(old.next, 900)]));
+        let began = Instant::now();
+        while regional_pending_entries(&rt).unwrap().outbox_len() > 0 {
+            assert!(
+                began.elapsed() < GATE_WAIT,
+                "{name}: the rows were not flushed"
+            );
+            session.wait_for_entries(&mut rt, GATE_WAIT);
+            session.settle_due(&mut rt);
+        }
+        assert!(regional_pending_entries(&rt).unwrap().is_empty(), "{name}");
+        assert_eq!(
+            oa_flight::po_open(regional_pointouts(&rt)).count(),
+            0,
+            "{name}"
+        );
+        let (listed, _) = crate::runtime::regional_unapplied(&rt);
+        assert_eq!(listed.len() as u64, landed, "{name}: recorded, not applied");
+        let at = crate::runtime::regional_entry_checkpoint(&rt).unwrap();
+        // The first record, the entry's own or the marker of its loss, and the refusal.
+        assert_eq!(at.count, if unknown > 0 { 1 } else { 3 }, "{name}");
+        oa_audit_log::shell::verify(&new_chain, at).unwrap();
+        assert_eq!(session.finish().stop, None, "{name}");
+        if let Some(chain) = chain {
+            assert!(bytes_of(&old_chain) == chain, "{name}: the old chain");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 // Derivation: a last record that is whole and wrong, damage ahead of it, and the torn chain of
 // another session, which does not hold the position the log ends at. None is what a crash leaves:
 // not a byte of the file changes, the entry is refused, and nothing is recorded behind it.
@@ -208,7 +339,7 @@ fn a_restart_given_a_chain_that_holds_records_is_refused_and_one_torn_in_its_fir
         let adaptation = crate::runtime::regional_adaptation_sha256(&rt);
         let mut fresh = FileLog::create(&again.join("new.log"), adaptation).unwrap();
         fresh.side_mut().entry_audit_path = Some(chain.clone());
-        let resumed = crate::input_log_recover::resume(&old, fresh, &mut rt);
+        let resumed = crate::input_log_recover::resume(&old, None, fresh, &mut rt);
         let after = bytes_of(&chain);
         match (says, resumed) {
             (Some(says), Err(why)) => {

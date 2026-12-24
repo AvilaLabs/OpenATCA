@@ -2411,6 +2411,15 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     `what_did_not_land_is_counted_with_what_the_outbox_lost_and_marked_ahead_of_the_next_record`). While a session is
     rebuilt from an old log its rows are written where that log says and by nothing else. A held command that was never checked is refused before one
     that was, so no record is queued for a command that is only refused.
+  - **Another engine.** An engine that takes over writes a chain file of its own, which its rebuild makes the old one as far as
+    the last flush the old log holds. `resume` is given the old file and carries over the records behind that which are rows the log waits
+    for (`entry_chain_start::carry`), and the restart above finds them. So an entry a controller made is in force, or it is refused aloud, once; and its record is on the chains of
+    both engines, or on neither and marked as lost. The old file is not changed.
+    `Resumed::chain` and the error stream say when the old file is not there, is another session's or could not be carried: an entry refused as not
+    recorded may then be on it. They also count the records on it that the old log knows nothing of, which a session leaves when its log stopped
+    before it: those entries are not in force, they are not carried, and no status on the display says so (limit)
+    (`the_record_of_a_waiting_entry_is_on_the_chains_of_both_engines_or_on_neither`, `tests/switch_drill.rs`:
+    `an_acknowledged_alert_over_a_switch`).
   - **Loops.** The loops that serve a session wait on the writers' wake (a row result published, a cutoff durable,
     the log failed) bounded by the nearest deadline of the entries, never on a sleep, and a wake that is lost or
     early does no harm.

@@ -1234,7 +1234,7 @@ fn a_training_record_that_is_not_first_refuses_the_log_at_replay_resume_and_expo
     let mut runtime = dense_runtime();
     let adaptation = crate::runtime::regional_adaptation_sha256(&runtime);
     let new = crate::input_log_file::FileLog::create(&dir.join("new.oalog"), adaptation).unwrap();
-    let refused = crate::input_log_recover::resume(&old, new, &mut runtime)
+    let refused = crate::input_log_recover::resume(&old, None, new, &mut runtime)
         .map(|_| ())
         .unwrap_err();
     assert!(refused.contains(named), "{refused}");
@@ -1255,7 +1255,7 @@ fn the_log_of_a_training_run_is_not_resumed_as_a_live_run_and_nothing_is_written
     let mut runtime = dense_runtime();
     let adaptation = crate::runtime::regional_adaptation_sha256(&runtime);
     let new = crate::input_log_file::FileLog::create(&dir.join("new.oalog"), adaptation).unwrap();
-    let refused = crate::input_log_recover::resume(&old, new, &mut runtime)
+    let refused = crate::input_log_recover::resume(&old, None, new, &mut runtime)
         .map(|_| ())
         .unwrap_err();
     assert!(
