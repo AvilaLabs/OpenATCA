@@ -87,8 +87,7 @@ use oa_ifc::{
 /// The most neighbours (our own limit; an ARTCC has a dozen neighbours at most, and each costs a
 /// feed line, of which the banner has room for three).
 pub const MAX_NEIGHBOURS: usize = 8;
-/// The most flights bound at once (our own limit: a sector's coordinated flights, a small part of
-/// the flight table).
+/// The most flights bound at once (our own limit, a small part of the flight table).
 pub const MAX_BOUND: usize = 64;
 /// The most open handoffs and point-outs kept per neighbour (our own limit, the exchange table of
 /// the link).

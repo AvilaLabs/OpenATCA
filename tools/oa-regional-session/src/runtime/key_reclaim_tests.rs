@@ -16,7 +16,7 @@ use oa_flight::key_gufi;
 const PLAN_ID: [u8; 12] = *b"PLAN00000001";
 
 /// A session whose flight table and key ledger hold `flights`, with a bank of `codes` codes.
-fn session(flights: usize, codes: Option<u16>) -> RegionalRuntime {
+pub(crate) fn session(flights: usize, codes: Option<u16>) -> RegionalRuntime {
     let mut profile: RegionalRunProfile = SMALL_EDGE_TEST_PROFILE;
     profile.max_flights = flights;
     profile.max_events_per_receipt = RECORDED_HOUR_MAX_EVENTS_PER_RECEIPT;
@@ -37,7 +37,12 @@ fn session(flights: usize, codes: Option<u16>) -> RegionalRuntime {
     runtime
 }
 
-fn event(second: i64, sequence: u64, gufi: u128, operation: FlightOperation) -> NormalizedEvent {
+pub(crate) fn event(
+    second: i64,
+    sequence: u64,
+    gufi: u128,
+    operation: FlightOperation,
+) -> NormalizedEvent {
     let receipt_ns = second * SECOND_NS;
     NormalizedEvent {
         receipt_ns,
@@ -55,7 +60,7 @@ fn event(second: i64, sequence: u64, gufi: u128, operation: FlightOperation) -> 
     }
 }
 
-fn plan(status: u8) -> FlightOperation {
+pub(crate) fn plan(status: u8) -> FlightOperation {
     FlightOperation::SetPlan {
         plan_id: PLAN_ID,
         status,
@@ -63,7 +68,7 @@ fn plan(status: u8) -> FlightOperation {
 }
 
 /// Steps one cutoff and gives the items it set aside, each with its reason bits.
-fn step(
+pub(crate) fn step(
     runtime: &mut RegionalRuntime,
     second: i64,
     events: Vec<NormalizedEvent>,
@@ -206,7 +211,7 @@ fn a_walk_left_out_changes_no_key_no_flight_and_no_refusal() {
 }
 
 /// A full table of `flights` live active plans, the flights 1 up.
-fn full(flights: u128) -> RegionalRuntime {
+pub(crate) fn full(flights: u128) -> RegionalRuntime {
     let mut runtime = session(flights as usize, None);
     let events = (1..=flights)
         .map(|gufi| event(1, gufi as u64, gufi, plan(oa_flight::ST_ACTIVE)))
@@ -216,7 +221,7 @@ fn full(flights: u128) -> RegionalRuntime {
     runtime
 }
 
-fn keys(runtime: &RegionalRuntime) -> Vec<u128> {
+pub(crate) fn keys(runtime: &RegionalRuntime) -> Vec<u128> {
     ledger(runtime).into_iter().map(|(gufi, _)| gufi).collect()
 }
 

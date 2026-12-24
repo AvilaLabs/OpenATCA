@@ -21,6 +21,7 @@ use crate::session::{
 use crate::surveillance::{self, Surveillance, SurveillanceConfig, SurveillanceFrame};
 use oa_adapt::manifest::VerifiedPackage;
 use oa_airspace::core::model::Model;
+use oa_display::core::alert_markers::MAX_ALERT_MARKERS;
 use oa_display::core::ownership::{HandoffField, OwnerField, OwnershipLine, OwnershipPhase};
 use oa_flight::trajectory::{PerformanceEnvelope, TrajectoryIssueOutput, VerticalProfileOutput};
 use oa_quarantine::{
@@ -34,6 +35,7 @@ use std::path::Path;
 
 use crate::stage_clock::{self, Stage};
 
+mod flight_refusals;
 mod held;
 mod hold_entries;
 mod host_power;
@@ -44,6 +46,7 @@ pub(crate) mod package_approval;
 #[path = "presentation.rs"]
 mod presentation;
 mod unwaited;
+pub(crate) use flight_refusals::regional_flights_not_taken_told;
 pub(crate) use held::{run_held, HeldPass};
 use hold_entries::hold_flight_lookup;
 pub(crate) use hold_entries::regional_hold_told;
@@ -52,7 +55,7 @@ pub use hold_entries::{
     regional_hold_version,
 };
 pub use host_power::{regional_set_node, regional_set_power};
-use key_reclaim::reclaim_retired_flight_keys;
+use key_reclaim::{commit_flight_key, reclaim_retired_flight_keys};
 use neighbours::regional_neighbour_with;
 pub(crate) use neighbours::tell_neighbour_notices;
 pub(crate) use neighbours::{
@@ -691,6 +694,8 @@ pub struct RegionalRuntime {
     selected_mode: RegionalAutomationMode,
     last_automation: RegionalAutomationStatus,
     known_flights: Vec<KnownFlight>,
+    /// The flights not taken for want of room, for the standing notice.
+    flights_not_taken: flight_refusals::FlightsNotTaken,
     /// Special-use volumes the conflict probe tests each active flight against: those of the
     /// airspace model at start, or the set supplied by `regional_set_sua_volumes`.
     sua_volumes: Vec<SuaVolume>,
@@ -769,6 +774,10 @@ impl crate::memory_guard::ReservedTables for RegionalRuntime {
         visit("runtime.views", &mut self.views);
         visit("runtime.observed", &mut self.observed);
         visit("runtime.known_flights", &mut self.known_flights);
+        visit(
+            "runtime.flights_not_taken",
+            &mut self.flights_not_taken.listed,
+        );
     }
 }
 
@@ -984,6 +993,8 @@ impl RegionalRuntime {
         rows.vec(RUNTIME, "runtime.views (target views)", &self.views);
         rows.vec(RUNTIME, "runtime.observed", &self.observed);
         rows.vec(RUNTIME, "runtime.known_flights", &self.known_flights);
+        let listed = &self.flights_not_taken.listed;
+        rows.vec(RUNTIME, "runtime.flights_not_taken", listed);
         rows.string(RUNTIME, "runtime.console_text", &self.console_text);
         if let Some(p) = self.presentation.as_deref() {
             p.memory_rows(rows);
@@ -1072,6 +1083,7 @@ impl RegionalRuntime {
                 &self.known_flights,
                 self.known_flights.capacity(),
             )?,
+            flights_not_taken: self.flights_not_taken.checkpoint_clone()?,
             sua_volumes: crate::checkpoint::clone_vec(
                 &self.sua_volumes,
                 self.sua_volumes.capacity(),
@@ -1891,55 +1903,6 @@ fn preflight_flight_key(
         }
         Err(_) => Ok(KeyPreflight::LedgerFull),
     }
-}
-
-fn commit_flight_key(
-    runtime: &mut RegionalRuntime,
-    pending: Option<(oa_flight::FlightKey, usize)>,
-    event: &crate::input::NormalizedEvent,
-    outcome: flight::FlightApplyOutcome,
-) -> Result<(), String> {
-    let Some(key) = event_flight_key(event) else {
-        return Ok(());
-    };
-    if outcome.adapter_refusal.is_some()
-        || !matches!(outcome.operation, Some(oa_flight::Outcome::Applied))
-    {
-        return Ok(());
-    }
-    let source_current = flight_source_is_current(
-        event.source_ns,
-        event.input_receipt_ns,
-        flight_lease_max_age_ns(runtime, event),
-    );
-    match pending {
-        Some((pending_key, insert_at)) if pending_key == key => {
-            runtime.known_flights.insert(
-                insert_at,
-                KnownFlight {
-                    key,
-                    last_consumed_receipt_ns: source_current.then_some(event.input_receipt_ns),
-                },
-            );
-        }
-        Some(_) => return Err("flight-key reservation does not match committed event".into()),
-        None => {
-            let index = match flight_key_search(&runtime.known_flights, key)? {
-                Ok(index) => index,
-                Err(_) => {
-                    return Err("successful flight event missing from bounded key ledger".into());
-                }
-            };
-            let known = runtime
-                .known_flights
-                .get_mut(index)
-                .ok_or("successful flight key ledger index invariant")?;
-            if source_current {
-                known.last_consumed_receipt_ns = Some(event.input_receipt_ns);
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Counts a liveness operation's end for the run report, when the run counts them: how the table
@@ -5722,10 +5685,7 @@ fn regional_new_with_source_identity_and_checkpoint(
             &model,
             adaptation,
             *sha,
-            profile
-                .surveillance
-                .max_tracks
-                .min(oa_display::core::alert_markers::MAX_ALERT_MARKERS),
+            profile.surveillance.max_tracks.min(MAX_ALERT_MARKERS),
         )?,
         None => crate::final_monitor::FinalMonitorSession::not_configured(),
     };
@@ -5806,6 +5766,7 @@ fn regional_new_with_source_identity_and_checkpoint(
             fusion_off: true,
         },
         known_flights: Vec::with_capacity(profile.max_flights),
+        flights_not_taken: flight_refusals::FlightsNotTaken::new(),
         sua_volumes: sua.volumes,
         sua_not_loaded: sua.not_loaded,
         probe_workspace: std::sync::Arc::new(std::sync::Mutex::new(ProbeWorkspace::new(
@@ -6261,7 +6222,8 @@ fn execute(
                         flight::flight_record_adapter_refusal(&mut runtime.flights, reason)
                     }
                     None if flight_capacity_refusal => {
-                        flight::flight_record_capacity_refusal(&mut runtime.flights)
+                        flight::flight_record_capacity_refusal(&mut runtime.flights);
+                        runtime.flights_not_taken.refused(event);
                     }
                     None => flight::flight_record_external_refusal(&mut runtime.flights),
                 },
@@ -6322,6 +6284,8 @@ fn execute(
     surveillance::set_log_behind_notice(&mut runtime.surveillance, runtime.log_behind);
     let code_notice = regional_no_code_notice(runtime);
     surveillance::set_code_notice(&mut runtime.surveillance, code_notice);
+    let not_taken = flight_refusals::cutoff_notice(runtime, batch.receipt_ns);
+    surveillance::set_flight_table_notice(&mut runtime.surveillance, not_taken);
     // What counts as owned on the scope follows the sectors this console's position holds, read
     // at the cutoff. With no sector config or no position the picture is the unchanged one.
     let held_sectors = runtime
@@ -12478,10 +12442,11 @@ mod memory_guard_tests {
         // Another 256 for the range round the tracker's rate (OA-CA-087): the conflict alert's row
         // grew 8 bytes (48 to 56), in two buffers of 16 rows. 320 bytes less for the separation mode:
         // a preset with no minimum below 5 NM reserves none of its per-track lists, which were 16
-        // slots of 20 bytes (OA-CA-090).
+        // slots of 20 bytes (OA-CA-090). Another 81,920 for the flights not taken for want of room:
+        // 1,024 of 80 bytes (OA-REG-146).
         assert_eq!(
             (report.reserved_bytes, used, report.prefaulted_bytes),
-            (8_624_560, 64, 8_624_496)
+            (8_706_480, 64, 8_706_416)
         );
         // A second pass writes the same pages and changes nothing.
         let again = prefault_all(&mut runtime);
@@ -12545,8 +12510,8 @@ mod memory_guard_tests {
         // state of a track: 16 track slots of 1 byte (OA-CA-079). Another 256 for the range round
         // the tracker's rate: the conflict alert's row 8 bytes larger, in two buffers of 16 rows
         // (OA-CA-087). 320 bytes less for the separation mode, which reserves nothing under a preset
-        // with no minimum below 5 NM (OA-CA-090).
-        assert_eq!((reserved, prefaulted), (9_074_992, 9_074_928));
+        // with no minimum below 5 NM (OA-CA-090). Another 81,920 for the flights not taken (OA-REG-146).
+        assert_eq!((reserved, prefaulted), (9_156_912, 9_156_848));
         assert!(
             line.starts_with(&format!(
                 "memory: reserved={reserved} prefaulted={prefaulted} ceiling="

@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-820 texts, 745 of them failures or refusals: 251 already named a next action, 434 changed to name one (274 of them say REPORT TO TECHNICIAN), 59 need none, 1 are held (their text is not changed yet, see the why of each row).
+822 texts, 747 of them failures or refusals: 251 already named a next action, 436 changed to name one (276 of them say REPORT TO TECHNICIAN), 59 need none, 1 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -829,3 +829,5 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-864 | `NBR requires an ACTOR; enter ACTOR 1 or ACTOR 2` | NBR is entered before ACTOR is set | enter ACTOR 1 or ACTOR 2 | `tools/oa-regional-session/src/operator_neighbour.rs` |
 | MSG-865 | `NBR requires a selected flight that is current; SELECT the flight again` | NBR is entered with no flight selected, or the selected one is gone or is another now | SELECT the flight | `tools/oa-regional-session/src/operator_neighbour.rs` |
 | MSG-866 | `{n} MORE NEIGHBOUR NOTICES - CHECK HANDOFFS AND POINT OUTS` | more notices of the exchange with the neighbours stand than the frame has places for | CHECK HANDOFFS AND POINT OUTS | `tools/oa-regional-session/src/interfacility/strip.rs` |
+| MSG-890 | `FLIGHT TABLE FULL {count} FLIGHTS NOT TAKEN - NO FLIGHT DATA FOR THEM - REPORT TO TECHNICIAN` | the flight table or its key ledger is full and flights were refused in the last 10 minutes; their number is in the text | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/runtime/flight_refusals.rs` |
+| MSG-891 | `FLIGHT TABLE FULL OVER 1024 FLIGHTS NOT TAKEN - NO FLIGHT DATA FOR THEM - REPORT TO TECHNICIAN` | as MSG-890, with more flights refused than the engine can tell apart | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/runtime/flight_refusals.rs` |

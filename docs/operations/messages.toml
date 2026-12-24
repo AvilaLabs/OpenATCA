@@ -11556,3 +11556,33 @@ why = "why the end of a session is not on its chain, said after the line that sa
 source = "tools/oa-regional-session/src/operator_session.rs"
 text = "the entry chain did not take it"
 why = "why the end of a session is not on its chain, said after the line that says so"
+
+[[message]]
+id = "MSG-890"
+text = " FLIGHTS NOT TAKEN - NO FLIGHT DATA FOR THEM - REPORT TO TECHNICIAN"
+template = "FLIGHT TABLE FULL {count} FLIGHTS NOT TAKEN - NO FLIGHT DATA FOR THEM - REPORT TO TECHNICIAN"
+condition = "the flight table or its key ledger is full and flights were refused in the last 10 minutes; their number is in the text"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/runtime/flight_refusals.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "how many flights the engine can hold is a matter of its configuration, and no facility procedure for it is known to us"
+
+[[message]]
+id = "MSG-891"
+text = "FLIGHT TABLE FULL OVER 1024 FLIGHTS NOT TAKEN - NO FLIGHT DATA FOR THEM - REPORT TO TECHNICIAN"
+condition = "as MSG-890, with more flights refused than the engine can tell apart"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/runtime/flight_refusals.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "how many flights the engine can hold is a matter of its configuration, and no facility procedure for it is known to us"
+

@@ -1,6 +1,9 @@
-//! Freeing the keys of ended flights from the session's full-key ledger.
+//! The session's full-key ledger: a taken flight's key put into it, and the keys of ended flights freed.
 
-use super::RegionalRuntime;
+use super::{
+    event_flight_key, flight_key_search, flight_lease_max_age_ns, flight_source_is_current,
+    KnownFlight, RegionalRuntime,
+};
 use crate::flight;
 
 /// C7 budget for terminal-key retirement when the view ledger reaches its configured capacity.
@@ -74,6 +77,57 @@ pub(super) fn reclaim_retired_flight_keys(
     Ok(())
 }
 
+/// Puts the key of a flight message that was applied into the ledger, or renews its receipt time.
+pub(super) fn commit_flight_key(
+    runtime: &mut RegionalRuntime,
+    pending: Option<(oa_flight::FlightKey, usize)>,
+    event: &crate::input::NormalizedEvent,
+    outcome: flight::FlightApplyOutcome,
+) -> Result<(), String> {
+    let Some(key) = event_flight_key(event) else {
+        return Ok(());
+    };
+    if outcome.adapter_refusal.is_some()
+        || !matches!(outcome.operation, Some(oa_flight::Outcome::Applied))
+    {
+        return Ok(());
+    }
+    runtime.flights_not_taken.taken(&key);
+    let source_current = flight_source_is_current(
+        event.source_ns,
+        event.input_receipt_ns,
+        flight_lease_max_age_ns(runtime, event),
+    );
+    match pending {
+        Some((pending_key, insert_at)) if pending_key == key => {
+            runtime.known_flights.insert(
+                insert_at,
+                KnownFlight {
+                    key,
+                    last_consumed_receipt_ns: source_current.then_some(event.input_receipt_ns),
+                },
+            );
+        }
+        Some(_) => return Err("flight-key reservation does not match committed event".into()),
+        None => {
+            let index = match flight_key_search(&runtime.known_flights, key)? {
+                Ok(index) => index,
+                Err(_) => {
+                    return Err("successful flight event missing from bounded key ledger".into());
+                }
+            };
+            let known = runtime
+                .known_flights
+                .get_mut(index)
+                .ok_or("successful flight key ledger index invariant")?;
+            if source_current {
+                known.last_consumed_receipt_ns = Some(event.input_receipt_ns);
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[path = "key_reclaim_tests.rs"]
-mod tests;
+pub(super) mod tests;

@@ -8,10 +8,9 @@ use crate::interfacility::strip::NeighbourStrip;
 use crate::radar_fusion::{OfferedCallsign, SameTime};
 use crate::raw_fallback::{Offer, RawFrameStats};
 use crate::stage_clock::{self, Stage};
-use crate::track_counts::{
-    alert_track_lost_text, tracker_stats_delta, tracks_not_shown_breakdown_text, LostAlertTrack,
-    TrackLossFrame, TrackLossState,
-};
+#[cfg(test)]
+use crate::track_counts::alert_track_lost_text;
+use crate::track_counts::{tracker_stats_delta, LostAlertTrack, TrackLossFrame, TrackLossState};
 use oa_airspace::core::model::Model;
 use oa_ca::{
     alert_log_clear, alert_log_new, ca_cycle_with_inhibits, ca_new, ca_open, ca_preset_apply,
@@ -65,6 +64,11 @@ pub use key_rename::KeyRename;
 mod fused_notes;
 mod ground_records;
 mod publish;
+mod strip_notices;
+use strip_notices::strip_notice_parts;
+pub(crate) use strip_notices::{
+    set_flight_table_notice, surveillance_has_strip_notices, surveillance_strip_notices,
+};
 mod tracks;
 use crate::session::is_phase_candidate;
 use fused_notes::note_fused_frame;
@@ -704,6 +708,8 @@ pub struct Surveillance {
     /// Live flights holding no beacon code, `None` without a bank or when there are none
     /// (OA-FLT-065); the last part of the track-loss row, and the first to give way.
     notice_codes: Option<String>,
+    /// Flights not taken for want of room, `None` when there is room or none was refused lately.
+    notice_flight_table: Option<String>,
     /// The converging-runway ghosts to draw and their status text (OA-DSP-130); `None` unless the
     /// run gave a CRDA config. Display only: nothing here is read by any safety net.
     crda: Option<Box<CrdaDraw>>,
@@ -1477,6 +1483,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         notice_route: source.notice_route.clone(),
         notice_hold: source.notice_hold.clone(),
         notice_codes: source.notice_codes.clone(),
+        notice_flight_table: source.notice_flight_table.clone(),
         crda: source.crda.clone(),
         wake: source.wake.clone(),
         sua: source.sua.clone(),
@@ -3021,6 +3028,7 @@ pub fn surveillance_new_with_profile_and_ca(
         notice_route: None,
         notice_hold: None,
         notice_codes: None,
+        notice_flight_table: None,
         crda: None,
         wake: None,
         sua: None,
@@ -4326,6 +4334,7 @@ pub fn surveillance_begin(s: &mut Surveillance, time_ns: i64) -> Result<(), Stri
     s.notice_alt.clear();
     s.notice_hold = None;
     s.notice_codes = None;
+    s.notice_flight_table = None;
     s.display_scratch.crda_notice = None;
     s.display_scratch.wake_notice = None;
     if let Some(crda) = s.crda.as_deref_mut() {
@@ -7817,77 +7826,11 @@ pub(crate) fn surveillance_strip_facts(s: &Surveillance) -> StripFacts {
     }
 }
 
-/// True when the engine raises a capacity or loss notice this frame (the inputs set aside, the
-/// tracks not shown, the tracks lost), so that [`surveillance_strip_notices`] has something to say.
-pub(crate) fn surveillance_has_strip_notices(s: &Surveillance) -> bool {
-    s.notice_refused_inputs.is_some()
-        || s.notice_tracks_not_shown > 0
-        || !s.notice_lost_tracks.is_empty()
-}
-
-/// The track-loss notices the engine raises, each as the strip draws it, with the subject that
-/// names it: 1 the inputs set aside, 2 the tracks not shown, 3 the alert tracks lost. The count of
-/// data blocks a display could not place or shortened is the display's own and is not among them.
-pub(crate) fn surveillance_strip_notices(s: &Surveillance) -> Vec<(u8, String)> {
-    let mut loss = Vec::with_capacity(3);
-    if let Some(text) = &s.notice_refused_inputs {
-        loss.push((1, text.clone()));
-    }
-    if s.notice_tracks_not_shown > 0 {
-        loss.push((
-            2,
-            tracks_not_shown_breakdown_text(
-                s.notice_tracks_not_shown,
-                s.notice_flood.0,
-                s.notice_flood.1,
-            ),
-        ));
-    }
-    if let Some(text) = alert_track_lost_text(&s.notice_lost_tracks) {
-        loss.push((3, text));
-    }
-    loss
-}
-
 /// The raw picture's two lines when the frame is drawn as it: the notice and the age line.
 pub(crate) fn surveillance_raw_notice(s: &Surveillance, time_ns: i64) -> Option<String> {
     s.raw
         .is_active()
         .then(|| raw_age_line(s.raw.newest_age_ns(time_ns), s.raw.counts().frame.not_shown))
-}
-
-/// The data-block notice and the track-loss notices the current frame's strip carries, each as it
-/// is drawn (the track-loss parts are joined into their own row).
-fn strip_notice_parts(s: &Surveillance) -> Result<(Option<String>, Vec<String>), String> {
-    let data_block = if s.data_blocks_not_placed > 0 {
-        let notice =
-            oa_display::core::status_strip::data_block_notice_text(s.data_blocks_not_placed)
-                .map_err(err)?;
-        Some(oa_display::core::text::text_str(&notice).to_owned())
-    } else {
-        None
-    };
-    let mut loss = Vec::with_capacity(4);
-    if let Some(text) = &s.notice_refused_inputs {
-        loss.push(text.clone());
-    }
-    if s.notice_tracks_not_shown > 0 {
-        loss.push(tracks_not_shown_breakdown_text(
-            s.notice_tracks_not_shown,
-            s.notice_flood.0,
-            s.notice_flood.1,
-        ));
-    }
-    if let Some(text) = alert_track_lost_text(&s.notice_lost_tracks) {
-        loss.push(text);
-    }
-    if s.data_blocks_decluttered > 0 {
-        let notice =
-            oa_display::core::status_strip::declutter_notice_text(s.data_blocks_decluttered)
-                .map_err(err)?;
-        loss.push(oa_display::core::text::text_str(&notice).to_owned());
-    }
-    Ok((data_block, loss))
 }
 
 /// Tests: draws the strip's notices from a frame published from the session's state now, as the

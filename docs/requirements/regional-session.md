@@ -1120,6 +1120,24 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Model.** `docs/tla/ServingLease.tla` (`tools/check_node_model.sh`).
   - **Source.** Ours.
   - **Tests.** `tools/oa-serve-witness/src/rule.rs`, `src/wire.rs`, `src/folder.rs`, `tests/program.rs`.
+- **OA-REG-146** While the flight table or its key ledger is full and a flight has been refused for want of room in the
+  last 10 minutes, the strip says `FLIGHT TABLE FULL <n> FLIGHTS NOT TAKEN - NO FLIGHT DATA FOR THEM - REPORT TO TECHNICIAN`,
+  a capacity status (subject 4). `<n>` is the number of different flight keys refused in those 10 minutes, up to 1,024;
+  past that the strip says `OVER 1024`.
+  - **What is refused.** The message: a plan of a flight the table has no place for, or a message of a flight key the
+    ledger has no place for (OA-REG-018). It is set aside and nothing of it is kept.
+  - **The aircraft** is still tracked, drawn and in conflict alert. It has no flight data: no owner, no assigned altitude,
+    no handoff and no conflict probe.
+  - **When it goes.** 10 minutes after the last refusal, or with the first cutoff at whose end both the table and the
+    ledger have room, since it would then say a thing that is not so. A flight's place is counted as free once a message
+    that names a flight has freed it, which is the next one after the flight ends. A refused flight that is taken after
+    all leaves the count.
+  - **Limits.** With room again the notice goes although a flight refused before has no flight data until a source sends
+    its plan again. The count is of the session's message path: a flight plan from a neighbouring centre that is refused
+    there is answered to that centre and not counted here. A message with no flight key is not counted.
+  - **Source.** Ours.
+  - **Hazard.** HZ-FLIGHTDATA-001.
+  - **Tests.** `runtime/flight_refusals_tests.rs`.
 - **OA-REG-150** The tracker's whole state is written as bytes and read back as a tracker that does in every later
   call what the written one does, to the last bit. It is the first part of a session state that will spare a restart
   the replay of the whole log.
@@ -2822,7 +2840,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     the gap rule of number 3 (OA-REG-035): when two cutoffs in turn of the log are over 60 s apart. For the display reports
     of number 4 (OA-DIF-053): when the log holds a report of more than 672 items. For the `SUA` line of the strip of number 5
     (OA-DSP-202): when a frame of the session held a special use airspace alert. For the lists of number 6 (OA-DSP-203): when
-    a frame held an alert marked as the position's. For the holds of number 8 (OA-FLT-087): when the strip told of one. Each change has a line of its own. A log
+    a frame held an alert marked as the position's. For the holds of number 8 (OA-FLT-087): when the strip told of one. For the flight
+    table notice of number 9 (OA-REG-146): when the strip gave it. Each change has a line of its own. A log
     that names no rules is of an earlier number than 3.
   - **A resumed session.** Its new log is judged as it is written, under the present rules, and names them.
   - **Source.** Ours.
@@ -2833,7 +2852,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     `a_replay_says_the_sua_line_is_new_only_for_a_log_of_earlier_rules_with_such_an_alert` (`operator_probe_rule_tests.rs`),
     `a_replay_says_the_lists_changed_only_for_a_log_of_earlier_rules_with_a_position` (`operator_crowded_tests.rs`),
     `a_replay_says_the_gap_rule_changed_only_for_a_log_of_earlier_rules_with_a_long_gap` and
-    `a_record_of_other_rules_than_a_build_has_had_is_refused` (`session_rules.rs`).
+    `a_record_of_other_rules_than_a_build_has_had_is_refused` (`session_rules.rs`),
+    `a_replay_says_the_strip_changed_only_for_a_log_of_earlier_rules_with_a_full_table`
+    (`runtime/flight_refusals_tests.rs`).
 
 - **OA-REG-135** The rows of a frame are the tracks the tracker holds at the frame's time, one row each: the rows of
   the tick that ends the frame, which is made after every report and plot of the frame is applied.

@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::*;
+use crate::track_counts::tracks_not_shown_breakdown_text;
 
 fn session(max_tracks: usize) -> Surveillance {
     let profile = SurveillanceProfile {

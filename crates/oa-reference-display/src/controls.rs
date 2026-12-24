@@ -805,9 +805,9 @@ fn other_row(
         Some(loss_row_with_lead_lines(lead, isr, lost, &loss, max))
     } else if !loss.is_empty() {
         let mut text = loss.join(" | ");
-        if statuses_of(frame, dif::STATUS_CAPACITY).any(|s| s.subject == 1) || routed {
-            // The refused-input line leads the row and the row is cut to its width, so a refusal
-            // can never push the frame past its bounds.
+        if statuses_of(frame, dif::STATUS_CAPACITY).any(|s| matches!(s.subject, 1 | 4)) || routed {
+            // The refused-input line leads the row and the flight-table notice is long, so the row
+            // is cut to its width and neither can push the frame past its bounds.
             text.truncate(max);
         }
         Some(text)
@@ -1184,6 +1184,34 @@ mod link_tests {
             frame.statuses.push(status);
         }
         frame
+    }
+
+    // Derivation: the flight-table notice (capacity subject 4) after 18 characters and the bar is
+    // 107, so a row of 60 holds its first 60 characters. Without the cut the row is handed on whole
+    // and the frame is refused for its bounds.
+    // REQ: OA-REG-146
+    #[test]
+    fn a_row_with_the_flight_table_notice_is_cut_to_its_width() {
+        let notice = "FLIGHT TABLE FULL 1 FLIGHTS NOT TAKEN - NO FLIGHT DATA FOR THEM - REPORT TO TECHNICIAN";
+        let mut frame = dif::PresentationFrame::default();
+        let mut status = dif::StatusRecord {
+            kind: dif::STATUS_CAPACITY,
+            subject: 4,
+            ..dif::StatusRecord::default()
+        };
+        status.text.set(notice);
+        frame.statuses.push(status);
+        let loss = vec!["TRACKS NOT SHOWN 9".to_owned(), notice.to_owned()];
+        let route = crate::route_status::RouteStatus {
+            raised: Vec::new(),
+            changed: Vec::new(),
+            put_off: 0,
+        };
+        let row = other_row(&frame, &[], None, None, loss, &route, 60);
+        assert_eq!(
+            row.as_deref(),
+            Some("TRACKS NOT SHOWN 9 | FLIGHT TABLE FULL 1 FLIGHTS NOT TAKEN -")
+        );
     }
 
     // Mutation killed: cut or drop a part of the row for the links, put them anywhere but last, or

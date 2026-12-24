@@ -238,7 +238,7 @@ messages of the table (msg 0).
 
 Kinds: 1 picture frozen, 2 time inconsistent, 3 record incomplete, 4 net unavailable, 5 net also
 unavailable, 6 probe degraded, 7 probe SUA, 8 feed, 9 surveillance lost, 10 raw fallback, 11 log
-stopped, 12 log behind, 13 inhibit in force, 14 capacity notice (subject 1 the inputs set aside, 2 the tracks not shown, 3 the alert tracks lost), 15 not provided, 16 alert end
+stopped, 12 log behind, 13 inhibit in force, 14 capacity notice (subject 1 the inputs set aside, 2 the tracks not shown, 3 the alert tracks lost, 4 the flights not taken for a full table), 15 not provided, 16 alert end
 not audited, 17 point-out not recorded, 18 mode, 19 reduced separation, not required (subject 0 the count of tracks not eligible for it, subject 1 the basis in use and the
 declarations on, written only when the host gave the settings), 20 display not presenting, 21 required items not presented, 22 flight data lost, 23 backup tracking, 24 host fault, 25 shed work, 26 training, 27 emergency not passed, 28 emergency check aircraft, 29 link to a neighbouring facility lost, 30 entry records not audited, 31 notice of the exchange with a neighbouring facility. Statuses appear in rank order; a display draws them in that order and
 may not drop a required one. Kinds 20, 21 and 22 are written only

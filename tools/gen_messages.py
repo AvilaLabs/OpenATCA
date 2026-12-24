@@ -87,6 +87,7 @@ SOURCES = {
     S + "operator_session.rs": ("err", "const"),
     S + "session_change.rs": ("const",),
     S + "runtime/package_approval.rs": ("const",),
+    S + "runtime/flight_refusals.rs": ("const",),
     S + "operator_terminal.rs": ("err", "ok_or", "notice"),
     S + "display_report.rs": ("const",),
     S + "frame_text.rs": ("const",),
