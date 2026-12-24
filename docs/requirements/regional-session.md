@@ -488,7 +488,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   evidence (`<log>.durable`, or `durable.txt` in a rolling log's folder; the evidence itself stays one line to
   a record) gives the records and cutoffs on disk, the cutoffs handed over, the times the line was raised, the largest
   lag, whether it was raised at the end, and the times a hand-over found the channel full or ten seconds
-  waiting. Then the log of a paced run (a person at its picture) stops once the step has waited for its share of the
+  waiting. A plain log whose sync is beside the step leaves the line too, with nothing behind. Then the log of a paced run (a person at its picture) stops once the step has waited for its share of the
   second, and the step of an unpaced run (a script, a recording, a measurement, a rebuild) waits for room, for no
   longer than the limit of OA-REG-115, which names each program and its side.
   A step that can write the entry audit file (an operator entry in the batch, with the audit configured) waits
@@ -956,6 +956,22 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     `tools/oa-regional-session/src/surveillance/key_rename.rs` and
     `tools/oa-regional-session/src/input_log_radar_tests.rs`.
 
+- **OA-REG-137** The standby: `regional-scale-load --standby LOG DIR [--render] [--variant conus|dense]` is a separate process that
+  steps the session of a live engine from the input log at LOG while that engine writes it, and writes a log of its own, `session.oalog`,
+  and its audit chains in DIR, which it makes (`standby::follow`). At the end of the live log its own log and evidence file equal the live
+  ones byte for byte.
+  - **What it applies.** Every whole record, checked as in a replay (OA-REG-077), as soon as the file holds it. It does not wait for the disk to: what a
+    process wrote stays with the system when the process dies, and a loss of power takes both. A record not yet whole is waited for. It looks for more every
+    2 ms (`TAIL_POLL`).
+  - **Its own log** waits for the disk at each cutoff, beside the step, so it never says that it is behind (OA-REG-115): it holds the live log's records and no other.
+  - **How it ends.** With the live log: closed by its session, exit 0. A log that stopped (OA-REG-078) ends it with `OUT OF STEP`, since the session goes on
+    without a log, and exit 1. So do a stop of its own log and a weather file it could not have. A record that does not verify is refused by its number, and a
+    training log as in OA-REG-104.
+  - **Limits.** It does not take over. A live engine that dies closes nothing, and the standby waits. It must be built as the live session was, with the same profile, since the state
+    digest holds the drawing. This program builds the synthetic scale session: a log whose session was given terrain data is followed without it, and nothing says so but
+    the evidence files, which then differ. Its log names weather files that are in the live log's store and not in its own. A log that rolls into chunks is not read.
+  - **Source.** Ours.
+  - **Tests.** `src/standby_tests.rs`.
 - **OA-REG-105** A session with radar fusion (OA-REG-098) checks each ADS-B position against the radar's plots of the
   same aircraft (`oa-adsb-check`, OA-TRK-425 to 428) and publishes what it found. The check describes only: it changes
   no track, report, alert or digest of the tracks, and with neither `--radar-fusion` nor a fusion attached it does not

@@ -115,6 +115,54 @@ pub struct Resumed {
     pub panic: Option<String>,
 }
 
+/// What of an old log is applied to a session and written to its new log.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Carried {
+    pub(crate) records: u64,
+    pub(crate) cutoffs: u64,
+    /// The stamp of the last cutoff and the state digest there.
+    pub(crate) last_stamp: Option<crate::entry_audit::Stamp>,
+    pub(crate) last_state: Option<[u8; 32]>,
+}
+
+/// Applies every record `reader` has to `runtime` and writes it to `log`, counting in `carried`.
+/// Returns the fault that ended the old log, if one did; an error is a session that cannot go on.
+pub(crate) fn apply_records<R: Read>(
+    reader: &mut StreamReader<R>,
+    log: &mut crate::input_log_file::FileLog,
+    runtime: &mut crate::runtime::RegionalRuntime,
+    carried: &mut Carried,
+) -> Result<Option<LogFault>, String> {
+    use crate::input_log::{Evidence, LogInput};
+    // The old run's inputs follow the rule its log names, or the old one if it names none.
+    crate::runtime::regional_set_entry_rule(runtime, crate::input_log_audit::EntryRule::Before);
+    loop {
+        let input = match reader.next_record() {
+            Ok(Some((_, input))) => input,
+            Ok(None) => return Ok(None),
+            Err(fault) => return Ok(Some(fault)),
+        };
+        // A record the old run refused is refused again, the same way: its evidence is the old one.
+        let applied = log.apply(runtime, &input);
+        carried.records += 1;
+        // A chain is started again on a new file: a session that cannot record does not go on.
+        if let (LogInput::SetAudit { .. }, Evidence::Refused(reason)) = (&input, &applied.evidence)
+        {
+            return Err(reason.clone());
+        }
+        if let LogInput::Step { stamp, .. } | LogInput::StepPerformance { stamp, .. } = &input {
+            carried.last_stamp = Some(*stamp);
+            if let Evidence::Frame { state, .. } = &applied.evidence {
+                carried.cutoffs += 1;
+                carried.last_state = Some(*state);
+            }
+        }
+        if let Some(frame) = applied.frame {
+            crate::runtime::regional_reclaim(runtime, *frame);
+        }
+    }
+}
+
 /// Restarts a session from the log of the run that was killed (row w5-05). The old log is recovered
 /// to its last whole, hash-linked record (the file itself is not changed), and every record of the
 /// recovered prefix is applied to `runtime` and written to `log`, a new log the caller made for the
@@ -147,42 +195,18 @@ pub fn resume(
     let source = crate::input_log_file::open_log(&beside(old, "recovered"))?;
     let mut reader = StreamReader::new(source, &adaptation)
         .map_err(|fault| crate::input_log_file::fault_text(&fault))?;
-    let mut last_stamp = None;
-    let mut last_state = None;
-    let mut cutoffs = 0u64;
-    let mut records = 0u64;
-    // The old run's inputs follow the rule its log names, or the old one if it names none.
-    crate::runtime::regional_set_entry_rule(runtime, crate::input_log_audit::EntryRule::Before);
     // Nobody is at a session that is being rebuilt: its new log waits for the disk, and is whole.
     log.begin_rebuild();
-    while let Some((_, input)) = reader
-        .next_record()
-        .map_err(|fault| crate::input_log_file::fault_text(&fault))?
-    {
-        let is_cutoff = if let LogInput::Step { stamp, .. }
-        | LogInput::StepPerformance { stamp, .. } = &input
-        {
-            last_stamp = Some(*stamp);
-            true
-        } else {
-            false
-        };
-        // A record the old run refused is refused again, the same way: its evidence is the old one.
-        let applied = log.apply(runtime, &input);
-        // A chain is started again on a new file: a session that cannot record does not go on.
-        if let (LogInput::SetAudit { .. }, crate::input_log::Evidence::Refused(reason)) =
-            (&input, &applied.evidence)
-        {
-            return Err(reason.clone());
-        }
-        if let (true, crate::input_log::Evidence::Frame { state, .. }) =
-            (is_cutoff, &applied.evidence)
-        {
-            cutoffs += 1;
-            last_state = Some(*state);
-        }
-        records += 1;
+    let mut carried = Carried::default();
+    if let Some(fault) = apply_records(&mut reader, &mut log, runtime, &mut carried)? {
+        return Err(crate::input_log_file::fault_text(&fault));
     }
+    let Carried {
+        records,
+        cutoffs,
+        last_stamp,
+        last_state,
+    } = carried;
     // The run goes on under the rule of today, and its log says from where.
     if crate::runtime::regional_entry_rule(runtime) == crate::input_log_audit::EntryRule::Before {
         log.apply_strict(

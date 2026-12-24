@@ -109,7 +109,8 @@ fn set_audit() -> LogInput {
     }
 }
 
-/// Every file of `dir`, by name, with the digest of its bytes.
+/// Every file of `dir`, by name, with the digest of its bytes, but the `durable` line: it states the
+/// writer's own counts.
 fn digests(dir: &Path) -> Vec<(String, String)> {
     // seal-allow: test lists the files it wrote in its temp dir
     let mut files: Vec<(String, String)> = std::fs::read_dir(dir)
@@ -126,6 +127,7 @@ fn digests(dir: &Path) -> Vec<(String, String)> {
             (entry.file_name().to_string_lossy().into_owned(), digest)
         })
         .collect();
+    files.retain(|(name, _)| !name.contains("durable"));
     files.sort();
     files
 }
@@ -199,7 +201,7 @@ fn the_log_evidence_and_audit_chain_have_the_bytes_they_had_before_the_writes_mo
 
 // Derivation: the same inputs through the group commit, each cutoff applied once the one before is
 // on disk so no "log behind" record is made, leave the files of the run that wrote on the step
-// thread, byte for byte. `durable` states the writer's own counts and is not one of them.
+// thread, byte for byte.
 // REQ: OA-REG-097
 #[test]
 fn the_writer_thread_leaves_the_bytes_the_step_thread_left() {
@@ -221,9 +223,11 @@ fn the_writer_thread_leaves_the_bytes_the_step_thread_left() {
             }
         }
         assert_eq!(log.finish().stop, None);
-        let mut files = digests(&dir);
-        files.retain(|(name, _)| !name.contains("durable"));
-        assert_eq!(files, beside(&format!("{name}-beside"), rolling), "{name}");
+        assert_eq!(
+            digests(&dir),
+            beside(&format!("{name}-beside"), rolling),
+            "{name}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

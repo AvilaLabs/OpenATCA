@@ -25,7 +25,7 @@ use oa_regional_session::stage_clock;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--spare-rebuild LOG [--live] [--lines FILE] [--render]] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO | --inject-tracker-drop FROM,TO,EVERY | --inject-output-failure FROM,TO] [--tag-audit | --tag-audit-strict] [--report-display] [--alert-dump DIR [--alert-rates]] [--ca-preset FILE|synthetic]] | regional-scale-load --whole-nas --clip FILE [--gate] [--memory] [--keep-background-cache] [--msaw-inputs MANIFEST] [--frames-dir DIR [--frames-every N] [--frames-view operational|post]] [--pace] [--snapshot FILE] [--record DIR [--commands DIR [--command-seed N]]] [--safety-digest] [--grade-files [--open-alerts]] [--then FILE ...] [--receive-window START,END] [--memory-series] [--source-interval-ms N] [--daily] [--out DIR] [--from S] [--to S] [--size WxH] [--progress]";
+const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--spare-rebuild LOG [--live] [--lines FILE] [--render]] [--standby LOG DIR [--render]] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO | --inject-tracker-drop FROM,TO,EVERY | --inject-output-failure FROM,TO] [--tag-audit | --tag-audit-strict] [--report-display] [--alert-dump DIR [--alert-rates]] [--ca-preset FILE|synthetic]] | regional-scale-load --whole-nas --clip FILE [--gate] [--memory] [--keep-background-cache] [--msaw-inputs MANIFEST] [--frames-dir DIR [--frames-every N] [--frames-view operational|post]] [--pace] [--snapshot FILE] [--record DIR [--commands DIR [--command-seed N]]] [--safety-digest] [--grade-files [--open-alerts]] [--then FILE ...] [--receive-window START,END] [--memory-series] [--source-interval-ms N] [--daily] [--out DIR] [--from S] [--to S] [--size WxH] [--progress]";
 
 struct Args {
     variants: Vec<LoadVariant>,
@@ -55,6 +55,8 @@ struct Args {
     live: bool,
     /// A new file for `--spare-rebuild`: one line per record applied.
     lines: Option<PathBuf>,
+    /// The standby (OA-REG-137): follow this live log, with a log of its own in this new directory.
+    standby: Option<(PathBuf, PathBuf)>,
     /// Measure the time from a command to its pixels, logging into this new directory.
     input_response: Option<PathBuf>,
     /// The hold limits the console takes, in whole seconds; the caller gives both.
@@ -147,6 +149,11 @@ fn check_options(out: &Args) -> Result<(), String> {
     })
 }
 
+/// The path an option was given.
+fn path(given: Option<String>) -> Result<PathBuf, String> {
+    given.map(PathBuf::from).ok_or_else(|| USAGE.to_string())
+}
+
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut out = Args {
         variants: vec![LoadVariant::Conus, LoadVariant::Dense],
@@ -167,6 +174,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         keep: false,
         recovery_replay: None,
         spare_rebuild: None,
+        standby: None,
         live: false,
         lines: None,
         input_response: None,
@@ -216,25 +224,15 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--ca-reference" => out.ca_reference = true,
             "--progress" => out.progress = true,
             "--keep" => out.keep = true,
-            "--recovery" => {
-                out.recovery = Some(PathBuf::from(args.next().ok_or_else(|| USAGE.to_string())?))
-            }
-            "--recovery-replay" => {
-                out.recovery_replay =
-                    Some(PathBuf::from(args.next().ok_or_else(|| USAGE.to_string())?))
-            }
-            "--spare-rebuild" => {
-                out.spare_rebuild =
-                    Some(PathBuf::from(args.next().ok_or_else(|| USAGE.to_string())?))
+            "--recovery" => out.recovery = Some(path(args.next())?),
+            "--recovery-replay" => out.recovery_replay = Some(path(args.next())?),
+            "--spare-rebuild" => out.spare_rebuild = Some(path(args.next())?),
+            "--standby" => {
+                out.standby = Some((path(args.next())?, path(args.next())?));
             }
             "--live" => out.live = true,
-            "--lines" => {
-                out.lines = Some(PathBuf::from(args.next().ok_or_else(|| USAGE.to_string())?))
-            }
-            "--input-response" => {
-                out.input_response =
-                    Some(PathBuf::from(args.next().ok_or_else(|| USAGE.to_string())?))
-            }
+            "--lines" => out.lines = Some(path(args.next())?),
+            "--input-response" => out.input_response = Some(path(args.next())?),
             "--hold-efc-warn-s" => out.hold_warn_s = Some(number(args.next())?),
             "--hold-max-efc-ahead-s" => out.hold_ahead_s = Some(number(args.next())?),
             "--period-ms" => out.period_ms = number(args.next())?,
@@ -244,12 +242,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--whole-nas" => out.whole_nas = true,
             "--gate" => out.gate = true,
             "--keep-background-cache" => out.keep_background_cache = true,
-            "--msaw-inputs" => {
-                out.msaw_inputs = Some(PathBuf::from(args.next().ok_or_else(|| USAGE.to_string())?))
-            }
-            "--frames-dir" => {
-                out.frames_dir = Some(PathBuf::from(args.next().ok_or_else(|| USAGE.to_string())?))
-            }
+            "--msaw-inputs" => out.msaw_inputs = Some(path(args.next())?),
+            "--frames-dir" => out.frames_dir = Some(path(args.next())?),
             "--frames-every" => out.frames_every = Some(number(args.next())?),
             "--frames-view" => {
                 out.frames_view = Some(FramesView::parse(
@@ -257,13 +251,9 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
                 )?)
             }
             "--pace" => out.pace = true,
-            "--snapshot" => {
-                out.snapshot = Some(PathBuf::from(args.next().ok_or_else(|| USAGE.to_string())?))
-            }
+            "--snapshot" => out.snapshot = Some(path(args.next())?),
             "--daily" => out.daily = true,
-            "--commands" => {
-                out.commands = Some(PathBuf::from(args.next().ok_or_else(|| USAGE.to_string())?))
-            }
+            "--commands" => out.commands = Some(path(args.next())?),
             "--command-seed" => out.command_seed = number(args.next())?,
             "--safety-digest" => out.safety_digest = true,
             "--grade-files" => out.grade_files = true,
@@ -271,9 +261,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--receive-window" => out.receive_window = Some(receive_window(args.next())?),
             "--memory-series" => out.memory_series = true,
             "--source-interval-ms" => out.source_interval_ms = number(args.next())?,
-            "--record" => {
-                out.record = Some(PathBuf::from(args.next().ok_or_else(|| USAGE.to_string())?))
-            }
+            "--record" => out.record = Some(path(args.next())?),
             "--phases" => out.phases = true,
             "--scalar-sha256" => out.scalar_sha256 = true,
             "--check-redraws" => out.check_redraws = true,
@@ -333,6 +321,24 @@ fn spare_rebuild(args: &Args, log: &Path, started: std::time::Instant) -> ExitCo
         }
         Err(reason) => {
             eprintln!("spare rebuild MISMATCH: {reason}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// `--standby LOG DIR`: follows the live log at `log` until its session ends it.
+fn standby(args: &Args, log: &Path, own: &Path) -> ExitCode {
+    use oa_regional_session::scale_run::{centre_for, new_runtime, profile_for};
+    let variant = args.variants.first().copied().unwrap_or(LoadVariant::Conus);
+    let followed = new_runtime(centre_for(variant), profile_for(args.render), false)
+        .and_then(|runtime| oa_regional_session::standby::follow(runtime, log, own));
+    match followed {
+        Ok(followed) => {
+            println!("{}", followed.text());
+            ExitCode::from(u8::from(!followed.in_step()))
+        }
+        Err(reason) => {
+            eprintln!("standby: {reason}");
             ExitCode::from(1)
         }
     }
@@ -621,7 +627,7 @@ fn whole_nas(args: &Args) -> ExitCode {
 }
 
 /// The modes about the input log, each of which runs alone: the replay child, the spare node, the
-/// recovery measurement and the input-response measurement.
+/// standby, the recovery measurement and the input-response measurement.
 fn recovery_modes(args: &Args, started: std::time::Instant) -> Option<ExitCode> {
     if let Some(log) = &args.recovery_replay {
         let variant = args.variants.first().copied().unwrap_or(LoadVariant::Conus);
@@ -629,6 +635,9 @@ fn recovery_modes(args: &Args, started: std::time::Instant) -> Option<ExitCode> 
     }
     if let Some(log) = &args.spare_rebuild {
         return Some(spare_rebuild(args, log, started));
+    }
+    if let Some((log, own)) = &args.standby {
+        return Some(standby(args, log, own));
     }
     if let Some(dir) = &args.recovery {
         return Some(recovery(args, dir));

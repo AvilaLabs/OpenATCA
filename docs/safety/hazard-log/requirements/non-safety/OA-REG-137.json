@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-137",
+  "function": "traffic_and_safety_status_display",
+  "rationale": "The standby shows nothing and takes over nothing: it copies a live session from its log. Its own faults are named and end it, and the live engine does not know of it.",
+  "register_clause": "A second process stays in step with a live engine from its input log."
+}

@@ -292,7 +292,7 @@ fn difference(record: u64, live: &str, replayed: &str) -> String {
 }
 
 /// The refusal of a log written for another adaptation names both digests.
-fn named(fault: &LogFault, log: &Path, runtime: &RegionalRuntime) -> String {
+pub(crate) fn named(fault: &LogFault, log: &Path, runtime: &RegionalRuntime) -> String {
     let text = fault_text(fault);
     if !fault.reason.contains("different adaptation") {
         return text;
@@ -365,6 +365,21 @@ fn first_record_is_training(file: &std::fs::File, mode: Mode) -> Result<bool, St
     }
 }
 
+/// A spare following the log is a link to the node network, which a training run refuses
+/// (OA-TRN-007): the log says its mode in its first record, so nothing is judged, and nothing
+/// applied, until that record is whole.
+pub(crate) fn refuse_training(file: &std::fs::File, log: &Path, mode: Mode) -> Result<(), String> {
+    if first_record_is_training(file, mode)? {
+        return Err(crate::training::refused_link(
+            crate::training::SessionMode::Training,
+            &crate::training::Link::Node {
+                name: &log.display().to_string(),
+            },
+        ));
+    }
+    Ok(())
+}
+
 /// Rebuilds `runtime` from the log at `log` to its last whole record, against the evidence file
 /// at `evidence`, and returns what it reached. `lines`, when given, is a new file that gets
 /// `record<TAB>line` for every record applied, for a comparison of two rebuilds. An error names
@@ -377,17 +392,7 @@ pub fn rebuild(
     lines: Option<&Path>,
 ) -> Result<Rebuilt, String> {
     let (file, _) = oa_sealed::open_regular(log).map_err(|e| format!("guarded input: {e}"))?;
-    // A spare following the log is a link to the node network, which a training run refuses
-    // (OA-TRN-007): the log says its mode in its first record, so nothing is judged, and nothing
-    // applied, until that record is whole.
-    if first_record_is_training(&file, mode)? {
-        return Err(crate::training::refused_link(
-            crate::training::SessionMode::Training,
-            &crate::training::Link::Node {
-                name: &log.display().to_string(),
-            },
-        ));
-    }
+    refuse_training(&file, log, mode)?;
     let live = crate::input_log_file::open_evidence(evidence)?;
     let mut out = lines
         .map(|path| create_new(path).map(std::io::BufWriter::new))
@@ -457,4 +462,4 @@ fn torn_bytes(path: &Path) -> Result<u64, String> {
 
 #[cfg(test)]
 #[path = "spare_rebuild_tests.rs"]
-mod tests;
+pub(crate) mod tests;

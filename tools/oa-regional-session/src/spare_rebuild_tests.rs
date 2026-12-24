@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 /// A directory and the log a 30-aircraft load wrote in it: 2 s of warm-up and 3 s measured are 5
 /// cutoffs, so 5 records, each the evidence line of one published frame.
-fn written(name: &str) -> (PathBuf, PathBuf) {
+pub(crate) fn written(name: &str) -> (PathBuf, PathBuf) {
     let dir = std::env::temp_dir().join(format!("oa-spare-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir(&dir).unwrap();
@@ -30,7 +30,7 @@ fn written(name: &str) -> (PathBuf, PathBuf) {
     (dir, log)
 }
 
-fn runtime(variant: LoadVariant) -> RegionalRuntime {
+pub(crate) fn runtime(variant: LoadVariant) -> RegionalRuntime {
     new_runtime(centre_for(variant), profile_for(false), false).unwrap()
 }
 
@@ -53,7 +53,7 @@ fn variant(
     copy
 }
 
-fn bytes_of(path: impl AsRef<Path>) -> std::io::Result<Vec<u8>> {
+pub(crate) fn bytes_of(path: impl AsRef<Path>) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     oa_sealed::open_regular(path.as_ref())
         .map_err(std::io::Error::other)?
@@ -71,7 +71,7 @@ fn same(text: &str) -> String {
 }
 
 /// Bytes of the header and the first `n` records.
-fn end_of(log: &Path, n: u64) -> usize {
+pub(crate) fn end_of(log: &Path, n: u64) -> usize {
     let mut file = oa_sealed::open_regular(log).unwrap().0;
     let mut sink = Vec::new();
     copy_prefix(&mut file, &mut sink, n - 1).unwrap() as usize
@@ -332,7 +332,7 @@ fn the_record_lines_are_the_live_evidence_and_two_rebuilds_write_the_same() {
 }
 
 /// A log whose first record is the mode of a training session, written in `dir`.
-fn training_log(dir: &Path) -> PathBuf {
+pub(crate) fn training_log(dir: &Path) -> PathBuf {
     let mut session = crate::input_log::LoggedSession::new(
         runtime(LoadVariant::Conus),
         Vec::new(),

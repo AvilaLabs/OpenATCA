@@ -1334,11 +1334,22 @@ impl FileLog {
         self.state_stop(true);
         // The durable line is a file of its own: its call starts with the evidence's and neither
         // waits for the other.
-        let durable_call = durable.as_ref().map(|drained| {
+        // With no writer the records after the last cutoff are put on disk here, and all of the log
+        // is; a rolling log's sync can begin a chunk, so one with no writer leaves no line.
+        let tail = Arc::clone(&self.session.sink().file);
+        let beside = durable.is_none() && matches!(*lock(&tail), LogFile::Plain(..));
+        let log = self.session.log();
+        let left = beside.then(|| Drained::beside_step(log.syncs(), log.records()));
+        let durable_call = durable.as_ref().or(left.as_ref()).map(|drained| {
             let path = self.durable_path.clone();
             let line = durable_line(drained);
             Call::start(deadline, "durable", move || {
                 crate::step_io::stall_point(&path, "durable-write");
+                if beside {
+                    lock(&tail)
+                        .make_durable()
+                        .map_err(|error| error.to_string())?;
+                }
                 create_new(&path).and_then(|mut file| {
                     writeln!(file, "{line}")
                         .and_then(|()| file.sync_all())
@@ -1537,8 +1548,8 @@ pub fn recording_late_text(command: u64) -> String {
 
 /// The evidence file's line where logging stopped: records held, then the first failure's reason.
 pub const STOP_MARK: &str = "stopped";
-/// The first word of the line a log with a group commit writes when it finishes: what was on disk
-/// when the writer stopped, and how far behind the step it ran. The line is the only one in
+/// The first word of the line a log writes when it finishes, but for a rolling one with no writer: what was on disk
+/// when its writer stopped, and how far behind the step it ran. The line is the only one in
 /// `<log>.durable` (a plain log) or `durable.txt` (a rolling one), a file beside the evidence, which
 /// stays one line to a record.
 pub const DURABLE_MARK: &str = "durable";

@@ -414,6 +414,22 @@ pub struct Drained {
     pub behind: BehindSummary,
 }
 
+impl Drained {
+    /// A log whose sync is beside the step, which is never behind, with all of it on disk.
+    pub(crate) fn beside_step(cutoffs: u64, records: u64) -> Self {
+        Self {
+            requested_cutoffs: cutoffs,
+            durable_cutoffs: cutoffs,
+            durable_records: records,
+            failure: None,
+            abandoned: false,
+            seconds_waiting: 0,
+            durable_at_ns: None,
+            behind: BehindSummary::default(),
+        }
+    }
+}
+
 /// The writer thread and the caller's side of it. A7.2: cold struct; one per log.
 pub struct SyncWriter {
     /// Whether a full queue stops the log at once or is waited out (see [`Pacing`]).
