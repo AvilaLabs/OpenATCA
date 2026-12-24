@@ -31,6 +31,20 @@
 //!   that brought it nothing, for the same member.
 //! - (m) While a member floods, the healthy nodes hold the same member set and checkpoint of each
 //!   window within a stated bound of its being ready, and a compute fault is named.
+//! - (s) A node on battery sends nothing and takes no step of its comparison lane (and no peer
+//!   names it for the silence, which (a) holds every run to); once mains is back, every window it
+//!   skipped is adopted and its checkpoint published, in the order of the windows, within the
+//!   bound of (n) (OA-NOD-048 to OA-NOD-050). The live lane's checkpoints of the same feed are
+//!   those of a run without the fault (`live_lane_differences`). Every window it skipped is
+//!   compared with each healthy peer, or covered by an audit with it once it has left memory
+//!   (OA-NOD-059). And no node,
+//!   on battery or not, adopts more windows for one event than the replay rate, nor from one tick to
+//!   the next once it has been on battery or had late frames.
+//! - (t) A node's summary of a window lists the reports its log held of the window when it signed
+//!   it, all of them and no other, a report measured more than 5 s ahead of its cutoff being none.
+//! - (u) Every window that left a healthy node's memory was compared with each member, or covered by an
+//!   audit with it, or is owed one and said to be; and a node says it caught up only when all of
+//!   them were and every member is heard (`compared.rs`, OA-NOD-057, OA-NOD-059).
 //! - (q) A member that gave two healthy nodes different claims of one window while they could not
 //!   talk, until the claims left their memory, is said to have equivocated by a healthy node within
 //!   `audit_bound_ms` of the nodes talking again (OA-NOD-040 to 043).
@@ -41,6 +55,7 @@
 mod prompt;
 mod splits;
 
+use super::after_faults::{check_n, check_power, disturbance, disturbance_over, heal_bound_ms};
 use super::plan::{Fault, Plan, STOP_MS, WHOLE_RUN};
 use super::world::{Pub, Received, Record, Scenario, END_MS, FEED_END_MS};
 use crate::machine::store::{frames, Reader, FRAME_OVERHEAD};
@@ -211,6 +226,22 @@ pub struct Stats {
     pub audit_sent_bytes: u64,
     pub audit_received_bytes: u64,
     pub digest_bytes: usize,
+    /// The windows a node on battery skipped and adopted after mains returned, and the longest a
+    /// skipped window took from the return to its checkpoint being published, in virtual ms.
+    pub skipped_windows: u64,
+    pub catch_up_ms: u64,
+    /// The windows skipped on battery that check (s) asked the comparison of, one for each healthy peer.
+    pub skipped_audited: u64,
+    /// Of the windows that left the memory of a healthy node, counted once for each other member,
+    /// at the end of the run: those compared with the member, those not and covered by an audit
+    /// with it, and those the node owes one of (check (u)).
+    pub standing: [u64; 4],
+}
+
+/// The windows a run of the plan's length demands: [`REQUIRED_WINDOWS`], and more for a longer
+/// feed.
+pub fn required_windows(plan: &Plan) -> u64 {
+    (plan.end_ms().1 / (WINDOW_NS as u64 / 1_000_000)) - 4
 }
 
 /// What became of the windows check (m) gave the time of an older one that was still apart.
@@ -244,7 +275,7 @@ impl Healing {
     }
 }
 
-fn fail(out: &mut Vec<Failure>, check: char, text: String) {
+pub(super) fn fail(out: &mut Vec<Failure>, check: char, text: String) {
     if !out.iter().any(|f| f.check == check && f.text == text) {
         out.push(Failure { check, text });
     }
@@ -306,7 +337,7 @@ fn same_inputs_groups(pubs: &[(usize, &Pub)]) -> Vec<Vec<(usize, CheckpointBody)
     groups
 }
 
-struct Facts {
+pub(super) struct Facts {
     members: usize,
     dead: Vec<(usize, u64)>,
     compute: Vec<usize>,
@@ -322,8 +353,8 @@ struct Facts {
     damaged: Vec<usize>,
     /// Nodes whose disk or memory the plan flips: after a restart they may give a second claim
     /// of a window that contradicts the first, and a node then sets them aside.
-    flipped: Vec<usize>,
-    healthy: Vec<usize>,
+    pub(super) flipped: Vec<usize>,
+    pub(super) healthy: Vec<usize>,
 }
 
 fn facts(plan: &Plan, record: &Record) -> Facts {
@@ -344,7 +375,9 @@ fn facts(plan: &Plan, record: &Record) -> Facts {
         .collect();
     damaged.sort_unstable();
     damaged.dedup();
-    let dead = plan.dead_nodes();
+    // A node on battery to the end of the run is, to the others, a member gone from then on.
+    let mut dead = plan.dead_nodes();
+    dead.extend(plan.battery_to_end());
     let liars = plan.liars();
     let healthy = (0..plan.members)
         .filter(|m| {
@@ -378,25 +411,17 @@ fn facts(plan: &Plan, record: &Record) -> Facts {
 pub fn check<S: Scenario>(scenario: &S, plan: &Plan, record: &Record) -> (Vec<Failure>, Stats) {
     let f = facts(plan, record);
     let mut out = Vec::new();
+    let said = |kind: fn(&Notice) -> bool| {
+        let notices = record.notices.iter();
+        notices.filter(|(_, _, n)| kind(n)).count() as u64
+    };
     let mut stats = Stats {
         restarts: record.restarts.len() as u64,
         damaged: f.damaged.len() as u64,
         messages: record.messages,
-        revisions: record
-            .notices
-            .iter()
-            .filter(|(_, _, n)| matches!(n, Notice::Revised { .. }))
-            .count() as u64,
-        deep_sessions: record
-            .notices
-            .iter()
-            .filter(|(_, _, n)| matches!(n, Notice::Deep { .. }))
-            .count() as u64,
-        budget_notices: record
-            .notices
-            .iter()
-            .filter(|(_, _, n)| matches!(n, Notice::Budget { .. }))
-            .count() as u64,
+        revisions: said(|n| matches!(n, Notice::Revised { .. })),
+        deep_sessions: said(|n| matches!(n, Notice::Deep { .. })),
+        budget_notices: said(|n| matches!(n, Notice::Budget { .. })),
         ..Stats::default()
     };
     check_a(&f, record, &mut out);
@@ -435,7 +460,14 @@ pub fn check<S: Scenario>(scenario: &S, plan: &Plan, record: &Record) -> (Vec<Fa
         &mut stats,
     );
     check_f(plan, &f, record, &mut out, &mut stats);
-    check_g(scenario.first_window(), &f, record, &mut out, &mut stats);
+    check_g(
+        scenario.first_window(),
+        plan,
+        &f,
+        record,
+        &mut out,
+        &mut stats,
+    );
     check_h(
         scenario.first_window(),
         plan,
@@ -518,6 +550,7 @@ pub fn check<S: Scenario>(scenario: &S, plan: &Plan, record: &Record) -> (Vec<Fa
         &mut out,
         &mut stats,
     );
+    check_power(scenario, plan, &f, record, &mut out, &mut stats);
     (out, stats)
 }
 
@@ -616,7 +649,7 @@ fn check_b(
     stats: &mut Stats,
 ) {
     check_b_namings(slack, plan, f, record, out);
-    check_b_differences(first_window, keep, f, record, out, stats);
+    check_b_differences((first_window, keep), plan, f, record, out, stats);
 }
 
 /// The namings of (b): each is made against a claim more than half of the list held.
@@ -713,8 +746,8 @@ fn check_b_namings(slack: u64, plan: &Plan, f: &Facts, record: &Record, out: &mu
 
 /// The splits and the namings (b) demands: what is said or named of the claims that differ.
 fn check_b_differences(
-    first_window: u64,
-    keep: u64,
+    (first_window, keep): (u64, u64),
+    plan: &Plan,
     f: &Facts,
     record: &Record,
     out: &mut Vec<Failure>,
@@ -854,7 +887,16 @@ fn check_b_differences(
         let named = record.notices.iter().find(|(_, node, n)| {
             *node == h && matches!(n, Notice::Compute { member, lane: LaneKind::Compare, .. } if *member == m)
         });
-        let deadline = first_time.max(STOP_MS) + NAME_BOUND_MS;
+        // The power faults of a long run end after the others: no majority may be had before.
+        let shed = plan
+            .battery_spans()
+            .into_iter()
+            .chain(plan.late_spans())
+            .map(|(_, _, to)| to)
+            .filter(|to| *to != WHOLE_RUN)
+            .max()
+            .unwrap_or(0);
+        let deadline = first_time.max(STOP_MS).max(shed) + NAME_BOUND_MS;
         match named {
             None => fail(out, 'b', format!("n{h} never named n{m}, which gave it a wrong comparison state (first at window {first_window}, {first_time} ms) that more than half of the members held against")),
             Some((t, _, _)) if *t > deadline => fail(out, 'b', format!("n{h} named n{m} at {t} ms, after the bound of {deadline} ms")),
@@ -975,7 +1017,7 @@ const TALK_MS: u64 = 10_000;
 
 /// Whether a plan lets `a` and `b` reach each other all through `from..to`: both up, on one side
 /// of every partition, and with less than half of the messages between them lost.
-fn can_talk(plan: &Plan, a: usize, b: usize, from: u64, to: u64) -> bool {
+pub(super) fn can_talk(plan: &Plan, a: usize, b: usize, from: u64, to: u64) -> bool {
     !plan.faults.iter().any(|fault| {
         let (start, end) = match *fault {
             Fault::Partition {
@@ -994,6 +1036,7 @@ fn can_talk(plan: &Plan, a: usize, b: usize, from: u64, to: u64) -> bool {
                 node, at, down_ms, ..
             } if node == a || node == b => (at, at + down_ms),
             Fault::Dead { node, at } if node == a || node == b => (at, u64::MAX),
+            Fault::Power { node, from, to } if node == a || node == b => (from, to),
             _ => return false,
         };
         start < to && end > from
@@ -1376,7 +1419,26 @@ fn check_f(plan: &Plan, f: &Facts, record: &Record, out: &mut Vec<Failure>, stat
     }
 }
 
-fn check_g(first: u64, f: &Facts, record: &Record, out: &mut Vec<Failure>, stats: &mut Stats) {
+/// Whether `node` may adopt late a window ready at `ready` ms: its comparison lane took no step, on
+/// battery or for late frames, in a span that ended after the window was ready and began before it
+/// was overdue (`CUT_OFF_LAG_MS`). Check (s) then requires that it is adopted, and by when.
+fn held_back(plan: &Plan, node: usize, ready: u64) -> bool {
+    plan.battery_spans()
+        .into_iter()
+        .chain(plan.late_spans())
+        .any(|(n, from, to)| {
+            n == node && to != WHOLE_RUN && ready < to && ready + CUT_OFF_LAG_MS > from
+        })
+}
+
+fn check_g(
+    first: u64,
+    plan: &Plan,
+    f: &Facts,
+    record: &Record,
+    out: &mut Vec<Failure>,
+    stats: &mut Stats,
+) {
     if f.healthy.len() < 2 {
         return;
     }
@@ -1388,7 +1450,7 @@ fn check_g(first: u64, f: &Facts, record: &Record, out: &mut Vec<Failure>, stats
                 None => fail(out, 'g', format!("healthy n{h} did not adopt window {w} (ready by {ready} ms) before the end of the run")),
                 Some(t) => {
                     stats.adopt_lag_ms = stats.adopt_lag_ms.max(t.saturating_sub(ready));
-                    if *t > deadline {
+                    if *t > deadline && !held_back(plan, *h, ready) {
                         fail(out, 'g', format!("healthy n{h} adopted window {w} at {t} ms, after the bound of {deadline} ms"));
                     }
                 }
@@ -1477,7 +1539,7 @@ fn check_h(
                     None => fail(out, 'h', format!("n{h} did not adopt window {w} (ready by {ready} ms) while cut off from some members in {from}..{to} ms")),
                     Some(t) => {
                         stats.cut_off_lag_ms = stats.cut_off_lag_ms.max(t.saturating_sub(ready));
-                        if *t > ready + CUT_OFF_LAG_MS {
+                        if *t > ready + CUT_OFF_LAG_MS && !held_back(plan, *h, ready) {
                             fail(out, 'h', format!("n{h} adopted window {w} at {t} ms, {} ms after it was ready, while cut off from some members in {from}..{to} ms; the bound is {CUT_OFF_LAG_MS} ms", t - ready));
                         }
                     }
@@ -1971,7 +2033,7 @@ fn healing_until(
     if !older {
         return None;
     }
-    let spans: Vec<(u64, u64)> = plan.faults.iter().filter_map(disturbance).collect();
+    let spans: Vec<(u64, u64)> = plan.faults.iter().filter_map(disturbance_over).collect();
     let bound = |last: u64| last.saturating_add(heal_bound_ms(last, replay));
     let ended = spans.iter().map(|(_, to)| *to).filter(|to| *to <= by);
     let mut until = Some(bound(ended.max()?)).filter(|until| *until > by)?;
@@ -2057,12 +2119,13 @@ fn revisions_of(record: &Record, node: usize) -> Vec<(u64, u64, usize)> {
 }
 
 /// The windows each node adopted again in each tick of its own, as (node, restarts of the node
-/// before, tick, windows): the slices of a revision in a second lane, and revisions of few windows
-/// done at once.
+/// before, tick, windows): the slices of a revision in a second lane, revisions of few windows
+/// done at once, and the windows a node skipped on battery that it adopts after.
 fn replays_of(record: &Record, node: usize) -> BTreeMap<(usize, u64), u64> {
     let mut ticks: BTreeMap<(usize, u64), u64> = BTreeMap::new();
     for (time, n, notice) in &record.notices {
-        if let Notice::Replay { tick, windows } = notice {
+        // A window adopted late after a stretch on battery takes the same budget as a revision.
+        if let Notice::Replay { tick, windows } | Notice::CatchUp { tick, windows } = notice {
             if *n == node {
                 let lives = record
                     .restarts
@@ -2547,86 +2610,4 @@ pub(super) fn adopted_in(log: &[u8]) -> Adopted {
         }
     }
     out
-}
-
-/// The time a fault disturbs the network, a node or the disk, if it does, from and to.
-fn disturbance(fault: &Fault) -> Option<(u64, u64)> {
-    match *fault {
-        Fault::Loss { from, to, .. }
-        | Fault::Delay { from, to, .. }
-        | Fault::Dup { from, to, .. }
-        | Fault::Reorder { from, to, .. }
-        | Fault::FeedLoss { from, to, .. }
-        | Fault::FeedDup { from, to, .. }
-        | Fault::FeedDelay { from, to, .. }
-        | Fault::FeedReorder { from, to, .. }
-        | Fault::Partition { from, to, .. }
-        | Fault::SlowDisk { from, to, .. }
-        | Fault::Equivocate { from, to, .. } => Some((from, to)),
-        Fault::Crash { at, down_ms, .. } => Some((at, at + down_ms + ADOPT_BOUND_MS)),
-        Fault::MemoryFlip { at, .. } => Some((at, at + ADOPT_BOUND_MS)),
-        _ => None,
-    }
-}
-
-/// The time after the last fault in which two healthy nodes settle on one record of every window:
-/// `ADOPT_BOUND_MS`, and the time the node takes to go back over the windows there were when the
-/// faults stopped, at the replay rate of its engine (the search finds a difference in a few
-/// ticks, and the revision that follows replays the record from the first window it holds).
-fn heal_bound_ms(last_fault_ms: u64, replay: u64) -> u64 {
-    let windows = last_fault_ms / (WINDOW_NS as u64 / 1_000_000) + 1;
-    ADOPT_BOUND_MS + windows.div_ceil(replay.max(1)) * TICK_MS
-}
-
-/// (n): once the faults have stopped and the bound of `heal_bound_ms` has passed, two healthy nodes
-/// that hold the same members in every window up to a window (the same cover) hold the same
-/// reports in it, for every window of the run and not only those in memory: the record of a node
-/// (the root of its tree) carries every window before the latest, so two nodes with the same
-/// cover and another set in an old window are apart for good, and compare nothing after it. Read
-/// from the nodes' logs, which say what each adopted in each window and what it revised since.
-fn check_n(
-    first: u64,
-    replay: u64,
-    plan: &Plan,
-    f: &Facts,
-    record: &Record,
-    out: &mut Vec<Failure>,
-) {
-    let end = plan.end_ms().0;
-    let last = plan
-        .faults
-        .iter()
-        .filter_map(disturbance)
-        .map(|(_, to)| to)
-        .max()
-        .unwrap_or(0);
-    let bound = heal_bound_ms(last, replay);
-    if f.healthy.len() < 2 || last.saturating_add(bound) > end {
-        return;
-    }
-    let adopted: Vec<(usize, Adopted)> = f
-        .healthy
-        .iter()
-        .filter_map(|n| record.disks.get(*n).map(|(log, _)| (*n, adopted_in(log))))
-        .collect();
-    for (i, (a, mine)) in adopted.iter().enumerate() {
-        for (b, theirs) in adopted.iter().skip(i + 1) {
-            for (window, (cell, hash)) in mine {
-                if nominal_ready_ms(first, *window) + bound > end {
-                    break;
-                }
-                let Some((other_cell, other_hash)) = theirs.get(window) else {
-                    break;
-                };
-                if cell != other_cell {
-                    // The covers differ from here on: nothing more is the same.
-                    break;
-                }
-                if hash != other_hash {
-                    fail(out, 'n', format!("healthy n{a} and n{b} hold the same members in every window up to window {window} and different reports in it, so records that differ for good, {bound} ms after the faults stopped"));
-                    break;
-                }
-            }
-        }
-    }
 }

@@ -204,7 +204,19 @@ pub enum Fault {
     /// before its end: for the tests of what a memory of that size can do. The plans of seeds never
     /// make it.
     Memory { keep: u64, run_ms: u64 },
+    /// The host of the node loses mains power at `from` and has it back at `to` (`WHOLE_RUN` for
+    /// battery to the end of the run): the node runs standalone in between (OA-NOD-048). The
+    /// plans of seeds never make it (row w5-13).
+    Power { node: usize, from: u64, to: u64 },
+    /// The live frames of the node's session are late from `from` to `to`: each cutoff the node
+    /// is told so and takes no comparison step through the next tick (OA-NOD-051). The plans of
+    /// seeds never make it.
+    Late { node: usize, from: u64, to: u64 },
 }
+
+/// The runtime the host says is left in a power fault, in seconds: 90 minutes, as the status of
+/// `docs/design/POWER_SHED.md` shows it.
+pub const POWER_LEFT_S: u32 = 5_400;
 
 /// How long the run is, and how long the feed goes on, when a member hoards summaries: a
 /// memory of windows (64 of 5 s, so a hoard of 345 s), and a release of it, a split of 30 s and
@@ -246,6 +258,19 @@ impl Fault {
 }
 
 impl Fault {
+    /// The faults of the host's power and of its frames.
+    fn fmt_power(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Power { node, from, to } => {
+                write!(f, "battery n{node} from {from} ms {}", until(to))
+            }
+            Self::Late { node, from, to } => {
+                write!(f, "late frames n{node} from {from} ms {}", until(to))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// The line of a lie of a member.
     fn fmt_lie(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (what, node, from, to) = match *self {
@@ -405,6 +430,7 @@ impl fmt::Display for Fault {
             } => write!(f, "memory bit flip n{node} at {at} ms in {target:?}"),
             Self::Equivocate { node, from, to } => write!(f, "equivocate n{node} {from}..{to} ms"),
             Self::Memory { keep, run_ms } => write!(f, "memory {keep} windows run {run_ms} ms"),
+            Self::Power { .. } | Self::Late { .. } => self.fmt_power(f),
             Self::Compute { node, from } => write!(f, "compute fault n{node} from {from} ms"),
             Self::Dead { node, at } => write!(f, "dead n{node} from {at} ms for the whole run"),
             Self::TwoSummaries { .. }
@@ -795,6 +821,60 @@ impl Plan {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The nodes the plan puts on battery and takes back (with the span), and, apart, those it
+    /// leaves on battery to the end of the run (with the time they go on it).
+    pub fn battery_spans(&self) -> Vec<(usize, u64, u64)> {
+        self.faults
+            .iter()
+            .filter_map(|f| match f {
+                Fault::Power { node, from, to } => Some((*node, *from, *to)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The spans in which each node's frames are late: the node, from and to.
+    pub fn late_spans(&self) -> Vec<(usize, u64, u64)> {
+        self.faults
+            .iter()
+            .filter_map(|f| match f {
+                Fault::Late { node, from, to } => Some((*node, *from, *to)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The nodes that stay on battery to the end of the run, with the time they go on it: to the
+    /// others they are a member that has said nothing since.
+    pub fn battery_to_end(&self) -> Vec<(usize, u64)> {
+        self.battery_spans()
+            .into_iter()
+            .filter(|(_, _, to)| *to == WHOLE_RUN)
+            .map(|(node, from, _)| (node, from))
+            .collect()
+    }
+
+    /// Whether the node is on battery at virtual time `t`.
+    pub fn on_battery(&self, node: usize, t: u64) -> bool {
+        self.battery_spans()
+            .iter()
+            .any(|(n, from, to)| *n == node && t >= *from && t < *to)
+    }
+
+    /// Whether the node's frames are late at virtual time `t`.
+    pub fn frames_late(&self, node: usize, t: u64) -> bool {
+        self.faults.iter().any(|f| {
+            matches!(f, Fault::Late { node: n, from, to } if *n == node && t >= *from && t < *to)
+        })
+    }
+
+    /// The plan with `fault` added at the end.
+    #[must_use]
+    pub fn with(mut self, fault: Fault) -> Self {
+        self.faults.push(fault);
+        self
     }
 
     /// The nodes with a crash that damages the disk.

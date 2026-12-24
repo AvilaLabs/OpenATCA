@@ -76,6 +76,11 @@ impl SessionState {
     pub fn start_running(&mut self) {
         self.running = true;
     }
+
+    /// Whether a cutoff was taken.
+    pub const fn running(&self) -> bool {
+        self.running
+    }
 }
 
 /// The scope's status text in every frame of a training session (kind 26).

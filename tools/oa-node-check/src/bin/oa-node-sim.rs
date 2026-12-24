@@ -2,8 +2,8 @@
 //! (docs/NODE_NETWORK.md section 11).
 //!
 //! Usage:
-//!   `oa-node-sim run <first_seed> <count> [--bug <name>]... [--engine real --recording <path>]`
-//!   `oa-node-sim replay <seed> [--bug <name>]... [--drop <i,j,...>] [--engine real --recording <path>]`
+//!   `oa-node-sim run <first_seed> <count> [--bug <name>]... [--engine real --recording <path>] [--battery N:FROM:TO]... [--late N:FROM:TO]... [--crash N:AT:DOWN]...`
+//!   `oa-node-sim replay <seed> [--bug <name>]... [--drop <i,j,...>] [--engine real --recording <path>] [--battery N:FROM:TO]... [--late N:FROM:TO]...`
 //!   `oa-node-sim plan <seed>`
 //!
 //! `run` prints one line for each seed that fails: the seed, the command that replays it, the
@@ -11,6 +11,14 @@
 //! `replay` runs one seed (with the faults dropped that it is told to drop) and prints the plan,
 //! every failure and the trace hash. A bug name plants that bug in the nodes, to show a check
 //! can fail; the names are `oa_node_check::sim::run::BUGS`.
+//!
+//! `--memory KEEP:RUN` gives every node a memory of KEEP windows in a run of RUN ms.
+//! `--crash N:AT:DOWN` adds a crash of node N at AT ms, down for DOWN ms, with its writes kept.
+//! `--battery N:FROM:TO` adds to the plan of each seed a loss of mains power at node N from
+//! FROM ms to TO ms (`end` for battery to the end of the run), and `--late N:FROM:TO` late live
+//! frames at node N for that span (row w5-13, OA-NOD-048 to 055). The plans of the seeds are
+//! made without them, so a seed run without the flags is the run it always was. A failure with
+//! either flag is not reduced.
 //!
 //! The engine is the toy one unless `--engine real` is given, with `--recording` the committed
 //! excerpt (`testdata/adsblol/zau-2026.11.14-2100-2105Z.oaf`, copied if it has other names
@@ -24,7 +32,7 @@
 
 use oa_node_check::machine::Bugs;
 use oa_node_check::sim::check::Healing;
-use oa_node_check::sim::plan::Plan;
+use oa_node_check::sim::plan::{Fault, Flip, Plan, WHOLE_RUN};
 use oa_node_check::sim::real::RealScenario;
 use oa_node_check::sim::run::{
     bug_named, replay_command, run_plan, run_real, run_seed, shrink, shrink_real, Outcome, BUGS,
@@ -59,16 +67,67 @@ fn take_bugs(args: &[String]) -> Result<(Bugs, Vec<String>), String> {
 /// What a run is made with: the toy engine, or the regional engine on a recording.
 struct Runner {
     real: Option<(RealScenario, String)>,
+    /// The power faults the command line adds to the plan of each seed.
+    extra: Vec<Fault>,
+}
+
+/// `N:FROM:TO` of `--battery` and `--late`: the node, and the span in ms (`end` for the whole
+/// run after FROM).
+fn span(text: &str) -> Result<(usize, u64, u64), String> {
+    let mut parts = text.split(':');
+    let (Some(node), Some(from), Some(to), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(format!("{text} is not N:FROM:TO"));
+    };
+    let to = if to == "end" {
+        WHOLE_RUN
+    } else {
+        number(to, "TO")?
+    };
+    Ok((
+        usize::try_from(number(node, "N")?).map_err(|_| "N is too large".to_string())?,
+        number(from, "FROM")?,
+        to,
+    ))
 }
 
 impl Runner {
     /// The engine named by `--engine` and `--recording` in the arguments, and the arguments left.
     fn take(args: &[String]) -> Result<(Self, Vec<String>), String> {
         let (mut name, mut recording) = (None, None);
-        let mut rest = Vec::new();
+        let (mut rest, mut extra) = (Vec::new(), Vec::new());
         let mut it = args.iter();
         while let Some(arg) = it.next() {
             match arg.as_str() {
+                "--battery" => {
+                    let (node, from, to) = span(it.next().ok_or("--battery needs N:FROM:TO")?)?;
+                    extra.push(Fault::Power { node, from, to });
+                }
+                "--crash" => {
+                    let (node, at, down_ms) = span(it.next().ok_or("--crash needs N:AT:DOWN")?)?;
+                    extra.push(Fault::Crash {
+                        node,
+                        at,
+                        down_ms,
+                        keep_permille: 1_000,
+                        torn: false,
+                        flip: Flip::None,
+                        salt: 0,
+                    });
+                }
+                "--memory" => {
+                    let text = it.next().ok_or("--memory needs KEEP:RUN")?;
+                    let (keep, run_ms) = text.split_once(':').ok_or("--memory needs KEEP:RUN")?;
+                    extra.push(Fault::Memory {
+                        keep: number(keep, "KEEP")?,
+                        run_ms: number(run_ms, "RUN")?,
+                    });
+                }
+                "--late" => {
+                    let (node, from, to) = span(it.next().ok_or("--late needs N:FROM:TO")?)?;
+                    extra.push(Fault::Late { node, from, to });
+                }
                 "--engine" => name = Some(it.next().ok_or("--engine needs toy or real")?.clone()),
                 "--recording" => {
                     recording = Some(it.next().ok_or("--recording needs a path")?.clone());
@@ -86,13 +145,21 @@ impl Runner {
             (Some("real"), None) => return Err("--engine real needs --recording <path>".into()),
             (Some(other), _) => return Err(format!("no engine named {other}: toy or real")),
         };
-        Ok((Self { real }, rest))
+        Ok((Self { real, extra }, rest))
+    }
+
+    /// The plan of a seed, with the power faults of the command line.
+    fn plan_of(&self, seed: u64) -> Plan {
+        self.extra
+            .iter()
+            .fold(Plan::generate(seed), |plan, fault| plan.with(*fault))
     }
 
     fn run(&self, seed: u64, bugs: Bugs) -> Result<Outcome, String> {
         match &self.real {
-            Some((scenario, _)) => run_real(scenario, &Plan::generate(seed), bugs),
-            None => run_seed(seed, bugs),
+            Some((scenario, _)) => run_real(scenario, &self.plan_of(seed), bugs),
+            None if self.extra.is_empty() => run_seed(seed, bugs),
+            None => run_plan(&self.plan_of(seed), bugs),
         }
     }
 
@@ -104,6 +171,9 @@ impl Runner {
     }
 
     fn shrink(&self, seed: u64, bugs: Bugs, check: char) -> Result<(Vec<usize>, Plan), String> {
+        if !self.extra.is_empty() {
+            return Ok((Vec::new(), self.plan_of(seed)));
+        }
         match &self.real {
             Some((scenario, _)) => shrink_real(scenario, seed, bugs, check),
             None => shrink(seed, bugs, check),
@@ -116,13 +186,37 @@ impl Runner {
         if let Some((_, path)) = &self.real {
             command.push_str(&format!(" --engine real --recording {path}"));
         }
+        for fault in &self.extra {
+            if let Fault::Crash {
+                node, at, down_ms, ..
+            } = fault
+            {
+                command.push_str(&format!(" --crash {node}:{at}:{down_ms}"));
+                continue;
+            }
+            if let Fault::Memory { keep, run_ms } = fault {
+                command.push_str(&format!(" --memory {keep}:{run_ms}"));
+                continue;
+            }
+            let (flag, node, from, to) = match fault {
+                Fault::Power { node, from, to } => ("--battery", node, from, to),
+                Fault::Late { node, from, to } => ("--late", node, from, to),
+                _ => continue,
+            };
+            let to = if *to == WHOLE_RUN {
+                "end".to_string()
+            } else {
+                to.to_string()
+            };
+            command.push_str(&format!(" {flag} {node}:{from}:{to}"));
+        }
         command
     }
 }
 
 /// The first few failures of each check, and how many more there were.
 fn print_failures(outcome: &Outcome) {
-    for check in 'a'..='r' {
+    for check in 'a'..='u' {
         let of: Vec<_> = outcome
             .failures
             .iter()
@@ -263,7 +357,7 @@ fn replay(args: &[String]) -> Result<ExitCode, String> {
         }
         _ => return Err(usage.into()),
     };
-    let plan = Plan::generate(seed).without(&dropped);
+    let plan = engine.plan_of(seed).without(&dropped);
     print!("{plan}");
     let outcome = engine.run_plan(&plan, bugs)?;
     println!("trace {:016x}", outcome.record.trace);

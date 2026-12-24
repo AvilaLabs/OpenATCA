@@ -35,9 +35,11 @@ use std::time::Instant;
 
 use crate::stage_clock::{self, Stage};
 
+mod host_power;
 // The presentation frame the runtime publishes with each update (row w2-73).
 #[path = "presentation.rs"]
 mod presentation;
+pub use host_power::{regional_set_node, regional_set_power};
 pub(crate) use presentation::{ScopeIn, StandalonePresentation};
 
 const DEFAULT_SESSION_NAMESPACE: u16 = 1;
@@ -8591,13 +8593,6 @@ pub fn regional_session_mode(runtime: &RegionalRuntime) -> crate::training::Sess
 /// pieces began in. For the shell, which begins its own pieces through it, and the drills.
 pub fn regional_frame_work(runtime: &RegionalRuntime) -> &crate::frame_work::FrameWorkState {
     surveillance::surveillance_work_ref(&runtime.surveillance)
-}
-
-/// Takes the host's power state from the input log: on mains, or on battery with the runtime the
-/// host says is left (0 when it says none). While on battery every non-safety piece of the frame's
-/// work is skipped and the frame says so (OA-REG-117 to OA-REG-124).
-pub fn regional_set_power(runtime: &mut RegionalRuntime, power: crate::frame_work::Power) {
-    surveillance::surveillance_work(&mut runtime.surveillance).set_power(power);
 }
 
 /// The report of the reference display on the draw just made, as the bytes of

@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-050",
+  "function": "node_standalone_link",
+  "rationale": "This is a rule of the node, a shell that the controller's picture does not read from (its live lane is not changed by it); it changes nothing a controller is shown.",
+  "register_clause": "On battery the node sends nothing of any kind; a message that comes is dropped and counted and nothing is done with it, so a peer sees a silent member, which the network already handles."
+}

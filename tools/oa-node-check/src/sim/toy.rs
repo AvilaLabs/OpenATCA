@@ -7,7 +7,7 @@
 //! the protocol shows with it (the checks of the simulator) rests on the machine and the
 //! hashing; what it shows of the regional engine rests on the real engine's own runs.
 
-use crate::lane::LATE_NS;
+use crate::lane::{too_far_ahead, widened, LATE_NS, MAX_OPEN_WINDOWS};
 use crate::machine::store::{Reader, Writer};
 use crate::machine::Engine;
 use oa_record::{
@@ -107,6 +107,8 @@ pub struct ToyEngine {
     watermark_ns: Option<i64>,
     windows: BTreeMap<u64, Vec<ToyItem>>,
     reconciled: Option<u64>,
+    /// The first and last window the lane dropped a report of for lack of room.
+    dropped: Option<(u64, u64)>,
     lane_tree: MerkleTree,
     lane_state: Hash,
     corrupt: bool,
@@ -125,6 +127,7 @@ impl ToyEngine {
             watermark_ns: None,
             windows: BTreeMap::new(),
             reconciled: None,
+            dropped: None,
             lane_tree: tree()?,
             lane_state: [0; 32],
             corrupt: false,
@@ -220,6 +223,10 @@ impl ToyEngine {
                 .map_or(batch.receipt_ns, |w| w.max(batch.receipt_ns)),
         );
         for report in &batch.reports {
+            // As a node of the regional engine: one measured too far ahead of its clock is left out.
+            if too_far_ahead(report.source_ns, batch.receipt_ns) {
+                continue;
+            }
             let Some(window) = window_number(report.source_ns) else {
                 continue;
             };
@@ -227,6 +234,11 @@ impl ToyEngine {
                 continue;
             }
             let item = item_of(*report);
+            // As the regional lane: it holds so many windows, and drops a report of one more.
+            if !self.windows.contains_key(&window) && self.windows.len() >= MAX_OPEN_WINDOWS {
+                self.dropped = Some(widened(self.dropped, window));
+                continue;
+            }
             let held = self.windows.entry(window).or_default();
             if held.len() < MAX_PER_WINDOW && !held.iter().any(|h| h.leaf == item.leaf) {
                 held.push(item);
@@ -270,6 +282,31 @@ impl Engine for ToyEngine {
 
     fn local(&self, window: u64) -> Vec<ToyItem> {
         self.windows.get(&window).cloned().unwrap_or_default()
+    }
+
+    fn reports_of(input: &ToyBatch) -> Vec<(u64, ToyItem)> {
+        input
+            .reports
+            .iter()
+            .filter(|r| !too_far_ahead(r.source_ns, input.receipt_ns))
+            .filter_map(|r| Some((window_number(r.source_ns)?, item_of(*r))))
+            .collect()
+    }
+
+    fn windows_of(input: &ToyBatch) -> Vec<u64> {
+        input
+            .reports
+            .iter()
+            .filter(|r| !too_far_ahead(r.source_ns, input.receipt_ns))
+            .filter_map(|r| window_number(r.source_ns))
+            .collect()
+    }
+
+    fn dropped(&self, window: u64) -> bool {
+        self.reconciled.is_none_or(|done| window > done)
+            && self
+                .dropped
+                .is_some_and(|(first, last)| (first..=last).contains(&window))
     }
 
     fn leaf(item: &ToyItem) -> Hash {
@@ -505,6 +542,15 @@ impl super::world::Scenario for ToyScenario {
     fn reports(&self, cutoff: u64) -> usize {
         usize::try_from(super::rng::mix_all(&[self.seed, cutoff, 0xc]) % 4 + self.crowd)
             .unwrap_or(0)
+    }
+
+    fn logged(input: &ToyBatch) -> Option<(i64, Vec<(i64, Hash)>)> {
+        let reports = input
+            .reports
+            .iter()
+            .map(|r| (r.source_ns, leaf_of_report(r)))
+            .collect();
+        Some((input.receipt_ns, reports))
     }
 
     fn input(&self, cutoff: u64, receipt_ns: i64, keep: &[bool]) -> ToyBatch {

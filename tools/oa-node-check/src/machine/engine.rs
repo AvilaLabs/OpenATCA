@@ -25,6 +25,15 @@ pub trait Engine {
     fn is_ready(&self, window: u64) -> bool;
     /// The reports this node holds for a window, each with the leaf hash it was given.
     fn local(&self, window: u64) -> Vec<Self::Item>;
+    /// The reports of a feed batch that the comparison lane takes, each with the window of its
+    /// measurement time: what the node's log holds of a window. The lane takes the same of it:
+    /// a report measured too far ahead of the cutoff is left out of both.
+    fn reports_of(input: &Self::Input) -> Vec<(u64, Self::Item)>;
+    /// The windows [`Engine::reports_of`] has reports of, without the work of the leaves.
+    fn windows_of(input: &Self::Input) -> Vec<u64>;
+    /// Whether the comparison lane dropped, or may have dropped, a report of the window for lack
+    /// of room: what it holds of it is then not all the node was fed.
+    fn dropped(&self, window: u64) -> bool;
     /// The leaf an item says it has.
     fn leaf(item: &Self::Item) -> Hash;
     /// The most reports a window holds: a summary that lists more is refused. A member's byte

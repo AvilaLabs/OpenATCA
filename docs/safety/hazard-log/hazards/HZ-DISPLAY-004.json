@@ -48,6 +48,9 @@
     "OA-REG-127",
     "OA-DSP-193",
     "OA-DSP-194",
+    "OA-REG-131",
+    "OA-REG-133",
+    "OA-REG-134",
     "OA-DSP-197",
     "OA-DSP-198",
     "OA-DSP-199",
@@ -101,6 +104,14 @@
     {
       "document": "docs/requirements/display.md",
       "locator": "OA-DSP-193 and OA-DSP-194"
+    },
+    {
+      "document": "docs/requirements/regional-session.md",
+      "locator": "OA-REG-131, OA-REG-133 and OA-REG-134"
+    },
+    {
+      "document": "docs/design/POWER_SHED.md",
+      "locator": "Part 2: the node network"
     }
   ],
   "verification_refs": [
@@ -808,6 +819,36 @@
       "requirement_id": "OA-DSP-194",
       "file": "tools/oa-display-kit-reference/tests/training.rs",
       "test_name": "the_display_draws_and_reports_the_training_status_in_every_frame"
+    },
+    {
+      "requirement_id": "OA-REG-131",
+      "file": "tools/oa-regional-session/src/frame_work_tests.rs",
+      "test_name": "with_a_node_configured_the_node_rank_goes_first_and_the_pieces_ranks_are_one_later"
+    },
+    {
+      "requirement_id": "OA-REG-131",
+      "file": "tools/oa-regional-session/tests/power_node.rs",
+      "test_name": "telling_the_session_of_a_node_changes_no_frame_while_nothing_is_shed"
+    },
+    {
+      "requirement_id": "OA-REG-133",
+      "file": "tools/oa-regional-session/src/frame_work_tests.rs",
+      "test_name": "the_status_on_battery_names_the_node_first_when_one_is_configured"
+    },
+    {
+      "requirement_id": "OA-REG-133",
+      "file": "tools/oa-regional-session/tests/power_node.rs",
+      "test_name": "the_status_on_battery_names_the_node_first_only_when_a_node_is_configured"
+    },
+    {
+      "requirement_id": "OA-REG-134",
+      "file": "tools/oa-regional-session/tests/power_node.rs",
+      "test_name": "on_battery_every_safety_output_is_the_reference_s_and_the_node_is_shed_exactly_then"
+    },
+    {
+      "requirement_id": "OA-REG-134",
+      "file": "tools/oa-regional-session/tests/power_node.rs",
+      "test_name": "the_first_late_frame_sheds_the_node_and_no_piece_and_a_replay_publishes_the_same_frames"
     },
     {
       "requirement_id": "OA-DSP-197",

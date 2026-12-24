@@ -9,7 +9,9 @@
 
 use super::rng::mix_all;
 use super::world::{Scenario, FEED_END_MS};
-use crate::lane::{event_leaf, EventLeaf, Lane, LaneSnapshot, MAX_EVENTS_PER_WINDOW};
+use crate::lane::{
+    event_leaf, too_far_ahead, EventLeaf, Lane, LaneSnapshot, MAX_EVENTS_PER_WINDOW,
+};
 use crate::machine::{origin_of, Engine};
 use crate::node::{Node, NodeConfig};
 use crate::{excerpt, read_inputs};
@@ -56,11 +58,6 @@ pub const REAL_KEEP_WINDOWS: u64 = 8;
 /// well below `MAX_EVENTS_PER_WINDOW`, whose 32,768 reports a second would be a minute of the
 /// simulator's time for the leaf hashes alone.
 pub const FLOOD_LEAVES: u64 = 1_024;
-
-/// How far ahead of a node's clock a report may be measured and still wait for its cutoff: a
-/// window. A clock further behind than that is not a lag to bridge but a fault to be told, and
-/// the report is left out and counted.
-const HOLD_NS: i64 = WINDOW_NS;
 
 /// What the engines of a scenario were given and did not take, summed over every node of every
 /// run: a cutoff or a window the engine refused changes nothing in it, which no check of the
@@ -190,22 +187,26 @@ impl RealEngine {
     /// The cutoff as the engine is given it. The engine refuses a whole cutoff that holds a
     /// report measured after it, or that is not later than the last, so what feeds a node keeps
     /// such reports back: each waits for the first cutoff at or after its measurement, and only
-    /// one more than [`HOLD_NS`] ahead is left out. `None` when the clock stands at the second of
-    /// the last cutoff, and then every report waits. It is a function of the cutoffs given so
-    /// far, so a node that replays its log keeps back and gives the same.
+    /// one more than [`crate::lane::HOLD_NS`] ahead of the cutoff it came with is left out: one that waits
+    /// already is not asked again, so what is taken of a cutoff is what [`Engine::reports_of`]
+    /// gives of it. `None` when the clock stands at the second of the last cutoff, and then every
+    /// report waits. It is a function of the cutoffs given so far, so a node that replays its log
+    /// keeps back and gives the same.
     fn admit(&mut self, batch: &ReceiptBatch) -> Option<ReceiptBatch> {
         let now = batch.receipt_ns;
         let due = self.last_receipt_ns.is_none_or(|last| now > last);
         let mut events = Vec::with_capacity(self.held.len() + batch.events.len());
         let mut held = Vec::new();
-        for mut event in self.held.drain(..).chain(batch.events.iter().copied()) {
+        let waiting = self.held.drain(..).map(|event| (event, true));
+        let came = batch.events.iter().map(|event| (*event, false));
+        for (mut event, waited) in waiting.chain(came) {
             if due && event.source_ns <= now {
                 event.receipt_ns = now;
                 if event.input_receipt_ns > now || event.input_receipt_ns < event.source_ns {
                     event.input_receipt_ns = now;
                 }
                 events.push(event);
-            } else if event.source_ns.saturating_sub(now) <= HOLD_NS {
+            } else if waited || !too_far_ahead(event.source_ns, now) {
                 held.push(event);
             } else {
                 self.refusals.too_far_ahead.fetch_add(1, Ordering::Relaxed);
@@ -329,6 +330,30 @@ impl Engine for RealEngine {
         self.node
             .lane()
             .map_or_else(Vec::new, |lane| lane.local(window).to_vec())
+    }
+
+    fn reports_of(input: &LogInput) -> Vec<(u64, EventLeaf)> {
+        let (LogInput::Step { batch, .. } | LogInput::StepPerformance { batch, .. }) = input else {
+            return Vec::new();
+        };
+        crate::lane::reports_of(batch)
+    }
+
+    fn windows_of(input: &LogInput) -> Vec<u64> {
+        let (LogInput::Step { batch, .. } | LogInput::StepPerformance { batch, .. }) = input else {
+            return Vec::new();
+        };
+        batch
+            .events
+            .iter()
+            .filter(|event| event.kind.route_text().is_none())
+            .filter(|event| !too_far_ahead(event.source_ns, batch.receipt_ns))
+            .filter_map(|event| window_number(event.source_ns))
+            .collect()
+    }
+
+    fn dropped(&self, window: u64) -> bool {
+        self.node.lane().is_some_and(|lane| lane.dropped(window))
     }
 
     fn leaf(item: &EventLeaf) -> Hash {
@@ -505,6 +530,8 @@ pub struct RealScenario {
     /// The cutoffs, in order, one for each second.
     steps: Vec<(ReceiptBatch, Stamp)>,
     refusals: Arc<Refusals>,
+    /// The cutoffs start over after the last, later by the length of them all.
+    looped: bool,
 }
 
 impl RealScenario {
@@ -527,7 +554,15 @@ impl RealScenario {
             setup,
             steps,
             refusals: Arc::default(),
+            looped: false,
         })
+    }
+
+    /// The scenario with its cutoffs given over and over, for a run longer than they are.
+    #[must_use]
+    pub fn looped(mut self) -> Self {
+        self.looped = true;
+        self
     }
 
     /// Converts the committed recording `recording` (the file [`excerpt::RECORDING`]), runs the
@@ -655,6 +690,15 @@ impl Scenario for RealScenario {
     fn input(&self, cutoff: u64, receipt_ns: i64, keep: &[bool]) -> LogInput {
         // The cutoff is stamped with the whole second the node's clock is in.
         let receipt_ns = receipt_ns.div_euclid(SECOND_NS).saturating_mul(SECOND_NS);
+        let count = u64::try_from(self.steps.len()).unwrap_or(u64::MAX);
+        let (cutoff, later_s) = if self.looped {
+            (cutoff % count, cutoff / count * count)
+        } else {
+            (cutoff, 0)
+        };
+        let later_ns = i64::try_from(later_s)
+            .unwrap_or(0)
+            .saturating_mul(SECOND_NS);
         let events = self
             .recorded(cutoff)
             .map(|batch| batch.events.as_slice())
@@ -664,6 +708,7 @@ impl Scenario for RealScenario {
             .filter(|(_, kept)| **kept)
             .map(|(event, _)| NormalizedEvent {
                 receipt_ns,
+                source_ns: event.source_ns.saturating_add(later_ns),
                 ..*event
             })
             .collect();
@@ -676,6 +721,19 @@ impl Scenario for RealScenario {
             },
             stamp: Stamp::default(),
         }
+    }
+
+    fn logged(input: &LogInput) -> Option<(i64, Vec<(i64, Hash)>)> {
+        let (LogInput::Step { batch, .. } | LogInput::StepPerformance { batch, .. }) = input else {
+            return None;
+        };
+        let reports = batch
+            .events
+            .iter()
+            .filter(|event| event.kind.route_text().is_none())
+            .filter_map(|event| Some((event.source_ns, event_leaf(event).ok()?)))
+            .collect();
+        Some((batch.receipt_ns, reports))
     }
 
     /// A report of an aircraft of the recording, moved a little, with a sequence number of its

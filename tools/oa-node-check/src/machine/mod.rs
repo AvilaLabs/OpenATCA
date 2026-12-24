@@ -47,20 +47,25 @@
 
 mod audit;
 pub mod auth;
+mod codec;
 mod deep;
 pub mod engine;
 mod fetch;
 mod index;
+mod power;
+mod refill;
 mod revise;
 mod search;
 pub mod store;
 pub mod types;
+mod unaudited;
 
 pub use audit::{
-    claim_hash, AuditStats, AUDIT_BLOCKS, AUDIT_SLACK_WINDOWS, BLOCK_DIGEST_BYTES,
-    DIGEST_KEEP_BLOCKS, LATE_CLAIMS_MAX,
+    claim_hash, frame_compared, head_cost, AuditStats, ANSWER_FILL_TICKS, AUDIT_BLOCKS,
+    AUDIT_SLACK_WINDOWS, BLOCK_DIGEST_BYTES, DIGEST_KEEP_BLOCKS, LATE_CLAIMS_MAX,
 };
 pub use auth::Auth;
+pub use codec::{claim_bytes, header_bytes, header_of, summary_bytes};
 pub use engine::Engine;
 pub use index::{frame_claim, frame_window};
 pub use search::{
@@ -69,11 +74,16 @@ pub use search::{
     SEARCH_WAIT_TICKS,
 };
 pub use types::{
-    Action, BlockDigest, Cell, ClaimHead, Cover, Event, File, LaneKind, Message, Notice, Phase,
-    Point, Proof, Relation, Run, Signed, SignedHeader, SummaryHeader, Tag,
+    Action, Alone, BlockDigest, Cell, ClaimHead, Cover, Event, File, LaneKind, Message, Never,
+    Notice, OwedAudit, Phase, Point, Proof, Relation, Run, Signed, SignedHeader, SummaryHeader,
+    Tag,
 };
 
 use crate::lane::Summary;
+use codec::{
+    get_body, get_cover, get_proof, get_signed, get_summary, get_tag, put_body, put_cover,
+    put_proof, put_signed, put_summary, put_tag, signed_header,
+};
 use oa_record::{
     agreed_checkpoint, compare, leaf_hash_parts, majority_checkpoint, Agreement, CheckpointBody,
     Hash, InputHasher, Majority, Shadow, Verdict, Window, WINDOW_NS,
@@ -235,13 +245,24 @@ pub const REQUEST_LEAVES: usize = 256;
 
 /// The tag of a feed batch in the log (the simulator reads the log back with it).
 pub const TAG_BATCH: u8 = 1;
-const TAG_SUMMARY: u8 = 2;
+/// The tag of the node's own frozen summary in the log.
+pub const TAG_SUMMARY: u8 = 2;
 /// The tag of an adopted window in the log, and of a revised one (the simulator reads them back).
 pub const TAG_ADOPT: u8 = 3;
 const TAG_PEER_SUMMARY: u8 = 4;
 const TAG_CLAIM: u8 = 5;
 pub const TAG_REVISE: u8 = 6;
 const TAG_VOID: u8 = 7;
+/// The tag of a change of the host's power in the log: mains or battery, and the runtime left.
+pub const TAG_POWER: u8 = 8;
+/// The tag of the first late frame that held the comparison lane's step.
+pub const TAG_LATE: u8 = 9;
+/// The tag of what is owed an audit: whether windows are being skipped, or adopted after they
+/// were, the window up to which it is decided, and for each peer the first window owed.
+pub const TAG_UNAUDITED: u8 = 10;
+/// Windows that were never compared with a peer and never will be: the peer, why, the first and the
+/// one after the last. For a person who reads the log: the node takes nothing from it.
+pub const TAG_NEVER: u8 = 11;
 
 /// A bug planted to show the checks can fail. Each is consulted at one place only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -292,8 +313,7 @@ pub enum Bug {
     /// A read of the log is of the whole log, a block after another, and not of the blocks asked
     /// about.
     WholeLogRead,
-    /// A node that hears again from a peer after a cut-off longer than its memory does not
-    /// audit the blocks that left memory meanwhile.
+    /// A node audits nothing of what left its memory not compared with a peer.
     NoAudit,
     /// A member that ran out of its byte budget is given no more: what it sends is refused for good.
     BudgetStaysEmpty,
@@ -390,191 +410,6 @@ pub fn summary_of(window: u64, mut leaves: Vec<Hash>) -> Summary {
 
 fn summary_ok(summary: &Summary) -> bool {
     summary_of(summary.window, summary.leaves.clone()) == *summary
-}
-
-fn put_body(w: &mut Writer, body: &CheckpointBody) {
-    w.bytes(body.origin.as_bytes())
-        .u64(body.size)
-        .hash(&body.root)
-        .u64(body.window.number)
-        .u64(body.window.first)
-        .u64(body.window.end)
-        .hash(&body.inputs)
-        .hash(&body.state);
-}
-
-fn get_body(r: &mut Reader) -> Option<CheckpointBody> {
-    Some(CheckpointBody {
-        origin: String::from_utf8(r.bytes()?.to_vec()).ok()?,
-        size: r.u64()?,
-        root: r.hash()?,
-        window: Window {
-            number: r.u64()?,
-            first: r.u64()?,
-            end: r.u64()?,
-        },
-        inputs: r.hash()?,
-        state: r.hash()?,
-    })
-}
-
-fn put_cover(w: &mut Writer, cover: &Cover) {
-    w.u32(u32::try_from(cover.runs().len()).unwrap_or(u32::MAX));
-    cover.runs().iter().for_each(|run| {
-        w.u32(run.count).u64(run.cell.present).u64(run.cell.void);
-    });
-}
-
-fn get_cover(r: &mut Reader) -> Option<Cover> {
-    let count = r.u32()? as usize;
-    let mut runs = Vec::new();
-    for _ in 0..count {
-        runs.push(Run {
-            count: r.u32()?,
-            cell: Cell {
-                present: r.u64()?,
-                void: r.u64()?,
-            },
-        });
-    }
-    Some(Cover::from_runs(runs))
-}
-
-/// The header of a summary: what a member signs for it.
-pub fn header_of(summary: &Summary) -> SummaryHeader {
-    SummaryHeader {
-        window: summary.window,
-        count: u32::try_from(summary.leaves.len()).unwrap_or(u32::MAX),
-        inputs: summary.inputs,
-    }
-}
-
-/// The bytes a member signs for a header: a domain string, the window, the number of leaves and
-/// the hash of them. `InputHasher` is SHA-256 over a domain string and the leaf hashes, 32 bytes
-/// each, in the order of the sorted list, so two lists of different content give different
-/// hashes unless SHA-256 collides; it is not a sum or an XOR of the leaves, and the order is part
-/// of it. The hash does not hold the count, so the header carries it beside the hash (lists of
-/// different lengths are different byte strings at 32 bytes a leaf, so they hash differently
-/// too). A node that holds the leaves checks them against the hash (`summary_ok`), so the
-/// signature covers the leaf list as much as a signature over all of it would.
-pub fn header_bytes(header: &SummaryHeader) -> Vec<u8> {
-    let mut w = Writer::default();
-    w.bytes(b"openatca.node.summary-header\0")
-        .u64(header.window)
-        .u32(header.count)
-        .hash(&header.inputs);
-    w.0
-}
-
-/// The bytes a member signs for a summary of a window.
-pub fn summary_bytes(summary: &Summary) -> Vec<u8> {
-    header_bytes(&header_of(summary))
-}
-
-/// The bytes a member signs for a checkpoint it publishes.
-pub fn claim_bytes(lane: LaneKind, body: &CheckpointBody, cover: &Cover) -> Vec<u8> {
-    let mut w = Writer::default();
-    w.bytes(b"openatca.node.claim\0").u8(lane.tag());
-    put_body(&mut w, body);
-    put_cover(&mut w, cover);
-    w.0
-}
-
-fn put_summary(w: &mut Writer, summary: &Summary) {
-    w.u64(summary.window)
-        .u32(u32::try_from(summary.leaves.len()).unwrap_or(u32::MAX));
-    summary.leaves.iter().for_each(|leaf| {
-        w.hash(leaf);
-    });
-}
-
-fn get_summary(r: &mut Reader) -> Option<Summary> {
-    let window = r.u64()?;
-    let count = r.u32()? as usize;
-    let mut leaves = Vec::new();
-    for _ in 0..count {
-        leaves.push(r.hash()?);
-    }
-    Some(summary_of(window, leaves))
-}
-
-fn put_tag(w: &mut Writer, tag: &Tag) {
-    w.bytes(tag);
-}
-
-fn get_tag(r: &mut Reader) -> Option<Tag> {
-    r.bytes()?.try_into().ok()
-}
-
-fn put_signed(w: &mut Writer, signed: &Signed) {
-    put_summary(w, &signed.summary);
-    put_tag(w, &signed.tag);
-}
-
-fn get_signed(r: &mut Reader) -> Option<Signed> {
-    Some(Signed {
-        summary: get_summary(r)?,
-        tag: get_tag(r)?,
-    })
-}
-
-fn put_header(w: &mut Writer, signed: &SignedHeader) {
-    w.u64(signed.header.window)
-        .u32(signed.header.count)
-        .hash(&signed.header.inputs);
-    put_tag(w, &signed.tag);
-}
-
-fn get_header(r: &mut Reader) -> Option<SignedHeader> {
-    Some(SignedHeader {
-        header: SummaryHeader {
-            window: r.u64()?,
-            count: r.u32()?,
-            inputs: r.hash()?,
-        },
-        tag: get_tag(r)?,
-    })
-}
-
-/// The header a member signed in a summary, with its tag.
-fn signed_header(signed: &Signed) -> SignedHeader {
-    SignedHeader {
-        header: header_of(&signed.summary),
-        tag: signed.tag,
-    }
-}
-
-fn put_proof<E: Engine>(w: &mut Writer, member: usize, window: u64, proof: &Proof<E::Item>) {
-    w.u8(u8::try_from(member).unwrap_or(u8::MAX)).u64(window);
-    match proof {
-        Proof::Two { a, b } => {
-            w.u8(0);
-            put_header(w, a);
-            put_header(w, b);
-        }
-        Proof::Wrong { summary, item } => {
-            w.u8(1);
-            put_signed(w, summary);
-            w.bytes(&E::encode_item(item));
-        }
-    }
-}
-
-fn get_proof<E: Engine>(r: &mut Reader) -> Option<(usize, u64, Proof<E::Item>)> {
-    let member = usize::from(r.u8()?);
-    let window = r.u64()?;
-    let proof = match r.u8()? {
-        0 => Proof::Two {
-            a: get_header(r)?,
-            b: get_header(r)?,
-        },
-        1 => Proof::Wrong {
-            summary: get_signed(r)?,
-            item: E::decode_item(r.bytes()?)?,
-        },
-        _ => return None,
-    };
-    Some((member, window, proof))
 }
 
 /// A checkpoint with the members it was built from, and the tag of the member it is of.
@@ -690,6 +525,10 @@ pub struct Machine<E: Engine> {
     replay: Option<revise::Replaying<E>>,
     /// Windows the comparison lane adopted again in the tick that is going on.
     replayed_tick: u64,
+    /// Windows the first comparison lane adopted in the tick that is going on, and for the event
+    /// that is being handled.
+    adopted_tick: u64,
+    adopted_event: u64,
     /// The next window the revision in a second lane adopts (`u64::MAX` with none): the node
     /// holds what it has of the windows from it on.
     replay_at: u64,
@@ -800,6 +639,13 @@ pub struct Machine<E: Engine> {
     proofs_made: u64,
     /// What the node keeps and does to compare old blocks of its log with a peer's (`audit.rs`).
     audit: audit::State,
+    /// What left memory not compared with a peer (`unaudited.rs`).
+    unaudited: unaudited::State,
+    /// Whether the node runs standalone, what it owes its peers when mains returns, and the
+    /// windows it skips on late frames (`power.rs`).
+    power: power::State,
+    /// The reports of windows the lane dropped, read back from the log (`refill.rs`).
+    refill: refill::State<E::Item>,
 }
 
 /// The most bytes a signed header takes in a proof: a window (8), a count (4), a hash (32), a
@@ -888,6 +734,8 @@ impl<E: Engine> Machine<E> {
             last_revise_tick: u64::MAX,
             replay: None,
             replayed_tick: 0,
+            adopted_tick: 0,
+            adopted_event: 0,
             replay_at: u64::MAX,
             replay_floor: 0,
             kept_from: 0,
@@ -942,6 +790,9 @@ impl<E: Engine> Machine<E> {
             owed_futile: 0,
             proofs_made: 0,
             audit,
+            unaudited: unaudited::State::default(),
+            power: power::State::default(),
+            refill: refill::State::default(),
         })
     }
 
@@ -1285,9 +1136,12 @@ impl<E: Engine> Machine<E> {
     }
 
     fn send(&mut self, to: usize, message: Message<E::Item>) {
-        if self.start_sync.is_none() {
-            self.out.push(Action::Send { to, message });
+        // Standalone, the link is quiet: nothing is sent, of any kind (`power.rs`). Nor is anything
+        // before the first sync of a start.
+        if self.power.alone() || self.start_sync.is_some() {
+            return;
         }
+        self.out.push(Action::Send { to, message });
     }
 
     fn write(&mut self, file: File, payload: &[u8]) {
@@ -1312,18 +1166,28 @@ impl<E: Engine> Machine<E> {
 
     /// Handles one event and returns what the node asks of its shell.
     pub fn handle(&mut self, event: Event<E::Input, E::Item>) -> Vec<Action<E::Item>> {
+        self.adopted_event = 0;
         match event {
             Event::Start {
                 fresh,
                 log,
                 marks,
                 revoked,
-            } => self.start(fresh, &log, &marks, revoked),
+                on_mains,
+                runtime_left_s,
+            } => {
+                self.start(fresh, &log, &marks, revoked);
+                if !self.halted() {
+                    self.power_at_start(on_mains, runtime_left_s);
+                }
+            }
             _ if self.halted() => {}
             Event::Feed(input) => self.feed(&input),
             Event::Message { from, message } => self.message(from, message),
             Event::Tick => self.tick(),
             Event::DiskDone { token } => self.disk_done(token),
+            // A read asked for before the log failed is of no more use.
+            Event::LogRead { .. } if self.power.log_failed => {}
             Event::LogRead { offset, bytes } => self.on_log_read(offset, &bytes),
             Event::Revoke {
                 member,
@@ -1331,6 +1195,11 @@ impl<E: Engine> Machine<E> {
             } => {
                 self.revoked.insert(member, effective_window);
             }
+            Event::Power {
+                on_mains,
+                runtime_left_s,
+            } => self.power_event(on_mains, runtime_left_s),
+            Event::LateFrame => self.late_frame(),
         }
         if !self.halted() {
             self.pump();
@@ -1430,12 +1299,8 @@ impl<E: Engine> Machine<E> {
         self.shadow_next = self.next;
         self.replayed_to = self.next;
         if !fresh {
-            // What the peers did while the node was down it did not compare with them.
-            for peer in self.peers() {
-                self.audit_blind(peer, self.next);
-            }
+            self.audit_restarted();
         }
-        self.audit.heard_all_at(self.next);
         for w in self.next..self.next.saturating_add(self.cfg.keep_windows) {
             if self.summaries.contains_key(&(w, self.cfg.id)) {
                 self.frozen_at.entry(w).or_insert(0);
@@ -1450,6 +1315,7 @@ impl<E: Engine> Machine<E> {
                 self.stale.insert(window);
             }
         }
+        self.refill_adopted();
         // What the node read of its log to start is not kept beyond its memory: the index says
         // where the rest is.
         self.prune();
@@ -1475,6 +1341,8 @@ impl<E: Engine> Machine<E> {
                 let Some(input) = E::decode_input(payload.get(1..).unwrap_or(&[])) else {
                     return false;
                 };
+                let end = self.log_len + (payload.len() + store::FRAME_OVERHEAD) as u64;
+                self.note_batch(&input, self.log_len, end);
                 self.consume(&input);
                 true
             }
@@ -1553,6 +1421,28 @@ impl<E: Engine> Machine<E> {
                 }
                 true
             }
+            Some(TAG_LATE) => {
+                self.power.replayed_late();
+                true
+            }
+            Some(TAG_POWER) => {
+                let (Some(on_mains), Some(left)) = (r.u8(), r.u32()) else {
+                    return false;
+                };
+                self.power.replayed(on_mains != 0, left);
+                true
+            }
+            Some(TAG_UNAUDITED) => match self.unaudited.replayed(&mut r) {
+                Some(skipping) => {
+                    self.power.skipping_replayed(skipping);
+                    true
+                }
+                None => false,
+            },
+            // What it closed is not in the frame of what is owed that follows it.
+            Some(TAG_NEVER) => {
+                r.u8().is_some() && r.u8().is_some() && r.u64().and(r.u64()).is_some()
+            }
             _ => false,
         }
     }
@@ -1606,7 +1496,9 @@ impl<E: Engine> Machine<E> {
         let mut w = Writer::default();
         w.u8(TAG_BATCH);
         w.0.extend_from_slice(&E::encode_input(input));
+        let start = self.log_len;
         self.write(File::Log, &w.0);
+        self.note_batch(input, start, self.log_len);
         self.consume(input);
     }
 
@@ -1674,6 +1566,17 @@ impl<E: Engine> Machine<E> {
     }
 
     fn broadcast_checkpoint(&mut self, key: (LaneKind, u64)) {
+        // One behind others of its lane that are still owed goes after them (`power.rs`).
+        if self.power.alone() || self.power.owes(key.0) {
+            if !self.power.log_failed {
+                self.power.owed_checkpoints.insert((key.1, key.0));
+            }
+            return;
+        }
+        self.send_checkpoint(key);
+    }
+
+    fn send_checkpoint(&mut self, key: (LaneKind, u64)) {
         let Some((body, cover)) = self
             .own
             .get(&key)
@@ -1761,6 +1664,12 @@ impl<E: Engine> Machine<E> {
     }
 
     fn broadcast_summary(&mut self, window: u64) {
+        if self.power.alone() {
+            if !self.power.log_failed {
+                self.power.owed_summaries.insert(window);
+            }
+            return;
+        }
         let Some(signed) = self.summaries.get(&(window, self.cfg.id)).cloned() else {
             return;
         };
@@ -1778,6 +1687,12 @@ impl<E: Engine> Machine<E> {
     }
 
     fn broadcast_void(&mut self, member: usize, window: u64) {
+        if self.power.alone() {
+            if !self.power.log_failed {
+                self.power.owed_voids.insert((window, member));
+            }
+            return;
+        }
         let Some(proof) = self.voids.get(&(window, member)).cloned() else {
             return;
         };
@@ -1796,17 +1711,29 @@ impl<E: Engine> Machine<E> {
     // ---- the comparison lane: freeze, adopt, revise ----
 
     fn pump(&mut self) {
+        // Standalone, the comparison lane takes no step and nothing is compared with a peer: what
+        // the live lane wrote still reaches the disk (`power.rs`).
+        if self.power.alone() {
+            self.issue_sync();
+            return;
+        }
+        // A late live frame holds the lane's step back for a tick; the summaries are still frozen.
+        let held = self.step_held();
         loop {
             let froze = self.freeze();
-            let adopted = self.adopt();
+            let adopted = !held && self.adopt();
             if !(froze || adopted) {
                 break;
             }
         }
-        self.revise();
+        self.refill_step();
+        if !held {
+            self.revise();
+        }
         self.issue_sync();
         self.evaluate();
         self.shadow_step();
+        self.say_comparison();
     }
 
     /// Freezes the summaries of the windows that are ready, from the one to adopt next, each as
@@ -1825,9 +1752,11 @@ impl<E: Engine> Machine<E> {
             if !self.engine.is_ready(window) {
                 break;
             }
-            let local: Vec<E::Item> = self
-                .engine
-                .local(window)
+            // A window the lane dropped waits for the log to give its reports back.
+            let Some(own) = self.own_reports(window) else {
+                break;
+            };
+            let local: Vec<E::Item> = own
                 .into_iter()
                 .filter(|item| E::verify(item, window))
                 .collect();
@@ -1897,13 +1826,21 @@ impl<E: Engine> Machine<E> {
         }
         let window = self.next;
         let me = self.cfg.id;
+        // No event has the node adopt more windows than the replay rate of the engine, and those
+        // skipped on battery, held back by late frames or late for another reason are taken at that
+        // rate a tick, shared with the windows of a revision (`power.rs`).
+        let (catching, paced) = (self.catching_up(window), self.paced(window));
+        if !self.may_adopt(paced) {
+            return false;
+        }
         let Some(frozen) = self.frozen_at.get(&window).copied() else {
             return false;
         };
         let void = self.void_mask(window);
-        let needed = self.needed_mask(window) & !void;
+        let needed = self.needed_mask(window) & !void & !self.silent_since_return();
         let held = self.held_mask(window);
-        let waited = self.ticks.saturating_sub(frozen) >= self.absent_ticks();
+        let waited = self.ticks.saturating_sub(frozen) >= self.absent_ticks()
+            || self.waited_since_return(window);
         if needed & !held != 0 && !waited {
             return false;
         }
@@ -1951,12 +1888,23 @@ impl<E: Engine> Machine<E> {
                 let cover = self.cover_through(window);
                 self.derive(LaneKind::Compare, body, cover);
                 self.next = window.saturating_add(1);
+                self.adopted_tick += 1;
+                self.adopted_event += 1;
                 self.thin_snapshots();
+                self.refill_adopted();
                 if mask != held | (1 << me) {
                     // A member whose summary is in and whose reports were not: added when they come.
                     self.stale.insert(window);
                 }
                 self.note_absent(window);
+                if catching {
+                    self.note_caught_up(window);
+                } else if self.held_back_by_late_frames(window) {
+                    self.note_paced();
+                } else if paced {
+                    // Late for another reason: of the tick's budget all the same.
+                    self.replayed_tick += 1;
+                }
                 true
             }
             Err(error) => {
@@ -1970,7 +1918,12 @@ impl<E: Engine> Machine<E> {
     /// Tells what the latest adopted window lacks, when that changes.
     fn note_absent(&mut self, window: u64) {
         let have = self.have(window);
-        let absent = self.needed_mask(window) & !have.present & !have.void;
+        let mut absent = self.needed_mask(window) & !have.present & !have.void;
+        // A window adopted without a member because this node was away says nothing of a member
+        // it has heard since its return.
+        if self.catching_up(window) {
+            absent &= self.power.unheard_mask();
+        }
         if absent != self.last_absent {
             self.last_absent = absent;
             let members = (0..self.cfg.members)
@@ -1987,7 +1940,13 @@ impl<E: Engine> Machine<E> {
         if from >= self.cfg.members || from == self.cfg.id {
             return;
         }
+        // Standalone, what a peer sends is dropped and counted, and nothing is done with it.
+        if self.power.alone() {
+            self.power.dropped += 1;
+            return;
+        }
         self.audit_heard(from);
+        self.power_heard(from);
         if let Some(heard) = self.last_heard.get_mut(from) {
             *heard = self.ticks;
         }
@@ -2025,6 +1984,7 @@ impl<E: Engine> Machine<E> {
             Message::Digests { first, entries } => self.on_digests(from, first, &entries),
             Message::ClaimsAsk { block } => self.on_claims_ask(from, block),
             Message::ClaimHeads { block, entries } => self.on_claim_heads(from, block, entries),
+            Message::ClaimsTooLarge { block } => self.on_claims_too_large(from, block),
             Message::ClaimAsk {
                 member,
                 lane,
@@ -2181,6 +2141,15 @@ impl<E: Engine> Machine<E> {
             .is_some_and(|held| held.iter().any(|c| c.body == *body))
     }
 
+    /// Whether the node compares with this comparison checkpoint of `member`, which the member itself
+    /// gave it (for the sim's record of what was compared; the claims held about a member that
+    /// contradicted itself may not have room for it).
+    pub fn compares_with(&self, member: usize, body: &CheckpointBody) -> bool {
+        self.direct
+            .get(&(member, LaneKind::Compare, body.window.number))
+            .is_some_and(|c| c.body == *body)
+    }
+
     fn on_checkpoint(&mut self, from: usize, lane: LaneKind, claim: Claim, reply: bool) {
         if claim.body.origin != origin_of(from) || !self.claim_ok(from, lane, &claim, false) {
             return;
@@ -2216,7 +2185,7 @@ impl<E: Engine> Machine<E> {
         } else {
             self.note_claim(from, lane, &claim);
         }
-        if reply {
+        if reply && !self.power.waits_its_turn((lane, window)) {
             let mine = self
                 .own
                 .get(&(lane, window))
@@ -2554,6 +2523,7 @@ impl<E: Engine> Machine<E> {
     fn tick(&mut self) {
         self.ticks += 1;
         self.replayed_tick = 0;
+        self.adopted_tick = 0;
         for budget in &mut self.claim_budget {
             *budget = (*budget + CLAIM_REFILL_BYTES).min(CLAIM_BUCKET_BYTES);
         }
@@ -2575,6 +2545,14 @@ impl<E: Engine> Machine<E> {
             now.saturating_sub(*last) < budget_episode_ticks(self.cfg.keep_windows)
         });
         self.out.push(Action::SetTimer { after_ms: TICK_MS });
+        // Standalone, the node asks nobody for anything and reads its log for nobody.
+        if self.power.alone() {
+            if self.power.log_failed && self.ticks % 16 == 0 {
+                self.prune_live();
+            }
+            return;
+        }
+        self.send_owed();
         self.deep_step();
         self.search_tick();
         self.audit_tick();
@@ -2662,13 +2640,11 @@ impl<E: Engine> Machine<E> {
         }
     }
 
-    /// Asks for the reports of the windows it lacks: the one to adopt next and the adopted ones
-    /// that summaries came late for.
     fn pull_checkpoints(&mut self) {
         let mut asks: Vec<(usize, (LaneKind, u64))> = Vec::new();
         let mut asked: BTreeMap<usize, usize> = BTreeMap::new();
         for (key, own) in &self.own {
-            if !own.sendable {
+            if !own.sendable || self.power.waits_its_turn(*key) {
                 continue;
             }
             for peer in self.peers() {

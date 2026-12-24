@@ -170,10 +170,18 @@ pub(super) fn check_o(
         if spans.is_empty() {
             continue;
         }
-        for w in first..first + REQUIRED_WINDOWS {
+        // When the last window skipped or held back before this one was adopted. The comparison
+        // lane adopts in order, so no window behind it can be adopted sooner; how long it may
+        // take is check (s)'s.
+        let mut ahead = 0;
+        for w in first..first + required_windows(plan) {
             let ready = nominal_ready_ms(first, w);
             let expected = expected_adoption_ms(plan, record, (f.members, keep), *h, w, ready);
             let by = expected + PROMPT_MS;
+            let start = expected.max(ahead);
+            if held_back(plan, *h, ready) {
+                ahead = ahead.max(record.adopts.get(&(*h, w)).copied().unwrap_or(0));
+            }
             if !spans.iter().any(|(from, to)| *from < by && *to > ready)
                 || disturbed(plan, ready.saturating_sub(5_000), by)
             {
@@ -183,8 +191,8 @@ pub(super) fn check_o(
                 None => fail(out, 'o', format!("n{h} did not adopt window {w} (ready by {ready} ms) while a replay of its went on")),
                 Some(t) => {
                     stats.replay_adopt_lag_ms = stats.replay_adopt_lag_ms.max(t.saturating_sub(expected));
-                    if *t > by {
-                        fail(out, 'o', format!("n{h} adopted window {w} at {t} ms, {} ms after the {expected} ms it had every summary or had waited for them, while a replay of its went on; the bound is {PROMPT_MS} ms", t - expected));
+                    if *t > start + PROMPT_MS {
+                        fail(out, 'o', format!("n{h} adopted window {w} at {t} ms, {} ms after the {start} ms it had every summary or had waited for them and what was ahead of it, while a replay of its went on; the bound is {PROMPT_MS} ms", t - start));
                     }
                 }
             }

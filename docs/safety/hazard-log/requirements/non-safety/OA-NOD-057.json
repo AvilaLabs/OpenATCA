@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-057",
+  "function": "node_power_condition",
+  "rationale": "This is a rule of the node, a shell that the controller's picture does not read from (its live lane is not changed by it); it changes nothing a controller is shown.",
+  "register_clause": "Catching up is said when it begins; the node says it caught up only when every peer is heard, nothing is owed an audit and its record is made of the same reports as that of each peer, and else who is not heard, from when an audit is owed and with whom it is not on the same reports, and that late frames stopped the comparison and since when."
+}

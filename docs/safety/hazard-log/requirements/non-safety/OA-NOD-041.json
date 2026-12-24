@@ -2,5 +2,5 @@
   "id": "OA-NOD-041",
   "function": "node_audit_after_silence",
   "rationale": "This is a rule of the offline test node; it changes nothing a controller is shown.",
-  "register_clause": "A node that hears again from a peer it has not heard from for longer than its memory audits it, one peer at a time, by asking for its digests of the blocks of the gap, and an audit that finds nothing ends and asks nothing more until a block leaves memory."
+  "register_clause": "What a node owes a peer an audit of it audits with that peer when it is heard, one peer at a time, by asking for its digests of the blocks owed; an audit that finds nothing ends and asks nothing more until a block leaves memory, and a block the audit cannot cover is passed over and stays owed."
 }

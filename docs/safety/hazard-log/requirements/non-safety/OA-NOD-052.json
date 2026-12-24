@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-052",
+  "function": "node_late_frame",
+  "rationale": "This is a rule of the node, a shell that the controller's picture does not read from (its live lane is not changed by it); it changes nothing a controller is shown.",
+  "register_clause": "A live frame the session reports late holds the comparison lane's step back through the next tick; the first is a record of the node's log, so that a restart keeps the replay rate."
+}

@@ -908,14 +908,27 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   its block. Only claims written to the log are counted, so two nodes that log the same claims hold the same digest,
   and one differing claim changes the claims digest of its block and no other. Measured: 896 bytes at each node after 14 blocks in the run of 993 windows, 384 at most in 25,600 toy runs (seeds 28,000,000 to 28,025,599). Tests:
   `tests/machine.rs`, `tests/sim.rs`, `src/machine/audit.rs` (the late entries).
-- **OA-NOD-041** A node that hears again from a peer it has not heard from for longer than its memory (`keep_windows`
-  windows, and at least `SILENT_TICKS`), or that restarts, notes the windows from the one it was at when it last heard
-  the peer (less two) to the one it is at now as not compared with it. When blocks of them have left memory it audits
-  them with that peer, one audit at a time and none during a search, by asking for its digests of at most 270 blocks.
-  An audit the peer answered ends, whatever it found, and what it covered is not asked again; the next is of the blocks
-  that left memory since. A peer that is heard and does not answer waits from `SEARCH_WAIT_TICKS` (80) ticks, doubling to
-  an hour, and one that was not heard is asked nothing. A node that never heard a peer before the cut-off is not
-  made blind to it. `Notice::Audit` says each audit that ended. Tests: `tests/machine.rs`.
+- **OA-NOD-041** What a node owes a peer an audit of (OA-NOD-059) it audits with the peer when the peer is heard and
+  blocks of it have left memory, one audit at a time, none during a search and none while it adopts windows it
+  skipped on battery, by asking for the peer's digests of at most 270 blocks. An audit the peer answered ends, whatever
+  it found, and what it covered is not asked again; the next is of the blocks that left memory since. One whose peer
+  stops partway through the claims (its bucket of answered bytes, OA-NOD-044, is empty) ends with the blocks before, and
+  the next goes on from there, so a gap that costs more than the bucket holds is audited to its end. A peer that is
+  heard and does not answer waits from `SEARCH_WAIT_TICKS` (80) ticks, doubling to an hour, and one that was not heard is
+  asked nothing. A node that hears again from a peer after more than its memory (`keep_windows` windows, and at least
+  `SILENT_TICKS`), or that restarts, audits also the blocks from the window it was at when it last heard the peer (less
+  two) to the one it is at now, whether it is owed that or not: windows still in memory at the end of the silence are
+  compared since, and nothing is said of this audit but its end. A
+  block the audit cannot cover is passed over, and the blocks after it are audited: one of which the
+  peer says that it takes more bytes than a full bucket (`ClaimsTooLarge`), at once; one of which it says nothing,
+  when it still does not answer after a wait in which an empty bucket fills
+  (`ANSWER_FILL_TICKS`, 512); and each one before the block its answer of digests begins at, or whose digests the node
+  itself no longer keeps. It stays owed, and the node says so (OA-NOD-057); it is asked for again when the
+  node is started again, until it is older than the digests kept (OA-NOD-059). `Notice::Audit` says each audit that ended.
+  Known limit: a peer that names its claims of the first block an audit looks into and never gives one that is asked
+  for is not passed over. It is asked again, up to once an hour, until the debt is older than the digests kept, and the
+  blocks after that one are not audited with it meanwhile; the node says the audit is owed all that time.
+  Tests: `tests/machine.rs`, `tests/power.rs`.
 - **OA-NOD-042** For each block whose claims digest differs the node asks for the heads of the claims the peer's log
   holds of it (member, lane, window, hash, tag and cover), one block an ask, and reads its own the same way. Where one
   member has two claims of one window with equal covers or covers that cross, it asks for the whole claim and checks its
@@ -939,7 +952,12 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   block a read, kept for 10 ticks for the ask of a whole claim, each answer paid from the asker's bucket of answered
   bytes (`ANSWER_BURST_BYTES`), so an audit costs the peer what a search does. Bytes of an ask for digests 16, of an
   ask for heads 8, for a claim 42; a digest 64; a head 50 and 4 for its cover and 20 for each of its runs. Measured:
-  in the run of 993 windows the nodes audited 3, 4, 3 and 0 times, sent 17,592, 41,928, 17,072 and 0 bytes and took in 505,748, 1,301,808, 507,372 and 0 (with member 3 giving two summaries to the end of the run: 22,704, 38,912, 20,680 and 0 sent, 510,472, 1,355,966, 474,992 and 0 taken in); in 25,600 toy runs a node sent 72,536 bytes at most in a run and took in 411,930. Tests: `tests/machine.rs`, `tests/sim.rs`.
+  in the run of 993 windows the nodes audited 3, 4, 3 and 0 times, sent 17,592, 41,928, 17,072 and 0 bytes and took in 505,748, 1,301,808, 507,372 and 0 (with member 3 giving two summaries to the end of the run: 22,704, 38,912, 20,680 and 0 sent, 510,472, 1,355,966, 474,992 and 0 taken in); in 25,600 toy runs a node sent 72,536 bytes at most in a run and took in 411,930.
+  Known limit: a block whose heads take more than a full bucket (1,048,576 bytes) is never answered: the peer says so
+  (`ClaimsTooLarge`), and the block is passed over and stays owed (OA-NOD-041). A member signs its claim of a window again
+  each time its cover grows, so the blocks adopted while a long gap heals cost the most: with four members 1,266,496
+  bytes after a cut-off of two hours and 828,044 after two hours on battery, against 18,944 for a quiet block. Tests: `tests/machine.rs`,
+  `tests/sim.rs`.
 - **OA-NOD-045** A search that a difference of records started with a peer that an audit covers (one due or going on)
   is not started, and an audit does not begin during a search. A search with another peer waits for an audit only while
   the peer of the audit answers each question within `SEARCH_RESEND_TICKS` (3); then the audit stands still until the
@@ -960,3 +978,94 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
 - **OA-NOD-047** The cut-off of OA-NOD-039 with member 3 giving two summaries of every window to the end of the run and
   not only to the heal ends with one record at the three healthy nodes in a run of 5,000 s (993 windows) and passes
   every check; it failed check (n) there before the audit. Measured: nodes 0 to 3 replayed 0, 2, 0 and 0 times (the longest replay 829 windows) in the run to the heal, and 0, 56, 0 and 0 times (the longest 832 windows, most of the 56 of one window) with the lie to the end of the run. Tests: `tests/sim.rs`.
+
+- **OA-NOD-048** The host's power is an input of the node (`Event::Power`), written to the log when mains is lost or
+  returns. `Event::Start` carries the host's power at that moment, since a change made while the node was down reaches
+  nobody: a node started on mains from a log that says battery rejoins and writes the change. The node says
+  `Notice::Standalone` with the reason when it begins and `Notice::Rejoined` when it ends. Tests: `tests/power.rs`.
+- **OA-NOD-049** On battery the node takes every feed batch in its live lane as on mains, and its comparison lane takes
+  no step: it freezes, adopts and revises nothing. Tests: `tests/power.rs`.
+- **OA-NOD-050** On battery the node sends nothing; a message that comes is counted and dropped. A peer sees a silent
+  member. Tests: `tests/power.rs`.
+- **OA-NOD-051** When mains returns, what the node owed its peers goes out in the order of the windows, and the windows
+  its comparison lane skipped are adopted at the replay rate of its engine, shared with a revision, and published in
+  order, also after a restart partway. The catch-up ends where the backlog really ends, also as it grows. No node adopts
+  more windows for one event than that rate, the newest among them, whatever made it late. One with three or more
+  windows ready after it is taken at the rate a tick, shared with a revision, and at a node that has shed work every
+  window counts to the tick's. A member not heard since the return is waited for once. The owed list is held in memory only. Tests: `tests/power.rs`.
+- **OA-NOD-052** A late live frame (`Event::LateFrame`) holds the comparison lane's step back through the next tick;
+  the first is logged, so that a restart keeps the replay rate. The windows held are adopted afterwards at the replay
+  rate. Tests: `tests/power.rs`.
+- **OA-NOD-053** The simulator has a power fault (from a time to a time, or to the end of the run) and a late-frame
+  fault. Seeded plans make neither; `--battery N:FROM:TO` and `--late N:FROM:TO` add them. Tests: `tests/sim_power.rs`.
+- **OA-NOD-054** Check (s): a node on battery sends nothing and adopts nothing, and every window it skipped is adopted
+  (also where fewer than two nodes are healthy) and published in order within the bound of check (n) after the return,
+  and every window held by late frames is adopted within that bound of their end. Checks (g) and (h) excuse a late
+  adoption only of a window ready before such a span ended and not yet overdue (`CUT_OFF_LAG_MS`) when it began;
+  check (o) counts from the adoption of the last such window where that is later. A node the plan has on battery is
+  not recorded as given what reaches it, whatever it says of itself; late frames also owe publication within the
+  bound; in every run no node adopts more windows for one event than the replay rate, nor, once it has shed work, from
+  one tick to the next, as the simulator counts them; for every window skipped on battery each healthy
+  peer in reach gave its checkpoint, or an audit with it covered the window, within the bounds of checks (n) and (q) and the time the peer's bucket of answered bytes takes
+  to earn what a full one does not pay for (OA-NOD-044, `answers_wait_ms`, from the peer's log); and check (t)
+  requires that no summary lacks a report the node's log held of the window when it was signed, or lists one measured
+  more than 5 s ahead of its cutoff, and works that out from the batches itself.
+  Tests: `tests/sim_power.rs`, `tests/real_sim.rs`.
+- **OA-NOD-055** A seed run without the power faults has the trace hash it had, but for a seed in which a node was late
+  for another reason and the replay rate now bounds it (OA-NOD-051), one in which a node says how its comparison stands
+  (OA-NOD-057), and one in which a window left memory not compared, which is now audited (OA-NOD-059); and late frames hold the comparison step without
+  the node being named. Tests: `tests/sim_power.rs`, `tests/real_sim.rs`.
+- **OA-NOD-056** A node never signs a summary of a window it dropped a report of. The comparison lane holds 64 windows;
+  the reports of a later one are read back from the node's log, at most the replay rate of windows in a tick, before
+  the window is frozen, less those measured more than 5 s ahead of their cutoff, which the lane never takes. A log that
+  does not give them back whole ends the comparison and nothing else: the node says `Notice::NotCompared` with the whole
+  range, from the first window not compared with every peer to the last ready, and is standalone until it is started again,
+  its live lane, feed log and live checkpoints going on. Tests: `tests/real.rs`, `tests/power.rs`, `tests/sim_power.rs`, `tests/real_sim.rs`.
+- **OA-NOD-057** How the comparison stands after a backlog is a stated condition. `Notice::CatchingUp` with the number of
+  windows when it begins, also at a restart partway. When the last is adopted `Notice::CaughtUp`, only if every member
+  the node needs was heard (within `SILENT_TICKS`, and since the return), no audit is owed, and the node holds one record
+  with each: every window in memory but the newest three was adopted with the reports of every member it needs (or a
+  proof against it), each peer's checkpoint of it is made of the same reports as the node's, in that window and all
+  before it, so that the states in them were looked at, no reports or proofs wait to be taken into a window already
+  adopted, and no replay is going on. Else `Notice::Owed` with the members not heard and, for each peer an audit is
+  owed with, from which window (with the date) and whether the audit had to pass over a part; and, when neither is open
+  and it has lasted for `SILENT_TICKS`, the peers the node is not on the same reports as and since which window (a peer
+  whose reports or whose checkpoint of the same reports do not come); once each time that changes, also
+  without a backlog, until `CaughtUp`. `Notice::NeverCompared` when an audit owed is closed (OA-NOD-059). `Notice::Stopped` with the window the node is at when late frames have held it so
+  long that it takes in nothing more of the newest windows (twice the windows it keeps and two). `Notice::NotCompared`
+  when a backlog cannot be adopted. These, `Notice::Without`, the phases, and standalone with its reason have words for
+  the facility (`Notice::condition`); those of a log that could not be read back say that a node whose log is damaged may
+  not start again, live lane and all. Tests: `tests/power.rs`, `tests/machine.rs`, `tests/sim_power.rs`.
+- **OA-NOD-058** What the node owed goes out at most 8 of each kind at the return and in each tick after it, in the
+  order of the windows; a new checkpoint goes behind those of its lane still owed. Tests: `tests/power.rs`.
+- **OA-NOD-059** A window that leaves memory without the node having held a peer's own comparison checkpoint of it is owed
+  an audit with that peer, if the peer was a member for it, whatever the cause: battery, a second loss, a silence, a
+  cut link, late frames, a restart. It is decided where windows leave memory and nowhere else. For each peer the node
+  keeps the first window owed (and the two before it, `AUDIT_SLACK_WINDOWS`), and only an audit that covered the windows
+  from there on moves it. Each block passed over stays owed by itself, so the first window owed is never past one that no
+  audit covered. An audit that can never be made has an end: with a member removed, once the last window it was needed
+  for has left memory, and of blocks older than the digests a node keeps (`DIGEST_KEEP_BLOCKS`, seven days), when all
+  that is owed the peer is that old, or a day of it at a time when it goes on. It is then said once from when to when the
+  two were never compared, and why (`Notice::NeverCompared`), written to the log with that reason (tag 11), and owed no
+  more. The log holds what is owed (tag 10: whether windows are being skipped, the window up to which it was
+  decided, and the first window owed each peer; the whole state at each change, the last record counting), and a start
+  decides the windows after that again from the checkpoints in its log. Check (u) works out from the messages of every
+  run of the simulator which windows were compared with whom and which blocks were answered for in an audit: at the end
+  each window that left a healthy node's memory was compared with each member, or audited, or is owed and said to be, or
+  was said never to be compared for a reason that holds; and no node said it caught up before all of them were, with
+  every window in memory but the newest compared on the same reports.
+  Known limits, all in runs with a loss of power or late frames joined to other faults, with 6 windows kept, and open:
+  (1) a healthy node can say that the record of a healthy peer is not what its summaries make (`Notice::Record`, check
+  (a)), 2 of 300 runs of seeds with late frames from 40 to 120 s and battery from 122 to 140 s, 7 of 1,500 with
+  battery from 40 to 100 s and late frames from 103 to 170 s; (2) in the last plan check (b) finds an even split or a
+  wrong checkpoint that a node was given and said nothing of, 11 of 1,500. In the run followed to its cause the check
+  counts wrongly: late frames had stopped the node (`Notice::Stopped`), it refused the checkpoints of windows that far
+  ahead, as it must, and the check takes them as held; (3) healthy nodes ended with different members' reports or
+  checkpoints in a window (check (i)), 2 of 300 in that plan; (4) a window was adopted up to 9 s after it could be
+  while a replay went on, the bound being 4 s (check (o)), 7 of 1,500 in that plan; (5) a node held three blocks of
+  its log for a replay, the bound being two (check (p)), 2 of 1,500 in that plan: a block the replay has passed,
+  because a session held it, is still being read for the replay. The same seeds without a power fault or late frames
+  fail no check.
+  Tests: `tests/power.rs`, `tests/sim_power.rs`.
+- **OA-NOD-060** A window adopted while the node catches up names as missing only members not heard since its return.
+  Tests: `tests/power.rs`.

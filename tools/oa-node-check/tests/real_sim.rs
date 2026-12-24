@@ -18,6 +18,7 @@ mod common;
 
 use oa_node_check::excerpt;
 use oa_node_check::machine::{summary_budget, Bug, Bugs, Engine, Notice, ABSENT_NS};
+use oa_node_check::sim::after_faults::{live_lane_differences, live_marks};
 use oa_node_check::sim::check::{check, CUT_OFF_LAG_MS, PROMPT_MS, REQUIRED_WINDOWS};
 use oa_node_check::sim::plan::{Fault, Flip, Plan, Scope, Target, WHOLE_RUN};
 use oa_node_check::sim::real::{RealEngine, RealScenario};
@@ -522,4 +523,152 @@ fn a_member_that_floods_does_not_make_a_healthy_log_or_memory_grow_past_the_budg
         outcome.stats.log_bytes,
         quiet.stats.log_bytes
     );
+}
+
+/// Whether any node but `node` named it for a compute fault, said it equivocated, or voided it.
+fn named_by_peers(outcome: &Outcome, node: usize) -> bool {
+    outcome.record.notices.iter().any(|(_, by, notice)| {
+        *by != node
+            && matches!(
+                notice,
+                Notice::Compute { member, .. }
+                    | Notice::Equivocation { member, .. }
+                    | Notice::Voided { member, .. } if *member == node
+            )
+    })
+}
+
+// REQ: OA-NOD-054
+#[test]
+#[ignore = "slow: a real-engine plan the after-land workflow runs"]
+fn a_node_on_battery_for_a_stretch_runs_its_live_lane_alone_and_adopts_what_it_skipped_with_the_real_engine(
+) {
+    // Derivation: four members, node 1 on battery from 60 s to 105 s (nine windows of the
+    // excerpt). Its live lane makes the checkpoint of every window it makes in the run with no
+    // fault (the marks of its disk), it sends nothing from 60 s to 105 s, adopts nothing in that
+    // time, and then adopts every window it skipped, publishes each in order within the heal bound
+    // of check (n); nobody names it; every check passes.
+    let plan = plan(
+        4,
+        vec![Fault::Power {
+            node: 1,
+            from: 60_000,
+            to: 105_000,
+        }],
+    );
+    let outcome = run(&plan, Bugs::none());
+    let (quiet, own) = quiet();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert!(outcome.record.battery_sends.is_empty());
+    assert!(!live_marks(&outcome.record, 1).is_empty());
+    assert_eq!(
+        live_lane_differences(&outcome.record, &quiet.record, 1),
+        Vec::<u64>::new()
+    );
+    assert!(!named_by_peers(&outcome, 1), "{}", said(&outcome));
+    assert!(outcome.stats.skipped_windows >= 8, "{:?}", outcome.stats);
+    let (dropped, caught, _) = outcome.record.standalone[1];
+    assert!(dropped > 100 && caught >= outcome.stats.skipped_windows);
+    for node in 0..4 {
+        assert!(outcome.record.next[node] >= own.first_window() + REQUIRED_WINDOWS);
+    }
+}
+
+// REQ: OA-NOD-054
+#[test]
+#[ignore = "slow: a real-engine plan the after-land workflow runs"]
+fn a_node_on_battery_to_the_end_of_the_run_is_a_silent_member_with_the_real_engine() {
+    // Derivation: node 1 goes on battery at 60 s and the host never returns: the other three
+    // adopt every window as for a member gone (check (h)), nobody is named, node 1 sends nothing
+    // and adopts nothing from 60 s, and its live lane is the fault-free run's.
+    let plan = plan(
+        4,
+        vec![Fault::Power {
+            node: 1,
+            from: 60_000,
+            to: WHOLE_RUN,
+        }],
+    );
+    let outcome = run(&plan, Bugs::none());
+    let (quiet, own) = quiet();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert!(outcome.record.battery_sends.is_empty());
+    assert_eq!(
+        live_lane_differences(&outcome.record, &quiet.record, 1),
+        Vec::<u64>::new()
+    );
+    assert!(!named_by_peers(&outcome, 1));
+    for node in [0, 2, 3] {
+        assert!(outcome.record.next[node] >= own.first_window() + REQUIRED_WINDOWS);
+    }
+    assert!(outcome.record.next[1] < quiet.record.next[1] - 10);
+    assert_eq!(outcome.record.standalone[1].1, 0);
+}
+
+// REQ: OA-NOD-055
+#[test]
+#[ignore = "slow: a real-engine plan the after-land workflow runs"]
+fn late_frames_hold_the_comparison_step_of_the_node_and_nothing_else_with_the_real_engine() {
+    // Derivation: node 1 is told its frame was late at every cutoff from 60 s to 90 s: it takes
+    // no comparison step meanwhile and the link stays open; its live lane is the fault-free run's
+    // and every check passes.
+    let plan = plan(
+        4,
+        vec![Fault::Late {
+            node: 1,
+            from: 60_000,
+            to: 90_000,
+        }],
+    );
+    let outcome = run(&plan, Bugs::none());
+    let (quiet, _) = quiet();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert_eq!(
+        live_lane_differences(&outcome.record, &quiet.record, 1),
+        Vec::<u64>::new()
+    );
+    assert!(!named_by_peers(&outcome, 1));
+    assert!(outcome.record.standalone[1].2 > 20);
+    assert_eq!(outcome.record.standalone[1].0, 0);
+    // The count alone does not show the step held: the node adopts no window from two ticks
+    // after the first late frame until the last.
+    let during: Vec<u64> = outcome
+        .record
+        .adopts
+        .iter()
+        .filter(|((node, _), t)| *node == 1 && **t > 62_100 && **t < 90_000)
+        .map(|((_, window), _)| *window)
+        .collect();
+    assert!(during.is_empty(), "adopted while held: {during:?}");
+}
+
+// REQ: OA-NOD-056
+#[test]
+#[ignore = "slow: a real-engine plan the after-land workflow runs"]
+fn a_node_on_battery_past_the_lane_s_windows_loses_no_report_with_the_real_engine() {
+    // Derivation: three members with the production memory of 64 windows, the excerpt given over
+    // again after its end, node 1 on battery from 10 s to 380 s: 74 windows, more than the 64 the
+    // regional lane holds, so the later ones are read back from the node's log. Every check
+    // passes, (t) among them: no summary lacks a report the log held.
+    let plan = plan(
+        3,
+        vec![
+            Fault::Memory {
+                keep: 64,
+                run_ms: 540_000,
+            },
+            Fault::Power {
+                node: 1,
+                from: 10_000,
+                to: 380_000,
+            },
+        ],
+    );
+    let mut inputs = common::inputs().clone();
+    excerpt::without_the_machine(&mut inputs);
+    let looped = RealScenario::new(inputs).unwrap().looped();
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let outcome = run_real(&looped, &plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{}", said(&outcome));
+    assert!(outcome.stats.skipped_windows > 64, "{:?}", outcome.stats);
 }

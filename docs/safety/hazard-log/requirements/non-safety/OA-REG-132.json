@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-132",
+  "function": "traffic_and_safety_status_display",
+  "rationale": "What the shell tells its node of the session's shed decides only what the node's comparison lane and link do; the node's live lane and the session's frames are not read from it, so a wrong telling changes no picture and no alert.",
+  "register_clause": "A session with a node configured says whether the node's rank is shed (on battery, and from the first late frame), and the shell tells its node from it: `Event::Power` when mains is lost or returns, and `Event::LateFrame` for each frame in which the rank is shed on mains."
+}

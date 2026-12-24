@@ -18,6 +18,7 @@ pub mod lane;
 pub mod machine;
 pub mod node;
 pub mod repair;
+pub mod shed;
 pub mod sim;
 
 pub use lane::{

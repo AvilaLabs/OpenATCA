@@ -67,10 +67,10 @@ pub fn recover_prefix<R: Read>(mut source: R, total: u64) -> Result<LogRecovery,
         match reader.next_record() {
             Ok(Some(_)) => records += 1,
             Ok(None) => break None,
-            // Neither a training record out of place nor a whole record of a later program is a torn
-            // end to cut off: the log is refused.
+            // Neither a record out of its place nor a whole record of a later program is a torn end to
+            // cut off: the log is refused.
             Err(fault)
-                if fault.reason == crate::input_log::TRAINING_NOT_FIRST
+                if crate::input_log_host::misplaced(&fault.reason)
                     || fault.reason.starts_with(crate::input_log::RECORD_NOT_KNOWN) =>
             {
                 return Err(fault)

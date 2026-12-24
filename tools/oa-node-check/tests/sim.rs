@@ -67,8 +67,8 @@ fn a_seed_gives_the_same_trace_hash_on_every_run_and_every_build() {
     // seed 2 crashes.
     let pinned: [(u64, u64); 3] = [
         (0, 0xe06f_d15a_b2db_4698),
-        (1, 0xd47e_5087_a615_7d84),
-        (2, 0x45d1_b146_715f_a195),
+        (1, 0x9348_208d_29cb_4055),
+        (2, 0xe89a_fa4f_bee3_0fdc),
     ];
     for (seed, trace) in pinned {
         let first = run_seed(seed, Bugs::none()).unwrap();
@@ -1116,10 +1116,10 @@ fn a_replay_that_reaches_a_report_a_flipped_bit_spoiled_reads_it_from_the_log_an
 #[test]
 fn check_l_counts_what_the_first_blocks_of_a_read_brought_and_nothing_from_before_the_read() {
     // Derivation: in seed 31306605 node 3 asks for the blocks of its log at 140.0 s, goes back to a
-    // window older than its memory as one of them comes, and says `Deep` 1 ms later, with the last.
+    // window older than its memory in the millisecond the last of them comes, and says `Deep` then.
     // The read brought something, so the next, 80 s later, is no second one for nothing. With the
     // same return a millisecond before the read was asked for, the read brought nothing, and the
-    // check fails. (Seed 30501884 did the same before a replay waited ten ticks at most for an audit.)
+    // check fails.
     let (node, read) = (3, 140_040);
     let plan = Plan::generate(31_306_605).without(&[4, 5, 7]);
     let mut outcome = run_plan(&plan, Bugs::none()).unwrap();
@@ -1135,7 +1135,7 @@ fn check_l_counts_what_the_first_blocks_of_a_read_brought_and_nothing_from_befor
         .iter_mut()
         .find(|(at, n, notice)| *n == node && *at >= asked && matches!(notice, Notice::Gone { .. }))
         .unwrap();
-    assert!(gone.0 < read, "gone back at {} ms", gone.0);
+    assert!(gone.0 <= read, "gone back at {} ms", gone.0);
     gone.0 = asked - 1;
     let scenario = ToyScenario {
         seed: plan.seed,

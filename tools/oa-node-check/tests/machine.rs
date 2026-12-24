@@ -28,6 +28,10 @@ use oa_record::SHADOW_MATCHES;
 use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
 
+#[path = "machine/audits.rs"]
+mod audits;
+use audits::digest_ask;
+
 type M = Machine<ToyEngine>;
 type Act = Action<ToyItem>;
 
@@ -71,6 +75,8 @@ fn start(m: &mut M, fresh: bool, log: &[u8], marks: &[u8]) -> Vec<Act> {
         log: log.to_vec(),
         marks: marks.to_vec(),
         revoked: Vec::new(),
+        on_mains: true,
+        runtime_left_s: 0,
     })
 }
 
@@ -1363,12 +1369,14 @@ fn the_bucket_of_a_member_holds_every_window_a_node_takes_a_summary_of_at_once_a
     // a tick. Member 1 sends a summary of 64 reports for each of those windows as the node
     // comes to them, in the order of the windows or all at once: the node is on its first
     // window, so 5 windows are in bounds and taken, and every one is kept, with no notice, none
-    // throttled, whatever order they come in. The node then adopts 6 windows every 10 ticks, for
-    // it has a backlog of feed (the pace of a node coming back from a pause, not of its feed's):
-    // at the tenth tick it is on window 6 and takes summaries up to window 10, at the twentieth
-    // on window 12 and up to 16, so 17 summaries have
-    // been sent against the 11 the bucket held and the 4 it filled in 20 ticks (20 * 426 is
-    // 4 * 2,128 and a bit): 15 are kept and 2 are not, the node says so once
+    // throttled, whatever order they come in. The node has a backlog of feed (it is coming back from
+    // a pause). It freezes the 6 windows it keeps ahead at once, waits 10 ticks for the members
+    // that say nothing, and adopts 2 windows a tick (its replay rate): at ticks 10, 11 and 12 it
+    // comes to windows 2, 4 and 6 and freezes as many more, which wait their own 10 ticks. At
+    // ticks 20, 21 and 22 it comes to windows 8, 10 and 12 and takes summaries up to windows 12, 14 and
+    // 16, so 13, 15 and 17 have been sent. The bucket held 11 and filled 4 in each of 20, 21 and
+    // 22 ticks (22 * 426 is 4 * 2,128 and a bit), so the first 15 are kept, and of the 17 at tick
+    // 22 the last 2 are not; the node says so once
     // (`Notice::Budget`) and counts the 2 as throttled. Sent again after the refill, every one
     // of the windows still in memory is kept: the member that signs only what is valid is
     // delayed, never refused. A summary of 65 reports, one above the cap,
@@ -1401,7 +1409,7 @@ fn the_bucket_of_a_member_holds_every_window_a_node_takes_a_summary_of_at_once_a
         assert!(ticks < 60, "the bucket does not run out");
     }
     assert_eq!(said, 1, "one notice for the episode");
-    assert_eq!((sent, ticks, m.throttled_summaries()), (17, 20, 2));
+    assert_eq!((sent, ticks, m.throttled_summaries()), (17, 22, 2));
     let kept = (0..sent).filter(|k| m.holds_summary(1, first + k)).count();
     assert_eq!(kept, 15);
     assert!(m.held_bytes(1) <= burst + ticks as usize * refill);
@@ -2447,7 +2455,8 @@ fn after_a_revision_that_replayed_k_windows_the_next_waits_k_over_the_replay_rat
             let x = feed(&mut m, cutoff);
             settle(&mut m, &mut disk, x);
         }
-        for _ in 0..12 {
+        // The wait for the members that say nothing, and 11 windows at 2 a tick.
+        for _ in 0..20 {
             tick(&mut m, &mut disk);
         }
         assert!(m.next_window() >= first + 8);
@@ -2492,6 +2501,57 @@ fn after_a_revision_that_replayed_k_windows_the_next_waits_k_over_the_replay_rat
             assert_eq!(t2 - t1, REPLAY_AGAIN_TICKS + 1, "{seen:?}");
         }
     }
+}
+
+// REQ: OA-NOD-051
+#[test]
+fn a_node_late_for_no_fault_of_power_shares_the_replay_rate_with_a_revision() {
+    // Derivation: node 0 of three, never on battery and told of no late frame, has adopted about 30
+    // windows alone and is then given 60 cutoffs at once: 12 windows are ready together and wait
+    // `ABSENT_NS` (10 ticks) together. Five ticks into that wait member 1 gives a report for the
+    // first window, and the replay of 30 windows takes 15 ticks, so it goes on when the twelve are
+    // due. While four or more windows are ready after the next one, the windows adopted in a
+    // tick and those replayed in it are together no more than 2, the toy's rate, and some are adopted.
+    let first = SCENARIO.first_window();
+    let mut m = machine_of(0, KEEP_WINDOWS, Bugs::none());
+    let mut disk = Disk::default();
+    start(&mut m, true, &[], &[]);
+    for cutoff in 0..160 {
+        let x = feed(&mut m, cutoff);
+        settle(&mut m, &mut disk, x);
+        tick(&mut m, &mut disk);
+    }
+    assert!(m.next_window() >= first + 28);
+    for cutoff in 160..220 {
+        let x = feed(&mut m, cutoff);
+        settle(&mut m, &mut disk, x);
+    }
+    for _ in 0..5 {
+        tick(&mut m, &mut disk);
+    }
+    let item = SCENARIO.fabricated(first, 4, false).unwrap();
+    let summary = summary_of(first, vec![<ToyEngine as Engine>::leaf(&item)]);
+    deliver(&mut m, &mut disk, 1, signed_summary(1, summary));
+    let report = Message::Report {
+        window: first,
+        items: vec![item],
+    };
+    deliver(&mut m, &mut disk, 1, report);
+    let (mut adopted_late, mut replayed_all) = (0, 0);
+    for _ in 0..40 {
+        let before = m.next_window();
+        let late = m.engine().is_ready(before + 4);
+        let actions = tick(&mut m, &mut disk);
+        let adopted = m.next_window() - before;
+        let replayed: u64 = replays(&actions).iter().sum();
+        if late {
+            assert!(adopted + replayed <= 2, "{adopted} and {replayed}");
+            adopted_late += adopted;
+        }
+        replayed_all += replayed;
+    }
+    assert!(adopted_late >= 6, "{adopted_late}");
+    assert!(replayed_all >= 28, "{replayed_all}");
 }
 
 // REQ: OA-NOD-023
@@ -3072,7 +3132,8 @@ fn a_node_signs_each_summary_and_each_checkpoint_once_and_a_restart_signs_nothin
         let x = feed(&mut m, cutoff);
         settle(&mut m, &mut disk, x);
     }
-    for _ in 0..12 {
+    // The wait for the members that say nothing, and 7 windows at 2 a tick.
+    for _ in 0..20 {
         tick(&mut m, &mut disk);
     }
     let windows = m.next_window() - first;
@@ -3263,6 +3324,31 @@ fn search_node_of(members: usize, windows: u64, keep: u64) -> (M, Disk, u64) {
     start(&mut m, true, &[], &[]);
     let mut cutoff = 0;
     adopt_to(&mut m, &mut disk, first + windows, &mut cutoff);
+    (m, disk, cutoff)
+}
+
+/// The same with a memory of 6 windows and peers 1 and 2 heard at every window, each of which gave the
+/// node its checkpoint of every window that leaves memory: no audit is owed, so none covers what a
+/// search is for.
+fn search_node_compared(windows: u64) -> (M, Disk, u64) {
+    let first = SCENARIO.first_window();
+    let mut m = machine_in(0, 3, 6, Bugs::none());
+    let mut disk = Disk::default();
+    start(&mut m, true, &[], &[]);
+    let mut cutoff = 0;
+    for window in first..first + windows {
+        adopt_to(&mut m, &mut disk, window + 1, &mut cutoff);
+        for peer in [1, 2] {
+            let message = if window + 6 < first + windows {
+                claim_of(&m, peer, window, false)
+            } else {
+                Message::Probe {
+                    windows: Vec::new(),
+                }
+            };
+            deliver(&mut m, &mut disk, peer, message);
+        }
+    }
     (m, disk, cutoff)
 }
 
@@ -3674,7 +3760,7 @@ fn a_search_for_headers_a_shut_log_holds_is_put_off_and_nothing_is_said_of_the_p
     // for `SEARCH_TIMEOUT_TICKS` (100) and then blame peer 1.
     let first = SCENARIO.first_window();
     for told in [20u64, 200] {
-        let (mut m, mut disk, _) = search_node_keeping(30, 6);
+        let (mut m, mut disk, _) = search_node_compared(30);
         let honest = Peer::Diverged {
             from: first + 26,
             inputs: vec![first + 26],
@@ -3785,7 +3871,7 @@ fn a_search_put_off_waits_longer_each_time_whatever_else_the_node_revised_meanwh
         ([24, 25, 27], [80u64, 160, 320]),
         ([24, 26, 27], [80, 80, 160]),
     ] {
-        let (mut m, mut disk, _) = search_node_keeping(30, 6);
+        let (mut m, mut disk, _) = search_node_compared(30);
         let from = first + 2;
         let inputs = vec![from, first + 26];
         let peers = [(1, Peer::Diverged { from, inputs })];
@@ -4313,7 +4399,7 @@ fn a_peer_is_not_blamed_for_a_claim_of_a_window_that_left_memory() {
     let first = SCENARIO.first_window();
     let mut searched = 0;
     for windows in 30..34 {
-        let (mut m, mut disk, mut cutoff) = search_node_keeping(windows, 6);
+        let (mut m, mut disk, mut cutoff) = search_node_compared(windows);
         let claim = claim_apart_at(&m, 1, first + windows - 6);
         deliver(&mut m, &mut disk, 1, claim);
         for _ in 0..20 {
@@ -5746,14 +5832,13 @@ fn a_node_keeps_the_digests_of_the_last_seven_days_and_a_peer_asked_for_older_on
 
 // REQ: OA-NOD-041
 #[test]
-fn an_answer_that_begins_after_the_blocks_asked_for_ends_the_audit_with_nothing_found_and_no_wait()
-{
+fn an_answer_that_begins_after_the_blocks_asked_for_passes_over_them_without_a_wait_and_they_stay_owed(
+) {
     // Derivation: node 0 has adopted 30 windows and heard peer 1 again after 40 s of silence,
     // and asks for the digests of blocks from `first`. The peer answers that it holds none
     // before `first + 3` (older than the digests it keeps), and the three that follow equal the
-    // node's. The audit leaves the three, compares the rest, ends and the node waits for the
-    // peer not at all: the blocks left are not blind any more and nothing is asked for them
-    // again. An answer that begins before the first block asked, or after the last, is left.
+    // node's. The audit passes over the three, compares the rest, ends and the node waits for the
+    // peer not at all: nothing is asked for the three again, and they stay owed. An answer that begins before the first block asked, or after the last, is left.
     let (mut m, mut disk, _, _) = lone_after_silence(10);
     deliver(
         &mut m,
@@ -5811,9 +5896,9 @@ fn an_answer_that_begins_after_the_blocks_asked_for_ends_the_audit_with_nothing_
     }
     assert_eq!(m.auditing(), None);
     assert_eq!(m.audit_waits_until(1), None);
-    assert!(m
-        .blind_with(1)
-        .is_none_or(|(_, _, next)| next >= first + u64::from(count)));
+    let (from, _, next) = m.unaudited_with(1).expect("the three stay owed");
+    assert_eq!((first, from), (0, SCENARIO.first_window()));
+    assert!(next >= u64::from(count), "{next}");
 }
 
 // REQ: OA-NOD-040
@@ -5870,7 +5955,7 @@ fn two_claims_of_a_member_given_across_a_cut_off_longer_than_the_memory_are_said
     // member 2 giving node 0 one claim of the window they both adopted last and node 1 another,
     // the same cover and another state. Each holds its claim in its log and nothing compares the
     // two while the window is in memory. After the heal each node has not heard the other for
-    // 100 s, so the windows adopted since are not compared with it (`blind_with`); when their
+    // 100 s, so the windows that left memory since are owed an audit with it (`unaudited_with`); when their
     // blocks have left memory the node asks for the peer's digests, finds the claims digest of the
     // block of the window apart, asks for the heads of the peer's claims of the block, reads its own,
     // asks for the whole claim that contradicts its own, and says Notice::Equivocation. With the
@@ -5898,8 +5983,8 @@ fn two_claims_of_a_member_given_across_a_cut_off_longer_than_the_memory_are_said
 
 /// A node of three alone, keeping 2 windows, that holds one claim of member 2 for the window at
 /// `claim_at` from the first (taken in when it is adopted), has adopted 30 windows and has not
-/// heard peer 1 for 40 s: at its next message from the peer the windows it adopted since the one it
-/// heard it at are blind. Returns the node, its disk, the next cutoff and the claim of member 2.
+/// heard peer 1 for 40 s, which never gave it a checkpoint: every window that left its memory is owed
+/// an audit with the peer. Returns the node, its disk, the next cutoff and the claim of member 2.
 fn lone_after_silence(claim_at: u64) -> (M, Disk, u64, Message<ToyItem>) {
     lone_after_silence_with(claim_at, &[])
 }
@@ -6064,10 +6149,8 @@ fn an_answer_of_heads_for_a_block_that_was_not_asked_is_ignored() {
         windows: Vec::new(),
     };
     deliver(&mut m, &mut disk, 1, message);
-    let blind = m
-        .blind_with(1)
-        .expect("the windows since the silence are blind");
-    assert!(blind.0 <= first + 4 && blind.1 >= first + 30, "{blind:?}");
+    let owed = m.unaudited_with(1).expect("what left memory is owed");
+    assert!(owed.0 == first && owed.1 >= first + 30, "{owed:?}");
     let apart = 5;
     let mut ask = None;
     let mut all = Vec::new();
@@ -6124,137 +6207,6 @@ fn an_answer_of_heads_for_a_block_that_was_not_asked_is_ignored() {
             .any(|a| matches!(a, Action::Publish(Notice::Equivocation { member: 2, .. }))),
         "{seen:?}"
     );
-}
-
-/// The first ask for digests the node makes in the ticks that follow (its reads served).
-fn digest_ask(m: &mut M, disk: &mut Disk) -> Message<ToyItem> {
-    for _ in 0..6 {
-        let actions = tick_read(m, disk);
-        if let Some(q) = audit_messages(&actions)
-            .into_iter()
-            .find(|q| matches!(q, Message::DigestAsk { .. }))
-        {
-            return q;
-        }
-    }
-    panic!("no ask for digests");
-}
-
-// REQ: OA-NOD-041
-#[test]
-fn an_audit_that_finds_nothing_ends_and_asks_nothing_more_until_a_block_leaves_memory() {
-    // Derivation: node 0 has adopted 30 windows (blocks of 2) and heard peer 1 again after 40 s
-    // of silence. Peer 1 answers the ask for digests with the node's own digests: nothing differs.
-    // The audit ends with `Notice::Audit` (no block of claims; the 3 blocks of the gap that had not left
-    // memory are scanned with the peer, who holds the same points), what it covered
-    // is not blind any more, and the node asks the peer for nothing in the 100 ticks that follow,
-    // in which no window is adopted and so no block leaves memory. A peer that is heard and does
-    // not answer waits (`audit_waits_until`) from `SEARCH_WAIT_TICKS` (80) ticks, doubling.
-    let (mut m, mut disk, _, _) = lone_after_silence(10);
-    deliver(
-        &mut m,
-        &mut disk,
-        1,
-        Message::Probe {
-            windows: Vec::new(),
-        },
-    );
-    let ask = digest_ask(&mut m, &mut disk);
-    let reply = digests_apart(&m, &ask, u64::MAX, false);
-    let mut ended = deliver(&mut m, &mut disk, 1, reply);
-    // The peer holds what the node does in every window, and answers the questions about the
-    // windows of the gap that are not in a block yet; the blocks that leave memory while the audit
-    // goes on are audited by the next.
-    let peer = Peer::SameEverywhere;
-    for _ in 0..60 {
-        let mut actions = tick_read(&mut m, &mut disk);
-        ended.extend(actions.clone());
-        while !actions.is_empty() {
-            let mut next = Vec::new();
-            for action in &actions {
-                match action {
-                    Action::Send {
-                        to: 1,
-                        message: q @ Message::DigestAsk { .. },
-                    } => {
-                        let reply = digests_apart(&m, q, u64::MAX, false);
-                        next.extend(deliver(&mut m, &mut disk, 1, reply));
-                    }
-                    Action::Send { to: 1, message } => {
-                        if let Some(reply) = answer(&m, &peer, message) {
-                            next.extend(deliver(&mut m, &mut disk, 1, reply));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            ended.extend(next.clone());
-            actions = next;
-        }
-        if m.auditing().is_none()
-            && m.blind_with(1)
-                .is_none_or(|(_, _, next)| next >= m.digested_blocks())
-        {
-            break;
-        }
-    }
-    let said: Vec<_> = ended
-        .iter()
-        .filter_map(|a| match a {
-            Action::Publish(Notice::Audit { peer, claims, .. }) => Some((*peer, *claims)),
-            _ => None,
-        })
-        .collect();
-    // No block of claims differs, in any audit.
-    assert!(
-        !said.is_empty() && said.iter().all(|a| *a == (1, 0)),
-        "{said:?}"
-    );
-    assert!(!ended.iter().any(|a| matches!(
-        a,
-        Action::Publish(Notice::Equivocation { .. } | Notice::Voided { .. })
-    )));
-    assert!(m.auditing().is_none());
-    for _ in 0..100 {
-        deliver(
-            &mut m,
-            &mut disk,
-            1,
-            Message::Probe {
-                windows: Vec::new(),
-            },
-        );
-        let actions = tick_read(&mut m, &mut disk);
-        assert!(audit_messages(&actions).is_empty(), "{actions:?}");
-    }
-    // A peer that does not answer.
-    let (mut m, mut disk, _, _) = lone_after_silence(10);
-    deliver(
-        &mut m,
-        &mut disk,
-        1,
-        Message::Probe {
-            windows: Vec::new(),
-        },
-    );
-    let _ = digest_ask(&mut m, &mut disk);
-    let mut waited = None;
-    for _ in 0..60 {
-        deliver(
-            &mut m,
-            &mut disk,
-            1,
-            Message::Probe {
-                windows: Vec::new(),
-            },
-        );
-        tick_read(&mut m, &mut disk);
-        if let Some(until) = m.audit_waits_until(1) {
-            waited = Some(until);
-            break;
-        }
-    }
-    assert!(waited.is_some(), "a peer that does not answer waits");
 }
 
 // REQ: OA-NOD-043
@@ -6519,12 +6471,13 @@ fn an_audit_stands_still_for_a_search_and_goes_on_where_it_was() {
     // Derivation: peer 1 takes five ticks for each answer and member 2 eight. The search asks three
     // questions one after another from tick 3 on, so it ends at tick 27, and in it the audit asks
     // nothing. That is longer than the ten ticks an audit gives its peer, which are not counted in the
-    // search: the audit alone ends at tick 103, so with the 24 of the search, and three for the ask
-    // after it, by tick 130, in one audit.
+    // search: the audit alone, of 20 blocks that left memory and one in it that was not compared
+    // with peer 1 (OA-NOD-059), ends at tick 108, so with the 24 of the search, and three for the ask
+    // after it, by tick 135, in one audit.
     let did = audit_and_search([5, 8]);
     assert!(did.found.is_some_and(|t| t > 13 && t <= 30), "{did:?}");
     assert_eq!(did.asked_in_search, 0, "{did:?}");
-    assert!(did.audited.is_some_and(|t| t <= 130), "{did:?}");
+    assert!(did.audited.is_some_and(|t| t <= 135), "{did:?}");
     assert_eq!(did.begun, 1, "{did:?}");
 }
 
@@ -6737,7 +6690,7 @@ fn a_replay_waits_ten_ticks_for_older_windows_owed_with_a_peer_to_be_audited() {
         a.tick();
     }
     assert_eq!(a.m.auditing(), None);
-    assert!(a.m.blind_with(1).is_some());
+    assert!(a.m.unaudited_with(1).is_some());
     let newest = a.m.next_window() - 1;
     for window in [first + 4, first + 8, newest] {
         a.give(2, proof_against_2(window));

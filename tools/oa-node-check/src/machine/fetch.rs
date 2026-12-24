@@ -107,13 +107,14 @@ impl<E: Engine> Machine<E> {
     }
 
     /// Asks for the reports the node lacks of the window it adopts next, once its own summary of it
-    /// is made, and of a few of the windows that wait for one.
+    /// is made, of the skipped windows after it, and of a few of the windows that wait for one.
     pub(super) fn pull_reports(&mut self) {
         let me = self.cfg.id;
         let mut windows: Vec<u64> = Vec::new();
         if self.summaries.contains_key(&(self.next, me)) {
             windows.push(self.next);
         }
+        windows.extend(self.skipped_ahead());
         let stale: Vec<u64> = self.stale.iter().copied().collect();
         windows.extend(rotate(&stale, self.ticks, PULL_BATCH));
         let blocked: Vec<u64> = self.blocked.iter().copied().collect();

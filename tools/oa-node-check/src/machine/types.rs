@@ -1,7 +1,8 @@
 //! The values that cross the state machine's boundary: events in, actions out (shell).
 
+use super::origin_of;
 use crate::lane::Summary;
-use oa_record::{CheckpointBody, Hash};
+use oa_record::{CheckpointBody, Hash, WINDOW_NS};
 
 /// A checkpoint is of one of the two lanes of a node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -351,6 +352,43 @@ pub enum Notice {
         lane: LaneKind,
         window: u64,
     },
+    /// The node is behind after battery or late frames, with `windows` windows ready and not
+    /// yet compared.
+    CatchingUp {
+        windows: u64,
+    },
+    /// The node compares current windows again: every member is heard, and every window but the
+    /// newest is compared with each or was covered by an audit.
+    CaughtUp,
+    /// The node has no backlog and the comparison is not whole: these members are not heard, these
+    /// audits are owed, and with these members the node does not hold one record, each with the
+    /// first window that shows it (said when nothing else is open and it has lasted for
+    /// `SILENT_TICKS`). Said once each time one of the lists changes, until `CaughtUp`.
+    Owed {
+        missing: Vec<usize>,
+        audits: Vec<OwedAudit>,
+        apart: Vec<(usize, u64)>,
+    },
+    /// The windows `from` to `to` hold what was never compared with `peer`, the first and the last of
+    /// it, and never will be: the debt is closed.
+    NeverCompared {
+        peer: usize,
+        from: u64,
+        to: u64,
+        why: Never,
+    },
+    /// Late frames have held the lane back at window `since` for longer than the node takes in what
+    /// its peers say: the comparison is stopped until the frames are on time again.
+    Stopped {
+        since: u64,
+    },
+    /// The log did not give back reports the lane had no room for: the windows from `from` to `to`,
+    /// the last one ready, are not compared with the peers, and none after them is until the
+    /// node is started again. It ends a catch-up the node said it began.
+    NotCompared {
+        from: u64,
+        to: u64,
+    },
     /// The comparison engine refused a set of reports.
     Stuck(String),
     /// The node adopted `window`, the latest, without the summaries of these members: it compares
@@ -411,6 +449,207 @@ pub enum Notice {
         claims: u64,
         inputs: u64,
     },
+    /// The node runs standalone from now, for this reason: its comparison lane takes no step and
+    /// its link sends nothing and takes in nothing, and the live lane goes on as it was
+    /// (OA-NOD-049).
+    Standalone {
+        why: Alone,
+    },
+    /// Mains is back: the link is open again and the comparison lane adopts the windows it skipped.
+    Rejoined,
+    /// After mains returned, the comparison lane adopted `windows` of the windows it skipped in
+    /// tick `tick` of the node, at most the replay rate of the engine (OA-NOD-050).
+    CatchUp {
+        tick: u64,
+        windows: u64,
+    },
+}
+
+/// An audit the node owes: with whom, the first window that was not compared with it, and whether
+/// a block of them was passed over because the audit could not cover it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// A7.2: cold struct, size guard waived: one per peer and notice
+pub struct OwedAudit {
+    pub peer: usize,
+    pub from: u64,
+    pub passed: bool,
+}
+
+/// Why windows are never compared with a member; the number is the one of the log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+// A7.2: cold enum, size guard waived: one per notice
+pub enum Never {
+    /// The member was removed from the network.
+    Removed = 0,
+    /// They are older than the digests kept of old windows, by which an audit is made.
+    Old = 1,
+}
+
+/// Why a node runs standalone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// A7.2: cold enum, size guard waived: one per notice
+pub enum Alone {
+    /// The host is on battery, with the runtime it says is left (0 when it does not say).
+    Battery { runtime_left_s: u32 },
+    /// The log did not give back reports the comparison needs.
+    Log,
+}
+
+/// The time of day, UTC, at which a window begins.
+fn time_of(window: u64) -> String {
+    time_of_day(window.saturating_mul(WINDOW_NS.unsigned_abs() / 1_000_000_000))
+}
+
+/// The date and the time of day, UTC, at which a window begins. The date is worked out from the
+/// days since 1970-01-01 in the Gregorian calendar, in years that begin on 1 March, so that the leap
+/// day is the last of its year.
+fn date_time_of(window: u64) -> String {
+    let seconds = window.saturating_mul(WINDOW_NS.unsigned_abs() / 1_000_000_000);
+    // Days since 0000-03-01, 719,468 before 1970-01-01, in cycles of 400 years of 146,097 days.
+    let days = seconds / 86_400 + 719_468;
+    let (cycle, day) = (days / 146_097, days % 146_097);
+    let year = (day - day / 1_460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * day + 2) / 153;
+    let date = day - (153 * month + 2) / 5 + 1;
+    let (year, month) = if month < 10 {
+        (cycle * 400 + year, month + 3)
+    } else {
+        (cycle * 400 + year + 1, month - 9)
+    };
+    format!("{year:04}-{month:02}-{date:02} {}", time_of_day(seconds))
+}
+
+/// The names of members, as their checkpoints give them.
+fn names(members: impl IntoIterator<Item = usize>) -> String {
+    let names: Vec<String> = members
+        .into_iter()
+        .map(|m| origin_of(m).to_uppercase())
+        .collect();
+    names.join(", ")
+}
+
+/// The time of day, UTC, at `seconds` after the epoch.
+fn time_of_day(seconds: u64) -> String {
+    let s = seconds % 86_400;
+    format!("{:02}:{:02}:{:02}Z", s / 3_600, s / 60 % 60, s % 60)
+}
+
+impl Phase {
+    /// The words for the phase, with what it means for a person at the facility.
+    fn condition(self) -> String {
+        match self {
+            Self::Starting => "NODE STARTING: NOTHING COMPARED WITH PEERS YET.".to_owned(),
+            Self::Trusted => {
+                "NODE IN SERVICE: ITS RESULTS COUNT IN THE COMPARISON WITH PEERS.".to_owned()
+            }
+            Self::Shadow { matched } => format!(
+                "NODE RESTARTED AND NOT YET TRUSTED: {matched} RESULTS IN A ROW MATCH PEERS. DO NOT COUNT ON THIS NODE YET."
+            ),
+            Self::Damaged => "NODE STOPPED: ITS DISK DOES NOT HOLD WHAT IT PUBLISHED. IT PUBLISHES AND COMPARES NOTHING UNTIL REBUILT.".to_owned(),
+            Self::Stuck => "NODE STOPPED: ITS ENGINE REFUSED A SET OF REPORTS. IT PUBLISHES AND COMPARES NOTHING UNTIL REBUILT.".to_owned(),
+        }
+    }
+}
+
+/// The words for a comparison that is not whole: who is not heard, from when what was not compared
+/// with whom waits for an audit, or was passed over by one, and whose record is not the node's. What
+/// is owed may be days old, so its time has the date.
+fn owed_words(missing: &[usize], audits: &[OwedAudit], apart: &[(usize, u64)]) -> String {
+    let mut words = "NODE COMPARISON NOT WHOLE.".to_owned();
+    if !missing.is_empty() {
+        words += &format!(" NOT HEARD: {}.", names(missing.iter().copied()));
+    }
+    for owed in audits {
+        let why = if owed.passed {
+            "THE AUDIT COULD NOT COVER ALL OF IT"
+        } else {
+            "AN AUDIT IS OWED"
+        };
+        words += &format!(
+            " NOT COMPARED WITH {} FROM {}: {why}.",
+            names([owed.peer]),
+            date_time_of(owed.from)
+        );
+    }
+    for (peer, from) in apart {
+        words += &format!(
+            " NOT ON THE SAME REPORTS AS {} FROM {}: RESULTS SINCE THEN CANNOT BE COMPARED YET.",
+            names([*peer]),
+            time_of(*from)
+        );
+    }
+    words
+}
+
+impl Notice {
+    /// The words for a condition a person at the facility is told of, with what it means for them.
+    #[must_use]
+    pub fn condition(&self) -> Option<String> {
+        match self {
+            Self::CatchingUp { windows } => Some(format!(
+                "NODE CATCHING UP: {windows} WINDOWS NOT YET COMPARED WITH PEERS. DO NOT COUNT ON THE COMPARISON UNTIL NODE CAUGHT UP."
+            )),
+            Self::CaughtUp => Some("NODE CAUGHT UP: COMPARISON WITH PEERS IS CURRENT.".to_owned()),
+            Self::NotCompared { from, to } => {
+                Some(format!(
+                    "NODE COMPARISON LOST: {} WINDOWS NOT COMPARED WITH PEERS, {} TO {}, NOR ANY AFTER THEM.",
+                    to.saturating_sub(*from).saturating_add(1),
+                    time_of(*from),
+                    time_of(to.saturating_add(1)),
+                ))
+            }
+            Self::Owed {
+                missing,
+                audits,
+                apart,
+            } => Some(owed_words(missing, audits, apart)),
+            Self::NeverCompared {
+                peer,
+                from,
+                to,
+                why,
+            } => {
+                let why = match why {
+                    Never::Removed => "IT WAS REMOVED FROM THE NETWORK",
+                    Never::Old => "TOO OLD TO AUDIT",
+                };
+                Some(format!(
+                    "NODE NEVER COMPARED WITH {}, FROM {} TO {}: {why}.",
+                    names([*peer]),
+                    date_time_of(*from),
+                    date_time_of(to.saturating_add(1)),
+                ))
+            }
+            Self::Stopped { since } => Some(format!(
+                "NODE COMPARISON STOPPED SINCE {}: LIVE FRAMES ARE LATE. NOTHING AFTER THAT TIME IS COMPARED WITH PEERS.",
+                time_of(*since)
+            )),
+            Self::Without { window, members } if members.is_empty() => Some(format!(
+                "NODE HAS THE REPORTS OF EVERY PEER AGAIN FROM {}.",
+                time_of(*window)
+            )),
+            Self::Without { window, members } => Some(format!(
+                "NODE COMPARES WITHOUT {} FROM {}: NO REPORTS FROM THERE.",
+                names(members.iter().copied()),
+                time_of(*window)
+            )),
+            Self::Standalone {
+                why: Alone::Battery { runtime_left_s: 0 },
+            } => Some("NODE STANDALONE ON BATTERY, RUNTIME UNKNOWN: ITS RESULTS ARE NOT COMPARED WITH PEERS.".to_owned()),
+            Self::Standalone {
+                why: Alone::Battery { runtime_left_s },
+            } => Some(format!(
+                "NODE STANDALONE ON BATTERY, {} MIN LEFT: ITS RESULTS ARE NOT COMPARED WITH PEERS.",
+                runtime_left_s / 60
+            )),
+            Self::Standalone { why: Alone::Log } => Some("NODE STANDALONE: ITS LOG COULD NOT BE READ BACK. ITS RESULTS ARE NOT COMPARED WITH PEERS UNTIL IT IS STARTED AGAIN. IF THE LOG IS DAMAGED THE NODE MAY NOT START AGAIN, AND ITS LIVE LANE STOPS WITH IT.".to_owned()),
+            Self::Rejoined => Some("NODE ON MAINS: COMPARISON WITH PEERS RESUMES.".to_owned()),
+            Self::Phase(phase) => Some(phase.condition()),
+            _ => None,
+        }
+    }
 }
 
 /// What a member signs a summary or a checkpoint with: eight bytes, checked by the `Auth` the
@@ -553,6 +792,8 @@ pub enum Message<T> {
     ClaimsAsk { block: u64 },
     /// What the log of the sender holds of them, one head for each tagged claim.
     ClaimHeads { block: u64, entries: Vec<ClaimHead> },
+    /// They take more bytes than the sender ever gives one answer: the block is not answered for.
+    ClaimsTooLarge { block: u64 },
     /// The audit: a request for the whole claim a head named.
     ClaimAsk {
         member: usize,
@@ -583,12 +824,16 @@ pub enum Message<T> {
 pub enum Event<I, T> {
     /// The node starts: `fresh` on first start, and not after a crash. `log` and `marks` are what
     /// the disk holds; `revoked` is the membership list the authority keeps (member, first window
-    /// that no longer needs it).
+    /// that no longer needs it). `on_mains` and `runtime_left_s` are the host's power now, as
+    /// `Event::Power` gives it: a change while the node was down reached nobody, so the log may
+    /// be out of date (OA-NOD-048).
     Start {
         fresh: bool,
         log: Vec<u8>,
         marks: Vec<u8>,
         revoked: Vec<(usize, u64)>,
+        on_mains: bool,
+        runtime_left_s: u32,
     },
     /// A feed batch received, stamped by the shell with the node's clock.
     Feed(I),
@@ -613,6 +858,19 @@ pub enum Event<I, T> {
         member: usize,
         effective_window: u64,
     },
+    /// The host's power changed, as the session's `Power` record says it (input log tag 49):
+    /// `runtime_left_s` is the battery the host says is left, 0 when it does not say. On battery
+    /// the node runs standalone (OA-NOD-048). It is logged when `on_mains` changes; a node that
+    /// restarts takes the power of `Start` and logs it if it differs from the log's.
+    Power {
+        on_mains: bool,
+        runtime_left_s: u32,
+    },
+    /// A live frame of the session was late: the node takes no step of the comparison lane until
+    /// the tick after this one has passed (OA-NOD-051). The first since the start is logged, so
+    /// that a node started again knows it has shed work; the others only hold a step back that is
+    /// done later.
+    LateFrame,
 }
 
 /// What the node asks of its shell.

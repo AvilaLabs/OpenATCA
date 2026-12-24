@@ -2,5 +2,5 @@
   "id": "OA-NOD-044",
   "function": "node_audit_answers",
   "rationale": "This is a rule of the offline test node; it changes nothing a controller is shown.",
-  "register_clause": "A peer answers the digests of an audit from memory and the headers of a block by a read of its log, one block a read, each paid from the asker's bucket of answered bytes, and one that answers nonsense or not at all waits as a search does."
+  "register_clause": "A peer answers the digests of an audit from memory and the headers of a block by a read of its log, one block a read, each paid from the asker's bucket of answered bytes; it says of a block that takes more than a full bucket that it is too large, and one that answers nonsense or not at all waits as a search does."
 }

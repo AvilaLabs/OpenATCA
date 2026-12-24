@@ -503,8 +503,8 @@ Old claims and records by block digests. A node that hears a peer again after lo
 nothing of the time between: the claims of those windows had left memory, and a search covered at most 1,024 windows
 in 256 asks. Now a node keeps two 32-byte digests of each block of its log that has left memory, one of the inputs of
 its windows and one of the claims it logged of them (64 bytes a block, 17,280 bytes for a day of 270 blocks; 896 bytes
-at each node after 14 blocks in the long run), and audits a peer it heard again, one peer at a time (OA-NOD-040 to
-047). It asks for the digests of at most 270 blocks, then for the heads of the claims of each block whose claims
+at each node after 14 blocks in the long run), and audits with each peer what left its memory not compared with
+it, one peer at a time (OA-NOD-040 to 047, 059). It asks for the digests of at most 270 blocks, then for the heads of the claims of each block whose claims
 differ, one block an ask, and for the whole claim where one member has two of a window with equal or crossing covers:
 the two are the proof, the node says the member equivocated and passes nothing on. For blocks whose inputs differ it
 hands the windows to the search at its scan step with no limit, asks them all, and replays once. A peer answers digests
@@ -512,8 +512,8 @@ from memory and heads by a read of its log, one block a read, paid from the aske
 equivocation of the L11 plan (seed 7000302) is said 24 s after the two can talk and nobody said it before; check (q)
 holds every run to a bound and the planted bug `no-audit` fails it. The cut-off of 736 windows with the lie to the
 end of the run, which failed check (n) before, ends with one record. Not covered, and said in L11 of
-`docs/requirements/node-network.md`: a cut-off that lasts to the end of the run or longer than the seven days of digests a node keeps (1,890 blocks, 120,960 bytes), a claim a node did not log (its
-bucket was empty), and a peer never heard since the node started.
+`docs/requirements/node-network.md`: a cut-off that lasts to the end of the run or longer than the seven days of digests a node keeps (1,890 blocks, 120,960 bytes), and a claim a node did not log (its
+bucket was empty).
 
 Healthy nodes that did not settle. A few seeds of the sweeps ended with healthy nodes apart. One was for good: a node
 gave its own summary in the ask of its tick before the sync, a crash took the summary, and the one it made after made it
@@ -596,6 +596,11 @@ Two further rules:
    and STARS's emergency service level plays for terminal).
 
 Every step down is logged and counted.
+
+On a host on battery, or one whose live frames are late, the node sheds its comparison lane and peer link before any
+work of the session (rank NODE): it runs standalone on its live lane, sends nothing and answers nobody, and when mains
+returns it adopts the windows it skipped at the replay rate and publishes their checkpoints. Peers see a silent member.
+The design, and what is not done, are in `docs/design/POWER_SHED.md`, part 2.
 
 The offline `oa-scope-replay --raw-only` command requires a receipt basis. With
 `--raw-receipt recorded`, it uses the OAF receipt timestamp. With

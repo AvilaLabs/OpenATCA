@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-056",
+  "function": "node_power_log_reports",
+  "rationale": "This is a rule of the node, a shell that the controller's picture does not read from (its live lane is not changed by it); it changes nothing a controller is shown.",
+  "register_clause": "A window the lane dropped is read back as the lane would have taken it; a log that does not give it back ends the comparison and not the live lane."
+}

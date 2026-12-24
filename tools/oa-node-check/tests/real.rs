@@ -596,6 +596,58 @@ fn a_report_measured_after_the_node_s_clock_waits_for_the_cutoff_it_comes_before
     assert!(run(7_400).2 > 0);
 }
 
+// REQ: OA-NOD-056
+#[test]
+fn what_is_read_back_of_a_cutoff_is_what_the_comparison_lane_took_of_it() {
+    // Derivation: `reports_of` is what a node reads back from its log of a window its lane dropped.
+    // Three clocks are given to the engine: 1.4 s behind, where every report waits for its cutoff and
+    // none is left out; 7.4 s behind, where all are; and one that stands 6 s behind and 5 s behind
+    // in turn (its stamps come in pairs, and the engine takes no cutoff at a stamp it has had). The
+    // reports of the excerpt are at most 990 ms old when their cutoff comes, so of a cutoff 6 s
+    // behind none is taken and of one 5 s behind all are: some and not all. For each window ready
+    // at the end the two sets of leaves are the same.
+    let mut inputs = common::inputs().clone();
+    excerpt::without_the_machine(&mut inputs);
+    let own: &'static RealScenario = Box::leak(Box::new(RealScenario::new(inputs).unwrap()));
+    let first = own.first_window();
+    let mut counts = Vec::new();
+    for behind in [
+        (|_| 1_400) as fn(u64) -> i64,
+        |_| 7_400,
+        |cutoff| if cutoff % 2 == 0 { 6_000 } else { 5_000 },
+    ] {
+        let mut engine = own.engine(0).unwrap();
+        let (mut read, mut came) = (std::collections::BTreeMap::new(), 0);
+        for cutoff in 0..60 {
+            let batch = own.recorded(cutoff).unwrap();
+            let keep = vec![true; own.reports(cutoff)];
+            let receipt_ns = batch.receipt_ns - behind(cutoff) * 1_000_000;
+            let input = own.input(cutoff, receipt_ns, &keep);
+            engine.consume(&input).unwrap();
+            came += keep.len();
+            let of: Vec<u64> = RealEngine::windows_of(&input);
+            let reports = RealEngine::reports_of(&input);
+            assert_eq!(of, reports.iter().map(|r| r.0).collect::<Vec<u64>>());
+            for (window, item) in reports {
+                read.entry(window)
+                    .or_insert_with(std::collections::BTreeSet::new)
+                    .insert(item.leaf);
+            }
+        }
+        let mut total = 0;
+        for window in (first..).take_while(|w| engine.is_ready(*w)) {
+            let took: std::collections::BTreeSet<oa_record::Hash> =
+                engine.local(window).iter().map(|e| e.leaf).collect();
+            assert_eq!(took, read.remove(&window).unwrap_or_default(), "{window}");
+            total += took.len();
+        }
+        counts.push((total, came));
+    }
+    assert!(counts[0].0 > 0);
+    assert_eq!(counts[1].0, 0);
+    assert!(counts[2].0 > 0 && counts[2].0 < counts[0].0, "{counts:?}");
+}
+
 // REQ: OA-NOD-033
 #[test]
 fn a_window_adopted_again_without_going_back_is_refused() {

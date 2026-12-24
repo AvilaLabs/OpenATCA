@@ -43,6 +43,8 @@ impl Node {
             log: Vec::new(),
             marks: Vec::new(),
             revoked: Vec::new(),
+            on_mains: true,
+            runtime_left_s: 0,
         });
         for cutoff in 0..300u64 {
             let receipt = i64::try_from((EPOCH_MS + (cutoff + 1) * 1_000 + 30) * 1_000_000);

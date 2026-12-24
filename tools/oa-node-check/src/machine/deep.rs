@@ -484,6 +484,9 @@ impl<E: Engine> Machine<E> {
             self.on_claim_range(offset, bytes);
             return;
         }
+        if self.on_refill_read(offset, bytes) {
+            return;
+        }
         let Some((block, len)) = self.reading.remove(&offset) else {
             return;
         };

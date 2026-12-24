@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-048",
+  "function": "node_power_event",
+  "rationale": "This is a rule of the node, a shell that the controller's picture does not read from (its live lane is not changed by it); it changes nothing a controller is shown.",
+  "register_clause": "A change of the host's power is an input of the node, logged when mains changes; a node that starts takes the host's power as it is then, whatever its log last said; the node says when it starts and ends running standalone."
+}

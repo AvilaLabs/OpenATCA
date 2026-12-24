@@ -265,6 +265,7 @@ impl<E: Engine> Machine<E> {
             })
             .collect();
         if replayed > 0 {
+            self.note_revised(replayed);
             self.out.push(Action::Publish(Notice::Replay {
                 tick: self.ticks,
                 windows: replayed,

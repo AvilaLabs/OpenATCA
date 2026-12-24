@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-049",
+  "function": "node_standalone_live_lane",
+  "rationale": "This is a rule of the node, a shell that the controller's picture does not read from (its live lane is not changed by it); it changes nothing a controller is shown.",
+  "register_clause": "On battery the node takes every feed batch in its live lane exactly as on mains, and its comparison lane takes no step: it freezes, adopts and revises nothing, and asks and answers nobody."
+}

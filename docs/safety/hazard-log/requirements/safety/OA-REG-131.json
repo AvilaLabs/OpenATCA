@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-131",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "Telling the session of a node must change no frame while nothing is shed and must not move a safety piece to the shed list: the node's rank is not a piece of the frame, so it is added before the pieces' ranks and shifts their numbers, never the pieces. Filed under HZ-DISPLAY-004 as OA-REG-117 is, since the hazard is a frame that is late or that lacks an alert the engine would have raised."
+}

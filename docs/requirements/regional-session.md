@@ -2530,6 +2530,27 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Source.** Ours.
   - **Tests.** `tests/operator_training.rs` (`a_training_run_is_recorded_apart_from_a_live_one`).
 
+- **OA-REG-131** A host says a node is configured with the input `Node` (tag 58; `regional_set_node` applies it),
+  written to the log once at the start; NODE is then the first rank shed and the pieces' ranks follow it. After the first
+  cutoff it is refused, and so is a log that holds it there (`NODE_AFTER_START`). Open: a reader does not take a cutoff
+  with performance envelopes (tag 10) for the first, so of a log with no other cutoff before the record it is the
+  session that refuses it, not the reader. The record changes no
+  frame while nothing is shed, a session with no node writes none, and a log without it replays with no node.
+  - **Tests.** `src/frame_work_tests.rs`, `tests/power_node.rs`.
+
+- **OA-REG-132** With a node configured the node's rank is shed on battery and from the first late frame, and the shell
+  tells its node from it (`ShedFeed`, which begins from the power of the node's start): `Event::Power` on a change and `Event::LateFrame` for each frame that
+  sheds the rank on mains.
+  - **Tests.** `src/frame_work_tests.rs`, `tools/oa-node-check/tests/power.rs`.
+
+- **OA-REG-133** The status of kind 25 names NODE first among what is shed when a node is configured; with none it is as
+  it was. A late frame that sheds only the node writes no status.
+  - **Tests.** `src/frame_work_tests.rs`, `tests/power_node.rs`.
+
+- **OA-REG-134** With a node configured, every safety output of every frame on battery and under late frames is that of
+  the run with no node on mains, and a replay of the log gives the same state digests.
+  - **Tests.** `tests/power_node.rs`.
+
 - **OA-REG-136** The input log of a session on a facility's conflict-alert preset names the rules its run judged traffic
   under, by a number, before the first cutoff (record 57). The numbers and what each means are the table at the head of
   `tools/oa-regional-session/src/session_rules.rs`; a change of rule that can change a replay takes the next one. A

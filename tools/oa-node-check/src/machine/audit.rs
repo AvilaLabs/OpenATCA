@@ -17,14 +17,17 @@
 //! taken in for a window already counted (a session holds its block) is kept in a set apart and
 //! folded into the digest of the block as it is asked for.
 //!
-//! **The audit.** A node that hears again from a peer it has not heard from for longer than its
-//! memory (`keep_windows` windows, and at least `SILENT_TICKS`), or that restarts, notes that the windows from the one it was at then up to the one it is at now
-//! were not compared with that peer (`Blind`). When blocks of those have left memory it audits them
-//! with the peer, one audit at a time and none while a search goes on:
+//! **The audit.** A window that leaves memory not compared with a peer is owed an audit with it,
+//! whatever the cause (`unaudited.rs`). When blocks of those have left memory and the peer is heard
+//! the node audits them with it, one audit at a time and none while a search goes on or while
+//! the node adopts windows it skipped on battery. After a silence longer than its memory, and
+//! after its own restart, a node also asks about the windows around it, those it has compared
+//! since among them (`Ask`): their digests cost little, and a claim of another member that did not
+//! come through shows in them. Nothing is owed or said for such a question.
 //!
 //! 1. it asks for the peer's digests of at most `AUDIT_BLOCKS` blocks (a day); a peer keeps the
 //!    digests of the last `DIGEST_KEEP_BLOCKS` blocks only, and answers from the oldest it holds:
-//!    the blocks before are left, nothing found in them, and the audit goes on without a wait;
+//!    the audit passes over the blocks before, which stay owed, and goes on without a wait;
 //! 2. for each block whose claims digest differs it asks for the heads (member, lane, window,
 //!    hash of the claim, tag, cover) of the claims the peer's log holds, one block an ask, reads its
 //!    own the same way, and where one member has two claims of one window with the same cover or
@@ -36,7 +39,7 @@
 //!    together. The blocks of the gap that have not left memory are asked the same way, window by
 //!    window. A replay does not begin while the audit has blocks still asked of a peer that
 //!    answers (`audit_holds`), nor, with proofs owed in more than one older block, while a peer is
-//!    to be audited (`audit_blind_open`). It waits `AUDIT_HOLD_TICKS` at most from when it could
+//!    to be audited (`audit_open`). It waits `AUDIT_HOLD_TICKS` at most from when it could
 //!    have begun, however long the audit lasts (`replay_held`): what the audit finds later is
 //!    taken in by another.
 //!
@@ -44,7 +47,16 @@
 //! log (`ClaimRead`, one block a read), paid from the same answered-bytes bucket of the asker as
 //! the search's. A peer that answers nonsense or not at all waits as a search does, with a wait of
 //! its own (`SEARCH_WAIT_TICKS` doubling). An audit the peer answered ends whatever it found: what
-//! it covered is not asked again, and the next is of the blocks that left memory since.
+//! it covered is not asked again, and the next is of the blocks that left memory since. One whose
+//! peer stops partway through the claims (the bucket pays for some twenty blocks of four members
+//! at once, and a long gap has more) ends with the blocks before, and the next goes on from there.
+//!
+//! **A block that is never answered** does not hold up the blocks after it. The heads of a block's
+//! claims are one answer, and a block after a cut-off of two hours can take more bytes than a full
+//! bucket (`ANSWER_BURST_BYTES`): the peer says so (`Message::ClaimsTooLarge`), and the audit passes
+//! over the block at once. A peer that says nothing is asked again after each wait; when it has had
+//! the ticks a bucket takes to fill (`ANSWER_FILL_TICKS`) and still does not answer for the block
+//! the audit is at, that block is passed over too. A block passed over stays owed and is said to be.
 
 use super::search::{HEADER_ENTRY_BYTES, POINT_BYTES, SEARCH_RESEND_TICKS};
 use super::types::{BlockDigest, ClaimHead};
@@ -77,6 +89,9 @@ const SERVE_TICKS: u64 = 10;
 pub const LATE_CLAIMS_MAX: usize = 4_096;
 /// Ticks after the last answer of headers that the node waits for proofs beside them.
 const AUDIT_SETTLE_TICKS: u64 = 3;
+/// Ticks an empty bucket of answered bytes takes to fill: a peer that waited so long and is asked
+/// for one block has the bytes for any block it can ever answer for.
+pub const ANSWER_FILL_TICKS: u64 = (ANSWER_BURST_BYTES / ANSWER_REFILL_BYTES) as u64;
 
 /// A claim of a member from the log, with its lane.
 type Held = (usize, LaneKind, Claim);
@@ -162,16 +177,13 @@ impl Digests {
     }
 }
 
-/// The windows a node did not compare with a peer: from `from` to `to`, and the next block of
-/// them to audit.
+/// Blocks to audit with a peer that are not owed an audit, or not for that: those of a silence of the
+/// peer, or around a restart of the node.
 #[derive(Clone, Copy, Debug)]
 // A7.2: cold struct, size guard waived: one per peer at most
-pub(super) struct Blind {
-    from: u64,
-    to: u64,
+struct Ask {
     next: u64,
-    /// The tick before which the audit does not begin (the peer had no digests yet).
-    retry: u64,
+    last: u64,
 }
 
 /// What an audit is at, for one block of the claims or of the inputs.
@@ -232,6 +244,8 @@ pub(super) struct Audit {
     claims: Vec<u64>,
     inputs: Vec<u64>,
     stage: Stage,
+    /// Whether the peer gave the heads of a block's claims in this audit, so spent of its bucket.
+    answered: bool,
     /// The windows of the question in flight, for the inputs half.
     asked: Vec<u64>,
 }
@@ -259,15 +273,18 @@ struct ClaimRead {
 #[derive(Default)]
 pub(super) struct State {
     pub(super) digests: Digests,
-    blind: BTreeMap<usize, Blind>,
     pub(super) run: Option<Audit>,
+    /// The blocks to audit with each peer though nothing is owed.
+    asks: BTreeMap<usize, Ask>,
+    /// The tick before which no audit begins with each peer: it had no digests of the blocks yet.
+    retry: BTreeMap<usize, u64>,
+    /// The window the node was at when it last heard each peer.
+    heard_at: Vec<u64>,
     /// For each peer whose audit found nothing where digests differed: how long it waits before
     /// the next, and the tick it may.
     wait: BTreeMap<usize, (u64, u64)>,
-    /// The tick each peer was last audited with, and the window the node was at when it last
-    /// heard it.
+    /// The tick each peer was last audited with.
     audited: Vec<u64>,
-    heard_at: Vec<u64>,
     read: Option<ClaimRead>,
     reading: BTreeMap<u64, u64>,
     cache: Option<(u64, u64, Vec<Held>)>,
@@ -278,11 +295,6 @@ impl State {
     /// Whether a range of the log at `offset` is one of the claims of a block that was asked for.
     pub(super) fn reading_offset(&self, offset: u64) -> bool {
         self.reading.contains_key(&offset)
-    }
-
-    /// The node starts: it was at window `next` with every peer.
-    pub(super) fn heard_all_at(&mut self, next: u64) {
-        self.heard_at.fill(next);
     }
 
     pub(super) fn new(first_window: u64, members: usize) -> Self {
@@ -329,6 +341,22 @@ fn folded(base: &Hash, late: &BTreeSet<Hash>) -> Hash {
 /// The bytes a head takes on the wire.
 fn head_bytes(head: &ClaimHead) -> usize {
     CLAIM_HEAD_BYTES + 4 + 20 * head.cover.runs().len()
+}
+
+/// The window of the claim a frame of the log holds and the bytes its head takes in an answer to
+/// an ask for the heads of its block (OA-NOD-044); None for a frame of another kind.
+pub fn head_cost(payload: &[u8]) -> Option<(u64, u64)> {
+    let (_, _, claim) = parse_claim(payload)?;
+    let bytes = CLAIM_HEAD_BYTES + 4 + 20 * claim.cover.runs().len();
+    Some((claim.body.window.number, bytes as u64))
+}
+
+/// The member, the window and the hash ([`claim_hash`]) of the comparison claim a frame of the log
+/// holds; None for a frame of another kind.
+pub fn frame_compared(payload: &[u8]) -> Option<(usize, u64, Hash)> {
+    let (member, lane, claim) = parse_claim(payload)?;
+    let hash = claim_hash(lane, &claim.body, &claim.cover, &claim.tag);
+    (lane == LaneKind::Compare).then_some((member, claim.body.window.number, hash))
 }
 
 /// The claim a frame of the log holds, with the member it is of and its lane.
@@ -386,13 +414,6 @@ impl<E: Engine> Machine<E> {
     /// Whether an audit is going on, and with whom.
     pub fn auditing(&self) -> Option<usize> {
         self.audit.run.as_ref().map(|a| a.peer)
-    }
-
-    /// The windows from the one a node was at when it last heard `peer` (less the slack) to the
-    /// one it is at now, and the next block of them that is to be audited, if the node holds
-    /// that it did not compare them.
-    pub fn blind_with(&self, peer: usize) -> Option<(u64, u64, u64)> {
-        self.audit.blind.get(&peer).map(|b| (b.from, b.to, b.next))
     }
 
     /// The hash of the inputs of the windows of a block, in order, from the points.
@@ -455,6 +476,7 @@ impl<E: Engine> Machine<E> {
         let me = self.cfg.id;
         while self.audit.digests.fed < normal {
             let window = self.audit.digests.fed;
+            self.window_left(window);
             let block = self.block_of(window);
             let mut entries: Vec<(usize, u8, Hash)> = self
                 .audit
@@ -491,49 +513,62 @@ impl<E: Engine> Machine<E> {
         }
         let fed = self.audit.digests.fed;
         self.audit.digests.logged.retain(|(w, ..)| *w >= fed);
+        self.close_never_paid();
+        self.log_unaudited();
     }
 
-    // ---- who was not heard ----
+    // ---- when an audit is made ----
 
-    /// Called for a message from `from` before the tick of the last one is replaced: a silence of
-    /// `SILENT_TICKS` makes the windows adopted since not compared with it.
+    /// Called for a message from `from` before the tick of the last one is replaced: after a silence
+    /// longer than the node's memory, and than `SILENT_TICKS`, it asks about the blocks since.
     pub(super) fn audit_heard(&mut self, from: usize) {
-        // A peer heard before and not for longer than the memory (at least `SILENT_TICKS`): heard again.
         let heard = self.last_heard.get(from).copied().unwrap_or(0);
         let memory = self.cfg.keep_windows.saturating_mul(WINDOW_TICKS);
         if heard > 0 && self.ticks.saturating_sub(heard) > memory.max(SILENT_TICKS) {
             let was = self.audit.heard_at.get(from).copied().unwrap_or(0);
-            self.audit_blind(from, was);
+            self.audit_ask(from, was);
         }
         if let Some(at) = self.audit.heard_at.get_mut(from) {
             *at = self.next;
         }
     }
 
-    /// The node did not compare the windows from `was` to the one it is at with `peer`.
-    pub(super) fn audit_blind(&mut self, peer: usize, was: u64) {
+    /// The node was down: it asks each peer about the last windows its log had.
+    pub(super) fn audit_restarted(&mut self) {
+        for peer in self.peers() {
+            self.audit_ask(peer, self.next);
+        }
+        self.audit.heard_at.fill(self.next);
+    }
+
+    fn audit_ask(&mut self, peer: usize, was: u64) {
         if self.cfg.bugs.has(Bug::NoAudit) {
             return;
         }
         let from = was
             .saturating_sub(AUDIT_SLACK_WINDOWS)
             .max(self.cfg.first_window);
-        let to = self.next.max(from);
-        let first_block = self.block_of(from);
+        let next = self.block_of(from);
+        let last = self.block_of(self.next.max(from));
         self.audit
-            .blind
+            .asks
             .entry(peer)
-            .and_modify(|b| {
-                b.from = b.from.min(from);
-                b.to = b.to.max(to);
-                b.next = b.next.min(first_block);
+            .and_modify(|ask| {
+                ask.next = ask.next.min(next);
+                ask.last = ask.last.max(last);
             })
-            .or_insert(Blind {
-                from,
-                to,
-                next: first_block,
-                retry: 0,
-            });
+            .or_insert(Ask { next, last });
+    }
+
+    /// The first and the last block to audit with `peer`, of what is owed and what is asked.
+    fn audit_blocks(&self, peer: usize) -> Option<(u64, u64)> {
+        let owed = self.unaudited.with(peer).and_then(|owed| owed.due());
+        let owed = owed.map(|(next, to)| (self.block_of(next), self.block_of(to - 1)));
+        let ask = self.audit.asks.get(&peer).map(|ask| (ask.next, ask.last));
+        match (owed, ask) {
+            (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.max(b.1))),
+            (a, b) => a.or(b),
+        }
     }
 
     /// Whether an audit with `peer` is going on or about to begin: a search that its claim shows
@@ -542,21 +577,22 @@ impl<E: Engine> Machine<E> {
         if self.cfg.bugs.has(Bug::NoAudit) {
             return false;
         }
-        let due = self.audit.run.is_none()
-            && self
-                .audit
-                .blind
-                .get(&peer)
-                .is_some_and(|b| self.audit_ready(peer, b));
+        let due = self.audit.run.is_none() && self.audit_ready(peer);
         due || (self.audit_active() && self.audit.run.as_ref().is_some_and(|a| a.peer == peer))
     }
 
-    /// Whether an audit with `peer` may begin: blocks of the windows not compared have left
-    /// memory, the peer was heard and is not waiting out a wait.
-    fn audit_ready(&self, peer: usize, blind: &Blind) -> bool {
-        blind.next < self.digested_blocks()
-            && self.ticks >= blind.retry
-            && blind.next <= self.block_of(blind.to)
+    /// Whether an audit with `peer` may begin: the first block of it has left memory, the peer was
+    /// heard and is not waiting out a wait, and the node is not adopting windows it skipped, which
+    /// the audit is to cover too.
+    fn audit_ready(&self, peer: usize) -> bool {
+        self.audit_blocks(peer)
+            .is_some_and(|(first, _)| first < self.digested_blocks())
+            && self
+                .audit
+                .retry
+                .get(&peer)
+                .is_none_or(|at| self.ticks >= *at)
+            && !self.power.skipping()
             && self.heard_within(peer, SEARCH_STEP_TICKS)
             && self
                 .audit
@@ -593,7 +629,7 @@ impl<E: Engine> Machine<E> {
     /// block of `first`: with the log shut the window would wait `DEEP_COOLDOWN` ticks more to be read again
     /// (seed 26702339, where the replay of a proof held for two ticks ended 26 s after its peer's).
     pub(super) fn replay_held(&mut self, first: u64) -> bool {
-        let older = self.audit_blind_open() && self.owed_blocks_before(first) > 1;
+        let older = self.audit_open() && self.owed_blocks_before(first) > 1;
         if !self.audit_holds() && !older {
             return false;
         }
@@ -625,17 +661,19 @@ impl<E: Engine> Machine<E> {
         })
     }
 
-    /// Drops an audit whose next headers are in logs that are not read yet (what it did not cover
-    /// is blind still).
-    fn audit_yield(&mut self) {
+    /// Drops an audit whose next headers are in logs that are not read yet, or that a node whose log
+    /// failed was making (what it did not cover stays owed).
+    pub(super) fn audit_yield(&mut self) {
         self.audit.run = None;
         self.audit.read = None;
         self.audit.reading.clear();
     }
 
-    /// Whether a peer is heard again after a silence and not audited yet.
-    pub(super) fn audit_blind_open(&self) -> bool {
-        !self.cfg.bugs.has(Bug::NoAudit) && !self.audit.blind.is_empty()
+    /// Whether a peer is to be asked about a silence or a restart, or an audit is about to begin.
+    pub(super) fn audit_open(&self) -> bool {
+        !self.cfg.bugs.has(Bug::NoAudit)
+            && (!self.audit.asks.is_empty()
+                || self.peers().into_iter().any(|p| self.audit_ready(p)))
     }
 
     /// The number of blocks, before the one of `window`, that windows owed a proof are in.
@@ -732,11 +770,12 @@ impl<E: Engine> Machine<E> {
         };
         let (peer, since) = (audit.peer, now.saturating_sub(audit.moved));
         if since >= patience {
+            if self.audit_gives_up() || self.audit_cut_short() {
+                return;
+            }
             // A peer that was heard and did not answer waits as a search's does; one that went
             // quiet again is held to nothing, and the audit begins again when it speaks.
-            self.audit.run = None;
-            self.audit.read = None;
-            self.audit.reading.clear();
+            self.audit_yield();
             if self.heard_within(peer, patience) {
                 self.audit_wait(peer);
             }
@@ -747,38 +786,120 @@ impl<E: Engine> Machine<E> {
         }
     }
 
+    /// The peer answered for the claims of some blocks and then stopped: the audit is of the blocks
+    /// before the one it stopped at, and goes on to their inputs. The rest is for the next audit,
+    /// which would else begin at the first block again and spend the same bytes on the same blocks.
+    /// False if the peer answered for none.
+    fn audit_cut_short(&mut self) -> bool {
+        let Some(audit) = self.audit.run.as_mut() else {
+            return false;
+        };
+        let Stage::Claims { at, .. } = audit.stage else {
+            return false;
+        };
+        let Some(end) = audit.claims.get(at).copied().filter(|_| at > 0) else {
+            return false;
+        };
+        audit.end = end;
+        audit.claims.truncate(at);
+        audit.inputs.retain(|block| *block < end);
+        self.audit.read = None;
+        self.audit.reading.clear();
+        self.audit_next_input(0);
+        true
+    }
+
+    /// The peer does not answer for the block the audit is at, though it is heard and this node had
+    /// waited, before the audit began, for as long as the bucket of answered bytes takes to fill: it
+    /// never does, and the audit goes on past the block. False if it may answer yet (the bucket
+    /// was spent on blocks of this audit; what the inputs half asks for is paid by the ticks
+    /// the node waits for it), or if it gives no digests, so that there is no block to pass over.
+    fn audit_gives_up(&mut self) -> bool {
+        let Some(audit) = self.audit.run.as_ref() else {
+            return false;
+        };
+        let peer = audit.peer;
+        let waited = self.audit.wait.get(&peer).map_or(0, |(wait, _)| *wait);
+        if waited < ANSWER_FILL_TICKS || !self.heard_within(peer, SEARCH_STEP_TICKS) {
+            return false;
+        }
+        match audit.stage {
+            Stage::Claims { at, .. } if !audit.answered => self.audit_pass_claims(at),
+            Stage::Inputs { at, .. } => {
+                if let Some(block) = audit.inputs.get(at).copied() {
+                    self.audit_passes(peer, block);
+                }
+                self.audit_next_input(at + 1);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Passes over the block of the claims half the audit is at, which stays owed.
+    fn audit_pass_claims(&mut self, at: usize) {
+        let Some(audit) = self.audit.run.take() else {
+            return;
+        };
+        self.audit.read = None;
+        self.audit.reading.clear();
+        if let Some(block) = audit.claims.get(at).copied() {
+            self.audit_passes(audit.peer, block);
+        }
+        self.audit_next_claim(audit, at + 1);
+    }
+
+    /// The peer says the heads of its claims for a block take more bytes than it ever answers with.
+    pub(super) fn on_claims_too_large(&mut self, from: usize, block: u64) {
+        let Some(audit) = self.audit.run.as_ref() else {
+            return;
+        };
+        let Stage::Claims {
+            at,
+            step: ClaimStep::Compare { theirs: None, .. },
+        } = &audit.stage
+        else {
+            return;
+        };
+        if audit.peer == from && audit.claims.get(*at) == Some(&block) {
+            let at = *at;
+            self.audit_pass_claims(at);
+        }
+    }
+
     /// Begins an audit with the peer of those whose windows were not compared that was audited
     /// longest ago, when blocks of them have left memory.
     fn audit_begin(&mut self) {
         if self.cfg.bugs.has(Bug::NoAudit) || self.search.is_some() || self.halted() {
             return;
         }
-        let ticks = self.ticks;
-        let done = self.digested_blocks();
         let candidate = self
-            .audit
-            .blind
-            .iter()
-            .filter(|(peer, b)| self.audit_ready(**peer, b))
-            .map(|(peer, b)| (*peer, *b))
+            .peers()
+            .into_iter()
+            .filter(|peer| self.audit_ready(*peer))
+            .filter_map(|peer| Some((peer, self.audit_blocks(peer)?)))
             .min_by_key(|(peer, _)| (self.audit.audited.get(*peer).copied().unwrap_or(0), *peer));
-        let Some((peer, blind)) = candidate else {
+        let Some((peer, (first, last))) = candidate else {
             return;
         };
-        let end = done
-            .min(self.block_of(blind.to) + 1)
-            .min(blind.next + AUDIT_BLOCKS);
+        let ticks = self.ticks;
+        let end = self
+            .digested_blocks()
+            .min(last + 1)
+            .min(first + AUDIT_BLOCKS);
+        self.audit_begins(peer, self.block_windows(first).0);
         if let Some(at) = self.audit.audited.get_mut(peer) {
             *at = ticks;
         }
         self.audit.run = Some(Audit {
             peer,
             moved: ticks,
-            first: blind.next,
+            first,
             end,
             claims: Vec::new(),
             inputs: Vec::new(),
             stage: Stage::Digests,
+            answered: false,
             asked: Vec::new(),
         });
         self.audit_send();
@@ -876,7 +997,7 @@ impl<E: Engine> Machine<E> {
             .insert(peer, (wait, self.ticks.saturating_add(wait)));
     }
 
-    /// The audit is over: what it covered is not blind any more.
+    /// The audit is over: what it covered is not owed any more.
     fn audit_finish(&mut self) {
         let Some(audit) = self.audit.run.take() else {
             return;
@@ -885,22 +1006,14 @@ impl<E: Engine> Machine<E> {
         self.audit.stats.blocks += audit.end.saturating_sub(audit.first);
         self.audit.stats.claim_blocks += audit.claims.len() as u64;
         self.audit.stats.input_blocks += audit.inputs.len() as u64;
-        if let Some(blind) = self.audit.blind.get_mut(&audit.peer) {
-            blind.next = blind.next.max(audit.end);
+        if let Some(ask) = self.audit.asks.get_mut(&audit.peer) {
+            ask.next = ask.next.max(audit.end);
+            if ask.next > ask.last {
+                self.audit.asks.remove(&audit.peer);
+            }
         }
-        let last = self
-            .audit
-            .blind
-            .get(&audit.peer)
-            .map(|b| self.block_of(b.to));
-        if last.is_some_and(|last| {
-            self.audit
-                .blind
-                .get(&audit.peer)
-                .is_some_and(|b| b.next > last)
-        }) {
-            self.audit.blind.remove(&audit.peer);
-        }
+        let covered = self.block_windows(audit.end).0;
+        self.audit_covered(audit.peer, covered);
         // An audit the peer answered is over: what it covered is not asked again, and the next
         // one is of the blocks that left memory since. Only a peer that did not answer waits
         // (`audit_tick`).
@@ -1036,7 +1149,10 @@ impl<E: Engine> Machine<E> {
             })
             .collect();
         let cost: usize = entries.iter().map(head_bytes).sum();
-        if self.answer_fits(to, cost) {
+        if cost > ANSWER_BURST_BYTES {
+            // More than a full bucket: it is answered for never, and the peer is not left waiting.
+            self.send(to, Message::ClaimsTooLarge { block });
+        } else if self.answer_fits(to, cost) {
             self.audit.stats.served += cost as u64;
             self.send(to, Message::ClaimHeads { block, entries });
         }
@@ -1191,6 +1307,7 @@ impl<E: Engine> Machine<E> {
             {
                 self.audit.stats.received += entries.iter().map(head_bytes).sum::<usize>() as u64;
                 *theirs = Some(entries);
+                audit.answered = true;
                 audit.moved = self.ticks;
                 taken = true;
             }
@@ -1388,7 +1505,7 @@ impl<E: Engine> Machine<E> {
             return;
         };
         // The peer may begin later than asked: the blocks before are older than the digests it
-        // keeps, and nothing is found in them.
+        // keeps, and are passed over.
         let left = audit.end.saturating_sub(first);
         if audit.peer != from
             || !matches!(audit.stage, Stage::Digests)
@@ -1400,12 +1517,17 @@ impl<E: Engine> Machine<E> {
             return;
         }
         let skipped = first > audit.first;
+        for block in audit.first..first {
+            self.audit_passes(from, block);
+        }
         audit.first = first;
         self.audit.stats.received += (entries.len() * BLOCK_DIGEST_BYTES) as u64;
         // Blocks the peer has no digests of yet are for the next audit.
         audit.end = audit.first + entries.len() as u64;
         for (block, theirs) in (audit.first..audit.end).zip(entries) {
+            // One the node itself no longer keeps the digests of cannot be compared.
             let Some(mine) = self.digest_of(block) else {
+                self.audit_passes(from, block);
                 continue;
             };
             if mine.claims != theirs.claims {
@@ -1417,28 +1539,24 @@ impl<E: Engine> Machine<E> {
                 audit.inputs.push(block);
             }
         }
-        // The blocks after those the peer has digests of, up to the window the node is at, have not
-        // left memory (or not at the peer): their windows are asked for directly, so that the
-        // proofs of the whole gap come in together.
+        // The blocks after those the peer has digests of, as far as the question or the gap goes on,
+        // have not left memory (or not at the peer): their windows are asked for directly, so that
+        // the proofs of the whole gap come in together.
         if !self.cfg.bugs.has(Bug::NoOldSearch) {
-            if let Some(blind) = self.audit.blind.get(&from).copied() {
-                let last = self
-                    .block_of(blind.to)
-                    .min(self.block_of(self.next.saturating_sub(1)));
-                let room = AUDIT_BLOCKS.saturating_sub(audit.inputs.len() as u64);
-                audit.inputs.extend(
-                    (audit.end..=last)
-                        .filter(|b| self.block_windows(*b).0 < self.next)
-                        .take(usize::try_from(room).unwrap_or(0)),
-                );
-            }
+            let last = self.block_of(self.next.saturating_sub(1));
+            let room = AUDIT_BLOCKS.saturating_sub(audit.inputs.len() as u64);
+            let asked = self.audit.asks.get(&from).map(|ask| ask.last);
+            let gap: Vec<u64> = (audit.end..=last)
+                .take_while(|b| asked >= Some(*b) || self.block_not_compared(from, *b))
+                .take(usize::try_from(room).unwrap_or(0))
+                .collect();
+            audit.inputs.extend(gap);
         }
         audit.moved = self.ticks;
         if entries.is_empty() && !skipped {
             // The peer has no digest of these blocks yet: asked again after a while.
-            if let Some(blind) = self.audit.blind.get_mut(&from) {
-                blind.retry = self.ticks + SEARCH_STEP_TICKS;
-            }
+            let at = self.ticks + SEARCH_STEP_TICKS;
+            self.audit.retry.insert(from, at);
             return;
         }
         self.audit_next_claim(audit, 0);

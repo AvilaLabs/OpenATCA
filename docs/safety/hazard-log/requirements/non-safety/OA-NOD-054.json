@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-054",
+  "function": "node_power_sim_check",
+  "rationale": "This is a rule of the node, a shell that the controller's picture does not read from (its live lane is not changed by it); it changes nothing a controller is shown.",
+  "register_clause": "Check (s) holds a run with a power fault to this: the node on battery sends nothing and adopts nothing, and every window it skipped is adopted and its checkpoint published, in order, within the bound of check (n) after the return; the live lane is that of the run without the fault, and no peer names the node."
+}

@@ -5,7 +5,7 @@
 
 use super::auth::SimAuth;
 use super::check::{adopted_in, HeldFrom, LOG_CEILING};
-use super::plan::{Fault, Flip, Plan, Target};
+use super::plan::{Fault, Flip, Plan, Target, POWER_LEFT_S, WHOLE_RUN};
 use super::rng::{mix, mix_all};
 use crate::machine::{
     header_of, Action, AuditStats, Auth, Bugs, Config, Cover, Engine, Event, File, LaneKind,
@@ -38,6 +38,10 @@ pub trait Scenario {
     /// The feed batch of a cutoff that a node received at `receipt_ns` by its clock, holding the
     /// reports of `keep`.
     fn input(&self, cutoff: u64, receipt_ns: i64, keep: &[bool]) -> <Self::E as Engine>::Input;
+    /// The receipt time of a feed batch as a node's log holds it, and of every report in it that a
+    /// comparison lane reconciles the measurement time and the leaf, whether or not a lane takes
+    /// it: which it takes is for the checks to say (check (t)).
+    fn logged(input: &<Self::E as Engine>::Input) -> Option<(i64, Vec<(i64, Hash)>)>;
     /// A report no honest node holds, for a lying member to list: with a measurement time inside
     /// the window, or (`stray`) outside it.
     fn fabricated(&self, window: u64, k: u64, stray: bool) -> Option<<Self::E as Engine>::Item>;
@@ -95,6 +99,9 @@ pub struct Sent {
     pub lane: LaneKind,
     pub body: CheckpointBody,
 }
+
+/// Times of a run, each from the first to the second, in ms.
+pub type Spans = Vec<(u64, u64)>;
 
 /// What the run shows, for the checks.
 #[derive(Clone, Debug, Default)]
@@ -170,8 +177,51 @@ pub struct Record {
     pub lacked: BTreeMap<(usize, usize, u64), usize>,
     pub messages: u64,
     pub events: u64,
+    /// Every send a node made while the plan had it on battery: (time, node). A standalone node
+    /// sends nothing (OA-NOD-048).
+    pub battery_sends: Vec<(u64, usize)>,
+    /// What each running node did standalone, at the end of the run: messages dropped, windows
+    /// adopted after mains returned, and steps held back for late frames.
+    pub standalone: Vec<(u64, u64, u64)>,
+    /// The most windows each node adopted for one event, over every life, and when: every window,
+    /// the newest among them, whatever the node says.
+    pub adopted_at_once: Vec<(u64, u64)>,
+    /// The same from one tick of the node to the next, counted from the first time the node was
+    /// told of battery or of a late frame (0 at a node that never was).
+    pub adopted_in_tick: Vec<(u64, u64)>,
+    /// What was compared with whom, as the messages show it and not as the nodes say it (check
+    /// (u)). The spans in which each node held the comparison checkpoint of a window that the
+    /// member itself gave it: (node, member, window, hash of the claim) to when it came and when a
+    /// crash took it (a crash may take a later claim of the window and leave the one before, and a
+    /// copy of a claim that the log holds another of).
+    pub given: BTreeMap<(usize, usize, u64, Hash), Spans>,
+    /// The blocks of old windows a member answered an audit of a node for: (node, member, block) to
+    /// the first time its digests came and were the node's, or the heads of its claims came after
+    /// digests that were not.
+    pub answered: BTreeMap<(usize, usize, u64), u64>,
+    /// The seconds in which each node was given a message of a member: (node, member, second).
+    pub heard: BTreeSet<(usize, usize, u64)>,
+    /// The first window each node says at the end it owes an audit of, for each member.
+    pub owed: Vec<BTreeMap<usize, u64>>,
+    /// The members the authority removed, and the first window each is not needed for.
+    pub revoked: Vec<(usize, u64)>,
     /// A hash of the whole run: every event and what the nodes did with it.
     pub trace: u64,
+}
+
+impl Record {
+    /// The spans in which `node` held a comparison checkpoint of `window` that `member` itself gave it.
+    pub(super) fn given_spans(
+        &self,
+        node: usize,
+        member: usize,
+        window: u64,
+    ) -> impl Iterator<Item = (u64, u64)> + '_ {
+        let key = |hash| (node, member, window, hash);
+        self.given
+            .range(key([0; 32])..=key([0xff; 32]))
+            .flat_map(|(_, spans)| spans.iter().copied())
+    }
 }
 
 /// Time a read of a range of the log takes on a disk that finishes its reads in the order they
@@ -284,6 +334,10 @@ struct NodeRt<E: Engine> {
     marks: DiskFile,
     starts: u32,
     life_next: u64,
+    /// Windows adopted since the last tick, or since the start.
+    since_tick: u64,
+    /// The node was told of battery or of a late frame, in this life or one before.
+    told_to_shed: bool,
     last_sync_done: u64,
     /// The last asked for of the reads of the log that are done.
     last_read_done: u64,
@@ -344,6 +398,10 @@ enum Ev<S: Scenario> {
     Lie {
         node: usize,
     },
+    Power {
+        node: usize,
+        on_mains: bool,
+    },
 }
 
 /// A run in progress.
@@ -399,6 +457,7 @@ fn trace_of<I>(message: &Message<I>) -> u64 {
         Message::Digests { first, entries } => first ^ entries.len() as u64 ^ 11,
         Message::ClaimsAsk { block } => block ^ 12,
         Message::ClaimHeads { block, entries } => block ^ entries.len() as u64 ^ 13,
+        Message::ClaimsTooLarge { block } => block ^ 17,
         Message::ClaimAsk { window, .. } => window ^ 14,
         Message::ClaimGive { body, .. } => body.window.number ^ 15,
         Message::LogWait { ticks } => ticks ^ 16,
@@ -419,6 +478,8 @@ impl<'a, S: Scenario> World<'a, S> {
                 marks: DiskFile::default(),
                 starts: 0,
                 life_next: scenario.first_window(),
+                since_tick: 0,
+                told_to_shed: false,
                 last_sync_done: 0,
                 last_read_done: 0,
                 syncs: BTreeMap::new(),
@@ -440,6 +501,8 @@ impl<'a, S: Scenario> World<'a, S> {
                 log_held: vec![(0, 0, 0); plan.members],
                 log_pending: vec![(0, 0, false); plan.members],
                 log_read: vec![0; plan.members],
+                adopted_at_once: vec![(0, 0); plan.members],
+                adopted_in_tick: vec![(0, 0); plan.members],
                 audit: vec![AuditStats::default(); plan.members],
                 digest_bytes: vec![0; plan.members],
                 ..Record::default()
@@ -490,6 +553,24 @@ impl<'a, S: Scenario> World<'a, S> {
                 Fault::MemoryFlip { at, .. } => self.schedule(at, Ev::Flip { fault: i }),
                 Fault::Compute { node, from } => self.schedule(from, Ev::ComputeOn { node }),
                 Fault::Dead { node, at } => self.schedule(at, Ev::Die { node }),
+                Fault::Power { node, from, to } => {
+                    self.schedule(
+                        from,
+                        Ev::Power {
+                            node,
+                            on_mains: false,
+                        },
+                    );
+                    if to != WHOLE_RUN {
+                        self.schedule(
+                            to,
+                            Ev::Power {
+                                node,
+                                on_mains: true,
+                            },
+                        );
+                    }
+                }
                 Fault::ForgedRelay { node, .. }
                 | Fault::Flood { node, .. }
                 | Fault::DripSummaries { node, .. }
@@ -594,7 +675,17 @@ impl<'a, S: Scenario> World<'a, S> {
             record
                 .disks
                 .push((node.log.durable.clone(), node.marks.durable.clone()));
+            record
+                .standalone
+                .push(node.machine.as_ref().map_or((0, 0, 0), |m| {
+                    (m.link_dropped(), m.caught_up(), m.held_steps())
+                }));
             record.up.push(node.machine.is_some());
+            record.owed.push(
+                node.machine
+                    .as_ref()
+                    .map_or_else(BTreeMap::new, Machine::unaudited),
+            );
             record.next.push(
                 node.machine
                     .as_ref()
@@ -613,6 +704,7 @@ impl<'a, S: Scenario> World<'a, S> {
             self.hash.bytes(&node.log.durable);
             self.hash.bytes(&node.marks.durable);
         }
+        record.revoked = std::mem::take(&mut self.revoked);
         record.trace = self.hash.0;
         Ok(record)
     }
@@ -633,6 +725,11 @@ impl<'a, S: Scenario> World<'a, S> {
                 let receipt = self.clock_ns(node, self.now);
                 let input = self.scenario.input(cutoff, receipt, &keep);
                 self.dispatch(node, Event::Feed(input));
+                // A frame that is late is told to the node after it was fed.
+                if self.plan.frames_late(node, self.now) {
+                    self.hash.num(110 + node as u64);
+                    self.dispatch(node, Event::LateFrame);
+                }
                 Ok(())
             }
             Ev::Deliver { to, from, message } => {
@@ -680,6 +777,17 @@ impl<'a, S: Scenario> World<'a, S> {
             Ev::Lie { node } => {
                 self.hash.num(90 + node as u64);
                 self.lie_tick(node);
+                Ok(())
+            }
+            Ev::Power { node, on_mains } => {
+                self.hash.num(120 + node as u64 * 2 + u64::from(on_mains));
+                self.dispatch(
+                    node,
+                    Event::Power {
+                        on_mains,
+                        runtime_left_s: if on_mains { 0 } else { POWER_LEFT_S },
+                    },
+                );
                 Ok(())
             }
             Ev::Crash { fault } => {
@@ -741,6 +849,8 @@ impl<'a, S: Scenario> World<'a, S> {
         if !fresh {
             self.record.restarts.push((node, now));
         }
+        // The shell says what the host's power is now, at every start.
+        let on_mains = !self.plan.on_battery(node, now);
         self.dispatch(
             node,
             Event::Start {
@@ -748,6 +858,8 @@ impl<'a, S: Scenario> World<'a, S> {
                 log,
                 marks,
                 revoked,
+                on_mains,
+                runtime_left_s: if on_mains { 0 } else { POWER_LEFT_S },
             },
         );
         Ok(())
@@ -796,11 +908,25 @@ impl<'a, S: Scenario> World<'a, S> {
                 held.push((now, left));
             }
         }
+        // A claim given again after it left memory is in the log twice: it is lost with the last.
+        let still: BTreeSet<(usize, u64, Hash)> = crate::machine::store::frames(&rt.log.durable)
+            .0
+            .into_iter()
+            .filter_map(crate::machine::frame_compared)
+            .collect();
         for bytes in taken {
-            let claim = crate::machine::store::frames(&bytes)
-                .0
-                .first()
-                .and_then(|payload| crate::machine::frame_claim(payload));
+            let frames = crate::machine::store::frames(&bytes).0;
+            let payload = frames.first();
+            let claim = payload.and_then(|payload| crate::machine::frame_claim(payload));
+            let compared = payload.and_then(|payload| crate::machine::frame_compared(payload));
+            if let Some((member, window, claim)) = compared.filter(|c| !still.contains(c)) {
+                let key = (node, member, window, claim);
+                if let Some(spans) = self.record.given.get_mut(&key) {
+                    for (_, until) in spans.iter_mut() {
+                        *until = (*until).min(now);
+                    }
+                }
+            }
             self.record.dropped.push(Dropped {
                 node,
                 time: now,
@@ -856,54 +982,63 @@ impl<'a, S: Scenario> World<'a, S> {
             Message::Void { member, window, .. } => Some((*member, *window)),
             _ => None,
         };
-        match &message {
-            Message::Checkpoint {
-                lane, body, cover, ..
-            } => {
-                let key = (from, *lane, body.window.number);
-                let seen = self.record.received.entry(key).or_default();
-                if !seen
-                    .iter()
-                    .any(|(t, b, c, _)| *t == to && b == body && c == cover)
-                {
-                    seen.push((to, body.clone(), cover.clone(), self.now));
-                    first_claim = Some((*lane, body.clone()));
+        // A node on battery drops what comes: it was not given it, as a node that is down is not.
+        // By the plan and not by what the node says of itself.
+        let dropped = self.plan.on_battery(to, self.now);
+        if !dropped {
+            match &message {
+                Message::Checkpoint {
+                    lane, body, cover, ..
+                } => {
+                    let key = (from, *lane, body.window.number);
+                    let seen = self.record.received.entry(key).or_default();
+                    if !seen
+                        .iter()
+                        .any(|(t, b, c, _)| *t == to && b == body && c == cover)
+                    {
+                        seen.push((to, body.clone(), cover.clone(), self.now));
+                        first_claim = Some((*lane, body.clone()));
+                    }
                 }
-            }
-            Message::Summary {
-                member, summary, ..
-            } => {
-                let count = u32::try_from(summary.leaves.len()).unwrap_or(u32::MAX);
-                let over_cap = summary.leaves.len() > <S::E as Engine>::MAX_ITEMS;
-                let value = (*member, summary.window, summary.inputs, count);
-                self.note_arrival(value, to, over_cap);
-                if *member == from {
-                    let max = self.delivered_summary.entry(*member).or_insert(0);
-                    *max = (*max).max(summary.window);
+                Message::Summary {
+                    member, summary, ..
+                } => {
+                    let count = u32::try_from(summary.leaves.len()).unwrap_or(u32::MAX);
+                    let over_cap = summary.leaves.len() > <S::E as Engine>::MAX_ITEMS;
+                    let value = (*member, summary.window, summary.inputs, count);
+                    self.note_arrival(value, to, over_cap);
+                    if *member == from {
+                        let max = self.delivered_summary.entry(*member).or_insert(0);
+                        *max = (*max).max(summary.window);
+                    }
                 }
-            }
-            Message::Heads { entries } => {
-                // A header a node is handed is a value of the member's it may not have had.
-                for (member, signed) in entries {
-                    let h = signed.header;
-                    self.note_arrival((*member, h.window, h.inputs, h.count), to, false);
+                Message::Heads { entries } => {
+                    // A header a node is handed is a value of the member's it may not have had.
+                    for (member, signed) in entries {
+                        let h = signed.header;
+                        self.note_arrival((*member, h.window, h.inputs, h.count), to, false);
+                    }
                 }
-            }
-            Message::Void { member, proof, .. } => {
-                let headers = match proof {
-                    Proof::Two { a, b } => [a.header, b.header],
-                    Proof::Wrong { summary, .. } => [header_of(&summary.summary); 2],
-                };
-                for h in headers {
-                    self.note_arrival((*member, h.window, h.inputs, h.count), to, false);
+                Message::Void { member, proof, .. } => {
+                    let headers = match proof {
+                        Proof::Two { a, b } => [a.header, b.header],
+                        Proof::Wrong { summary, .. } => [header_of(&summary.summary); 2],
+                    };
+                    for h in headers {
+                        self.note_arrival((*member, h.window, h.inputs, h.count), to, false);
+                    }
                 }
+                _ => {}
             }
-            _ => {}
         }
         if self.liar == Some(to) {
             self.answer_for_liar(to, from, &message);
         }
+        let given = self.note_given(to, from, &message);
         self.dispatch(to, Event::Message { from, message });
+        if let Some((body, claim)) = given {
+            self.note_held(to, from, &body, claim);
+        }
         if let Some((member, window)) = of_window {
             let machine = self.nodes.get(to).and_then(|n| n.machine.as_ref());
             if machine.is_some_and(|m| m.holds_summary(member, window) || m.is_void(member, window))
@@ -933,6 +1068,74 @@ impl<'a, S: Scenario> World<'a, S> {
         }
     }
 
+    /// Notes what a message that reaches a node shows of the comparison of the two, before the node
+    /// has it: that the member is heard, and the blocks of an audit it answers for. Returns the
+    /// member's own comparison checkpoint and the hash of the claim, if the message is one.
+    fn note_given(
+        &mut self,
+        to: usize,
+        from: usize,
+        message: &Message<It<S>>,
+    ) -> Option<(CheckpointBody, Hash)> {
+        if self.plan.on_battery(to, self.now) {
+            return None;
+        }
+        let now = self.now;
+        self.record.heard.insert((to, from, now / 1_000));
+        let machine = self.nodes.get(to).and_then(|n| n.machine.as_ref())?;
+        let mut blocks: Vec<u64> = Vec::new();
+        match message {
+            Message::Checkpoint {
+                lane: lane @ LaneKind::Compare,
+                body,
+                cover,
+                tag,
+                ..
+            } => {
+                let hash = crate::machine::claim_hash(*lane, body, cover, tag);
+                return Some((body.clone(), hash));
+            }
+            Message::Digests { first, entries } => {
+                for (block, theirs) in (*first..).zip(entries) {
+                    if machine
+                        .digest_of(block)
+                        .is_some_and(|mine| mine.claims == theirs.claims)
+                    {
+                        blocks.push(block);
+                    }
+                }
+            }
+            Message::ClaimHeads { block, .. } => blocks.push(*block),
+            _ => {}
+        }
+        for block in blocks {
+            let key = (to, from, block);
+            self.record.answered.entry(key).or_insert(now);
+        }
+        None
+    }
+
+    /// The node was given a comparison checkpoint of `from` by itself: from now it holds it, if it
+    /// took it.
+    fn note_held(&mut self, to: usize, from: usize, body: &CheckpointBody, claim: Hash) {
+        let held = self
+            .nodes
+            .get(to)
+            .and_then(|n| n.machine.as_ref())
+            .is_some_and(|m| {
+                m.compares_with(from, body) || m.claim_held(from, LaneKind::Compare, body)
+            });
+        let now = self.now;
+        let spans = self
+            .record
+            .given
+            .entry((to, from, body.window.number, claim))
+            .or_default();
+        if held && spans.last().is_none_or(|(_, until)| *until <= now) {
+            spans.push((now, u64::MAX));
+        }
+    }
+
     fn disk_done(&mut self, node: usize, life: u32, token: u64) {
         let Some(rt) = self.nodes.get_mut(node) else {
             return;
@@ -955,6 +1158,19 @@ impl<'a, S: Scenario> World<'a, S> {
             return;
         };
         let start = matches!(event, Event::Start { .. });
+        let ticked = start || matches!(event, Event::Tick);
+        let sheds = matches!(
+            event,
+            Event::LateFrame
+                | Event::Power {
+                    on_mains: false,
+                    ..
+                }
+                | Event::Start {
+                    on_mains: false,
+                    ..
+                }
+        );
         let (asked, sessions) = (machine.reading_log(), machine.deep_sessions());
         let actions = machine.handle(event);
         if !asked && (machine.reading_log() || machine.deep_sessions() > sessions) {
@@ -1020,13 +1236,34 @@ impl<'a, S: Scenario> World<'a, S> {
                 self.record.adopts_last.insert((node, w), now);
                 self.record.adopts_run.insert((node, rt.starts, w), now);
             }
+            if ticked {
+                rt.since_tick = 0;
+            }
+            let adopted = next.saturating_sub(from);
+            rt.since_tick += adopted;
+            if let Some(most) = self.record.adopted_at_once.get_mut(node) {
+                if adopted > most.0 {
+                    *most = (adopted, now);
+                }
+            }
+            if let Some(most) = self.record.adopted_in_tick.get_mut(node) {
+                if rt.told_to_shed && adopted > 0 && rt.since_tick > most.0 {
+                    *most = (rt.since_tick, now);
+                }
+            }
+            rt.told_to_shed |= sheds;
             rt.life_next = next;
         }
     }
 
     fn apply(&mut self, node: usize, action: Action<It<S>>) {
         match action {
-            Action::Send { to, message } => self.send(node, to, message),
+            Action::Send { to, message } => {
+                if self.plan.on_battery(node, self.now) {
+                    self.record.battery_sends.push((self.now, node));
+                }
+                self.send(node, to, message);
+            }
             Action::Write { file, bytes } => {
                 self.hash.num(file as u64 + 60);
                 self.hash.bytes(&bytes);

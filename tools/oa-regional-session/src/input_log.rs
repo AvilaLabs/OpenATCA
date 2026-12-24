@@ -32,6 +32,7 @@ use crate::input_log_codec_ext::{
     encode_input_error, encode_sector_command, encode_signin_command, encode_sua_command,
     encode_track_command, encode_view_command,
 };
+use crate::input_log_host::{apply_host, NODE_AFTER_START, NODE_RECORD_KIND};
 use crate::input_log_more::{
     apply_ack, apply_entry, apply_nam_handoff, apply_nam_local, apply_nam_peer, apply_nam_receive,
     decode_ack, decode_entry, decode_nam_config, decode_nam_handoff, decode_nam_local,
@@ -185,6 +186,10 @@ pub enum LogInput {
     /// the mode once, before its first cutoff, and every frame says TRAINING from then on
     /// (OA-TRN-001, OA-REG-125). A live session writes none.
     Training,
+    /// The host runs a node of the network beside this session (OA-REG-131), written once at the
+    /// start of a session that has one. It changes the text that names what is shed and the ranks
+    /// late frames shed, so a replay needs it. A log without it is of a session with no node.
+    Node,
     /// Attaches MSAW from the session's manifest, loaded as of `cutoff_ms`.
     EnableMsaw {
         cutoff_ms: i64,
@@ -650,6 +655,7 @@ fn encode_entry_flow(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> 
             53
         }
         LogInput::Training => crate::training::TRAINING_RECORD_KIND,
+        LogInput::Node => NODE_RECORD_KIND,
         LogInput::Audit(input) => crate::input_log_audit::encode(enc, input)?,
         _ => return Err(CodecError::BadValue("input kind")),
     })
@@ -844,6 +850,7 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
             runtime_left_s: dec.u32()?,
         },
         51..=53 => decode_weather(dec, kind)?,
+        NODE_RECORD_KIND => LogInput::Node,
         45 => LogInput::DeferEntries,
         crate::training::TRAINING_RECORD_KIND => LogInput::Training,
         46 => LogInput::ChainFlush {
@@ -1179,6 +1186,8 @@ pub struct StreamReader<R: std::io::Read> {
     tail: [u8; 32],
     /// Bytes of the header and the whole records read so far.
     consumed: u64,
+    /// A cutoff was read: the start of the log is over.
+    stepped: bool,
 }
 
 /// Why a log with a training record anywhere but first is refused.
@@ -1233,6 +1242,7 @@ impl<R: std::io::Read> StreamReader<R> {
             next_sequence: 0,
             tail: oa_sha256::sha256(&head),
             consumed: HEADER_BYTES as u64,
+            stepped: false,
         })
     }
 
@@ -1317,6 +1327,11 @@ impl<R: std::io::Read> StreamReader<R> {
         if at != 0 && matches!(input, LogInput::Training) {
             return Err(fault(at, TRAINING_NOT_FIRST));
         }
+        // What is shed first is fixed before the first frame (OA-REG-131).
+        if self.stepped && matches!(input, LogInput::Node) {
+            return Err(fault(at, NODE_AFTER_START));
+        }
+        self.stepped |= matches!(input, LogInput::Step { .. });
         self.next_sequence += 1;
         self.tail = digest;
         self.consumed = self.consumed.saturating_add(used as u64);
@@ -1638,15 +1653,7 @@ fn apply_entry_flow(runtime: &mut RegionalRuntime, input: &LogInput) -> Applied 
     }
 }
 
-/// The first record of a training session's log: the session is a training session (OA-TRN-001).
-fn apply_training(runtime: &mut RegionalRuntime) -> Applied {
-    done_evidence(
-        crate::runtime::regional_set_session_mode(runtime, crate::training::SessionMode::Training)
-            .map(|()| "session training".into()),
-    )
-}
-
-fn done_evidence(result: Result<String, String>) -> Applied {
+pub(crate) fn done_evidence(result: Result<String, String>) -> Applied {
     let evidence = match result {
         Ok(text) => Evidence::Done(text),
         Err(reason) => Evidence::Refused(reason),
@@ -1679,22 +1686,6 @@ fn step_evidence(
             outcome: Outcome::None,
         },
     }
-}
-
-/// Takes the host's power state (OA-REG-121).
-fn apply_power(runtime: &mut RegionalRuntime, on_mains: bool, runtime_left_s: u32) -> Applied {
-    crate::runtime::regional_set_power(
-        runtime,
-        crate::frame_work::Power {
-            on_mains,
-            runtime_left_s,
-        },
-    );
-    done_evidence(Ok(if on_mains {
-        "power mains".to_owned()
-    } else {
-        format!("power battery {runtime_left_s} s")
-    }))
 }
 
 /// Applies one input that needs nothing beside the runtime (audit and manifest inputs are
@@ -1774,11 +1765,7 @@ pub fn apply_with(
             )
             .map(|()| format!("host notice {class} {value}")),
         ),
-        LogInput::Power {
-            on_mains,
-            runtime_left_s,
-        } => apply_power(runtime, *on_mains, *runtime_left_s),
-        LogInput::Training => apply_training(runtime),
+        LogInput::Power { .. } | LogInput::Training | LogInput::Node => apply_host(runtime, input),
         LogInput::EnableMsaw { cutoff_ms } => enable_msaw(runtime, side, *cutoff_ms),
         LogInput::RecordEntry(entry) => apply_entry(runtime, entry),
         LogInput::NamPeer(config) => apply_nam_peer(side, config),
@@ -3328,6 +3315,7 @@ fn is_setup_record(input: &LogInput) -> bool {
             | LogInput::EnableMsaw { .. }
             | LogInput::EnableRouteConform(_)
             | LogInput::Training
+            | LogInput::Node
             | LogInput::Audit(crate::input_log_audit::AuditInput::EntryRule)
     )
 }

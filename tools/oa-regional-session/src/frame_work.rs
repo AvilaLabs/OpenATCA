@@ -29,6 +29,12 @@ pub const SHED_RANKS: usize = 4;
 /// The short name of each rank, as the status says it (MSG-743 to MSG-746).
 pub const RANK_NAMES: [&str; SHED_RANKS] = ["STATS", "ADSB", "QUAR", "PROBE"];
 
+/// The names with a node configured (row w5-13, part 2): the rank of the node's comparison lane and
+/// its link to its peers (OA-NOD-048) goes first, and the pieces' ranks are one later. It has no
+/// piece in the list, since it runs outside the frame. A session with no node keeps the four ranks
+/// above and says nothing of this one.
+pub const RANK_NAMES_WITH_NODE: [&str; SHED_RANKS + 1] = ["NODE", "STATS", "ADSB", "QUAR", "PROBE"];
+
 /// One piece of work of a frame (or of the shell, round it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u8)]
@@ -306,6 +312,8 @@ pub struct FrameWorkState {
     ran_total: [u64; WORK_COUNT],
     order: [u8; ORDER_ROOM],
     order_len: usize,
+    /// A node is configured: the rank `NODE` is shed first and the pieces' ranks are one later.
+    node: bool,
 }
 
 impl Default for FrameWorkState {
@@ -320,6 +328,7 @@ impl Default for FrameWorkState {
             ran_total: [0; WORK_COUNT],
             order: [0; ORDER_ROOM],
             order_len: 0,
+            node: false,
         }
     }
 }
@@ -333,6 +342,24 @@ impl FrameWorkState {
     /// Takes the late-frame notice from the log: it stands, or it is cleared.
     pub fn set_late(&mut self, standing: bool) {
         self.late = standing;
+    }
+
+    /// Says whether the host runs a node (OA-REG-131). It changes the ranks the status names and
+    /// the frames that shed, and no frame of a session that never says so.
+    pub fn set_node(&mut self, configured: bool) {
+        self.node = configured;
+    }
+
+    /// Whether a node is configured.
+    #[must_use]
+    pub const fn node(&self) -> bool {
+        self.node
+    }
+
+    /// The ranks there are: the pieces', and the node's when one is configured.
+    #[must_use]
+    pub const fn ranks(&self) -> usize {
+        SHED_RANKS + self.node as usize
     }
 
     /// The power the log last gave.
@@ -354,7 +381,7 @@ impl FrameWorkState {
             self.level = self
                 .level
                 .saturating_add(1)
-                .min(u8::try_from(SHED_RANKS).unwrap_or(u8::MAX));
+                .min(u8::try_from(self.ranks()).unwrap_or(u8::MAX));
         } else {
             self.level = self.level.saturating_sub(1);
         }
@@ -363,10 +390,20 @@ impl FrameWorkState {
         self.order_len = 0;
     }
 
-    /// Whether `rank` is shed now: every rank on battery, the first `level` ranks for late frames.
+    /// Whether the rank of the pieces `rank` (as [`FrameWork::rank`] gives it) is shed now: every
+    /// rank on battery, the first `level` ranks for late frames, of which the node's is the first
+    /// when one is configured.
     #[must_use]
     pub fn rank_shed(&self, rank: u8) -> bool {
-        !self.power.on_mains || rank < self.level
+        !self.power.on_mains || rank.saturating_add(u8::from(self.node)) < self.level
+    }
+
+    /// Whether the node's rank is shed now: on battery, or from the first late frame. False with no
+    /// node configured. The shell tells its node (`oa-node-check`, `Event::Power` and
+    /// `Event::LateFrame`) from this and from [`Self::power`] (OA-REG-132).
+    #[must_use]
+    pub fn node_shed(&self) -> bool {
+        self.node && (!self.power.on_mains || self.level > 0)
     }
 
     /// Whether `work` is skipped now. A safety piece never is.
@@ -445,6 +482,9 @@ impl FrameWorkState {
     #[must_use]
     pub fn shed_names(&self) -> String {
         let mut text = String::new();
+        if self.node_shed() {
+            text.push_str(RANK_NAMES_WITH_NODE.first().copied().unwrap_or_default());
+        }
         for (rank, name) in RANK_NAMES.iter().enumerate() {
             if u8::try_from(rank).is_ok_and(|rank| self.rank_shed(rank)) {
                 if !text.is_empty() {
@@ -471,7 +511,7 @@ impl FrameWorkState {
         }
         // Late frames shed the first ranks silently (the skip is in the frame's record and its
         // counts); the controller is told only when a piece the controller can see, the probe, goes.
-        if usize::from(self.level) > LATE_VISIBLE_RANK {
+        if usize::from(self.level) > LATE_VISIBLE_RANK + usize::from(self.node) {
             let names = RANK_NAMES
                 .get(LATE_VISIBLE_RANK..)
                 .unwrap_or_default()

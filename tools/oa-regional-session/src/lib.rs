@@ -82,6 +82,7 @@ mod input_log_ext_tests;
 pub mod input_log_file;
 #[cfg(test)]
 mod input_log_group_tests;
+pub mod input_log_host;
 pub mod input_log_identity;
 pub mod input_log_more;
 #[cfg(test)]

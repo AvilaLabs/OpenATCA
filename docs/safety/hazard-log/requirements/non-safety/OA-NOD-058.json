@@ -1,0 +1,6 @@
+{
+  "id": "OA-NOD-058",
+  "function": "node_power_owed_rate",
+  "rationale": "This is a rule of the node, a shell that the controller's picture does not read from (its live lane is not changed by it); it changes nothing a controller is shown.",
+  "register_clause": "What the node owed its peers goes out at a bounded number a tick, in order."
+}

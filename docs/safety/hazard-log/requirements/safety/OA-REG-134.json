@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-134",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "The drill shows, with a node configured, every safety output of every frame identical to the run with no node and no power loss, so that shedding the node first costs the picture and the nets nothing; it is the evidence OA-REG-124 gives for the pieces, repeated for the node's rank."
+}

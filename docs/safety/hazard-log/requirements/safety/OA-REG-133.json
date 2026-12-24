@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-133",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "The status must say what is shed. With a node configured the node's comparison lane and link are shed first, and a controller or technician reading the status on battery is told so (NODE among the names); a status that left it out would let the node's silence pass for a fault."
+}

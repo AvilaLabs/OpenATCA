@@ -41,6 +41,10 @@ use std::collections::{BTreeMap, VecDeque};
 /// the figure is a margin, not a measurement, and live network delay is not in an archive; both
 /// are to be remeasured on the first live feed.
 pub const LATE_NS: i64 = WINDOW_NS;
+/// How far ahead of the cutoff it came with a report may be measured and still be taken, in its
+/// turn, by a node whose clock is behind: a window. A clock further behind than that is not a lag
+/// to bridge but a fault to be told, and the report is left out.
+pub const HOLD_NS: i64 = WINDOW_NS;
 /// Windows a lane holds reports for at once: the one filling, the one waiting out `LATE_NS`, and
 /// up to 62 more while peers are reconciled (5 minutes of lag at 5 s a window).
 pub const MAX_OPEN_WINDOWS: usize = 64;
@@ -123,6 +127,8 @@ pub struct Lane {
     runtime: Box<RegionalRuntime>,
     side: Box<InputSide>,
     windows: BTreeMap<u64, Vec<EventLeaf>>,
+    /// The first and last window a report of which was dropped for lack of room.
+    dropped: Option<(u64, u64)>,
     watermark_ns: i64,
     reconciled_through: Option<u64>,
     tree: MerkleTree,
@@ -154,6 +160,41 @@ pub fn event_leaf(event: &NormalizedEvent) -> Result<Hash, LaneError> {
     ]))
 }
 
+/// Whether a report measured at `source_ns` is too far ahead of the cutoff at `receipt_ns` it came
+/// with to be taken at all. It is asked once of a report, of that cutoff.
+pub fn too_far_ahead(source_ns: i64, receipt_ns: i64) -> bool {
+    source_ns.saturating_sub(receipt_ns) > HOLD_NS
+}
+
+/// The reports of a cutoff that a lane takes, each with its window: those without route text,
+/// with a measurement time and a leaf, and not too far ahead of the cutoff.
+pub fn reports_of(batch: &ReceiptBatch) -> Vec<(u64, EventLeaf)> {
+    batch
+        .events
+        .iter()
+        .filter(|event| event.kind.route_text().is_none())
+        .filter(|event| !too_far_ahead(event.source_ns, batch.receipt_ns))
+        .filter_map(|event| {
+            let window = window_number(event.source_ns)?;
+            let leaf = event_leaf(event).ok()?;
+            Some((
+                window,
+                EventLeaf {
+                    leaf,
+                    event: *event,
+                },
+            ))
+        })
+        .collect()
+}
+
+/// A span of windows widened to take in `window`.
+pub(crate) fn widened(span: Option<(u64, u64)>, window: u64) -> (u64, u64) {
+    span.map_or((window, window), |(first, last)| {
+        (first.min(window), last.max(window))
+    })
+}
+
 fn window_end_ns(window: u64) -> i64 {
     i64::try_from(window.saturating_add(1))
         .unwrap_or(i64::MAX)
@@ -172,6 +213,7 @@ impl Lane {
             runtime: Box::new(runtime),
             side: Box::new(side),
             windows: BTreeMap::new(),
+            dropped: None,
             watermark_ns: i64::MIN,
             reconciled_through: None,
             tree: MerkleTree::new(capacity)?,
@@ -213,6 +255,7 @@ impl Lane {
                 continue;
             };
             if !self.windows.contains_key(&window) && self.windows.len() >= MAX_OPEN_WINDOWS {
+                self.dropped = Some(widened(self.dropped, window));
                 self.counters.over_budget += 1;
                 continue;
             }
@@ -226,6 +269,16 @@ impl Lane {
                 });
             }
         }
+    }
+
+    /// Whether a report of the window was dropped, or may have been, for lack of room
+    /// (`MAX_OPEN_WINDOWS`): the span from the first such window to the last, until the lane has
+    /// reconciled it.
+    pub fn dropped(&self, window: u64) -> bool {
+        self.reconciled_through.is_none_or(|done| window > done)
+            && self
+                .dropped
+                .is_some_and(|(first, last)| (first..=last).contains(&window))
     }
 
     /// The windows this lane holds reports for, oldest first.
@@ -381,6 +434,7 @@ impl Lane {
             runtime: Box::new(regional_checkpoint_clone(&snapshot.runtime)?),
             side: Box::new(InputSide::none()),
             windows: BTreeMap::new(),
+            dropped: None,
             watermark_ns: i64::MIN,
             reconciled_through: snapshot.reconciled_through,
             tree: snapshot.tree.clone(),

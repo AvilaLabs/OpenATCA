@@ -277,3 +277,126 @@ fn the_pieces_that_run_only_in_the_measuring_tools_are_marked_so_and_every_other
         ]
     );
 }
+
+// REQ: OA-REG-131
+#[test]
+fn a_record_of_a_node_is_tag_58_with_no_body_and_a_tag_past_it_is_refused() {
+    use crate::input_log::{decode_input, encode_input, LogInput};
+    use crate::input_log_codec::CodecError;
+    use crate::input_log_host::NODE_RECORD_KIND;
+    assert_eq!(NODE_RECORD_KIND, 58);
+    assert_eq!(encode_input(&LogInput::Node).unwrap(), (58, vec![]));
+    assert_eq!(decode_input(58, &[]).unwrap(), LogInput::Node);
+    assert!(decode_input(58, &[0]).is_err());
+    // Tag 57 is the record of the rules, and none past 58 is a record of this log.
+    let rules = LogInput::SessionRules { number: 1 };
+    assert_eq!(decode_input(57, &[1, 0]).unwrap(), rules);
+    assert_eq!(encode_input(&rules).unwrap(), (57, vec![1, 0]));
+    for tag in 59..=u8::MAX {
+        assert_eq!(
+            decode_input(tag, &[]),
+            Err(CodecError::UnknownTag("input", tag))
+        );
+    }
+}
+
+// REQ: OA-REG-131
+#[test]
+fn with_a_node_configured_the_node_rank_goes_first_and_the_pieces_ranks_are_one_later() {
+    // Derivation: a session told of a node has five ranks, NODE first; a late frame sheds NODE
+    // alone (no piece), the next sheds the statistics as well, and so on to five frames for all
+    // of them. With no node the same frames shed the pieces from the first, as before, and no
+    // text names NODE: the names, the ranks and the status of a session never told are those of
+    // the tests above.
+    let mut state = FrameWorkState::default();
+    state.set_node(true);
+    assert_eq!(state.ranks(), SHED_RANKS + 1);
+    state.set_late(true);
+    assert!(
+        run_frame(&mut state).is_empty(),
+        "the first late frame sheds the node only"
+    );
+    assert!(state.node_shed());
+    assert_eq!(state.shed_names(), "NODE");
+    assert_eq!(RANK_NAMES_WITH_NODE[1..], RANK_NAMES);
+    for (frame, expected) in [(2, 1usize), (3, 2), (4, 3), (5, 4)] {
+        let skipped = run_frame(&mut state);
+        let mut ranks: Vec<u8> = skipped.iter().map(|w| w.rank().unwrap()).collect();
+        ranks.sort_unstable();
+        ranks.dedup();
+        assert_eq!(ranks.len(), expected, "late frame {frame}");
+    }
+    assert_eq!(state.late_level(), 5);
+    let mut plain = FrameWorkState::default();
+    plain.set_late(true);
+    assert_eq!(
+        run_frame(&mut plain).len(),
+        5,
+        "no node: the first late frame sheds STATS"
+    );
+    assert!(!plain.node_shed());
+    assert_eq!(plain.ranks(), SHED_RANKS);
+}
+
+// REQ: OA-REG-132
+#[test]
+fn the_node_rank_is_shed_on_battery_and_from_the_first_late_frame_and_not_with_no_node() {
+    // Derivation: `node_shed` is what the shell asks to tell its node: true on battery and from
+    // the first late frame with a node configured, false on mains with none shed, and false
+    // always for a session with no node. It comes back with the first rank restored last.
+    let mut state = FrameWorkState::default();
+    state.set_power(BATTERY);
+    assert!(!state.node_shed(), "no node configured");
+    state.set_node(true);
+    assert!(state.node_shed());
+    state.set_power(MAINS);
+    assert!(!state.node_shed());
+    state.set_late(true);
+    state.begin_frame();
+    assert!(state.node_shed());
+    state.set_late(false);
+    state.begin_frame();
+    assert!(
+        !state.node_shed(),
+        "the one rank shed is restored at the first frame after"
+    );
+}
+
+// REQ: OA-REG-133
+#[test]
+fn the_status_on_battery_names_the_node_first_when_one_is_configured() {
+    // Derivation: MSG-743 with the names `NODE STATS ADSB QUAR PROBE`; the under-a-minute and
+    // runtime-unknown forms the same; the late status says the probe alone, as it does with no
+    // node, and only from the frame that sheds the probe (the fifth with a node).
+    let mut state = FrameWorkState::default();
+    state.set_node(true);
+    state.set_power(BATTERY);
+    assert_eq!(
+        state.status().unwrap().1,
+        "ON BATTERY 90 MIN, SHED: NODE STATS ADSB QUAR PROBE"
+    );
+    state.set_power(Power {
+        on_mains: false,
+        runtime_left_s: 1,
+    });
+    assert_eq!(
+        state.status().unwrap().1,
+        "ON BATTERY, UNDER 1 MIN, SHED: NODE STATS ADSB QUAR PROBE"
+    );
+    state.set_power(Power {
+        on_mains: false,
+        runtime_left_s: 0,
+    });
+    assert_eq!(
+        state.status().unwrap().1,
+        "ON BATTERY, RUNTIME UNKNOWN, SHED: NODE STATS ADSB QUAR PROBE"
+    );
+    state.set_power(MAINS);
+    state.set_late(true);
+    for _ in 0..=LATE_VISIBLE_RANK {
+        state.begin_frame();
+        assert_eq!(state.status(), None);
+    }
+    state.begin_frame();
+    assert_eq!(state.status().unwrap().1, "SHED: PROBE");
+}
