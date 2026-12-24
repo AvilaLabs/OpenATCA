@@ -45,6 +45,8 @@ use crate::types::{
 };
 use crate::vfilter::{v_alt_innovation, v_combine, v_init, v_predict, v_update, VFilter};
 
+pub(crate) mod state;
+
 /// One track's filter state. Hot (A7): stored per track and per stored update.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
@@ -182,12 +184,6 @@ impl StoredFilter {
             rej_c: self.rej_c,
             reacq: self.reacq,
         }
-    }
-}
-
-impl core::fmt::Debug for StoredFilter {
-    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        self.get().fmt(out)
     }
 }
 

@@ -35,6 +35,7 @@
     "oa-display-present": {"too_many_lines":1,"too_many_arguments":0},
     "oa-dof": {"too_many_lines":0,"too_many_arguments":0},
     "oa-feed": {"too_many_lines":3,"too_many_arguments":3},
+    "oa-field-codec": {"too_many_lines":0,"too_many_arguments":0},
     "oa-fixm": {"too_many_lines":1,"too_many_arguments":0},
     "oa-flight": {"too_many_lines":1,"too_many_arguments":0},
     "oa-flight-sfdps": {"too_many_lines":5,"too_many_arguments":0},

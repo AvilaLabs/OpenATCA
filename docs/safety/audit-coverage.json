@@ -891,7 +891,12 @@
       "file": "tools/oa-regional-session/src/operator_neighbour.rs",
       "function": "start_neighbour",
       "inputs": [
-        "Neighbour"
+        "Start",
+        "Open",
+        "Close",
+        "Frame",
+        "Tick",
+        "OwnRun"
       ],
       "options": {
         "console": [
@@ -903,7 +908,37 @@
       "named": "the operating system's user who started it",
       "on_failure": "The session does not start, and says that its start could not be recorded.",
       "test": "tools/oa-regional-session/tests/operator_neighbour.rs::a_console_with_a_simulated_neighbour_logs_the_exchange_and_its_log_replays",
-      "reason": "A live session at a display refuses the option. What the neighbour does is no action of a person here: it is logged and a replay repeats it. No entry of our controller goes to a neighbour yet; one that does is a row of its own."
+      "reason": "A live session at a display refuses the option. What the neighbour does is no action of a person here: it is logged and a replay repeats it. Our controller's entries to it are neighbour_entry."
+    },
+    {
+      "name": "neighbour_entry",
+      "class": "RECORDED",
+      "what": "A controller hands a flight to a neighbouring facility, accepts or takes back a handoff, asks for a point-out, cancels it, or answers the neighbour's.",
+      "file": "tools/oa-regional-session/src/runtime/neighbours.rs",
+      "function": "make_entry",
+      "words": {
+        "neighbour_entry.rs": [
+          "NBR HANDOFF",
+          "NBR ACCEPT",
+          "NBR RETRACT",
+          "NBR POINTOUT",
+          "NBR CANCEL",
+          "NBR APPROVE",
+          "NBR REFUSE"
+        ]
+      },
+      "kinds": [
+        "NEIGHBOUR"
+      ],
+      "inputs": [
+        "Entry"
+      ],
+      "record": "the entry chain, entry-audit.log of the console",
+      "when": "before",
+      "named": "position",
+      "on_failure": "The entry is refused with the reason and REPORT TO TECHNICIAN; nothing is sent. In a session that defers its records it waits for its record and is refused when the record is lost.",
+      "test": "tools/oa-regional-session/tests/interfacility_session.rs::an_entry_to_a_neighbour_goes_out_only_when_its_record_is_on_the_chain",
+      "reason": "The record names the unit (principal 1 or 2, PRINCIPAL UNAUTHENTICATED). When the console was started with --controllers, the SIGNIN records before it on the same chain say which controller held the unit."
     },
     {
       "name": "chain_setup",

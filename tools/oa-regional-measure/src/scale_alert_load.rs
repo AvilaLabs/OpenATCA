@@ -85,11 +85,7 @@ fn ca_track(track: &ObservedTrack) -> CaTrack {
         vrate_fpm: f32::NAN,
         flags: 0,
         ground: oa_ca::GROUND_UNKNOWN,
-        alt_age_ds: 0,
-        bound_fpm: 0,
-        report_rate_q4: oa_ca::NO_REPORT_RATE,
-        tracker_rate_q4: 0,
-        tracker_half_q4: oa_ca::NO_TRACKER_RANGE,
+        ..CaTrack::BARE
     }
 }
 

@@ -1120,6 +1120,30 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Model.** `docs/tla/ServingLease.tla` (`tools/check_node_model.sh`).
   - **Source.** Ours.
   - **Tests.** `tools/oa-serve-witness/src/rule.rs`, `src/wire.rs`, `src/folder.rs`, `tests/program.rs`.
+- **OA-REG-150** The tracker's whole state is written as bytes and read back as a tracker that does in every later
+  call what the written one does, to the last bit. It is the first part of a session state that will spare a restart
+  the replay of the whole log.
+  - **Written.** Every counter, column, filter, stored measurement, rollback snapshot, the log of ended tracks, the clock
+    decision and the pools of the sources, floats by their bits, each column with its length, the two stacks of free
+    places in their order (`oa-track-core`, `tracker_encode`). Every type is taken apart with no `..`, so a new field
+    does not compile until it is written or named as not written.
+  - **Not written.** The configuration, which the reader is given. The key index and the list of confirmed slots, which
+    are rebuilt from the keys and the slot states.
+  - **Refused**, by field name: a length that is not the one the configuration's table or the highest slot used gives,
+    a slot in use at or past that slot, an unknown slot state, a ring place outside the ring, a pool entry never issued,
+    a free place that is in use, and bytes that end inside a field.
+  - **Caller.** `regional-scale-load --recovery` writes the tracker of the run after its last cutoff, reads it back and
+    writes it again, and reports `tracker_state_bytes`, `tracker_encode_ms` and `tracker_decode_ms`. Two encodings
+    that differ are a mismatch and exit 1.
+  - **Limits.** Nothing is put on disk and nothing resumes from these bytes: a restart still replays the log. The bytes
+    carry no version, configuration or digest, so a reader given another configuration with the same table sizes would
+    take them; the state file that holds them has to check that. A field whose value the tables do not bound (a time, a
+    count, a filter's number) is taken as written. A NaN is written as the one NaN core code writes, so its sign and
+    payload, which differ between machines and which no core code may read, are not kept. The other parts of a
+    session's state are not written.
+  - **Source.** Ours.
+  - **Tests.** `crates/oa-track-core/src/tracker/state_tests.rs`, `crates/oa-field-codec/src/lib.rs`,
+    `tools/oa-regional-session/src/scale_recovery_tests.rs`.
 - **OA-REG-105** A session with radar fusion (OA-REG-098) checks each ADS-B position against the radar's plots of the
   same aircraft (`oa-adsb-check`, OA-TRK-425 to 428) and publishes what it found. The check describes only: it changes
   no track, report, alert or digest of the tracks, and with neither `--radar-fusion` nor a fusion attached it does not

@@ -691,7 +691,8 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
       about 720 ft below zero, and one below the area's floor has the default minima. -2,000 ft leaves room for that and for a field below sea level.
     - *Area inhibits* are as in OA-CA-035: an area hides the pair only if it holds the place of this loss, and also that of the loss by the minima of now.
     - *Limits.* For a pair on either side of the antimeridian, and for one above about 84 degrees of latitude, a part's largest minima say
-      little, so nearly the whole look-ahead is looked at every half second. Eligibility is that of now: a track predicted past its radar's 40 or 60 NM keeps the minimum of its volume. The look-ahead is flown
+      little, so nearly the whole look-ahead is looked at every half second. Eligibility is that of now but for the range of the radar (OA-CA-089): a
+      track whose plots will stop, or that will climb through FL 230 in a volume below 5 NM that goes higher, keeps the minimum of its volume. The look-ahead is flown
       straight. JO 7110.65BB para 5-5-4d4 allows "3 miles increasing to 5 miles or greater" from terminal to en route control on
       diverging courses or behind a faster aircraft: such a pair is alerted.
     - *Once the pair is lost by the minima of now.* An alert that a later place began sooner must not be worse to have than none (`crates/oa-ca/src/standing.rs`).
@@ -727,6 +728,13 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
   limit is strict, as for 40 NM: a track at exactly 60 NM from an MSSR is not eligible. It changes the range test of OA-CA-070
   and nothing else of it (the plot's position and the track's are both held to the limit); a track nearer than 40 NM is eligible as before, and a track between 40 and 60 NM is eligible only
   by a radar named MSSR, so the change lowers a minimum only for such a track.
+  - **A track on its way out.** Conflict alert holds an eligible track at 5 NM from the time it will be out of that range, flown straight:
+    its row carries that time, to a tenth of a second and rounded down (`CaTrack::range_ends_ds`), and a pair is lost by 5 NM from the first of the
+    two times on (OA-CA-070, the minimum of the place of the loss). Where several radars make the track eligible it is the last of
+    theirs. A radar whose range the track would enter on the way is not looked for, so the time can be too early, which holds the pair at 5 NM sooner.
+    There is no such time for a track that direct ADS-B makes eligible (OA-CA-090) or in the track-based mode (OA-CA-091). The
+    minimum now, the ISR tag and count and the ring do not change. A replay is not changed either: its log holds no radar feed
+    state, so no track in it is eligible by a radar (OA-CA-070).
   - **Source.** FAA JO 7110.65BB para 5-5-4a (single sensor ASR): "When less than 40 miles from the antenna - 3 miles" and, at
     5-5-4a3, "For single sensor monopulse secondary surveillance radar (MSSR), when less than 60 miles from the antenna - 3
     miles". ERAM, 5-5-4d3(a): "(1) Within 40 NM of the preferred radar; or (2) Within 60 NM of the preferred radar when using
@@ -746,7 +754,12 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     from, not from the preferred radar of the facility, which the session does not know.
   - **Tests.** `an_mssr_radar_has_a_60_nm_limit_and_every_other_kind_keeps_40` (40 NM and 60 NM, 1 m either side, both kinds,
     through the geodesic) in `separation_mode.rs`; `the_site_tables_kind_column_names_an_mssr_and_every_other_text_keeps_the_40_nm_limit`
-    (the words, the ten-column table, the field counts) in `radar_input_tests.rs`.
+    (the words, the ten-column table, the field counts) in `radar_input_tests.rs`;
+    `a_track_flown_straight_out_reaches_the_limit_when_its_distance_says` and
+    `an_eligible_track_is_given_the_end_of_the_range_of_the_last_radar_that_makes_it_so` in `separation_range.rs`;
+    `a_pair_is_lost_by_five_miles_when_the_first_of_it_is_out_of_range` in `crates/oa-ca/src/ahead_oracle.rs`, whose
+    walk of the look-ahead knows the time too; `a_pair_on_its_way_out_of_radar_range_is_alerted_while_both_are_still_eligible`
+    (`separation_tests/meeting_place.rs`), a session of two radar-only aircraft, against the same without the minima of a later place.
 
 - **OA-CA-090** ADS-B may make a track eligible for 3 NM only when the host has declared both that the 3 NM areas are validated
   for ADS-B and that its feed labels every report that is not direct ADS-B. An unlabelled row is read as direct (OA-TRK-463), and

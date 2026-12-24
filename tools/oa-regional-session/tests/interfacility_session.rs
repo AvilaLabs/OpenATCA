@@ -7,28 +7,39 @@ mod facility;
 use facility::facility;
 
 use oa_ifc::sim::{Decision, Sim, SimConfig};
-use oa_ifc::{FlightId, LinkState, Place, Target, WIRE_MAX};
-use oa_regional_session::entry_audit::Stamp;
+use oa_ifc::{FlightId, Kind, LinkState, Place, Target, WIRE_MAX};
+use oa_regional_session::entry_audit::{local_unit_registry_text, Stamp};
 use oa_regional_session::input_log::{
     apply_with, input_from_kind_and_body, record_kind_and_body, Evidence, InputSide, LogInput,
-    LoggedSession, StreamReader,
+    LoggedSession, Outcome, StreamReader,
 };
 use oa_regional_session::input_log_file::FileLog;
 use oa_regional_session::input_log_recover::resume;
 use oa_regional_session::interfacility::{
-    unit8, Edge, NeighbourInput, MAX_FRAMES_A_STEP, MAX_NEIGHBOURS, MAX_WAITING,
+    unit8, Edge, NeighbourCommand, NeighbourInput, NeighbourOp, MAX_FRAMES_A_STEP, MAX_NEIGHBOURS,
+    MAX_WAITING,
 };
 use oa_regional_session::runtime::{
-    regional_adaptation_sha256, regional_flight_report, RegionalRuntime,
+    regional_adaptation_sha256, regional_entry_checkpoint, regional_flight_report,
+    regional_neighbours, RegionalRuntime,
 };
 use oa_regional_session::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
 use oa_regional_session::scale_run::{centre_for, new_runtime, profile_for};
 use oa_regional_session::standby::{follow, LOG_FILE};
-use oa_regional_session::{EventKind, FlightOperation, Identity, NormalizedEvent, SourceKind};
+use oa_regional_session::{
+    EventKind, FlightOperation, HandoffOperation, Identity, NormalizedEvent, SourceKind,
+};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 const US: [u8; 4] = *b"KZMP";
 const THEM: [u8; 4] = *b"KZDC";
 const SECOND_NS: i64 = 1_000_000_000;
+const PLACE: Place = Place {
+    lat_udeg: 45_000_000,
+    lon_udeg: -93_000_000,
+    level_100ft: 350,
+};
 /// The flights of the measurement, and how many of them come in a second.
 const FLIGHTS: u32 = 8_192;
 const A_STEP: u32 = 512;
@@ -80,6 +91,16 @@ fn runtime() -> RegionalRuntime {
     new_runtime(centre_for(LoadVariant::Dense), profile_for(false), false).expect("runtime")
 }
 
+/// A file for an entry chain, another at each call.
+fn chain_file() -> PathBuf {
+    static MADE: AtomicU32 = AtomicU32::new(0);
+    let made = MADE.fetch_add(1, Ordering::Relaxed);
+    let file = format!("oa-ifc-chain-{}-{made}.audit", std::process::id());
+    let path = std::env::temp_dir().join(file);
+    let _ = std::fs::remove_file(&path);
+    path
+}
+
 type Sent = Vec<(usize, Vec<u8>)>;
 
 struct World {
@@ -91,6 +112,8 @@ struct World {
     evidence: Vec<Evidence>,
     sent: Sent,
     told: Vec<String>,
+    /// Flight events for the next cutoff.
+    feed: Vec<NormalizedEvent>,
 }
 
 impl World {
@@ -111,6 +134,7 @@ impl World {
             evidence: Vec::new(),
             sent: Vec::new(),
             told: Vec::new(),
+            feed: Vec::new(),
         };
         world.neighbour(NeighbourInput::Start {
             session: 7,
@@ -139,7 +163,7 @@ impl World {
     fn neighbour(&mut self, input: NeighbourInput) {
         self.input(&LogInput::Neighbour(input));
         let records = self.session.log().records();
-        let held = self.session.side_mut().neighbours.as_mut().expect("there");
+        let held = regional_neighbours(&mut self.session.runtime).expect("there");
         self.told
             .extend(held.notices.iter().map(|n| n.text.clone()));
         self.sent.extend(held.sent.iter().cloned());
@@ -155,7 +179,14 @@ impl World {
         let mut batch = self.load.batch(self.second).expect("a batch");
         if self.second == 1 {
             batch.events.extend(flight(0, *b"DLH499\0\0", 1));
+            let mut ours = flight(1, *b"UAL22\0\0\0", 1);
+            if let Some(owner) = ours.last_mut() {
+                let unit = unit8(US, *b"07");
+                owner.kind = EventKind::Flight(FlightOperation::SetOwner { unit });
+            }
+            batch.events.extend(ours);
         }
+        batch.events.append(&mut self.feed);
         let now_ns = batch.receipt_ns;
         let stamp = Stamp {
             wall_ms: i64::from(self.second) * 1_000,
@@ -181,13 +212,86 @@ impl World {
     }
 
     fn link(&mut self) -> Option<LinkState> {
-        let held = self.session.side_mut().neighbours.as_ref().expect("there");
+        let held = regional_neighbours(&mut self.session.runtime).expect("there");
         held.bridge().link_state(0)
     }
 
     fn link_is_shown_lost(&mut self) -> bool {
-        let held = self.session.side_mut().neighbours.as_ref().expect("there");
+        let held = regional_neighbours(&mut self.session.runtime).expect("there");
         held.bridge().peer_links()[0].lost
+    }
+
+    /// Starts the entry chain; with `deferred` an entry waits for its record.
+    fn chain(&mut self, deferred: bool) {
+        self.session.side_mut().entry_audit_path = Some(chain_file());
+        self.input(&LogInput::SetAudit {
+            registry: local_unit_registry_text().to_vec(),
+        });
+        if deferred {
+            self.input(&LogInput::DeferEntries);
+        }
+    }
+
+    /// The feed hands our flight from the position that has it to another of ours, which accepts.
+    fn accepted_at_home(&mut self) {
+        let mut events = flight(1, *b"UAL22\0\0\0", self.second + 1);
+        events.truncate(2);
+        let unit = unit8(US, *b"08");
+        let steps = [HandoffOperation::Offer, HandoffOperation::Accept];
+        for (event, operation) in events.iter_mut().zip(steps) {
+            event.kind = EventKind::Flight(FlightOperation::Handoff { operation, unit });
+        }
+        self.feed = events;
+        self.seconds(1);
+    }
+
+    /// An entry of position 1 about our flight, or about the neighbour's.
+    fn enter(&mut self, op: NeighbourOp, ours: bool) -> Outcome {
+        let command = NeighbourCommand {
+            principal: 1,
+            time_ns: i64::from(self.second) * SECOND_NS,
+            peer: THEM,
+            op,
+            gufi: 0x0102_0304_0506_0708 + u128::from(ours),
+            callsign: if ours {
+                *b"UAL22\0\0\0"
+            } else {
+                *b"DLH499\0\0"
+            },
+            at: op.has_place().then_some(PLACE),
+        };
+        self.command(command)
+    }
+
+    fn command(&mut self, command: NeighbourCommand) -> Outcome {
+        let input = LogInput::Neighbour(NeighbourInput::Entry(command));
+        let applied = self.session.apply(&input).expect("logged");
+        self.evidence.push(applied.evidence);
+        applied.outcome
+    }
+
+    /// The entry waits, and its record is written (or lost).
+    fn waits(&mut self, op: NeighbourOp, ours: bool, lost: bool) {
+        let Outcome::EntryWaiting(ticket) = self.enter(op, ours) else {
+            panic!("{:?}", self.evidence.last());
+        };
+        self.seconds(3);
+        self.input(&LogInput::ChainFlush {
+            records: 1,
+            lost: u64::from(lost),
+        });
+        let apply = LogInput::EntryApply { ticket };
+        let applied = self.session.apply(&apply).expect("logged");
+        // An entry whose record was lost is refused at the flush and is no longer there to apply.
+        let refused = matches!(applied.evidence, Evidence::Refused(_));
+        assert_eq!(refused, lost, "{:?}", applied.evidence);
+        self.evidence.push(applied.evidence);
+    }
+
+    /// How many messages of the kind have been sent.
+    fn sent_of(&self, kind: Kind) -> usize {
+        let of = |frame: &[u8]| oa_ifc::decode(frame).is_ok_and(|m| m.body.kind() == kind);
+        self.sent.iter().filter(|(_, frame)| of(frame)).count()
     }
 
     fn offered_to_us(&mut self) {
@@ -197,11 +301,7 @@ impl World {
             departure: *b"KMSP",
             destination: *b"KBWI",
         };
-        let at = Place {
-            lat_udeg: 45_000_000,
-            lon_udeg: -93_000_000,
-            level_100ft: 350,
-        };
+        let at = PLACE;
         let to = Target {
             unit: US,
             sector: *b"07",
@@ -215,12 +315,16 @@ impl World {
 fn again(log: &[u8]) -> (Vec<Evidence>, Sent) {
     let mut runtime = runtime();
     let mut side = InputSide::none();
+    side.entry_audit_path = Some(chain_file());
     let mut reader =
         StreamReader::new(log, &regional_adaptation_sha256(&runtime)).expect("our log");
     let (mut evidence, mut sent) = (Vec::new(), Vec::new());
     while let Some((_, input)) = reader.next_record().expect("a whole log") {
         evidence.push(apply_with(&mut runtime, &mut side, &input).evidence);
-        if let (LogInput::Neighbour(_), Some(held)) = (&input, side.neighbours.as_ref()) {
+        if matches!(input, LogInput::Neighbour(NeighbourInput::Entry(_))) {
+            continue;
+        }
+        if let (LogInput::Neighbour(_), Some(held)) = (&input, regional_neighbours(&mut runtime)) {
             sent.extend(held.sent.iter().cloned());
         }
     }
@@ -319,7 +423,7 @@ fn an_exchange_taken_over_by_a_standby_has_no_link_of_the_engine_before() {
     let new = dir.join("new.oalog");
     let fresh = FileLog::create(&new, regional_adaptation_sha256(&runtime)).expect("a log");
     let (mut log, _) = resume(&own.join(LOG_FILE), None, fresh, &mut runtime).expect("goes on");
-    let held = log.side_mut().neighbours.as_ref().expect("the bridge");
+    let held = regional_neighbours(&mut runtime).expect("the bridge");
     assert_eq!(held.bridge().link_state(0), Some(LinkState::Inactive));
     assert!(held.bridge().peer_links()[0].lost);
     assert!(held.sent.is_empty(), "nothing goes out on the old link");
@@ -333,7 +437,7 @@ fn an_exchange_taken_over_by_a_standby_has_no_link_of_the_engine_before() {
         now_ns: 8 * SECOND_NS,
     });
     log.apply(&mut runtime, &open);
-    let held = log.side_mut().neighbours.as_ref().expect("the bridge");
+    let held = regional_neighbours(&mut runtime).expect("the bridge");
     assert!(held.bridge().peer_links()[0].lost, "not up yet");
     let asked = held.sent.clone();
     assert!(!asked.is_empty());
@@ -351,6 +455,178 @@ fn an_exchange_taken_over_by_a_standby_has_no_link_of_the_engine_before() {
     std::fs::remove_dir_all(&dir).expect("removed");
 }
 
+// An accept and a handoff are made while their records are still to be written: for three seconds the
+// neighbour is sent nothing of them. Then the record of each is on the chain, and it goes out. The
+// record of a point-out is lost, and it never goes out. The log makes the same again.
+// REQ: OA-IFC-035
+#[test]
+fn an_entry_to_a_neighbour_goes_out_only_when_its_record_is_on_the_chain() {
+    let mut world = World::new();
+    world.chain(true);
+    world.seconds(4);
+    world.offered_to_us();
+    world.seconds(2);
+    for (op, ours, kind) in [
+        (NeighbourOp::Accept, false, Kind::HandoffAccept),
+        (NeighbourOp::Handoff(*b"11"), true, Kind::HandoffInitiate),
+    ] {
+        world.waits(op, ours, false);
+        assert_eq!(world.sent_of(kind), 0, "{kind:?} before its record");
+        world.seconds(2);
+        assert_eq!(world.sent_of(kind), 1, "{kind:?}");
+    }
+    world.waits(NeighbourOp::PointOut(*b"11"), true, true);
+    world.seconds(3);
+    assert_eq!(world.sent_of(Kind::PointOutRequest), 0);
+    let log = world.session.into_log().into_inner();
+    let (evidence, sent) = again(&log);
+    assert_eq!(evidence, world.evidence);
+    assert_eq!(sent, world.sent);
+}
+
+// The link goes while the entry waits: its record says accepted, so the refusal is put behind it and
+// the controller is told, and nothing goes out.
+// REQ: OA-IFC-035
+#[test]
+fn an_entry_that_can_no_longer_be_made_when_its_record_is_written_is_refused() {
+    let mut world = World::new();
+    world.chain(true);
+    world.seconds(4);
+    let Outcome::EntryWaiting(ticket) = world.enter(NeighbourOp::Handoff(*b"11"), true) else {
+        panic!("{:?}", world.evidence.last());
+    };
+    world.neighbour(NeighbourInput::Close {
+        neighbour: 0,
+        now_ns: 4 * SECOND_NS,
+    });
+    world.input(&LogInput::ChainFlush {
+        records: 1,
+        lost: 0,
+    });
+    world.input(&LogInput::EntryApply { ticket });
+    let said = format!("{:?}", world.evidence.last());
+    assert!(said.contains("THE LINK TO KZDC IS NOT UP"), "{said}");
+    world.input(&LogInput::ChainFlush {
+        records: 1,
+        lost: 0,
+    });
+    world.seconds(2);
+    assert_eq!(world.sent_of(Kind::HandoffInitiate), 0);
+}
+
+// Each entry that cannot be made says why, is on the chain as refused, and sends nothing.
+// REQ: OA-IFC-035
+#[test]
+fn an_entry_to_a_neighbour_that_cannot_be_made_is_refused_and_recorded() {
+    let mut world = World::new();
+    world.chain(false);
+    world.seconds(1);
+    let refused = |world: &mut World, op, ours, why: &str| {
+        let before = regional_entry_checkpoint(&world.session.runtime).map(|at| at.count);
+        let Outcome::Neighbour(Err(reason)) = world.enter(op, ours) else {
+            panic!("{why}: {:?}", world.evidence.last());
+        };
+        assert!(reason.contains(why), "{reason}");
+        let after = regional_entry_checkpoint(&world.session.runtime).map(|at| at.count);
+        assert_eq!(after, before.map(|count| count + 1), "{why}");
+    };
+    let to = *b"11";
+    let now_ns = SECOND_NS;
+    let neighbour = 0;
+    world.neighbour(NeighbourInput::Close { neighbour, now_ns });
+    refused(&mut world, NeighbourOp::Handoff(to), true, "is not up");
+    world.neighbour(NeighbourInput::Open { neighbour, now_ns });
+    world.seconds(4);
+    refused(
+        &mut world,
+        NeighbourOp::Handoff(to),
+        false,
+        "does not have the flight",
+    );
+    refused(
+        &mut world,
+        NeighbourOp::Accept,
+        false,
+        "no handoff of the flight open to accept",
+    );
+    refused(
+        &mut world,
+        NeighbourOp::Retract,
+        true,
+        "no handoff of the flight to it",
+    );
+    refused(
+        &mut world,
+        NeighbourOp::Cancel,
+        true,
+        "no point-out of the flight to it",
+    );
+    refused(
+        &mut world,
+        NeighbourOp::Approve,
+        false,
+        "no point-out of the flight open",
+    );
+    assert!(matches!(
+        world.enter(NeighbourOp::Handoff(to), true),
+        Outcome::Neighbour(Ok(_))
+    ));
+    refused(
+        &mut world,
+        NeighbourOp::Handoff(to),
+        true,
+        "has a handoff open",
+    );
+    world.seconds(3);
+    assert_eq!(world.sent_of(Kind::HandoffInitiate), 1);
+    assert!(matches!(
+        world.enter(NeighbourOp::Retract, true),
+        Outcome::Neighbour(Ok(_))
+    ));
+    world.seconds(3);
+    assert_eq!(world.sent_of(Kind::HandoffRetract), 1);
+    let renamed = NeighbourCommand {
+        principal: 1,
+        time_ns: i64::from(world.second) * SECOND_NS,
+        peer: *b"CZWG",
+        op: NeighbourOp::PointOut(to),
+        gufi: 0x0102_0304_0506_0709,
+        callsign: *b"UAL23\0\0\0",
+        at: None,
+    };
+    for (command, why) in [
+        (renamed, "no neighbour of this session"),
+        (
+            NeighbourCommand {
+                peer: THEM,
+                ..renamed
+            },
+            "changed its name",
+        ),
+        (
+            NeighbourCommand {
+                peer: THEM,
+                callsign: *b"UAL22\0\0\0",
+                ..renamed
+            },
+            "no position and reported altitude",
+        ),
+    ] {
+        let Outcome::Neighbour(Err(reason)) = world.command(command) else {
+            panic!("{why}");
+        };
+        assert!(reason.contains(why), "{reason}");
+    }
+    assert_eq!(world.sent_of(Kind::PointOutRequest), 0);
+    world.accepted_at_home();
+    refused(
+        &mut world,
+        NeighbourOp::Handoff(to),
+        true,
+        "has a handoff open",
+    );
+}
+
 // REQ: OA-IFC-034
 #[test]
 fn an_input_of_the_exchange_is_refused_in_a_session_with_no_neighbour() {
@@ -359,7 +635,7 @@ fn an_input_of_the_exchange_is_refused_in_a_session_with_no_neighbour() {
     let tick = LogInput::Neighbour(NeighbourInput::Tick { now_ns: 1 });
     let evidence = apply_with(&mut runtime, &mut side, &tick).evidence;
     assert!(matches!(evidence, Evidence::Refused(_)), "{evidence:?}");
-    assert!(side.neighbours.is_none());
+    assert!(regional_neighbours(&mut runtime).is_none());
 }
 
 // A neighbour that floods has its turn and no more: the other's frames are all taken in the same
@@ -405,6 +681,17 @@ fn a_frame_of_the_exchange_goes_out_only_when_its_record_is_on_disk() {
 // REQ: OA-IFC-034
 #[test]
 fn each_input_of_the_exchange_is_read_back_as_it_was_logged() {
+    let entry = |op: NeighbourOp| {
+        NeighbourInput::Entry(NeighbourCommand {
+            principal: 2,
+            time_ns: 7,
+            peer: THEM,
+            op,
+            gufi: 8,
+            callsign: *b"UAL22\0\0\0",
+            at: op.has_place().then_some(PLACE),
+        })
+    };
     let inputs = [
         NeighbourInput::Start {
             session: 7,
@@ -429,6 +716,13 @@ fn each_input_of_the_exchange_is_read_back_as_it_was_logged() {
             session: 8,
             now_ns: 6,
         },
+        entry(NeighbourOp::Handoff(*b"11")),
+        entry(NeighbourOp::Accept),
+        entry(NeighbourOp::Retract),
+        entry(NeighbourOp::PointOut(*b"00")),
+        entry(NeighbourOp::Cancel),
+        entry(NeighbourOp::Approve),
+        entry(NeighbourOp::Refuse),
     ];
     for input in inputs.map(LogInput::Neighbour) {
         let (kind, body) = record_kind_and_body(&input).expect("encoded");
@@ -460,8 +754,7 @@ fn a_cutoff_with_the_exchange_flooded_and_the_table_full_is_in_its_time() {
     let mut apply = |input: LogInput| {
         let evidence = apply_with(&mut runtime, &mut side, &input).evidence;
         assert!(!matches!(evidence, Evidence::Refused(_)), "{evidence:?}");
-        side.neighbours
-            .as_deref_mut()
+        regional_neighbours(&mut runtime)
             .map_or_else(Vec::new, |held| std::mem::take(&mut held.sent))
     };
     let names: Vec<[u8; 4]> = (0..MAX_NEIGHBOURS as u8)

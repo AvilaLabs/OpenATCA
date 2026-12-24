@@ -4,15 +4,22 @@
 
 use oa_flight::{
     flight_get, flight_is_live, flights_apply, flights_claiming_address, flights_len, flights_new,
-    flights_remove, flights_sharing_tfms, key_gufi, op_new, Alt, Flight, FlightConfig, FlightTable,
-    Outcome, Stamp, ALT_NIL, ALT_NONE, ALT_SIMPLE, C_COUNT, DOUBT_ASSIGNED, DOUBT_HANDOFF,
-    DOUBT_INTERIM, DOUBT_OWNER, HO_ACCEPTED, HO_NONE, HO_OFFERED, MAX_VIEWS, OP_ADDRESS, OP_ASSIGN,
-    OP_BEACON, OP_CANCEL, OP_COMPLETE, OP_COUNT, OP_DEPART, OP_DOUBT, OP_DROP, OP_HO_ACCEPT,
-    OP_HO_FAIL, OP_HO_INITIATE, OP_HO_RETRACT, OP_HO_TAKE, OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM,
-    OP_LIVE, OP_OWNER, OP_SET_PLAN, OP_TYPE, REM_RETIRED, R_COUNT, ST_ACTIVE, ST_PROPOSED,
+    flights_sharing_tfms, key_gufi, op_new, Alt, Flight, FlightConfig, FlightTable, Outcome, Stamp,
+    ALT_NIL, ALT_NONE, ALT_SIMPLE, C_COUNT, DOUBT_ASSIGNED, DOUBT_HANDOFF, DOUBT_INTERIM,
+    DOUBT_OWNER, HO_ACCEPTED, HO_NONE, HO_OFFERED, MAX_VIEWS, OP_ADDRESS, OP_ASSIGN, OP_BEACON,
+    OP_CANCEL, OP_COMPLETE, OP_COUNT, OP_DEPART, OP_DOUBT, OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL,
+    OP_HO_INITIATE, OP_HO_RETRACT, OP_HO_TAKE, OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM, OP_LIVE,
+    OP_OWNER, OP_SET_PLAN, OP_TYPE, R_COUNT, ST_ACTIVE, ST_PROPOSED,
 };
 
 use crate::input::{EventKind, FlightOperation, HandoffOperation, NormalizedEvent, SourceKind};
+
+mod retire;
+#[cfg(test)]
+pub(crate) use retire::flight_driver_walk_force;
+pub(crate) use retire::{
+    flight_driver_remove_retired, flight_driver_walk_done, flight_driver_walk_due,
+};
 
 /// The driver never admits more than this many flights. A regional demonstration is deliberately
 /// small; larger deployment sizing belongs to a separate explicit configuration review.
@@ -130,6 +137,10 @@ pub struct FlightDriver {
     /// The open point-outs between positions. Not part of the flight table: a point-out never
     /// changes an owner, a handoff or a stamp, so no table digest reads it.
     pointouts: oa_flight::PointOutBook,
+    /// Whether the key ledger may hold a key that a reclaiming walk would free: set when an applied
+    /// operation leaves its flight not live and when a flight leaves the table, cleared by the
+    /// walk. With it unset a walk changes nothing.
+    walk_due: bool,
 }
 
 /// Offers every table of the flight table to the start-time memory check.
@@ -177,6 +188,7 @@ pub(crate) fn checkpoint_clone(driver: &FlightDriver) -> Result<FlightDriver, St
         bank: driver.bank.clone(),
         unplaced: driver.unplaced.clone(),
         pointouts: driver.pointouts.clone(),
+        walk_due: driver.walk_due,
     })
 }
 
@@ -601,6 +613,7 @@ pub fn flight_driver_new_bounded(
         bank: None,
         unplaced: Vec::new(),
         pointouts: oa_flight::po_new(),
+        walk_due: false,
     })
 }
 
@@ -669,45 +682,6 @@ pub fn flight_driver_table_full_refusals(driver: &FlightDriver) -> u64 {
 /// Number of flights in the authoritative table.
 pub fn flight_driver_len(driver: &FlightDriver) -> usize {
     flights_len(&driver.table)
-}
-
-/// Retire one nonlive flight only after consuming the core's bounded removal-log row.
-/// The returned core row is the regional caller's synchronous acknowledgement that identity,
-/// removal time and terminal state were recorded before the table slot was freed.
-pub(crate) fn flight_driver_remove_retired(
-    driver: &mut FlightDriver,
-    key: &oa_flight::FlightKey,
-    at_ms: i64,
-) -> Result<Option<oa_flight::Removal>, &'static str> {
-    if !driver.table.removals.is_empty() {
-        return Err("pending core removal row was not consumed");
-    }
-    let Some(flight) = flight_get(&driver.table, key) else {
-        return Ok(None);
-    };
-    if flight_is_live(&flight) {
-        return Ok(None);
-    }
-    if !flights_remove(&mut driver.table, key, at_ms, REM_RETIRED) {
-        return Err("core refused retirement or removal log capacity");
-    }
-    let Some(removal) = driver.table.removals.first().copied() else {
-        return Err("core removed flight without a removal receipt");
-    };
-    if removal.key != *key || removal.at_ms != at_ms {
-        return Err("core retirement receipt identity or time mismatch");
-    }
-    driver.table.removals.clear();
-    driver.stats.retirements_consumed = driver.stats.retirements_consumed.saturating_add(1);
-    if let Some(bank) = driver.bank.as_mut() {
-        oa_flight::bank_sync(bank, &driver.table);
-        let table = &driver.table;
-        driver
-            .unplaced
-            .retain(|key| flight_get(table, key).is_some_and(|f| flight_is_live(&f)));
-        give_waiting(driver);
-    }
-    Ok(Some(removal))
 }
 
 /// Copies all flight and adapter counters; log saturation remains visible in the returned values.
@@ -1182,6 +1156,7 @@ fn flight_apply_validated_event(
             driver.stats.altitude_forms_not_carried.saturating_add(1);
     }
     assign_beacon_code(driver, &op.key);
+    retire::note_applied(driver, &op.key, result);
     FlightApplyOutcome {
         operation: Some(result),
         adapter_refusal: None,

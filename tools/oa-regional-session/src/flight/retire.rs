@@ -1,0 +1,73 @@
+//! Retiring ended flights from the table, and marking when the session's key ledger may hold a
+//! key that a reclaiming walk would free.
+
+use oa_flight::{flight_get, flight_is_live, flights_remove, FlightKey, Outcome, REM_RETIRED};
+
+use super::{give_waiting, FlightDriver};
+
+/// Whether a walk of the key ledger could free anything.
+pub(crate) fn flight_driver_walk_due(driver: &FlightDriver) -> bool {
+    driver.walk_due
+}
+
+/// Makes the next reclaim walk the ledger whatever has happened, as a reference for the tests.
+#[cfg(test)]
+pub(crate) fn flight_driver_walk_force(driver: &mut FlightDriver) {
+    driver.walk_due = true;
+}
+
+/// The ledger has been walked: every key left in it belongs to a live flight.
+pub(crate) fn flight_driver_walk_done(driver: &mut FlightDriver) {
+    driver.walk_due = false;
+}
+
+/// An applied operation that left its flight not live: the flight can be retired, and its key can
+/// be in the ledger or about to be entered.
+pub(super) fn note_applied(driver: &mut FlightDriver, key: &FlightKey, outcome: Outcome) {
+    if outcome == Outcome::Applied
+        && !flight_get(&driver.table, key).is_some_and(|f| flight_is_live(&f))
+    {
+        driver.walk_due = true;
+    }
+}
+
+/// Retire one nonlive flight only after consuming the core's bounded removal-log row.
+/// The returned core row is the regional caller's synchronous acknowledgement that identity,
+/// removal time and terminal state were recorded before the table slot was freed.
+pub(crate) fn flight_driver_remove_retired(
+    driver: &mut FlightDriver,
+    key: &FlightKey,
+    at_ms: i64,
+) -> Result<Option<oa_flight::Removal>, &'static str> {
+    if !driver.table.removals.is_empty() {
+        return Err("pending core removal row was not consumed");
+    }
+    let Some(flight) = flight_get(&driver.table, key) else {
+        return Ok(None);
+    };
+    if flight_is_live(&flight) {
+        return Ok(None);
+    }
+    if !flights_remove(&mut driver.table, key, at_ms, REM_RETIRED) {
+        return Err("core refused retirement or removal log capacity");
+    }
+    // The key may be in the ledger with no flight behind it now.
+    driver.walk_due = true;
+    let Some(removal) = driver.table.removals.first().copied() else {
+        return Err("core removed flight without a removal receipt");
+    };
+    if removal.key != *key || removal.at_ms != at_ms {
+        return Err("core retirement receipt identity or time mismatch");
+    }
+    driver.table.removals.clear();
+    driver.stats.retirements_consumed = driver.stats.retirements_consumed.saturating_add(1);
+    if let Some(bank) = driver.bank.as_mut() {
+        oa_flight::bank_sync(bank, &driver.table);
+        let table = &driver.table;
+        driver
+            .unplaced
+            .retain(|key| flight_get(table, key).is_some_and(|f| flight_is_live(&f)));
+        give_waiting(driver);
+    }
+    Ok(Some(removal))
+}

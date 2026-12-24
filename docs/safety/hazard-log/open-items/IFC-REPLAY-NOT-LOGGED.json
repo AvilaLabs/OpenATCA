@@ -2,5 +2,5 @@
   "type": "UNMET",
   "id": "IFC-REPLAY-NOT-LOGGED",
   "revisit": true,
-  "detail": "Our controller's entries toward a neighbouring facility (a handoff offered or accepted, a point-out, a plan) are not inputs of a session: no entry of the console makes one. The links, the frames received and the time are logged and replayed (OA-IFC-034). Next: take the entries through the entry queue, so that each is told to the neighbour only once its record is on disk, and replay them. Mitigates HZ-COORDINATION-001 when closed."
+  "detail": "No entry of the console sends a neighbouring facility a flight plan: the bridge can (OA-IFC-022), but the boundary fix, the estimate and the route it needs have no source in the entry. The controller's handoffs, answers and point-outs are entries, recorded, logged and replayed (OA-IFC-035). Next: an entry that sends the plan. Mitigates HZ-COORDINATION-001 when closed."
 }

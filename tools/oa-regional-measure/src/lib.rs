@@ -7,6 +7,8 @@
 //! program links it. Nothing here is read by a decision of the session: times are measured and
 //! printed, never hashed.
 
+#[cfg(test)]
+mod flight_table_measure_tests;
 pub mod memory_series;
 #[cfg(test)]
 mod memory_soak_tests;

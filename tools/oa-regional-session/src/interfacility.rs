@@ -47,6 +47,7 @@ mod clock;
 mod edge;
 mod find;
 pub mod logged;
+pub mod neighbour_entry;
 mod notices;
 mod own_run;
 mod plan;
@@ -56,6 +57,7 @@ mod units;
 use self::check::Check;
 pub use self::edge::{Edge, MAX_FRAMES_A_STEP, MAX_WAITING};
 pub use self::logged::{NeighbourInput, Neighbours};
+pub use self::neighbour_entry::{NeighbourAction, NeighbourCommand, NeighbourOp};
 pub use self::notices::{ControllerNotice, MAX_NOTICES};
 pub use self::own_run::PeerLink;
 pub use self::plan::Crossing;
@@ -78,7 +80,7 @@ use oa_ifc::notice::{
 use oa_ifc::{
     AckState, Answer, Body, Event, FailCause, FlightId, HandoffId, Kind, Link, LinkConfig,
     LinkCounters, LinkState, Message, Outbox, Place, RejectReason, Reply, SendError, Target, Unit,
-    STATE_EVERY_MS, WIRE_MAX,
+    NO_SECTOR, STATE_EVERY_MS, WIRE_MAX,
 };
 
 /// The most neighbours (our own limit; an ARTCC has a dozen neighbours at most, and each costs a
@@ -2057,9 +2059,6 @@ fn live(flights: &FlightDriver, key: FlightKey) -> Result<(), IfcError> {
 fn ack(state: AckState, routed: Option<Target>) -> Answer {
     Answer::Ack { state, routed }
 }
-
-/// The sector that leaves the choice to the receiver.
-const NO_SECTOR: [u8; 2] = oa_ifc::NO_SECTOR;
 
 /// The flight a message names, read from the table's record: the callsign (a letter first, two to
 /// seven characters), the beacon code, and the four letters of the departure and the arrival.

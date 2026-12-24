@@ -25,6 +25,8 @@
 //! 420, rounded up. 32 a second is above the peak of real confirmations measured on that hour (see
 //! the requirement for the figure).
 
+use oa_field_codec::{CodecError, Dec, Enc};
+
 /// Sources with a budget of their own.
 pub(crate) const SOURCES: usize = 64;
 
@@ -187,6 +189,42 @@ impl FloodState {
             .find(|b| b.used && b.id == id)
             .map_or(0, |b| b.pooled)
     }
+}
+
+pub(crate) fn flood_encode(f: &FloodState, enc: &mut Enc) {
+    let FloodState { budgets, born_ns } = f;
+    for budget in budgets {
+        let Budget {
+            id,
+            used,
+            pooled,
+            tokens_milli,
+            at_ns,
+        } = budget;
+        enc.u16(*id);
+        enc.bool(*used);
+        enc.u32(*pooled);
+        enc.u64(*tokens_milli);
+        enc.i64(*at_ns);
+    }
+    enc.i64(*born_ns);
+}
+
+pub(crate) fn flood_decode(dec: &mut Dec<'_>) -> Result<FloodState, CodecError> {
+    let mut budgets = [UNUSED; SOURCES];
+    for budget in &mut budgets {
+        *budget = Budget {
+            id: dec.u16()?,
+            used: dec.bool()?,
+            pooled: dec.u32()?,
+            tokens_milli: dec.u64()?,
+            at_ns: dec.i64()?,
+        };
+    }
+    Ok(FloodState {
+        budgets,
+        born_ns: dec.i64()?,
+    })
 }
 
 #[cfg(test)]

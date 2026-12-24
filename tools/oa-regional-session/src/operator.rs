@@ -139,6 +139,8 @@ pub enum Action {
     Sua(crate::sua::SuaAction),
     /// A track entry, a departure release, or an auto-acquisition area on or off (OA-TRK-455).
     Track(crate::track_control::TrackAction),
+    /// An entry to a neighbouring facility about the selected flight (OA-IFC-035).
+    Neighbour(crate::interfacility::NeighbourAction),
     /// What the pilot of the selected training aircraft is told (OA-TRN-012). A training session
     /// takes it; a live session refuses it by name. It has no form as a display's request.
     /// A line that starts with a pilot's word and is not one (`HEADING 0`) keeps the word, so
@@ -699,6 +701,9 @@ pub fn parse_action(line: &str) -> Result<Action, String> {
     if let Some(parsed) = crate::track_control::parse_track(&fields) {
         return parsed.map(Action::Track);
     }
+    if let Some(parsed) = crate::interfacility::neighbour_entry::parse_neighbour(&fields) {
+        return parsed.map(Action::Neighbour);
+    }
     if let Some(word) = crate::training::read_pilot(&fields) {
         return Ok(Action::Pilot(word));
     }
@@ -735,22 +740,6 @@ const TRACK_NO_SELECTION: &str = "TRACK requires a selected flight; SELECT one";
 const TRACK_SELECTION_STALE: &str = "TRACK selection is not current";
 const TRACK_SELECTION_MOVED: &str =
     "TRACK selection is not the flight now at that address; SELECT the flight again";
-
-/// The console row's name of a hold entry.
-fn hold_label(request: &crate::holds::HoldRequest) -> String {
-    use crate::holds::HoldRequest;
-    match request {
-        HoldRequest::Enter { fields, .. } => {
-            format!("HOLD {}", crate::holds::fix_text(&fields.fix))
-        }
-        HoldRequest::Amend { fields, .. } => {
-            format!("HOLD AMEND {}", crate::holds::fix_text(&fields.fix))
-        }
-        HoldRequest::ReviseEfc { .. } => "HOLD EFC".into(),
-        HoldRequest::WithdrawEfc { .. } => "HOLD NOEFC".into(),
-        HoldRequest::Cancel { .. } => "HOLD CANCEL".into(),
-    }
-}
 
 /// The console row for an accepted tool entry.
 pub(crate) fn ctl_label(command: CtlCommand) -> String {
@@ -2440,6 +2429,7 @@ impl SessionRunner {
             Action::View(action) => self.view_action(action, ordinal, stamp)?,
             Action::Sua(action) => self.sua_action(action, ordinal, stamp)?,
             Action::Track(action) => self.track_action(action, ordinal, stamp)?,
+            Action::Neighbour(action) => self.neighbour_action(action, ordinal, stamp)?,
             Action::AuditAck => self.acknowledge_losses(ordinal, stamp)?,
             // Never made from a request: a pilot word is taken before the request is made.
             Action::Pilot(_) => self.refusal(ordinal, oa_display::console::UNKNOWN_ENTRY)?,
@@ -3272,7 +3262,7 @@ impl SessionRunner {
             Ok(command) => command,
             Err(reason) => return self.refusal(ordinal, &reason),
         };
-        let text = hold_label(&command.request);
+        let text = crate::hold_console::hold_label(&command.request);
         let applied = self.input(&LogInput::Hold(command))?;
         let line = match applied.outcome {
             Outcome::Hold(outcome) => match *outcome {

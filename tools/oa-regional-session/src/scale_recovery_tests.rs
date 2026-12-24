@@ -12,6 +12,12 @@ fn report(records: u64, answer: &str, matched: bool) -> RecoveryReport {
             records,
             log_bytes: 1_234_567,
             live_ns: 3_500_000_000,
+            tracker: TrackerState {
+                bytes: 45_678,
+                encode_ns: 12_345_678,
+                decode_ns: 900_000,
+                same: true,
+            },
         },
         replay_wall_ns: 2_500_000_000,
         fresh_process: true,
@@ -65,7 +71,7 @@ fn the_speed_and_the_times_are_exact() {
     assert_eq!(report(60, "", true).speed_milli(), Some(24_000));
 }
 
-// REQ: OA-REG-079
+// REQ: OA-REG-079, OA-REG-150
 #[test]
 fn the_report_text_carries_every_measure() {
     let ok = report(63, "replay matches live evidence: 63 records", true);
@@ -77,6 +83,7 @@ fn the_report_text_carries_every_measure() {
          replay_setup_s\t0.200\nreplay_run_s\t2.100\n\
          replay_speed_session_s_per_wall_s\t24.000\n\
          first_frame_s\t0.210 s (record 0, runtime setup included)\n\
+         tracker_state_bytes\t45678\ntracker_encode_ms\t12.345\ntracker_decode_ms\t0.900\n\
          result\tmatch: every evidence line, frame digests included, equals the live run\treplay matches live evidence: 63 records"
     );
     let mut none = report(63, "", false);
@@ -95,7 +102,7 @@ fn the_report_text_carries_every_measure() {
 
 // Derivation: the run is a match only when the replay says so and counts the records the live
 // run wrote (63); a replay that matched fewer, or says it differs, exits 1.
-// REQ: OA-REG-079
+// REQ: OA-REG-079, OA-REG-150
 #[test]
 fn a_mismatch_exits_nonzero() {
     let same = "replay matches live evidence: 63 records";
@@ -105,6 +112,11 @@ fn a_mismatch_exits_nonzero() {
     assert_eq!(report(63, same, false).exit_code(), 1);
     assert_eq!(report(63, "record 4 differs", false).exit_code(), 1);
     assert!(!report(63, "record 4 differs", true).matches());
+    // A tracker read back that writes other bytes is no match, whatever the replay says.
+    let mut other = report(63, same, true);
+    other.recorded.tracker.same = false;
+    assert_eq!(other.exit_code(), 1);
+    assert!(other.text().contains("\nresult\tMISMATCH\t"));
 }
 
 // REQ: OA-REG-079
@@ -179,7 +191,7 @@ fn the_first_frame_is_the_first_evidence_line_that_is_one() {
 // holds 5 records. The replay builds the same runtime in a new one and every evidence line
 // equals the live run's, so the report matches and exits 0; a log record dropped from the
 // evidence file makes the replay say where it differs, and the child reports no match.
-// REQ: OA-REG-079
+// REQ: OA-REG-079, OA-REG-150
 #[test]
 fn a_logged_scale_load_replays_to_its_own_evidence_and_a_changed_line_is_found() {
     let dir = scratch("end-to-end");
@@ -197,6 +209,9 @@ fn a_logged_scale_load_replays_to_its_own_evidence_and_a_changed_line_is_found()
     );
     assert!(report.matches());
     assert_eq!(report.exit_code(), 0);
+    // The tracker of the run was written and read back: more bytes than 30 aircraft need empty.
+    assert!(report.recorded.tracker.same);
+    assert!(report.recorded.tracker.bytes > 30 * 72);
     assert!(report.recorded.log_bytes > 5 * (13 + 64) + 40);
     assert!(
         report.first_frame_ns.is_some(),

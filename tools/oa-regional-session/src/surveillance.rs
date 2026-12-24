@@ -2709,7 +2709,7 @@ impl crate::memory_guard::ReservedTables for Surveillance {
 
 impl Surveillance {
     /// The tracker the session's tracks live in: the fusion's with radar fusion, else its own.
-    fn trk(&self) -> &Tracker {
+    pub(crate) fn trk(&self) -> &Tracker {
         self.tracks.tracker()
     }
 }
@@ -6134,6 +6134,7 @@ fn append_current_track_row(
         report_rate_q4: reported.0,
         tracker_rate_q4,
         tracker_half_q4,
+        ..CaTrack::BARE
     });
     if TRACE_ON.load(core::sync::atomic::Ordering::Relaxed) {
         if let Some(ca) = prepared.ca_rows.last() {
@@ -11194,8 +11195,7 @@ mod tests {
             alt_age_ds: 7,
             bound_fpm: 900,
             report_rate_q4: -150,
-            tracker_rate_q4: 0,
-            tracker_half_q4: oa_ca::NO_TRACKER_RANGE,
+            ..CaTrack::BARE
         };
         set_measurement_trace(&[0x00f0_0d02, 0x00f0_0d01, 0x00f0_0d02]);
         assert!(TRACE_ON.load(core::sync::atomic::Ordering::Relaxed));
@@ -15363,11 +15363,7 @@ mod tests {
             vrate_fpm: 0.0,
             flags: 0,
             ground: AIRBORNE,
-            alt_age_ds: 0,
-            bound_fpm: 0,
-            report_rate_q4: oa_ca::NO_REPORT_RATE,
-            tracker_rate_q4: 0,
-            tracker_half_q4: oa_ca::NO_TRACKER_RANGE,
+            ..CaTrack::BARE
         };
         let rows = [track(0x123456, 10_000.0), track(0x123457, 10_000.0)];
         ca_cycle(
@@ -15522,11 +15518,7 @@ mod tests {
             vrate_fpm: 0.0,
             flags: 0,
             ground: AIRBORNE,
-            alt_age_ds: 0,
-            bound_fpm: 0,
-            report_rate_q4: oa_ca::NO_REPORT_RATE,
-            tracker_rate_q4: 0,
-            tracker_half_q4: oa_ca::NO_TRACKER_RANGE,
+            ..CaTrack::BARE
         };
         let initial = [track(0x123456, 10_000.0), track(0x123457, 10_000.0)];
         ca_cycle(
@@ -17844,11 +17836,7 @@ mod tests {
             vrate_fpm: 0.0,
             flags: 0,
             ground: AIRBORNE,
-            alt_age_ds: 0,
-            bound_fpm: 0,
-            report_rate_q4: oa_ca::NO_REPORT_RATE,
-            tracker_rate_q4: 0,
-            tracker_half_q4: oa_ca::NO_TRACKER_RANGE,
+            ..oa_ca::CaTrack::BARE
         }
     }
 
@@ -23359,11 +23347,7 @@ mod tests {
             vrate_fpm: 0.0,
             flags: 0,
             ground: 0,
-            alt_age_ds: 0,
-            bound_fpm: 0,
-            report_rate_q4: oa_ca::NO_REPORT_RATE,
-            tracker_rate_q4: 0,
-            tracker_half_q4: oa_ca::NO_TRACKER_RANGE,
+            ..CaTrack::BARE
         });
         scratch.clear();
         let fresh = FrameScratch::new(4);

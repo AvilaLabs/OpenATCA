@@ -43,6 +43,7 @@ members = [
     "crates/oa-scope-core",
     "crates/oa-reference-adapter",
     "crates/oa-display-bridge",
+    "crates/oa-field-codec",
     "crates/oa-track-core",
     "crates/oa-demo-engine",
     "crates/oa-pilot-sim",

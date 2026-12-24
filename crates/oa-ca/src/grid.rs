@@ -716,11 +716,7 @@ mod tests {
             vrate_fpm: 0.0,
             flags: 0,
             ground: AIRBORNE,
-            alt_age_ds: 0,
-            bound_fpm: 0,
-            report_rate_q4: crate::types::NO_REPORT_RATE,
-            tracker_rate_q4: 0,
-            tracker_half_q4: crate::types::NO_TRACKER_RANGE,
+            ..CaTrack::BARE
         }
     }
 
@@ -994,9 +990,7 @@ mod tests {
 mod coverage_tests {
     use super::*;
     use crate::ca_new;
-    use crate::types::{
-        Area, CaConfig, CaTrack, Volume, AIRBORNE, MAX_VOLUMES, NO_REPORT_RATE, NO_TRACKER_RANGE,
-    };
+    use crate::types::{Area, CaConfig, CaTrack, Volume, AIRBORNE, MAX_VOLUMES};
 
     fn config(grid_band_m: f64) -> CaConfig {
         let volume = Volume {
@@ -1067,11 +1061,7 @@ mod coverage_tests {
             vrate_fpm: 0.0,
             flags: 0,
             ground: AIRBORNE,
-            alt_age_ds: 0,
-            bound_fpm: 0,
-            report_rate_q4: NO_REPORT_RATE,
-            tracker_rate_q4: 0,
-            tracker_half_q4: NO_TRACKER_RANGE,
+            ..CaTrack::BARE
         });
         grid_build(&mut st);
         assert!(st.tan_lat[0].is_finite() && st.tan_lat[0] > 1e15);

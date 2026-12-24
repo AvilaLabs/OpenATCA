@@ -204,6 +204,20 @@ const ALLOW: &[Allow] = &[
         needle: "s.parse::<f64>()",
         reason: "parse_f64 immediately rejects parse errors and non-finite preset minima",
     },
+    Allow {
+        file: "crates/oa-field-codec/src/lib.rs",
+        needle: "Ok(f32::from_bits(",
+        reason: "reads back the bits `Enc::f32` wrote, a NaN or an infinity included, since a \
+                 tracker read back must be the one written; the bytes are made and read in memory, \
+                 and a file that holds them has to check its digest before it decodes",
+    },
+    Allow {
+        file: "crates/oa-field-codec/src/lib.rs",
+        needle: "Ok(f64::from_bits(",
+        reason: "reads back the bits `Enc::f64` wrote, a NaN or an infinity included, since a \
+                 tracker read back must be the one written; the bytes are made and read in memory, \
+                 and a file that holds them has to check its digest before it decodes",
+    },
 ];
 
 // REQ: OA-TRC-103

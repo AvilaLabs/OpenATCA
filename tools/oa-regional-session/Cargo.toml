@@ -17,6 +17,8 @@ workspace = true
 oa-bundle-sig = { path = "../../crates/oa-bundle-sig" }
 # The input, session-staging and recording files, split out of this crate; re-exported from lib.rs.
 oa-regional-input = { path = "../oa-regional-input" }
+# The fixed-width fields the input log and the tracker's state are written with.
+oa-field-codec = { path = "../../crates/oa-field-codec" }
 # Authoritative flight operations, stamped clearances and ownership transitions.
 oa-flight = { path = "../../crates/oa-flight" }
 # Actual observed traffic and deterministic issue-time tracker output.

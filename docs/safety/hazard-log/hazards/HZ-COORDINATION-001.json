@@ -85,7 +85,8 @@
     "OA-IFC-031",
     "OA-IFC-032",
     "OA-IFC-033",
-    "OA-IFC-034"
+    "OA-IFC-034",
+    "OA-IFC-035"
   ],
   "source_refs": [
     {
@@ -1341,6 +1342,16 @@
       "requirement_id": "OA-IFC-034",
       "file": "tools/oa-regional-session/tests/operator_neighbour.rs",
       "test_name": "a_console_with_a_simulated_neighbour_logs_the_exchange_and_its_log_replays"
+    },
+    {
+      "requirement_id": "OA-IFC-035",
+      "file": "tools/oa-regional-session/tests/interfacility_session.rs",
+      "test_name": "an_entry_to_a_neighbour_goes_out_only_when_its_record_is_on_the_chain"
+    },
+    {
+      "requirement_id": "OA-IFC-035",
+      "file": "tools/oa-regional-session/tests/operator_neighbour.rs",
+      "test_name": "a_controller_of_the_console_hands_a_flight_to_the_neighbour"
     },
     {
       "requirement_id": "OA-IFC-001",

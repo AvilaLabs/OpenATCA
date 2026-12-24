@@ -237,3 +237,102 @@ fn an_alert_suppressed_a_look_ahead_before_is_shown_and_sounds_when_it_would_wit
     let run = shown_and_sounding(&[60, again], false);
     assert_eq!(run, (expected, vec![first, main]));
 }
+
+/// The second of the first frame with a conflict alert, and whether both aircraft were eligible for 3 NM at
+/// it, of two radar-only aircraft 7 km apart abreast that fly north out of their radar's 40 NM at second 80;
+/// `by_now_only` without the minima of a later place. One is 1,500 ft above the other up to second 20, then
+/// descends to it.
+fn first_alert_on_the_way_out(by_now_only: bool) -> Option<(i64, bool)> {
+    let sites = crate::radar_input::parse_sites(
+        format!(
+            "{}\n1\t0\tR\t41.0\t-87.0\t30.0\t5\t200\t0\t0\n",
+            crate::radar_input::SITES_HEADER
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let mut s = session();
+    s.separation.set_settings(SeparationSettings {
+        basis: Basis::Radar,
+        adsb_validated: false,
+        feed_labels_non_direct: true,
+    });
+    if by_now_only {
+        oa_ca::ca_judge_by_now_only(&mut s.ca);
+    }
+    for second in 1..=100 {
+        // 40 NM north of the radar at second 80, at 200 m/s; 7 km is 831,948e-7 degree of longitude.
+        let lat_e7 = 416_662_220 + i32::try_from(second - 80).unwrap() * 18_006;
+        let lon_e7 = [-870_415_974, -869_584_026];
+        let descended = i32::try_from((second - 20).clamp(0, 30)).unwrap() * 50;
+        let alt_ft = [20_000, 21_500 - descended];
+        let climb_fpm = [
+            0,
+            if (21..=50).contains(&second) {
+                -3_000
+            } else {
+                0
+            },
+        ];
+        surveillance_begin(&mut s, second * SECOND_NS).expect("begin");
+        for (k, at) in (0..).zip(0..2usize) {
+            let mut event = report(second, k, ReportKind::Mlat, false);
+            if let EventKind::Position {
+                latitude_e7,
+                longitude_e7,
+                altitude_ft,
+                east_mmps,
+                north_mmps,
+                vertical_rate_fpm,
+                ..
+            } = &mut event.kind
+            {
+                (*latitude_e7, *longitude_e7) = (lat_e7, lon_e7[at]);
+                *altitude_ft = Some(alt_ft[at]);
+                (*east_mmps, *north_mmps) = (0, 200_000);
+                *vertical_rate_fpm = Some(climb_fpm[at]);
+            }
+            surveillance_event(&mut s, &event).expect("position");
+        }
+        let plots: Vec<_> = if second % 5 == 0 {
+            (0..)
+                .zip(lon_e7)
+                .map(|(k, lon_e7)| crate::radar_input::RadarReport {
+                    lat_e7,
+                    lon_e7,
+                    ..plot_of(k, second)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        surveillance_set_radar(
+            &mut s,
+            Some(&sites),
+            &plots,
+            &[crate::radar_input::SensorFeed::Up],
+            &[],
+            second * SECOND_NS,
+        );
+        surveillance_finish(&mut s, None).expect("frame");
+        if !oa_ca::ca_open(&s.ca).is_empty() {
+            let eligible = (0..2).all(|k| s.separation.is_eligible(address_of(k)));
+            return Some((second, eligible));
+        }
+    }
+    None
+}
+
+// Derivation: 7 km (3.8 NM) is separated while both may have 3 NM and not once one is past 40 NM, at second
+// 80. Until second 20 the 1,500 ft between them separates them under either minimum; from second 50 both are
+// level at 20,000 ft, and the pair is to be lost at second 80, inside the look-ahead. By the minima of where
+// it is, the alert can only begin when one is no longer eligible.
+// REQ: OA-CA-089, OA-CA-070
+#[test]
+fn a_pair_on_its_way_out_of_radar_range_is_alerted_while_both_are_still_eligible() {
+    let (ahead, eligible) = first_alert_on_the_way_out(false).expect("an alert");
+    assert!(eligible, "began at second {ahead}, one no longer eligible");
+    let (by_now, eligible) = first_alert_on_the_way_out(true).expect("an alert");
+    assert!(!eligible, "began at second {by_now}, both still eligible");
+    assert!(ahead < by_now, "{ahead} {by_now}");
+}

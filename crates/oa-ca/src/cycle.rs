@@ -21,7 +21,8 @@ use crate::types::{
     Alert, AlertLog, AltLost, CaConfig, CaTrack, CycleStats, EventLog, AF_ALT_UNKNOWN, AF_COAST,
     AF_GROUND_CLOSED, AF_IDENTITY_UNCONFIRMED, AF_ONE_GROUND, AF_RADAR_ONLY, AF_RATE_UNKNOWN,
     AF_SUPPRESSED, AF_UNCERTAIN, F_COAST, F_IDENTITY_UNCONFIRMED, F_R95_CLAMPED, F_RADAR_ONLY,
-    F_SEP_INELIGIBLE, F_UNCERTAIN, F_UNSCANNED, MAX_ABS_ALT_FT, MAX_ABS_VRATE_FPM, ON_GROUND,
+    F_SEP_INELIGIBLE, F_UNCERTAIN, F_UNSCANNED, MAX_ABS_ALT_FT, MAX_ABS_VRATE_FPM, NO_RANGE_END,
+    ON_GROUND,
 };
 use crate::volume::{pair_minima_over, Place};
 
@@ -309,15 +310,20 @@ fn pair_volume_minima(
     )
 }
 
-/// The widest minima of a pair anywhere (`widest_minima`): an ineligible track lifts the horizontal
-/// one to 5 NM.
-fn widest_of_pair(st: &CaState, either_ineligible: bool) -> (f64, f64) {
-    let h_m = if either_ineligible {
+/// The widest minima of a pair anywhere (`widest_minima`): a track that is not eligible, or will be out
+/// of range, lifts the horizontal one to 5 NM.
+fn widest_of_pair(st: &CaState, either_at_five: bool) -> (f64, f64) {
+    let h_m = if either_at_five {
         st.h_max_m
     } else {
         st.h_eligible_m
     };
     (h_m, st.v_max_ft)
+}
+
+/// Whether the track is held at 5 NM now or will be in the look-ahead: not eligible, or out of range.
+fn at_five(o: &CaTrack) -> bool {
+    o.flags & F_SEP_INELIGIBLE != 0 || o.range_ends_ds != NO_RANGE_END
 }
 
 /// Midpoint of two longitudes, degrees, across the antimeridian.
@@ -581,7 +587,7 @@ fn evaluate(
     let lon_e7 = oa_ieee::round(mid_lon(oi.lon_deg, oj.lon_deg) * 1.0e7) as i32;
     let present = pair_volume_minima(&st.cfg, &oi, &oj, lat_e7, lon_e7);
     let allowance = allowance_of([&oi, &oj]);
-    let widest = widest_of_pair(st, (oi.flags | oj.flags) & F_SEP_INELIGIBLE != 0);
+    let widest = widest_of_pair(st, at_five(&oi) || at_five(&oj));
     let widest = widest_in_reach(st, (&oi, &oj), present.1, tall, widest);
     let mut flags = track_flags(&oi) | track_flags(&oj);
     let rate_known = oi.vrate_fpm.is_finite() && oj.vrate_fpm.is_finite();
@@ -1246,7 +1252,7 @@ fn ca_cycle_body(
 
 /// A lower bound on the time, seconds, before a candidate pair can be inside its horizontal
 /// limit: the flat separation less the widest limit this pair can have (the largest of the
-/// volumes, at least 5 NM where either track is ineligible and a minimum below it exists, plus
+/// volumes, at least 5 NM where either track is or will be ineligible and a minimum below it exists, plus
 /// both 95 % radii), over the sum of the two ground speeds, the speeds an unknown speed taken as
 /// the configured maximum. The limit is an upper bound on what the pair is given, so the time
 /// stays a lower bound. Zero for a pair inside the limit now; infinite for a pair with no speed
@@ -1260,12 +1266,8 @@ fn time_to_reach(st: &CaState, c: &Cand) -> f64 {
             .get(k)
             .map_or(st.cfg.r95_cap_m, |o| f64::from(o.r95_m))
     };
-    let ineligible = |k: usize| {
-        st.obs
-            .get(k)
-            .is_some_and(|o| o.flags & F_SEP_INELIGIBLE != 0)
-    };
-    let (limit, _) = widest_of_pair(st, ineligible(i) || ineligible(j));
+    let held = |k: usize| st.obs.get(k).is_some_and(at_five);
+    let (limit, _) = widest_of_pair(st, held(i) || held(j));
     let wide = limit + radius(i) + radius(j);
     let gap = oa_ieee::sqrt(c.d2 as f64) - wide;
     let closing = speed(i) + speed(j);
@@ -1542,11 +1544,7 @@ mod control_tests {
             vrate_fpm: 0.0,
             flags: 0,
             ground: AIRBORNE,
-            alt_age_ds: 0,
-            bound_fpm: 0,
-            report_rate_q4: crate::types::NO_REPORT_RATE,
-            tracker_rate_q4: 0,
-            tracker_half_q4: crate::types::NO_TRACKER_RANGE,
+            ..CaTrack::BARE
         }
     }
 
@@ -1711,7 +1709,7 @@ mod stage_timing_tests {
 #[cfg(test)]
 mod moved_tests {
     use super::{aged_known, known_moved_ft, track_drift};
-    use crate::types::{CaTrack, AIRBORNE, NO_REPORT_RATE, NO_TRACKER_RANGE};
+    use crate::types::{CaTrack, AIRBORNE};
 
     fn track(vrate_fpm: f32, bound_fpm: u16, alt_age_ds: u16) -> CaTrack {
         CaTrack {
@@ -1727,9 +1725,7 @@ mod moved_tests {
             ground: AIRBORNE,
             alt_age_ds,
             bound_fpm,
-            report_rate_q4: NO_REPORT_RATE,
-            tracker_rate_q4: 0,
-            tracker_half_q4: NO_TRACKER_RANGE,
+            ..CaTrack::BARE
         }
     }
 
@@ -1768,10 +1764,7 @@ mod coverage_tests {
         add, ca_cycle, ca_finish, count_bad_row_reasons, net_report_of, net_report_with_radius_cap,
         row_ok,
     };
-    use crate::types::{
-        Area, CaConfig, CaTrack, CycleStats, Volume, AIRBORNE, MAX_VOLUMES, NO_REPORT_RATE,
-        NO_TRACKER_RANGE,
-    };
+    use crate::types::{Area, CaConfig, CaTrack, CycleStats, Volume, AIRBORNE, MAX_VOLUMES};
     use crate::{alert_log_new, ca_new, ca_totals, event_log_new};
     use oa_safety::net::{state_report, state_table_new, NetId, NetReport, Reason};
 
@@ -1821,11 +1814,7 @@ mod coverage_tests {
             vrate_fpm: 0.0,
             flags: 0,
             ground: AIRBORNE,
-            alt_age_ds: 0,
-            bound_fpm: 0,
-            report_rate_q4: NO_REPORT_RATE,
-            tracker_rate_q4: 0,
-            tracker_half_q4: NO_TRACKER_RANGE,
+            ..CaTrack::BARE
         }
     }
 

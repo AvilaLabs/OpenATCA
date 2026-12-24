@@ -115,6 +115,8 @@ pub enum HeldCommand {
     View(crate::liveview::ViewCommand),
     /// A track entry.
     Track(crate::track_control::TrackCommand),
+    /// An entry to a neighbouring facility.
+    Neighbour(crate::interfacility::NeighbourCommand),
 }
 
 /// The table a held command is applied to: two commands on one table are taken one at a time,
@@ -130,6 +132,7 @@ pub enum HeldTable {
     SignIn,
     Views,
     Tracks,
+    Neighbours,
 }
 
 /// What a command is about: the table and a key within it (0 for the whole table). A command that
@@ -164,6 +167,7 @@ impl HeldCommand {
             Self::SignIn(_) => HeldTable::SignIn,
             Self::View(_) => HeldTable::Views,
             Self::Track(_) => HeldTable::Tracks,
+            Self::Neighbour(_) => HeldTable::Neighbours,
         }
     }
 
@@ -177,6 +181,7 @@ impl HeldCommand {
             Self::SignIn(command) => Some(command.time_ns),
             Self::View(command) => Some(command.time_ns),
             Self::Track(command) => Some(command.time_ns),
+            Self::Neighbour(command) => Some(command.time_ns),
         };
         clock.zip(time).is_some_and(|(clock, time)| time < clock)
     }
@@ -191,6 +196,7 @@ impl HeldCommand {
             Self::SignIn(command) => command.principal,
             Self::View(command) => command.principal,
             Self::Track(command) => command.principal,
+            Self::Neighbour(command) => command.principal,
         }
     }
 
@@ -199,9 +205,9 @@ impl HeldCommand {
     pub fn subject(&self) -> Subject {
         match self {
             Self::Alert(_) => Subject::whole(self.table()),
-            // Every hold command waits for its record, so nothing refuses one by subject; the
-            // whole table is the safe answer.
-            Self::Hold(_) => Subject::whole(HeldTable::Holds),
+            // Every hold command, and every entry to a neighbour, waits for its record, so nothing
+            // refuses one by subject; the whole table is the safe answer.
+            Self::Hold(_) | Self::Neighbour(_) => Subject::whole(self.table()),
             Self::View(_) => Subject::whole(HeldTable::Views),
             // An entry that takes effect at once refuses every track entry held before it: the
             // flight an entry names is resolved when it is checked, so the whole table is the

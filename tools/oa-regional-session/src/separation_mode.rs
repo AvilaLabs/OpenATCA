@@ -44,6 +44,9 @@ use oa_track::fusion_params::KEY_RADAR_BASE;
 use oa_track::params::{ALT_BASE_SIGMA_FT, ALT_GATE_SIGMAS};
 use oa_track::source_contract::ReportKind;
 
+#[path = "separation_range.rs"]
+mod range;
+
 use crate::radar_fusion::count_name;
 use crate::radar_input::{
     feed_state, RadarKind, RadarReport, RadarSites, SensorFeed, RADAR_TIME_WINDOW_NS,
@@ -1240,6 +1243,7 @@ impl SeparationMode {
                     }
                 }
                 Verdict::Eligible => {
+                    row.range_ends_ds = self.range_ends_ds(row);
                     if self.eligible.len() < self.eligible.capacity() {
                         self.eligible.push(row.addr);
                     }
@@ -1352,11 +1356,11 @@ mod tests {
         m
     }
 
-    fn mode() -> SeparationMode {
+    pub(super) fn mode() -> SeparationMode {
         mode_with(ROOM)
     }
 
-    fn row(addr: u32, lat: f64, lon: f64, alt: f32) -> CaTrack {
+    pub(super) fn row(addr: u32, lat: f64, lon: f64, alt: f32) -> CaTrack {
         CaTrack {
             lat_deg: lat,
             lon_deg: lon,
@@ -1368,11 +1372,7 @@ mod tests {
             vrate_fpm: 0.0,
             flags: 0,
             ground: AIRBORNE,
-            alt_age_ds: 0,
-            bound_fpm: 0,
-            report_rate_q4: oa_ca::NO_REPORT_RATE,
-            tracker_rate_q4: 0,
-            tracker_half_q4: oa_ca::NO_TRACKER_RANGE,
+            ..CaTrack::BARE
         }
     }
 
@@ -1435,7 +1435,7 @@ mod tests {
 
     /// Plots of each of `addrs` at `at_s - 10`, `at_s - 5` and `at_s` seconds from sensor 0: two
     /// plots in a row after the first, so the tracks are eligible at `at_s`.
-    fn warm(m: &mut SeparationMode, addrs: &[u32], at_s: i64) {
+    pub(super) fn warm(m: &mut SeparationMode, addrs: &[u32], at_s: i64) {
         for t in [at_s - 10, at_s - 5, at_s] {
             let plots: Vec<RadarReport> = addrs.iter().map(|a| plot(*a, t * S)).collect();
             feed(m, &plots, &[SensorFeed::Up], t * S);
