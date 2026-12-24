@@ -303,8 +303,8 @@ fn a_controller_sets_an_area_and_the_next_frame_follows() {
 }
 
 // Derivation: an area the run does not carry, a name that is not one, and no actor are each
-// refused. The first is audited as refused (one record), the second is a console error with no
-// record, the last has no position to act for.
+// refused. The first two reach the engine and are audited as refused commands; the last has no
+// position to act for and is the console's own refusal.
 // REQ: OA-DSP-136
 #[test]
 fn a_command_the_run_cannot_take_is_refused_in_words() {
@@ -322,11 +322,12 @@ fn a_command_the_run_cannot_take_is_refused_in_words() {
             "SUA requires an ACTOR; enter ACTOR 1 or ACTOR 2",
             "SUA REFUSED: R-9999 is not an area this run carries",
             "SUA REFUSED: W-100 is not an area this run carries",
-            "SUA UNIT 1 R-3401A ACTIVE (WAS INACTIVE) AUDIT 5"
+            "SUA UNIT 1 R-3401A ACTIVE (WAS INACTIVE) AUDIT 6"
         ]
     );
     let chain = entry_chain(&run);
     assert_eq!(chain.matches("result\trefused").count(), 2, "{chain}");
+    assert_eq!(chain.matches("ENTRY REFUSED").count(), 1, "{chain}");
     cleanup(&run);
     let _ = fs::remove_file(&snap);
     let _ = fs::remove_file(&file);

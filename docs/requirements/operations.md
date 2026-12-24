@@ -296,6 +296,27 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
     `oa-audit-verify` and by the replay of a stopped log; the watch says the chain cannot be verified, not that
     it is broken. A program from before this requirement refuses the chain as broken at the first record of action 13
     (`InvalidChain`) and cannot name it.
+- **OA-AUDIT-020** An entry of the console that comes to no record of its own has one, of action 13 (OA-AUDIT-019)
+  on the entry chain, told apart by its target.
+  - **`ENTRY REFUSED`** is an entry refused before the engine took it (no flight selected, no `ACTOR`, an `ACTOR`
+    with nobody signed in, a claim that is not the signed-in controller, a line that is no entry), or by the engine
+    with no role to record it under (a principal that is unknown or may not make it, a time in a sealed window).
+    It says what was entered, the position and the controller the entry claimed, the flight selected and the reason.
+    The principal is the position set at the console and not the one claimed, which is proved by nothing; with none
+    set it is the console itself.
+  - **The same refusal again.** A held key can refuse many times a second. The same refusal by the same position,
+    one after another, is recorded at the first and at each doubling, each with how many there were, and once more
+    when another refusal or the end of the session comes in between.
+  - **`TAKE DROPPED`** is a take that waited for its second entry and was dropped: by another take, by a selection
+    that had changed, by the next frame, by lost input or by the end of the session. It says the flight and which.
+    A take that ran out of time has the record it had (`EXPIRED`).
+  - **`PILOT TOLD`** is a word the simulated pilot of a training session was told: the word and the aircraft.
+  - **Not recorded.** The refusal of an entry that would only have changed what is shown (a selection, a line, a
+    ring, a list, a briefing) or stepped the console, unless its claim was refused. A session with no entry chain
+    has nothing to record on, and refuses every controller entry (OA-AUDIT-017). An entry refused at a limit of the
+    console is on the refusal record (OA-REG-082).
+  - The session waits for none of them; one that is lost is counted (OA-AUDIT-018). Each is an input of the log
+    (kind 59), so a replay writes the same chain.
 
 ## Release build (A1)
 

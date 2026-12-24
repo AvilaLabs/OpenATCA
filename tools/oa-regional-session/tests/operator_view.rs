@@ -194,7 +194,7 @@ fn every_refused_view_command_is_answered_and_audited_and_moves_nothing() {
 }
 
 // Derivation: without an ACTOR the console does not know which position is asking, so RANGE,
-// CENTRE and PROFILE are each refused, and nothing is logged for them or audited.
+// CENTRE and PROFILE are each refused, and no view command is logged or audited for them.
 // REQ: OA-DSP-133
 #[test]
 fn a_view_command_needs_an_actor() {

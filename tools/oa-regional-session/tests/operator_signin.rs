@@ -185,20 +185,21 @@ fn a_controller_signs_in_and_out_and_the_actor_follows_the_position() {
         mine,
         [
             "ACTOR 1: no controller is signed in at unit 1",
-            "SIGNIN UNIT 1 NONE TO ALPHA AUDIT 2",
+            "SIGNIN UNIT 1 NONE TO ALPHA AUDIT 3",
             "ACTOR 1",
             "SIGNIN REFUSED: unit 1 is held by ALPHA: use RELIEF",
             "SIGNIN REFUSED: ALPHA is already signed in at unit 1",
             "SIGNIN REFUSED: ZULU is not in the controller registry; use a name from the registry",
             "SIGNOUT REFUSED: no controller is signed in at unit 2",
-            "SIGNOUT UNIT 1 ALPHA TO NONE AUDIT 8",
+            "SIGNOUT UNIT 1 ALPHA TO NONE AUDIT 9",
             "ACTOR 1: no controller is signed in at unit 1",
         ],
         "{rows:#?}"
     );
-    // The refusals that reach the chain are audited too: the start of the session is record
-    // 1, the sign-in 2, the ACTOR 3, the four refusals 4 to 7 and the sign-out 8.
+    // The refusals are on the chain too: the start of the session is record 1, the refused ACTOR 2,
+    // the sign-in 3, the ACTOR 4, the four refusals 5 to 8, the sign-out 9 and the last ACTOR 10.
     let chain = entry_chain(&run);
+    assert_eq!(chain.matches("ENTRY REFUSED").count(), 2, "{chain}");
     assert_eq!(chain.matches("SIGN-IN-V1").count(), 6, "{chain}");
     cleanup(&run);
 }
@@ -504,8 +505,11 @@ fn an_entry_needs_a_controller_signed_in_and_a_control_is_in_the_name_of_that_po
     let selected = chain.find("POSITION SELECTED").unwrap();
     let said = "position\tunit 1\nsigned_in\tALPHA\nfrom\tnone set\n";
     assert!(chain[selected..].contains(said), "{chain}");
-    assert_eq!(chain.matches("EXERCISE").count(), 1, "one was taken");
-    assert!(chain[selected..].contains("EXERCISE"), "after the ACTOR");
+    // Both refusals have the reason that was entered, as text, one on each side of the ACTOR, and the
+    // one that was taken is behind it.
+    assert_eq!(chain.matches("ENTRY REFUSED").count(), 2, "{chain}");
+    assert_eq!(chain[..selected].matches("EXERCISE").count(), 1);
+    assert_eq!(chain[selected..].matches("EXERCISE").count(), 2);
     cleanup(&run);
 }
 

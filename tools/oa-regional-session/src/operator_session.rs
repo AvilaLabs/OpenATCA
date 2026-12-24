@@ -125,7 +125,7 @@ pub(super) fn close_on_error(mut runner: SessionRunner, error: String) -> String
 
 impl SessionRunner {
     /// The record of `change` now, by the position set at the console.
-    fn change(&self, change: Change, stamp: ClockStamp, fields: &str) -> SessionChange {
+    pub(super) fn change(&self, change: Change, stamp: ClockStamp, fields: &str) -> SessionChange {
         let first = self.batches.first().map_or(0, |batch| batch.receipt_ns);
         let at_ns = crate::runtime::regional_clock_ns(&self.runtime).unwrap_or(first);
         let stamp = crate::entry_audit::Stamp {
@@ -151,6 +151,10 @@ impl SessionRunner {
         fields: &str,
     ) -> Result<(), String> {
         let change = self.change(change, stamp, fields);
+        self.record(change)
+    }
+
+    pub(super) fn record(&mut self, change: SessionChange) -> Result<(), String> {
         self.input(&LogInput::Audit(
             crate::input_log_audit::AuditInput::Session(change),
         ))
@@ -174,10 +178,23 @@ impl SessionRunner {
     }
 
     fn end_recorded(&mut self, until: Instant) -> Result<(), String> {
+        let stamp = clock_stamp(self.wall_start)?;
+        let take = crate::runtime::regional_pending_take(&self.runtime).map(|take| {
+            let fields = super::refusals::dropped_fields(&take, "the session ended");
+            self.change(Change::TakeDropped, stamp, &fields)
+        });
+        for change in [self.refused.due(), take].into_iter().flatten() {
+            // One that is lost is counted, and does not stand in the way of the end.
+            let _ = crate::session_change::record_session_change(
+                &mut self.runtime,
+                self.log.as_mut(),
+                change,
+            );
+        }
         let lost = crate::runtime::regional_entries_unrecorded(&self.runtime);
         let reason = self.ended.as_deref().unwrap_or("the end of the script");
         let fields = reason_field(reason);
-        let mut end = self.change(Change::End, clock_stamp(self.wall_start)?, &fields);
+        let mut end = self.change(Change::End, stamp, &fields);
         if reason != QUIT_ENTERED {
             // Nobody at the position ended it; the position that was set is in the details.
             end.principal = oa_audit_core::CONSOLE_PRINCIPAL;

@@ -6,6 +6,13 @@ use super::RegionalRuntime;
 use crate::commands;
 use crate::entry_held::{Append, Mode, Record, Sink};
 
+/// The take that waits for its second entry, if one does.
+pub(crate) fn regional_pending_take(
+    runtime: &RegionalRuntime,
+) -> Option<oa_display::interaction::PendingTake> {
+    oa_display::interaction::take_pending(&runtime.interaction)
+}
+
 /// Puts `event` on the entry chain, through the outbox in a session that defers its records. `None`
 /// when the session keeps no chain.
 pub(crate) fn regional_append_unwaited(

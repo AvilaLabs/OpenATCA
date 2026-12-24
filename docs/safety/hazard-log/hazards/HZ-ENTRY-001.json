@@ -52,7 +52,8 @@
     "OA-AUDIT-015",
     "OA-AUDIT-017",
     "OA-AUDIT-018",
-    "OA-AUDIT-019"
+    "OA-AUDIT-019",
+    "OA-AUDIT-020"
   ],
   "source_refs": [
     {
@@ -61,7 +62,7 @@
     },
     {
       "document": "docs/requirements/operations.md",
-      "locator": "OA-AUDIT-015 and OA-AUDIT-017 through OA-AUDIT-019"
+      "locator": "OA-AUDIT-015 and OA-AUDIT-017 through OA-AUDIT-020"
     }
   ],
   "verification_refs": [
@@ -929,6 +930,21 @@
       "requirement_id": "OA-AUDIT-019",
       "file": "tools/oa-regional-session/src/operator_session_tests.rs",
       "test_name": "an_end_the_chain_does_not_take_is_told_and_the_close_goes_on"
+    },
+    {
+      "requirement_id": "OA-AUDIT-020",
+      "file": "tools/oa-regional-session/src/operator_refusals_tests.rs",
+      "test_name": "a_refused_entry_is_on_the_chain_and_the_same_one_again_is_counted"
+    },
+    {
+      "requirement_id": "OA-AUDIT-020",
+      "file": "tools/oa-regional-session/src/operator_refusals_tests.rs",
+      "test_name": "a_refusal_says_what_was_claimed_and_a_run_the_end_cuts_is_recorded_whole"
+    },
+    {
+      "requirement_id": "OA-AUDIT-020",
+      "file": "tools/oa-regional-session/src/operator_refusals_tests.rs",
+      "test_name": "a_take_that_is_dropped_is_on_the_chain_with_why"
     }
   ],
   "proof_refs": []

@@ -48,7 +48,8 @@ pub enum Action {
     /// principal of the entry that resumed it.
     ChainGap = 12,
     /// The session itself: its start, its end, its terminal left and taken back, the position its
-    /// entries are made from. The target says which ([`SESSION_START`] and those after it).
+    /// entries are made from, and the entries that came to no record of their own. The target says
+    /// which ([`SESSION_START`] and those after it).
     SessionChange = 13,
 }
 
@@ -59,6 +60,9 @@ pub const SESSION_END: &str = "SESSION END";
 pub const TERMINAL_AWAY: &str = "TERMINAL AWAY";
 pub const TERMINAL_BACK: &str = "TERMINAL BACK";
 pub const POSITION_SELECTED: &str = "POSITION SELECTED";
+pub const ENTRY_REFUSED: &str = "ENTRY REFUSED";
+pub const TAKE_DROPPED: &str = "TAKE DROPPED";
+pub const PILOT_TOLD: &str = "PILOT TOLD";
 
 /// The principal of a [`Action::SessionChange`] record made with no position set: the program
 /// itself. It is no person and no position, and no registry needs to name it.

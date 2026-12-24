@@ -460,6 +460,12 @@ fn the_pilot_answers_a_word_and_an_altitude_entry_after_its_delay() {
         assert!(!said(number, "TRN101 CLIMBING 15000"), "frame {number}");
     }
     assert!(said(8, "TRN101 CLIMBING 15000"));
+    // The word is on the entry chain, by the position it was told from.
+    let chain = fs::read(run.output.join("entry-audit.log")).unwrap();
+    let chain = String::from_utf8_lossy(&chain).into_owned();
+    let told = chain.split("PILOT TOLD").nth(1).expect("one was told");
+    assert!(told.contains("position\tunit 1\n"), "{told}");
+    assert!(told.contains("told\tHeading(180)\n"), "{told}");
     let _ = fs::remove_file(snap);
 }
 

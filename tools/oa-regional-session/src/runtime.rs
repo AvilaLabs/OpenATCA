@@ -41,7 +41,7 @@ mod presentation;
 mod unwaited;
 pub use host_power::{regional_set_node, regional_set_power};
 pub(crate) use presentation::{ScopeIn, StandalonePresentation};
-pub(crate) use unwaited::regional_append_unwaited;
+pub(crate) use unwaited::{regional_append_unwaited, regional_pending_take};
 pub use unwaited::{regional_queue_entry, regional_record_entry};
 
 const DEFAULT_SESSION_NAMESPACE: u16 = 1;

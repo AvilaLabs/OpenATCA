@@ -12,13 +12,13 @@ use oa_audit_log::shell::test_hooks;
 
 /// The session records of the chain `path`: the target, the principal and the details of each, and
 /// whether the last record of the chain is one of them.
-struct Told {
-    records: Vec<(String, u64, String)>,
+pub(super) struct Told {
+    pub(super) records: Vec<(String, u64, String)>,
     last: bool,
 }
 
 impl Told {
-    fn of(path: &Path) -> Self {
+    pub(super) fn of(path: &Path) -> Self {
         let mut told = Self {
             records: Vec::new(),
             last: false,
@@ -39,12 +39,12 @@ impl Told {
         told
     }
 
-    fn targets(&self) -> Vec<&str> {
+    pub(super) fn targets(&self) -> Vec<&str> {
         self.records.iter().map(|(t, _, _)| t.as_str()).collect()
     }
 
     /// The value of `field` in record `at`.
-    fn field(&self, at: usize, field: &str) -> &str {
+    pub(super) fn field(&self, at: usize, field: &str) -> &str {
         let details = &self.records[at].2;
         let mut lines = details.lines().filter_map(|line| line.split_once('\t'));
         lines.find(|(name, _)| *name == field).expect(field).1
@@ -52,7 +52,7 @@ impl Told {
 }
 
 /// Replays `log` into a chain of its own beside `output` and gives its bytes.
-fn replayed_chain(log: &Path, output: &Path) -> Vec<u8> {
+pub(super) fn replayed_chain(log: &Path, output: &Path) -> Vec<u8> {
     let dir = output.join("replay");
     fs::create_dir(&dir).unwrap();
     let mut side = InputSide::in_dir(&dir);
@@ -64,7 +64,7 @@ fn replayed_chain(log: &Path, output: &Path) -> Vec<u8> {
     oa_sealed::read(dir.join(ENTRY_AUDIT_FILE)).unwrap()
 }
 
-fn remove(output: &Path, log: &Path) {
+pub(super) fn remove(output: &Path, log: &Path) {
     let _ = fs::remove_file(crate::input_log_file::evidence_path(log));
     let _ = fs::remove_file(log);
     let _ = fs::remove_dir_all(output);

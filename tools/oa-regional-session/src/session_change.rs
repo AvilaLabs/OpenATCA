@@ -1,6 +1,6 @@
 //! What the session itself does, on the entry chain (OA-AUDIT-019): its start, with what it was
 //! started on; its end, with why; its terminal left and taken back; the position its entries are
-//! made from.
+//! made from; and of the entries, those that never came to a record of their own (OA-AUDIT-020).
 //!
 //! Each is an input of the log (record kind [`KIND`]) that holds the text of its record, so a replay
 //! writes the same chain, byte for byte. It changes nothing else: no flight, no alert, no picture.
@@ -37,10 +37,13 @@ pub enum Change {
     TerminalAway,
     TerminalBack,
     PositionSelected,
+    EntryRefused,
+    TakeDropped,
+    PilotTold,
 }
 
 impl Change {
-    const ALL: [(u8, Change, &'static str); 5] = [
+    const ALL: [(u8, Change, &'static str); 8] = [
         (1, Change::Start, oa_audit_core::SESSION_START),
         (2, Change::End, oa_audit_core::SESSION_END),
         (3, Change::TerminalAway, oa_audit_core::TERMINAL_AWAY),
@@ -50,6 +53,9 @@ impl Change {
             Change::PositionSelected,
             oa_audit_core::POSITION_SELECTED,
         ),
+        (6, Change::EntryRefused, oa_audit_core::ENTRY_REFUSED),
+        (7, Change::TakeDropped, oa_audit_core::TAKE_DROPPED),
+        (8, Change::PilotTold, oa_audit_core::PILOT_TOLD),
     ];
 
     fn row(self) -> (u8, &'static str) {
@@ -122,7 +128,7 @@ impl SessionChange {
         }
     }
 
-    fn event(&self) -> Result<Event, String> {
+    pub(crate) fn event(&self) -> Result<Event, String> {
         let bad = |error: oa_audit_core::AuditError| format!("session record: {error:?}");
         let (target, target_len) =
             oa_audit_core::target(self.change.row().1.as_bytes()).map_err(bad)?;

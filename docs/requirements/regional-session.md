@@ -480,7 +480,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   record is neither counted nor drawn, and a command refused before its family saw it leaves no record. An
   expired take of a session that defers its records is an input of its own (kind 55), since the entry record of
   kind 18 queues nothing there. What the session itself does (its start, its end, its terminal, its position) is an input of
-  kind 59 with the clock readings and the text of its record (OA-AUDIT-019). A rule a program does not know is refused by name. The log of `run` and of the
+  kind 59 with the clock readings and the text of its record (OA-AUDIT-019, OA-AUDIT-020). A rule a program does not know is refused by name. The log of `run` and of the
   console replays with any of their options on together: the records a program writes before its first step (the
   start of the entry chain, the digests of the files, the features turned on) are taken in the order it writes them.
 - **OA-REG-078** A failing input log never stops the session or withholds a frame. The log stops where it is, the
@@ -1214,8 +1214,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   log, in any frame's evidence or in any digest a replay is compared with, so a replay carries no refusal and a
   session with refusals replays to the entry chain it made live. The file is named in the run's `manifest.tsv`
   (`refusal_audit`) with its hash and is not part of a bundle (a bundle is made from the console-less scale load).
-  With no position selected no unit made the entry, so the record does not attribute it to one and writes nothing;
-  the console row's count still has it.
+  With no position selected no unit made the entry: the record names the console itself (`ENTRY REFUSED`, OA-AUDIT-020).
   - **Actions.** A numbered entry has a u64 ordinal and a session has no limit on how many it makes: the 4,097th
     and every later one is taken as the first was. Only the largest ordinal (2^64 - 1, which a session cannot
     reach) ends the numbering, with `operator action ordinal overflow; REPORT TO TECHNICIAN`. The row `ACTION

@@ -1,6 +1,8 @@
 //! Operated recorded-session console (shell, B1/B3/C6). Recorded source times remain replay
 //! cutoffs; command receipt times are the next recorded cutoff, never a live-clock assertion.
 
+#[path = "operator_refusals.rs"]
+mod refusals;
 #[path = "operator_session.rs"]
 mod session;
 #[path = "operator_terminal.rs"]
@@ -1478,6 +1480,8 @@ struct SessionRunner {
     log_stopped: Option<(crate::log_stop::StopNote, Option<String>)>,
     /// Why the session ended, for the record of its end; `None` while it runs.
     ended: Option<String>,
+    /// The entry being made and the run of refusals it may add to (OA-AUDIT-020).
+    refused: refusals::Refused,
 }
 
 /// How far the journal has got with a log that stopped.
@@ -1604,6 +1608,7 @@ impl SessionRunner {
     fn input(&mut self, input: &LogInput) -> Result<Applied, String> {
         self.poll_recordings()?;
         self.show_resolved()?;
+        let lost = crate::runtime::regional_entries_unrecorded(&self.runtime);
         let applied = match self.log.as_mut() {
             Some(log) => log.apply_at_once(&mut self.runtime, input),
             None => apply_with(&mut self.runtime, &mut self.side, input),
@@ -1611,6 +1616,7 @@ impl SessionRunner {
         self.row_ticket = self.log.as_mut().and_then(FileLog::take_audit_ticket);
         self.patch_settled()?;
         self.tell_log_stop()?;
+        self.note_command_refused(&applied.outcome, lost)?;
         Ok(applied)
     }
 
@@ -2201,84 +2207,6 @@ impl SessionRunner {
         }
     }
 
-    /// Refuses the one entry that ran into `limit`: counted, journaled while the journal has room,
-    /// and drawn on the console row at the first refusal and at each doubling of the count (the
-    /// redraws are bounded by the reserve, not by how often the entry is tried). Nothing about
-    /// the entry is applied and no input is logged for it.
-    fn refuse_at_limit(&mut self, limit: Limit) -> Result<(), String> {
-        let count = self.limits.slot(limit);
-        *count = count.saturating_add(1);
-        let refused = *count;
-        let ordinal = self.next_action;
-        let row = limit.row(refused);
-        self.journal_event(format!("REFUSAL\t{ordinal}\t{row}\n"))?;
-        // The record goes to the disk on a thread of its own, so the row is drawn at once. A record
-        // the queue cannot take is lost: the row says so, whether or not it is one of the rows the
-        // count of refusals draws.
-        let queued = self.record_limit_refusal(&row)?;
-        if refused.is_power_of_two() || !queued {
-            let row = if queued {
-                row
-            } else {
-                format!("{row}; REFUSAL NOT RECORDED; REPORT TO TECHNICIAN")
-            };
-            self.refusal_row_noted(&row, ordinal)?;
-        }
-        Ok(())
-    }
-
-    /// Puts a limit-refused entry on the refusal record: the position the console is set to and
-    /// the controller signed on at it, `none` when nobody is. With no position set there is no
-    /// unit that made the entry, and the record does not attribute it to one: nothing is recorded,
-    /// and the refusal is left to the console row's count. The record is a hash chain of its own
-    /// (same principals, same text rules as the entry chain) and not the entry chain: a refusal is
-    /// not an input, so it is not in the input log, and a replay carries neither it nor a chain
-    /// position it would have moved (OA-REG-082).
-    fn record_limit_refusal(&mut self, row: &str) -> Result<bool, String> {
-        let Some(unit) = self.actor else {
-            return Ok(true);
-        };
-        let controller = crate::runtime::regional_signin_holder(&self.runtime, unit);
-        let clocks = clock_stamp(self.wall_start)?;
-        let record = crate::entry_audit::EntryRecord {
-            actor_unit: unit,
-            identity: FlightIdentity {
-                gufi: [0; 16],
-                aircraft_address: 0,
-                centre: [0; 4],
-                plan_id: [0; 12],
-            },
-            intent: Intent::UndoLast,
-            prior: None,
-            new_value: None,
-            result: crate::entry_audit::EntryResult::LimitRefused {
-                unit,
-                controller,
-                row,
-            },
-            time_ns: self.current_frame.as_ref().map_or(0, |frame| {
-                u64::try_from(frame.surveillance.time_ns).unwrap_or(0)
-            }),
-            wall_ms: clocks.wall_ms,
-            monotonic_ns: clocks.monotonic_ns,
-        };
-        if self.refusal_writer.is_none() {
-            let path = std::path::absolute(self.output.join(REFUSAL_AUDIT_FILE))
-                .map_err(|e| format!("refusal record path: {e}"))?;
-            self.refusal_writer = Some(crate::refusal_writer::RefusalWriter::new(
-                path,
-                crate::entry_audit::local_unit_registry()?,
-            ));
-        }
-        match self.refusal_writer.as_mut() {
-            Some(writer) => {
-                let event = crate::entry_audit::event_of(writer.registry(), &record)?;
-                Ok(writer.submit(event))
-            }
-            None => Ok(true),
-        }
-    }
-
     /// A journal row that is not an entry's own: dropped, and counted, when the journal has no
     /// room left before the QUIT's. Never an error.
     fn journal_push(&mut self, row: String) -> Result<(), String> {
@@ -2426,6 +2354,7 @@ impl SessionRunner {
         oa_display_interface::encode_request(request, &mut bytes)
             .map_err(|e| format!("entry request not encodable: {}", e.reason()))?;
         self.input(&LogInput::EntryRequest(bytes))?;
+        self.entering(request, &validated);
         let action = match validated {
             Ok(action) => action,
             Err(reason) => {
@@ -2632,6 +2561,7 @@ impl SessionRunner {
                 stamp.wall_ms, stamp.monotonic_ns
             ),
         )?;
+        self.entering_text(&format!("{word:?}"));
         if let Err(refused) = self.links.admit_entry(crate::training::pilot_word(word)) {
             self.refusal(ordinal, &refused.text)?;
             return Ok(false);
@@ -2656,7 +2586,10 @@ impl SessionRunner {
             return Ok(false);
         };
         match trainer.pilot_entry(selected.view.address, entry) {
-            Ok(text) => self.update_overlay(&text, ordinal, stamp)?,
+            Ok(text) => {
+                self.pilot_was_told(entry, selected.view.address, stamp)?;
+                self.update_overlay(&text, ordinal, stamp)?;
+            }
             Err(reason) => self.refusal(ordinal, &reason)?,
         }
         Ok(false)
@@ -2668,10 +2601,7 @@ impl SessionRunner {
             self.refusal(ordinal, "no recorded receipt group remains; enter QUIT")?;
             return Ok(());
         };
-        if matches!(
-            self.input(&LogInput::TakeCancel)?.outcome,
-            Outcome::Cancel(true)
-        ) {
+        if self.drop_take("the next frame was entered")? {
             operator_journal_push(
                 &mut self.journal,
                 format!("TAKE_CANCEL\t{ordinal}\tnext frame\n"),
@@ -2684,6 +2614,7 @@ impl SessionRunner {
             let refused_commands = core::mem::take(&mut self.queue);
             batch_full_refused = refused_commands.len();
             for command in &refused_commands {
+                self.entering_text(&format!("{:?}", command.request.intent));
                 self.refusal(
                     command.ordinal,
                     "queued command refused: receipt batch full; enter the command again",
@@ -3899,7 +3830,8 @@ impl SessionRunner {
                 let line = crate::track_control::receipt_line(unit, &receipt);
                 sequence_words(line, receipt.audit_sequence)
             }
-            Err(refusal) => return self.refusal(ordinal, &refusal.reason),
+            // On the chain already, by the engine or by [`Self::input`].
+            Err(refusal) => return self.show_refusal(ordinal, &refusal.reason),
         };
         operator_journal_push(
             &mut self.journal,
@@ -4408,6 +4340,9 @@ impl SessionRunner {
         let Some(preview) = self.preview(selected, intent, ordinal)? else {
             return Ok(());
         };
+        if let Some(older) = crate::runtime::regional_pending_take(&self.runtime) {
+            self.take_dropped(&older, "another take was entered", stamp)?;
+        }
         self.input(&LogInput::TakeArm {
             identity: selected.identity,
             generation: selected.view.generation,
@@ -4441,6 +4376,7 @@ impl SessionRunner {
             TakeConfirm::Expired(take) => self.take_expired(take, ordinal, stamp),
             TakeConfirm::Confirmed(take) => {
                 if !take_matches(self.selected, &take) {
+                    self.take_dropped(&take, "the selection had changed", stamp)?;
                     return self.refusal(ordinal, "TAKE REFUSED: SELECTION CHANGED; SELECT the flight and enter the take again");
                 }
                 self.queue_checked(Intent::TakeHandoff(take.unit), ordinal, stamp)
@@ -4607,26 +4543,6 @@ impl SessionRunner {
                 crate::code_bank_session::with_notice(&cut, Some(&notice), MAX_ACTION_BYTES)
             }
             None => cut,
-        }
-    }
-
-    fn refusal(&mut self, ordinal: u64, reason: &str) -> Result<(), String> {
-        self.runtime
-            .note_console_entry(ordinal, oa_display_interface::ENTRY_REFUSED, reason);
-        operator_journal_push(
-            &mut self.journal,
-            format!(
-                "REFUSAL\t{ordinal}\t{}\n",
-                reason.replace(['\t', '\n'], " ")
-            ),
-        )?;
-        let ordinary_left = self.console_redraws.used()
-            < crate::surveillance::MAX_PRESENTATION_UPDATES - PRESENTATION_REFUSAL_RESERVE;
-        if self.current_frame.is_some() && ordinary_left {
-            self.show_row(reason, ordinal, clock_stamp(self.wall_start)?, false)?;
-            Ok(())
-        } else {
-            self.refusal_row(reason, ordinal)
         }
     }
 
@@ -4817,7 +4733,7 @@ impl SessionRunner {
     fn input_lost(&mut self, ordinal: u64, kind: &str, stamp: ClockStamp) -> Result<(), String> {
         let discarded = self.queue.len();
         self.queue.clear();
-        self.input(&LogInput::TakeCancel)?;
+        self.drop_take("the keyboard's input was lost")?;
         self.input_loss_unresolved = true;
         self.selected = None;
         self.pointed = None;
@@ -4838,29 +4754,6 @@ impl SessionRunner {
             ),
         )?;
         Ok(())
-    }
-
-    fn reject_input(&mut self, reason: &str, stamp: ClockStamp) -> Result<(), String> {
-        if let Some(limit) = self.entry_limit(false) {
-            return self.refuse_at_limit(limit);
-        }
-        self.next_action = self
-            .next_action
-            .checked_add(1)
-            .ok_or("operator action ordinal overflow; REPORT TO TECHNICIAN")?;
-        let ordinal = self.next_action;
-        let cutoff = self
-            .current_frame
-            .as_ref()
-            .map_or(0, |frame| frame.surveillance.time_ns);
-        operator_journal_push(
-            &mut self.journal,
-            format!(
-                "ACTION_REJECTED\t{ordinal}\t{}\t{}\t{cutoff}\t{reason}\n",
-                stamp.wall_ms, stamp.monotonic_ns
-            ),
-        )?;
-        self.refusal(ordinal, reason)
     }
 }
 
@@ -5251,6 +5144,7 @@ fn init_runner_with_holds(
         stop_told: StopTold::Nothing,
         log_stopped: None,
         ended: None,
+        refused: refusals::Refused::default(),
         polling: false,
         side,
         fill: crate::fill_monitor::FillMonitor::default(),
@@ -8634,10 +8528,10 @@ mod entry_console_tests {
 
     // Derivation: every refusal below is a command that must change nothing. Each one is journaled
     // with its reason, the conflict-alert strip notice stays absent and no terrain row shows an
-    // inhibit. Unknown principal 99, monitor 52 and principal 0 are refused before an audit record
-    // can be made (no valid role); the other five are refused by the facility policy or the role
-    // claim and each is on the chain as refused, so the chain holds exactly 5 records.
-    // REQ: OA-CA-062
+    // inhibit. Unknown principal 99, monitor 52 and principal 0 have no role to record a command
+    // under: the console records those three refusals as its own, with the line that was entered. The
+    // other eight are refused by the facility policy or the role claim and are on the chain as such.
+    // REQ: OA-CA-062, OA-AUDIT-020
     #[test]
     fn a_refused_control_command_changes_nothing_and_says_why() {
         let (mut runner, output) = control_runner("ca-control-refused");
@@ -8666,8 +8560,12 @@ mod entry_console_tests {
         run(&mut runner, 0, "NEXT");
         assert!(scope_rows(&runner, "CA SUPPRESSIONS").is_empty());
         assert!(scope_rows(&runner, "MSAW ").is_empty());
-        // 3 refused before audit; 8 on the chain as refused.
-        assert_eq!(audit_records(&runner, &output), 8);
+        assert_eq!(audit_records(&runner, &output), 11);
+        let chain = fs::read(output.join(ENTRY_AUDIT_FILE)).unwrap();
+        let chain = String::from_utf8_lossy(&chain).into_owned();
+        assert_eq!(chain.matches("ENTRY REFUSED").count(), 3);
+        let named = "entry\tCaControl ControlEntry 99 2 EXERCISE 60 ";
+        assert_eq!(chain.matches(named).count(), 1, "who it named, and why");
         let _ = fs::remove_dir_all(output);
     }
 
@@ -8844,7 +8742,7 @@ mod entry_console_tests {
 
     // Derivation: ABD201 holds a flight owned by SECTOR1 (unit 1) and ABD202 has none, 7 km east of
     // it: an intruder alert and no conflict alert. With ABD201 selected, unit 2 names ABD202 and is
-    // refused, unaudited, for the reason of JO 7110.65BB 5-14-6c.4 (the position owns neither
+    // refused by the console, for the reason of JO 7110.65BB 5-14-6c.4 (the position owns neither
     // flight); unit 1 names it and the entry is accepted, audited as an acknowledgement, although
     // ABD202 is no bound flight; the alert is then listed suppressed in the next frame.
     // REQ: OA-CA-085
@@ -8858,7 +8756,11 @@ mod entry_console_tests {
         run(&mut runner, 0, "ACTOR 2");
         run(&mut runner, 0, "CA_SUPPRESS ABD202");
         assert_eq!(control_count(&runner), 0, "refused before any command");
-        assert_eq!(audit_records(&runner, &output), 1, "the position's alone");
+        assert_eq!(
+            audit_records(&runner, &output),
+            2,
+            "the position's, and the console's of the refusal"
+        );
         assert!(
             crate::runtime::regional_text_rows_for_test(&runner.runtime)
                 .iter()
@@ -8873,7 +8775,7 @@ mod entry_console_tests {
             "{}",
             last_control(&runner)
         );
-        assert_eq!(audit_records(&runner, &output), 3);
+        assert_eq!(audit_records(&runner, &output), 4);
         run(&mut runner, 0, "NEXT");
         let shown = runner.runtime.presentation_frame().expect("a frame");
         assert!(shown.alerts.iter().any(|a| {
@@ -9318,21 +9220,30 @@ mod entry_console_tests {
 
     // Derivation: an entry that meets a limit is recorded on a refusal record of its own, a hash
     // chain beside the entry chain, so the entry chain is the same bytes with and without it and a
-    // replay, which does not carry the refusal, makes the chain the live session made. With no
-    // position set nothing is recorded (the console row's count is the record); with one set the
-    // record holds each refusal in order with the position's unit and `none` for the controller.
+    // replay, which does not carry the refusal, makes the chain the live session made. The record
+    // holds each refusal in order: with no position set by the console itself, with one set by the
+    // position's unit, and `none` for the controller.
     // REQ: OA-REG-082
     #[test]
     fn an_entry_refused_at_a_limit_is_recorded_on_the_refusal_record_and_not_the_entry_chain() {
         let (mut runner, output) = ready("limit-audit");
         let refusals = output.join(REFUSAL_AUDIT_FILE);
         pad_journal_to(&mut runner, MAX_OPERATOR_JOURNAL_BYTES - JOURNAL_CLOSE_ROOM);
-        // No position is set: no unit made the entry, so nothing is recorded, and the console
-        // row still counts it.
         assert_eq!(runner.actor, None);
         run(&mut runner, 0, "ACTOR 2");
         assert_eq!(runner.limits.refused(), [0, 1]);
-        assert!(!refusals.exists());
+        let writer = runner.refusal_writer.as_mut().unwrap();
+        assert!(writer.drain(std::time::Duration::from_secs(5)));
+        let mut by = Vec::new();
+        oa_audit_log::shell::read_records(&refusals, writer.checkpoint().unwrap(), &mut |record| {
+            let text = String::from_utf8_lossy(&record.event.details).into_owned();
+            by.push((
+                record.event.principal,
+                text.contains("JOURNAL FULL; 1 REFUSED"),
+            ));
+        })
+        .unwrap();
+        assert_eq!(by, [(oa_audit_core::CONSOLE_PRINCIPAL, true)]);
         let (mut runner, output2) = ready("limit-audit-unit");
         run(&mut runner, 0, "ACTOR 1");
         let entry_chain = || fs::read(output2.join(ENTRY_AUDIT_FILE)).unwrap_or_default();

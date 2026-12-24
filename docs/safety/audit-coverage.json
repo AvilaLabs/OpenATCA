@@ -161,25 +161,29 @@
     },
     {
       "name": "take_cancelled",
-      "class": "GAP",
-      "what": "A take is armed and then dropped by another entry or by selecting another flight.",
-      "file": "tools/oa-regional-session/src/operator.rs",
-      "function": "enter",
+      "class": "RECORDED AFTER",
+      "what": "A take is armed and then dropped: by another take, a changed selection, the next frame, lost input or the end of the session.",
+      "file": "tools/oa-regional-session/src/operator_refusals.rs",
+      "function": "take_dropped",
       "inputs": [
         "TakeArm",
         "TakeCancel"
       ],
-      "record": "the input log and the operator journal; not the entry chain",
-      "when": "none",
-      "named": "nobody",
-      "on_failure": "Does not apply: no audit record is made.",
-      "reason": "No flight changes and nothing is asked of the other position, so the chain does not hold it; a reader of the chain alone does not see the first of the two entries."
+      "record": "the entry chain, TAKE DROPPED, with the flight and why; also the input log and the operator journal",
+      "when": "after",
+      "named": "position, or the console with none set",
+      "on_failure": "The record is counted and shown on the strip, ENTRY NOT AUDITED n; the take is dropped all the same.",
+      "reason": "No flight changes and nothing is asked of the other position.",
+      "test": "tools/oa-regional-session/src/operator_refusals_tests.rs::a_take_that_is_dropped_is_on_the_chain_with_why",
+      "actions": [
+        "SessionChange"
+      ]
     },
     {
       "name": "entry_refused_at_a_limit",
       "class": "RECORDED AFTER",
       "what": "An entry the console cannot take because its journal or its redraw limit is reached, with a position set.",
-      "file": "tools/oa-regional-session/src/operator.rs",
+      "file": "tools/oa-regional-session/src/operator_refusals.rs",
       "function": "record_limit_refusal",
       "record": "refusal-audit.log, a chain of its own",
       "when": "after",
@@ -190,30 +194,38 @@
     },
     {
       "name": "limit_refusal_with_no_position",
-      "class": "GAP",
+      "class": "RECORDED AFTER",
       "what": "The same refusal when no ACTOR is set.",
-      "file": "tools/oa-regional-session/src/operator.rs",
+      "file": "tools/oa-regional-session/src/operator_refusals.rs",
       "function": "record_limit_refusal",
-      "record": "the count of the console row and the LIMIT_REFUSALS row of the journal",
-      "when": "none",
-      "named": "nobody",
-      "on_failure": "Does not apply: no audit record is made.",
-      "reason": "There is no unit to attribute the entry to and the record format needs one."
+      "record": "refusal-audit.log, ENTRY REFUSED, as the refusal with a position set is; also the count of the console row and the LIMIT_REFUSALS row of the journal",
+      "when": "after",
+      "named": "the console",
+      "on_failure": "As for a refusal with a position set: the console row and the manifest say that a refusal was not recorded.",
+      "reason": "There is no unit to attribute the entry to, and the record says so.",
+      "test": "tools/oa-regional-session/src/operator.rs::an_entry_refused_at_a_limit_is_recorded_on_the_refusal_record_and_not_the_entry_chain",
+      "actions": [
+        "SessionChange"
+      ]
     },
     {
       "name": "entry_refused_before_the_engine",
-      "class": "GAP",
+      "class": "RECORDED AFTER",
       "what": "An entry the console refuses before the session takes it: no flight selected, no ACTOR, a claim that is not the signed-in controller, an unknown word.",
-      "file": "tools/oa-regional-session/src/operator.rs",
+      "file": "tools/oa-regional-session/src/operator_refusals.rs",
       "function": "refusal",
       "inputs": [
         "EntryRequest"
       ],
-      "record": "the input log (the request) and the REFUSAL row of the operator journal; not the entry chain",
-      "when": "none",
-      "named": "nobody",
-      "on_failure": "Does not apply: no audit record is made.",
-      "reason": "Nothing changes, but an entry made under another controller's name is refused with no record on the chain. The request in the input log carries the name claimed."
+      "record": "the entry chain, ENTRY REFUSED, with what was entered, what it claimed and why; also the input log (the request) and the REFUSAL row of the operator journal",
+      "when": "after",
+      "named": "position, or the console with none set; what the entry claimed is in the details",
+      "on_failure": "The record is counted and shown on the strip, ENTRY NOT AUDITED n; the refusal stands.",
+      "reason": "Nothing changes. The same refusal again is counted in one record at each doubling. An entry that only shows something has no record of its refusal unless its claim was refused.",
+      "test": "tools/oa-regional-session/src/operator_refusals_tests.rs::a_refused_entry_is_on_the_chain_and_the_same_one_again_is_counted",
+      "actions": [
+        "SessionChange"
+      ]
     },
     {
       "name": "alert_suppression",
@@ -641,16 +653,19 @@
     },
     {
       "name": "command_refused_with_no_record",
-      "class": "GAP",
-      "what": "A command of the families above that is refused because its principal is not allowed, its time is in a sealed window, or the session keeps no chain.",
-      "file": "tools/oa-regional-session/src/holds.rs",
-      "function": "run_with",
-      "record": "the REFUSAL row of the operator journal; not the entry chain",
-      "when": "none",
-      "named": "nobody",
-      "on_failure": "Does not apply: no audit record is made.",
-      "test": "tools/oa-regional-session/src/holds_tests.rs::the_unaudited_refusals_name_their_reason_and_write_no_record",
-      "reason": "There is no role to record it under, or no chain. A denied attempt is therefore not on the chain."
+      "class": "RECORDED AFTER",
+      "what": "A command of the families above that is refused because its principal is not allowed or its time is in a sealed window, so that there is no role to record the command itself under.",
+      "file": "tools/oa-regional-session/src/operator_refusals.rs",
+      "function": "note_command_refused",
+      "record": "the entry chain, ENTRY REFUSED, with the command entered and why; also the operator journal",
+      "when": "after",
+      "named": "position, or the console with none set; what the entry claimed is in the details",
+      "on_failure": "The record is counted and shown on the strip, ENTRY NOT AUDITED n; the refusal stands.",
+      "test": "tools/oa-regional-session/src/operator.rs::a_refused_control_command_changes_nothing_and_says_why",
+      "reason": "The principal the command names is in the details and not the one of the record: it was not allowed. A session that keeps no chain has nothing to record on and refuses every entry (OA-AUDIT-017).",
+      "actions": [
+        "SessionChange"
+      ]
     },
     {
       "name": "entry_with_no_chain",
@@ -689,7 +704,7 @@
       "named": "position, and the controller signed in there",
       "on_failure": "The record is counted and shown on the strip, ENTRY NOT AUDITED n; the position is selected all the same.",
       "test": "tools/oa-regional-session/tests/operator_signin.rs::an_entry_needs_a_controller_signed_in_and_a_control_is_in_the_name_of_that_position",
-      "reason": "It is on the chain ahead of every entry made under it. With --controllers the unit must have a signed-in controller; a session started with --no-sign-in names the unit only. A refused ACTOR has no record.",
+      "reason": "It is on the chain ahead of every entry made under it. With --controllers the unit must have a signed-in controller; a session started with --no-sign-in names the unit only. A refused ACTOR is recorded as ENTRY REFUSED.",
       "actions": [
         "SessionChange"
       ]
@@ -890,7 +905,7 @@
     },
     {
       "name": "training_pilot_words",
-      "class": "GAP",
+      "class": "RECORDED AFTER",
       "what": "HEADING, SPEED and RESUME, said to the simulated pilot of a training session.",
       "file": "tools/oa-regional-session/src/operator.rs",
       "function": "pilot_told",
@@ -901,12 +916,15 @@
           "RESUME"
         ]
       },
-      "record": "the ACTION row of the operator journal; not the entry chain",
-      "when": "none",
-      "named": "nobody",
-      "on_failure": "Does not apply: no audit record is made.",
-      "test": "tools/oa-regional-session/tests/operator_training.rs::a_live_session_refuses_the_words_of_a_pilot_and_counts_them",
-      "reason": "They move simulated aircraft only, and a live session refuses them. The simulated neighbour's answers are on the chain under the other unit."
+      "record": "the entry chain, PILOT TOLD, with the word and the aircraft; also the ACTION row of the operator journal",
+      "when": "after",
+      "named": "position, or the console with none set",
+      "on_failure": "The record is counted and shown on the strip, ENTRY NOT AUDITED n; the pilot is told all the same.",
+      "test": "tools/oa-regional-session/tests/operator_training.rs::the_pilot_answers_a_word_and_an_altitude_entry_after_its_delay",
+      "reason": "They move simulated aircraft only, and a live session refuses them, which is recorded as any refusal is. The simulated neighbour's answers are on the chain under the other unit.",
+      "actions": [
+        "SessionChange"
+      ]
     },
     {
       "name": "issued_package_activated",
@@ -1575,6 +1593,11 @@
       "file": "tools/oa-regional-session/src/entry_pending.rs",
       "contains": "crate::entry_audit::append_queued(",
       "reason": "The flush: a row with no sequence is reported as lost, and its command is refused or the loss is counted."
+    },
+    {
+      "file": "tools/oa-regional-session/src/operator_session.rs",
+      "contains": "let _ = crate::session_change::record_session_change(",
+      "reason": "The last refusals and the take dropped by the end of the session, at the close. The append counts one that is not taken, and the end behind it, which the same chain would not take, is told as not recorded on the terminal and in the journal."
     }
   ],
   "unaudited_callers": [

@@ -55,7 +55,7 @@ const fn claim_free(kind: u16) -> bool {
 
 /// The kinds that change nothing but what is shown: open to whoever is at the display, signed in or
 /// not. A kind that is not here needs a claim where controllers sign in.
-const fn only_shows(kind: u16) -> bool {
+pub(crate) const fn only_shows(kind: u16) -> bool {
     matches!(
         kind,
         k::SELECT

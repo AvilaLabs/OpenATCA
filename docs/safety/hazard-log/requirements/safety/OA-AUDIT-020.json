@@ -1,0 +1,6 @@
+{
+  "id": "OA-AUDIT-020",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "An entry made under another controller's name or position is refused, and a refusal that is not on the chain hides the attempt from whoever reads it. A take that was armed and dropped, or a pilot told a word in training, is otherwise missing from the account of what a position did."
+}

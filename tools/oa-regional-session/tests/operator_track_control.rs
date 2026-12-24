@@ -178,7 +178,7 @@ fn another_positions_aircraft_is_refused_and_the_owner_is_taken_and_audited() {
 }
 
 // Derivation: a track entry with no actor, no selection or a selection that went with the frame is
-// refused in words, and nothing reaches the chain.
+// refused in words, and no track entry reaches the chain.
 // REQ: OA-TRK-456
 #[test]
 fn an_entry_with_no_actor_or_no_selection_is_refused_before_the_chain() {
