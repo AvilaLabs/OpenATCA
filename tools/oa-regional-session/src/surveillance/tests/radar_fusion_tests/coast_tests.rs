@@ -104,9 +104,7 @@ fn one_radar(mut s: Surveillance, period_ms: i64) -> (RadarSites, Surveillance) 
         period_ms as f64 / 1_000.0
     );
     let sites = parse_sites(text.as_bytes()).expect("site table");
-    let options = RadarFusionOptions {
-        registration: false,
-    };
+    let options = RadarFusionOptions::new(false);
     surveillance_attach_radar(&mut s, &sites, [7; 32], options).expect("attach radar");
     (sites, s)
 }

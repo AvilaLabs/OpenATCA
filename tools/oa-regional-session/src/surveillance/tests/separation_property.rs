@@ -707,9 +707,7 @@ fn preset_session(fused: bool, sites: &RadarSites, bytes: &[u8]) -> Surveillance
     )
     .unwrap();
     if fused {
-        let options = RadarFusionOptions {
-            registration: false,
-        };
+        let options = RadarFusionOptions::new(false);
         surveillance_attach_radar(&mut s, sites, [7; 32], options).unwrap();
     }
     s

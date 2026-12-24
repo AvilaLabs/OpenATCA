@@ -44,6 +44,13 @@ mod neighbours;
 pub(crate) mod state;
 pub use state::regional_checkpoint_clone;
 pub(crate) mod package_approval;
+mod radar_reads;
+#[cfg(test)]
+pub(crate) use radar_reads::regional_radar_drill;
+pub(crate) use radar_reads::{
+    regional_check_radar, regional_primary_targets, regional_radar_capacity,
+    regional_radar_unrecorded,
+};
 // The presentation frame the runtime publishes with each update (row w2-73).
 #[path = "presentation.rs"]
 mod presentation;
@@ -4972,33 +4979,6 @@ pub fn regional_offer_radar(
     Ok(())
 }
 
-/// Checks the site table digest and registration setting a log was written under against this
-/// session's. A session with no radar, another table or the other setting refuses and says so.
-pub(crate) fn regional_check_radar(
-    runtime: &RegionalRuntime,
-    logged: &[u8; 32],
-    registration: bool,
-) -> Result<(), String> {
-    match surveillance::surveillance_radar(&runtime.surveillance) {
-        Some(radar)
-            if radar.sites_sha256() == *logged && radar.options().registration == registration =>
-        {
-            Ok(())
-        }
-        Some(radar) => Err(format!(
-            "the log was written under radar site table {} (registration {}) and this session was given {} (registration {})",
-            oa_sha256::to_hex(logged),
-            if registration { "on" } else { "off" },
-            oa_sha256::to_hex(&radar.sites_sha256()),
-            if radar.options().registration { "on" } else { "off" }
-        )),
-        None => Err(format!(
-            "the log was written under radar site table {} and this session was given none",
-            oa_sha256::to_hex(logged)
-        )),
-    }
-}
-
 /// The digest of the special use area file, `None` when the run loaded none.
 pub fn regional_sua_sha256(runtime: &RegionalRuntime) -> Option<[u8; 32]> {
     runtime.sua_sha256
@@ -7559,23 +7539,6 @@ pub(crate) fn regional_ca_config_in_use(runtime: &RegionalRuntime) -> Option<&oa
 /// [`surveillance::surveillance_reduced_minimum`] of the runtime.
 pub(crate) fn regional_reduced_minimum(runtime: &RegionalRuntime) -> bool {
     surveillance::surveillance_reduced_minimum(&runtime.surveillance)
-}
-
-/// The rate of the radar fusion's drill, or none without a radar.
-#[cfg(test)]
-pub(crate) fn regional_radar_drill(runtime: &RegionalRuntime) -> Option<u32> {
-    surveillance::surveillance_radar(&runtime.surveillance).map(|r| r.drill())
-}
-
-/// The number of address-bearing radar plots the 3 NM mode can hold between two frames: the
-/// session's track capacity (`max_tracks` of the surveillance profile).
-pub(crate) fn regional_radar_capacity(runtime: &RegionalRuntime) -> usize {
-    runtime.profile.surveillance.max_tracks
-}
-
-/// Plots of addresses the 3 NM mode's record had no room for, the session total.
-pub(crate) fn regional_radar_unrecorded(runtime: &RegionalRuntime) -> u64 {
-    surveillance::surveillance_radar_unrecorded(&runtime.surveillance)
 }
 
 /// Starts the conflict-alert onset measurement of a recorded hour.

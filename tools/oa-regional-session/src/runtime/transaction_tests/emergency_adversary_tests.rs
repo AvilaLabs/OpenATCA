@@ -291,9 +291,7 @@ fn built(radar: bool) -> (Fixture, Option<RadarSites>) {
             &mut f.runtime,
             &sites,
             [0x5A; 32],
-            RadarFusionOptions {
-                registration: false,
-            },
+            RadarFusionOptions::new(false),
         )
         .expect("radar fusion");
         sites

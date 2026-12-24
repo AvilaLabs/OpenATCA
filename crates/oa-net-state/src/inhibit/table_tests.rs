@@ -284,5 +284,8 @@ fn the_records_of_ended_controls_are_read_back_as_written() {
     };
     let mut enc = Enc::new();
     emergency_ack_ended_encode(&ack, &mut enc);
-    assert_eq!(emergency_ack_ended_decode(&mut Dec::new(&enc.bytes)), Ok(ack));
+    assert_eq!(
+        emergency_ack_ended_decode(&mut Dec::new(&enc.bytes)),
+        Ok(ack)
+    );
 }

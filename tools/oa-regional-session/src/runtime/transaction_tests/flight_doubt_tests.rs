@@ -73,9 +73,7 @@ fn drawn_with_radar(flights: &[(u128, u8, &str)], scan_seconds: &[i64]) -> Vec<S
         &mut runtime,
         &crate::radar_input::parse_sites(sites.as_bytes()).expect("one site"),
         [7; 32],
-        crate::radar_fusion::RadarFusionOptions {
-            registration: false,
-        },
+        crate::radar_fusion::RadarFusionOptions::new(false),
     )
     .expect("radar fusion");
     drawn_by(runtime, flights, scan_seconds)

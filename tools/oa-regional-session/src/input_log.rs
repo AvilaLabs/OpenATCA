@@ -286,12 +286,12 @@ pub enum LogInput {
     TerrainVolumes {
         sha256: [u8; 32],
     },
-    /// The SHA-256 of the radar site table the run was given and whether registration is on
-    /// (OA-REG-098), logged before the first step so a replay given another table, none, or the
-    /// other setting is refused by name. Written only by a run that has radar.
+    /// The SHA-256 of the radar site table the run was given and its radar options (OA-REG-098),
+    /// logged before the first step so a replay given another table, none, or other options is
+    /// refused by name. Written only by a run that has radar.
     RadarSetup {
         sha256: [u8; 32],
-        registration: bool,
+        options: crate::radar_fusion::RadarFusionOptions,
     },
     /// The radar rows of one cutoff, as the sensor sent them (OA-REG-065 form), logged before the
     /// step that consumes them.
@@ -556,12 +556,9 @@ fn encode_extra(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
             enc.raw(sha256);
             43
         }
-        LogInput::RadarSetup {
-            sha256,
-            registration,
-        } => {
+        LogInput::RadarSetup { sha256, options } => {
             enc.raw(sha256);
-            enc.u8(u8::from(*registration));
+            enc.u8(options.to_byte());
             34
         }
         LogInput::Radar(rows) => {
@@ -796,11 +793,8 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
         43 => LogInput::AcquisitionFile { sha256: dec.arr()? },
         34 => LogInput::RadarSetup {
             sha256: dec.arr()?,
-            registration: match dec.u8()? {
-                0 => false,
-                1 => true,
-                _ => return Err(CodecError::BadValue("radar registration")),
-            },
+            options: crate::radar_fusion::RadarFusionOptions::from_byte(dec.u8()?)
+                .ok_or(CodecError::BadValue("radar options"))?,
         },
         35 => {
             let count = usize::try_from(dec.u32()?).map_err(|_| CodecError::BadValue("count"))?;
@@ -1616,17 +1610,8 @@ pub fn apply_with(
             crate::runtime::regional_check_terrain_volumes(runtime, sha256)
                 .map(|()| format!("terrain volumes {}", oa_sha256::to_hex(sha256))),
         ),
-        LogInput::RadarSetup {
-            sha256,
-            registration,
-        } => done_evidence(
-            crate::runtime::regional_check_radar(runtime, sha256, *registration).map(|()| {
-                format!(
-                    "radar site table {} registration {}",
-                    oa_sha256::to_hex(sha256),
-                    if *registration { "on" } else { "off" }
-                )
-            }),
+        LogInput::RadarSetup { sha256, options } => done_evidence(
+            crate::runtime::regional_check_radar(runtime, sha256, *options),
         ),
         LogInput::Radar(rows) => done_evidence(
             crate::runtime::regional_offer_radar(runtime, rows)

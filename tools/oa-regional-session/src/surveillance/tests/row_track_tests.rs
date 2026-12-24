@@ -28,9 +28,7 @@ fn plain(max_tracks: usize) -> Surveillance {
 
 fn fused(max_tracks: usize) -> Surveillance {
     let mut s = plain(max_tracks);
-    let options = RadarFusionOptions {
-        registration: false,
-    };
+    let options = RadarFusionOptions::new(false);
     surveillance_attach_radar(&mut s, &sites(), [7; 32], options).expect("radar");
     s
 }

@@ -116,15 +116,8 @@ fn radar_session() -> Surveillance {
     };
     let mut s =
         surveillance_new_with_profile(test_model(), test_config(100.0), big).expect("session");
-    surveillance_attach_radar(
-        &mut s,
-        &sites(),
-        [7; 32],
-        RadarFusionOptions {
-            registration: false,
-        },
-    )
-    .expect("attach radar");
+    surveillance_attach_radar(&mut s, &sites(), [7; 32], RadarFusionOptions::new(false))
+        .expect("attach radar");
     s
 }
 
@@ -376,15 +369,7 @@ fn a_session_with_one_radar_never_marks_an_aircraft() {
         ..DEFAULT_SURVEILLANCE_PROFILE
     };
     let mut s = surveillance_new_with_profile(test_model(), test_config(100.0), big).unwrap();
-    surveillance_attach_radar(
-        &mut s,
-        &one,
-        [7; 32],
-        RadarFusionOptions {
-            registration: false,
-        },
-    )
-    .unwrap();
+    surveillance_attach_radar(&mut s, &one, [7; 32], RadarFusionOptions::new(false)).unwrap();
     let (seen, text) = run(&mut s, 60, &rows, SPOOF_DEG);
     let check = seen.last().unwrap().0.clone().unwrap();
     assert!(

@@ -602,7 +602,7 @@ fn a_lost_radar_a_losing_source_a_registration_notice_and_the_isr_count_are_all_
         &mut s,
         &crate::radar_input::parse_sites(text.as_bytes()).unwrap(),
         [7; 32],
-        crate::radar_fusion::RadarFusionOptions { registration: true },
+        crate::radar_fusion::RadarFusionOptions::new(true),
     )
     .expect("attach radar");
     for second in 1..=60 {

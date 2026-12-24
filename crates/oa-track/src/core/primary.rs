@@ -49,9 +49,12 @@ pub const DRIFT_PATHS_MIN: usize = 8;
 pub const DRIFT_AGREE_MPS: f64 = 15.0;
 /// A path within this of the drift is held back, m/s.
 pub const DRIFT_HOLD_MPS: f64 = 30.0;
-/// Limit: drift samples a radar keeps; the busiest radar recorded made a few hundred in ten
-/// minutes.
-pub const DRIFT_SAMPLES_MAX: usize = 1024;
+/// Limit: drift samples a radar keeps, its newest.
+pub const DRIFT_SAMPLES_MAX: usize = 256;
+/// Limit: paths of the pool, all radars together; the most recorded at once was 2,278.
+pub const PATHS_MAX: usize = 49_152;
+/// Limit: plots of one radar the pool takes in one call.
+pub const PLOTS_MAX: usize = 1024;
 /// Limit: paths a plot is judged against, the cheapest.
 pub const PATHS_PER_PLOT: usize = 8;
 /// Limit: path lengths told apart when the pool sheds.
@@ -223,6 +226,23 @@ const _: () = assert!(core::mem::size_of::<Spot>() == SPOT_BYTES);
 const _: () = assert!(core::mem::size_of::<Cand>() == CAND_BYTES);
 const _: () = assert!(core::mem::size_of::<Outcome>() == OUTCOME_BYTES);
 
+/// Bytes a pool for `radars` radars, of `paths` paths and `plots` plots a call, holds.
+pub const fn pool_bytes(radars: usize, paths: usize, plots: usize) -> usize {
+    let a_radar = RADAR_BYTES + DRIFT_SAMPLES_MAX * SAMPLE_BYTES;
+    let a_path = PATH_BYTES + SLOT_BYTES;
+    let a_plot = SPOT_BYTES + PATHS_PER_PLOT * CAND_BYTES + OUTCOME_BYTES + SLOT_BYTES;
+    paths * a_path + radars * a_radar + plots * a_plot + 2 * DRIFT_SAMPLES_MAX * VALUE_BYTES
+}
+
+// The pool of a session of the most radars it takes, within what OA-REG-098 leaves.
+const _: () = assert!(
+    pool_bytes(
+        crate::core::fusion_params::MAX_NETWORK_RADARS,
+        PATHS_MAX,
+        PLOTS_MAX
+    ) == 12_944_896
+);
+
 /// The paths of every radar, in one pool.
 #[derive(Debug)]
 pub struct PrimaryPaths {
@@ -277,19 +297,34 @@ impl PrimaryPaths {
         }
     }
 
+    /// Writes the pages of the room `new` reserved by capacity alone, once, before traffic.
+    pub fn prefault(&mut self) {
+        fn commit<T: Clone + Default>(v: &mut Vec<T>, room: usize) {
+            if v.is_empty() {
+                v.resize(room, T::default());
+                v.clear();
+            }
+        }
+        let plots = self.plots_max;
+        for r in &mut self.radars {
+            commit(&mut r.samples.ring, DRIFT_SAMPLES_MAX);
+        }
+        commit(&mut self.spots, plots);
+        commit(&mut self.cands, plots.saturating_mul(PATHS_PER_PLOT));
+        commit(&mut self.outcomes, plots);
+        commit(&mut self.took, plots);
+        self.work
+            .iter_mut()
+            .for_each(|w| commit(w, DRIFT_SAMPLES_MAX));
+    }
+
     pub fn counts(&self) -> &PrimaryCounts {
         &self.counts
     }
 
     /// Bytes the pool holds, all of them taken by `new`.
     pub fn bytes(&self) -> usize {
-        let a_radar = RADAR_BYTES + DRIFT_SAMPLES_MAX * SAMPLE_BYTES;
-        let a_path = PATH_BYTES + SLOT_BYTES;
-        let a_plot = SPOT_BYTES + PATHS_PER_PLOT * CAND_BYTES + OUTCOME_BYTES + SLOT_BYTES;
-        self.slots.len() * a_path
-            + self.radars.len() * a_radar
-            + self.plots_max * a_plot
-            + 2 * DRIFT_SAMPLES_MAX * VALUE_BYTES
+        pool_bytes(self.radars.len(), self.slots.len(), self.plots_max)
     }
 
     /// Takes a radar's plots of up to a second, in time order. The answer has one outcome a plot,

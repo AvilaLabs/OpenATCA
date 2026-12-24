@@ -44,7 +44,7 @@ fn runtime(radar: Option<bool>) -> RegionalRuntime {
             &mut runtime,
             &sites(),
             SHA,
-            RadarFusionOptions { registration },
+            RadarFusionOptions::new(registration),
         )
         .unwrap();
     }
@@ -108,11 +108,15 @@ fn the_radar_records_round_trip_at_their_edges() {
     for input in [
         LogInput::RadarSetup {
             sha256: SHA,
-            registration: false,
+            options: RadarFusionOptions::new(false),
         },
         LogInput::RadarSetup {
             sha256: [0; 32],
-            registration: true,
+            options: RadarFusionOptions::new(true),
+        },
+        LogInput::RadarSetup {
+            sha256: SHA,
+            options: RadarFusionOptions::new(false).with_primary_paths(true),
         },
         LogInput::Radar(Vec::new()),
         LogInput::Radar(vec![
@@ -129,16 +133,16 @@ fn the_radar_records_round_trip_at_their_edges() {
 // REQ: OA-REG-098
 #[test]
 fn a_radar_record_over_its_limits_is_refused_by_the_decoder() {
-    // A setup whose registration byte is neither 0 nor 1.
+    // A setup whose options byte names an option there is none of.
     let (_, mut body) = encode_input(&LogInput::RadarSetup {
         sha256: SHA,
-        registration: true,
+        options: RadarFusionOptions::new(true),
     })
     .unwrap();
-    *body.last_mut().unwrap() = 2;
+    *body.last_mut().unwrap() = 4;
     assert_eq!(
         decode_input(34, &body).unwrap_err(),
-        CodecError::BadValue("radar registration")
+        CodecError::BadValue("radar options")
     );
     // A block one byte over the limit.
     let long = LogInput::Radar(vec![row(1, 1, MAX_RADAR_BLOCK_BYTES + 1)]);
@@ -172,7 +176,7 @@ fn a_radar_record_over_its_limits_is_refused_by_the_decoder() {
 fn the_setup_names_the_table_and_the_setting_and_a_session_without_radar_refuses_both_records() {
     let setup = |sha256, registration| LogInput::RadarSetup {
         sha256,
-        registration,
+        options: RadarFusionOptions::new(registration),
     };
     let mut with = LoggedSession::new(runtime(Some(false)), Vec::new(), 1_000, 1 << 24).unwrap();
     assert!(matches!(
@@ -204,7 +208,7 @@ fn the_setup_names_the_table_and_the_setting_and_a_session_without_radar_refuses
 fn run_inputs() -> Vec<LogInput> {
     let mut inputs = vec![LogInput::RadarSetup {
         sha256: SHA,
-        registration: false,
+        options: RadarFusionOptions::new(false),
     }];
     for second in 1..=12 {
         inputs.push(LogInput::Radar(vec![
@@ -312,7 +316,7 @@ fn plot_row(sites: &RadarSites, site: usize, t_ns: i64) -> RadarRow {
 fn key_change_inputs(sites: &RadarSites, adsb_from: i64, code: u16) -> Vec<LogInput> {
     let mut inputs = vec![LogInput::RadarSetup {
         sha256: SHA,
-        registration: false,
+        options: RadarFusionOptions::new(false),
     }];
     for second in 1..=40_i64 {
         // Radar A scans at 1, 6, 11 s and so on, B at 3.5, 8.5 s and so on.
@@ -369,9 +373,7 @@ fn radar_runtime_two_sites() -> RegionalRuntime {
         &mut runtime,
         &two_sites(),
         SHA,
-        RadarFusionOptions {
-            registration: false,
-        },
+        RadarFusionOptions::new(false),
     )
     .unwrap();
     runtime
@@ -621,7 +623,7 @@ fn marker_run(inputs: &[LogInput]) -> (Vec<Option<String>>, Vec<u8>) {
 fn marker_inputs(noted: bool) -> Vec<LogInput> {
     let mut inputs = vec![LogInput::RadarSetup {
         sha256: SHA,
-        registration: false,
+        options: RadarFusionOptions::new(false),
     }];
     for second in 1..=36 {
         if noted && (second <= 6 || second >= 30) {
@@ -759,4 +761,147 @@ fn late_replay(sites: &RadarSites, limit: Option<u64>) {
     let mut fresh = runtime();
     let replayed = replay_log_with(&mut fresh, &mut InputSide::none(), &bytes).unwrap();
     assert_eq!(replayed, evidence);
+}
+
+/// A runtime over the two radars with `--primary-paths` as given.
+fn primary_runtime(primary_paths: bool) -> RegionalRuntime {
+    let mut runtime = runtime(None);
+    let options = RadarFusionOptions::new(false).with_primary_paths(primary_paths);
+    regional_attach_radar(&mut runtime, &two_sites(), SHA, options).unwrap();
+    runtime
+}
+
+/// Where radar A of the site table sees, at second `t`, an aircraft flying east at 100 m/s some
+/// 30 km north of it: a primary return only, with no address, code or height.
+fn primary_polar(t: i64) -> (u16, u16) {
+    let (x, y) = (-10_000.0 + 100.0 * t as f64, 30_000.0_f64);
+    let range = x.hypot(y) / crate::radar_input::CAT048_RANGE_QUANTUM_M;
+    let turns = x.atan2(y).to_degrees().rem_euclid(360.0) / 360.0;
+    (range.round() as u16, (turns * 65_536.0).round() as u16)
+}
+
+/// Sixty seconds of that aircraft, a plot every five.
+fn primary_inputs(primary_paths: bool) -> Vec<LogInput> {
+    use oa_asterix::cat048::{Cat048, Polar, Trd048};
+    let sites = two_sites();
+    let (sac, sic) = (sites.rows()[0].sac, sites.rows()[0].sic);
+    let mut inputs = vec![LogInput::RadarSetup {
+        sha256: SHA,
+        options: RadarFusionOptions::new(false).with_primary_paths(primary_paths),
+    }];
+    for second in 1..=60_i64 {
+        if (second - 1) % 5 == 0 {
+            let (rho, theta) = primary_polar(second);
+            let ms = u32::try_from(second * 1000).unwrap();
+            let record = Cat048 {
+                source: oa_asterix::SourceId { sac, sic },
+                time_of_day: Some(oa_asterix::ms_to_time128(ms)),
+                descriptor: Some(Trd048 {
+                    typ: 1,
+                    simulated: true,
+                    ..Trd048::default()
+                }),
+                polar: Some(Polar { rho, theta }),
+                ..Cat048::default()
+            };
+            let block = oa_asterix::encode_block(&oa_asterix::Block::Cat048(vec![record])).unwrap();
+            inputs.push(LogInput::Radar(vec![RadarRow {
+                receipt_ns: second * S,
+                sac,
+                sic,
+                block,
+            }]));
+        }
+        inputs.push(step(second));
+    }
+    inputs
+}
+
+/// Applies `inputs` to `session`, the evidence line of each, numbered from `from`.
+fn apply_all(
+    session: &mut LoggedSession<Vec<u8>>,
+    inputs: &[LogInput],
+    from: usize,
+) -> Vec<String> {
+    let lines = inputs.iter().enumerate().map(|(i, input)| {
+        format!(
+            "{}\t{}",
+            from + i,
+            session.apply(input).unwrap().evidence.line()
+        )
+    });
+    lines.collect()
+}
+
+fn begun(runtime: &RegionalRuntime) -> Vec<crate::primary_paths::BegunTarget> {
+    let (targets, lost) = crate::runtime::regional_primary_targets(runtime).unwrap();
+    assert_eq!(lost, 0);
+    targets.begun().copied().collect()
+}
+
+// An aircraft with no transponder begins one target in a session, at the plot where the paths
+// alone begin it; a replay of the log, and a standby that takes over in the middle of the flight,
+// begin it at the same plot with the same id; and without the option the frames are the same and
+// nothing is kept.
+// REQ: OA-TRK-492, OA-REG-098
+#[test]
+fn a_primary_only_aircraft_begins_one_target_live_replayed_and_taken_over() {
+    use oa_track::primary::{PrimaryPaths, PrimaryPlot, PATHS_MAX, PLOTS_MAX};
+    let inputs = primary_inputs(true);
+    let mut live = LoggedSession::new(primary_runtime(true), Vec::new(), 10_000, 1 << 26).unwrap();
+    let lines = apply_all(&mut live, &inputs, 0);
+    let targets = begun(&live.runtime);
+    assert_eq!(targets.len(), 1, "{targets:?}");
+
+    let mut alone = PrimaryPaths::new(&[5 * S, 5 * S], PATHS_MAX, PLOTS_MAX);
+    let first = (0..12).find_map(|k| {
+        let (rho, theta) = primary_polar(1 + 5 * k);
+        let plot = PrimaryPlot {
+            t_ns: (1 + 5 * k) * S,
+            range_m: f64::from(rho) * crate::radar_input::CAT048_RANGE_QUANTUM_M,
+            az_deg: f64::from(theta) * 360.0 / 65_536.0,
+        };
+        let outcome = alone.offer(0, &[plot])[0];
+        outcome.begun.map(|_| (outcome.path, plot.t_ns))
+    });
+    assert_eq!(first, Some((targets[0].path, targets[0].t_ns)));
+
+    // The replay of the log.
+    let bytes = live.into_log().into_inner();
+    let evidence = lines.join("\n") + "\n";
+    let mut fresh = primary_runtime(true);
+    crate::input_log_file::replay_check(
+        &mut fresh,
+        &mut InputSide::none(),
+        bytes.as_slice(),
+        evidence.as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(begun(&fresh), targets);
+
+    // A standby that has the first half of the log and then takes the rest of the inputs.
+    let half = inputs.len() / 2;
+    let mut before =
+        LoggedSession::new(primary_runtime(true), Vec::new(), 10_000, 1 << 26).unwrap();
+    apply_all(&mut before, &inputs[..half], 0);
+    assert!(begun(&before.runtime).is_empty());
+    let first_half = before.into_log().into_inner();
+    let mut standby = primary_runtime(true);
+    crate::input_log_file::replay_check(
+        &mut standby,
+        &mut InputSide::none(),
+        first_half.as_slice(),
+        (lines[..half].join("\n") + "\n").as_bytes(),
+    )
+    .unwrap();
+    let mut taken_over = LoggedSession::new(standby, Vec::new(), 10_000, 1 << 26).unwrap();
+    let after = apply_all(&mut taken_over, &inputs[half..], half);
+    assert_eq!(after, lines[half..]);
+    assert_eq!(begun(&taken_over.runtime), targets);
+
+    // Without the option: nothing kept, and every record after the setup says the same.
+    let mut off = LoggedSession::new(primary_runtime(false), Vec::new(), 10_000, 1 << 26).unwrap();
+    let plain = apply_all(&mut off, &primary_inputs(false), 0);
+    assert!(crate::runtime::regional_primary_targets(&off.runtime).is_none());
+    assert_eq!(plain[1..], lines[1..]);
 }

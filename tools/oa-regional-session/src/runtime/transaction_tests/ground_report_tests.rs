@@ -18,9 +18,7 @@ fn session(radar: bool) -> RegionalRuntime {
             &mut runtime,
             &crate::radar_input::parse_sites(sites.as_bytes()).unwrap(),
             [7; 32],
-            RadarFusionOptions {
-                registration: false,
-            },
+            RadarFusionOptions::new(false),
         )
         .unwrap();
     }

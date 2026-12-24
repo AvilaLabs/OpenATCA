@@ -140,15 +140,8 @@ fn run_arrivals(
 
 fn session_over(sites: &RadarSites) -> Surveillance {
     let mut s = new_surveillance();
-    surveillance_attach_radar(
-        &mut s,
-        sites,
-        [7; 32],
-        RadarFusionOptions {
-            registration: false,
-        },
-    )
-    .expect("attach radar");
+    surveillance_attach_radar(&mut s, sites, [7; 32], RadarFusionOptions::new(false))
+        .expect("attach radar");
     s
 }
 

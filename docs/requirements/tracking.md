@@ -2501,7 +2501,9 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
     `with_adsb_each_radar_is_found_against_true_time_and_kept_when_adsb_stops` and the others of
     `shell/fusion/time_align_tests.rs`.
 - **OA-TRK-492** A layer of paths over the primary returns that no track took and no candidate used
-  (`oa_track::primary`). No session uses it yet, so it changes no track; `ppb-run primary` scores it on a capture.
+  (`oa_track::primary`). A session with radar fusion run with `--primary-paths`
+  gives it those returns, and `ppb-run primary` scores it on a capture. Nothing it finds is shown, it changes no
+  track, and no alert net reads it.
   A path is one radar's plots in that radar's plane (slant range taken as ground range), filtered at constant
   velocity (errors 70 m and 0.16 degrees, acceleration 2 m/s2, gate 13.8), one plot a path a call, the cheapest
   pair first; it ends after 3.6 turns with no plot. It begins a target at 8 plots in 10 turns that fit one straight
@@ -2511,10 +2513,24 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
   counted, and kept where a caller reads its state and newest plots. The pool is allocated whole at the start; full,
   it sheds a path of the fewest plots and counts it, and a plot no path can hold is counted.
   - **Limits.** An aircraft that flies within 30 m/s of the drift is held back until it turns, and one under 25 m/s
-    is never shown. A radar keeps its 1,024 newest drift samples, a plot is judged against its 8 cheapest paths,
+    is never shown. A radar keeps its 256 newest drift samples, a plot is judged against its 8 cheapest paths,
     paths of 32 plots or more are shed as equals, and a radar's paths end only when its next plots arrive.
+  - **In a session.** The option is off unless asked and needs `--radar-fusion`; off, nothing is reserved and every
+    output byte is that of a run without it. It is written in the input log's radar record, so a replay and a standby
+    run with it. The fusion hands over a primary-only plot once, when its fate is final: after its second if no track
+    took it and no candidate used it, or, for a plot a candidate used, 5 of its radar's periods on if the candidate
+    has become no track. The session offers them after the fusion's step, a radar's second a call, in time order; a
+    second whose plots come in two steps is two calls, so a plot of the first call takes a path before a cheaper one
+    of the second can. A late plot ends no path
+    and joins none; it starts one of its own, which the next plots end. The pool holds 49,152 paths, 12.9 MB at 544 radars.
+    The counts are written to `primary-paths.tsv` and said in one line on the console when the run ends.
+  - **Limits of a session.** A plot the fusion drops before its second is processed (over a queue, too old, a copy)
+    is not handed over. At most 16,384 plots wait for the session and 8,192 on candidates; one over is counted, and
+    one over the second bound is handed over though a candidate used it. A plot given back by a candidate comes too
+    late to join a path. The pool is not in the state digest: a session with radar fusion has no transaction
+    checkpoint, and a replay of the log builds the pool again.
   - **Source.** None; row w4-22. The figures were chosen by counting on recordings of public NTSB dockets.
-  - **Hazard.** None while no session uses it.
+  - **Hazard.** None while nothing shows a target: it reads what the fusion left and writes only its own counts.
   - **Tests.** `a_straight_flight_begins_at_its_eighth_plot_and_not_before`,
     `eight_plots_over_eleven_turns_begin_nothing`, `a_path_under_the_least_speed_begins_nothing`,
     `plots_to_either_side_of_a_line_in_turn_begin_nothing`,
@@ -2524,4 +2540,10 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
     `a_plot_near_more_paths_than_it_is_judged_against_joins_the_cheapest`,
     `a_full_pool_sheds_the_shortest_path_and_the_counts_add_up`,
     `the_same_plots_twice_begin_the_same_targets_bit_for_bit` (`core/primary/tests.rs`);
-    `an_aircraft_with_no_transponder_begins_and_no_plot_of_a_tracked_one_is_offered` (`oa-ppb` `tests/primary.rs`).
+    `an_aircraft_with_no_transponder_begins_and_no_plot_of_a_tracked_one_is_offered` (`oa-ppb` `tests/primary.rs`);
+    `the_plots_no_track_took_are_handed_over_once_and_no_others`,
+    `the_hand_over_is_empty_and_takes_no_bytes_until_it_is_turned_on`, `a_full_list_drops_the_plot_and_counts_it`,
+    `a_candidate_that_makes_no_track_gives_its_plots_back_in_the_run`
+    (`oa-track` `shell/fusion/`); `a_primary_only_aircraft_begins_one_target_live_replayed_and_taken_over`,
+    `a_late_plot_neither_ends_nor_breaks_a_path`,
+    `a_call_or_a_pool_that_is_full_counts_what_it_cannot_hold_and_goes_on` (`oa-regional-session`).

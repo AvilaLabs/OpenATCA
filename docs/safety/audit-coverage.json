@@ -1146,6 +1146,7 @@
           "--separation-config",
           "--radar-fusion",
           "--radar-registration",
+          "--primary-paths",
           "--route-limit-m",
           "--route-raise-after",
           "--route-clear-after",

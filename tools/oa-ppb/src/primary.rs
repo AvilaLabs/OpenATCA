@@ -7,17 +7,13 @@ use crate::plane::PlaneMap;
 use crate::reader::{read_capture, Capture, Options};
 use crate::run::{run_plots_with, site_plots, Engine, RunResult, Tweaks};
 use crate::sites::{fit_sites, SiteFit};
-use oa_track::fusion::{FORENSIC_APPLIED, FORENSIC_INIT};
-use oa_track::primary::{PrimaryCounts, PrimaryPaths, PrimaryPlot};
+use oa_track::fusion::{Untaken, FORENSIC_APPLIED, FORENSIC_INIT};
+use oa_track::primary::{PrimaryCounts, PrimaryPaths, PrimaryPlot, PATHS_MAX, PLOTS_MAX};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::BufReader;
 use std::path::Path;
 
 const NS: i64 = 1_000_000_000;
-/// Paths of the pool, all radars together.
-pub const PATHS_MAX: usize = 65_536;
-/// Plots of one radar in one second the pool takes.
-const PLOTS_MAX: usize = 1024;
 /// A radar whose scan fit is under this has no period to work with, and is left out.
 const COHERENCE_MIN: f64 = 0.5;
 /// An aircraft is silenced only when this many of its beacon and primary plots were applied.
@@ -62,6 +58,9 @@ pub struct Report {
     pub hours: f64,
     pub counts: PrimaryCounts,
     pub pool_bytes: usize,
+    /// Plots the fusion had no room to hand over.
+    pub not_handed_over: u64,
+    pub unlike: Unlike,
     pub silenced: Option<Silenced>,
 }
 
@@ -136,8 +135,69 @@ fn offer_all(
     seen
 }
 
-/// The primary-only plots no track took and no candidate used, and those of `own` besides, in
-/// the order offered.
+/// The plots the fusion handed over, of the radars used, in the order a session offers them.
+fn handed_over(given: &[Untaken], used: &[usize]) -> Vec<Offered> {
+    let place = |u: &Untaken| used.iter().position(|&site| site == usize::from(u.radar));
+    let mut v: Vec<Offered> = given
+        .iter()
+        .filter_map(|u| {
+            let plot = PrimaryPlot {
+                t_ns: u.t_ns,
+                range_m: u.range_m,
+                az_deg: u.az_deg,
+            };
+            let radar = place(u)?;
+            Some(Offered {
+                radar,
+                plot,
+                label: u32::MAX,
+            })
+        })
+        .collect();
+    v.sort_by_key(|o| {
+        let p = o.plot;
+        let place = (p.range_m.to_bits(), p.az_deg.to_bits());
+        (p.t_ns.div_euclid(NS), o.radar, p.t_ns, place)
+    });
+    v
+}
+
+/// How the plots handed over differ from those the trace shows no track or candidate took.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Unlike {
+    /// Left by the trace and not handed over.
+    pub missing: u64,
+    /// Of those, plots the trace has no decision on: the fusion never reached them.
+    pub undecided: u64,
+    /// Handed over and not left by the trace.
+    pub extra: u64,
+}
+
+fn unlike(trace: &[Offered], given: &[Offered], done: &[u8]) -> Unlike {
+    let key = |o: &Offered| {
+        let p = o.plot;
+        (o.radar, p.t_ns, p.range_m.to_bits(), p.az_deg.to_bits())
+    };
+    let mut handed: BTreeMap<_, u64> = BTreeMap::new();
+    for o in given {
+        *handed.entry(key(o)).or_default() += 1;
+    }
+    let mut u = Unlike::default();
+    for o in trace {
+        match handed.get_mut(&key(o)).filter(|n| **n > 0) {
+            Some(n) => *n -= 1,
+            None => {
+                u.missing += 1;
+                u.undecided += u64::from(done.get(o.label as usize).is_none_or(|&a| a == 0));
+            }
+        }
+    }
+    u.extra = handed.values().sum();
+    u
+}
+
+/// The plots a silenced run offers: the primary-only plots no track took and no candidate used,
+/// by the trace, and those of `own` besides, in the order offered.
 fn untaken(
     plots: &[Vec<oa_track::radar::RadarPlot>],
     used: &[usize],
@@ -224,6 +284,7 @@ pub fn measure(
 ) -> Result<Report, Box<dyn std::error::Error>> {
     let tweaks = Tweaks {
         trace: true,
+        hand_over: true,
         ..Tweaks::default()
     };
     let plots = site_plots(cap, fits, false);
@@ -248,12 +309,9 @@ pub fn measure(
         .collect();
     let mut layer = PrimaryPaths::new(&periods, PATHS_MAX, PLOTS_MAX);
     let none = BTreeMap::new();
-    let seen = offer_all(
-        &mut layer,
-        &untaken(&plots, &used, &done, &none),
-        &none,
-        &mut lines,
-    );
+    let given = handed_over(&res.untaken, &used);
+    let unlike = unlike(&untaken(&plots, &used, &done, &none), &given, &done);
+    let seen = offer_all(&mut layer, &given, &none, &mut lines);
     let span_s = ((res.last_ns - res.first_ns) as f64 / NS as f64).max(1.0);
     for s in seen.values() {
         if let (Some(begun), Some(l)) = (s.begun_ns, lines.get_mut(s.radar)) {
@@ -271,6 +329,8 @@ pub fn measure(
     });
     Ok(Report {
         radars: lines,
+        not_handed_over: res.untaken_lost,
+        unlike,
         left_out: fits.len() - used.len(),
         hours: span_s / 3600.0,
         counts: *layer.counts(),
@@ -321,6 +381,14 @@ pub fn render(r: &Report) -> String {
         c.paths_peak,
         r.pool_bytes
     ));
+    let u = r.unlike;
+    out.push_str(&format!(
+        "left by the trace, not handed over\t{}\tnever decided by the fusion\t{}\nhanded over, not left by the trace\t{}\n",
+        u.missing, u.undecided, u.extra
+    ));
+    if r.not_handed_over > 0 {
+        out.push_str(&format!("plots not handed over\t{}\n", r.not_handed_over));
+    }
     if let Some(s) = &r.silenced {
         out.push_str(&format!(
             "silenced aircraft\t{}\twith a track\t{}\nsilenced plots\t{}\tin a track\t{:.0} %\nmedian delay to a track, s\t{:.0}\n",
