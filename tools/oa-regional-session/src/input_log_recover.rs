@@ -195,6 +195,18 @@ pub fn resume(
     if crate::runtime::regional_rules(runtime).named != crate::session_rules::PRESENT {
         crate::session_rules::name_in_log(runtime, &mut log)?;
     }
+    // The first frame of this engine is newer to a display than any the old one showed. The step is on
+    // disk before that frame is made, as the rest of the rebuild is.
+    let now = std::time::UNIX_EPOCH
+        .elapsed()
+        .map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(0));
+    log.apply_strict(
+        runtime,
+        &LogInput::HostNotice {
+            class: crate::host_faults::CLASS_FRAME_NUMBER,
+            value: crate::host_faults::number_step(last_stamp, now),
+        },
+    )?;
     log.end_rebuild();
     let new_log_stop = log.stop().cloned();
     Ok((

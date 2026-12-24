@@ -33,6 +33,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const SECOND: i64 = 1_000_000_000;
+/// The longest a switch from one engine to another may leave the display without a frame.
+const GAP_LIMIT: Duration = Duration::from_secs(5);
 const PRESET: &[u8] = b"OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-2000,60000,9260,1000\nmax_alert_suppression_ns=60000000000\nallow_military_group_suppression=true\ninhibit_max_duration_ns=120000000000\ninhibit_max_start_ahead_ns=0\ninhibit_max_extent_e7=50000000\n";
 const REGISTRY: &[u8] = b"OACERT-LOCAL-PRINCIPALS-V1\n1\toperate\n2\toperate\n";
 const LOAD: LoadSpec = LoadSpec {
@@ -274,12 +276,22 @@ impl Engine {
 #[derive(Clone, Debug, PartialEq)]
 struct Shown {
     second: u32,
+    /// The frame's number, which is no part of the picture ([`Shown::unnumbered`]).
     sequence: u64,
     picture: String,
     handoff: u8,
     alerts: BTreeSet<String>,
     /// The surveillance feed is said to be lost.
     lost: bool,
+}
+
+impl Shown {
+    fn unnumbered(&self) -> Self {
+        Self {
+            sequence: 0,
+            ..self.clone()
+        }
+    }
 }
 
 fn shown(cells: &[String]) -> Option<Shown> {
@@ -318,7 +330,14 @@ fn uninterrupted(name: &str, last: u32) -> Vec<Shown> {
 
 // Every switch is a SIGKILL three cutoffs into an engine's life and a new process that resumes its
 // log. The feed gives again what the log had not kept. An engine stands still after its fourth cutoff, so
-// a display slow to kill it does not use up the run.
+// a display slow to kill it does not use up the run. Every frame's number is higher than that of any
+// frame shown before it, by whichever engine.
+//
+// Each gap between the last frame of one engine and the first of the next is printed against the limit
+// of 5 s and is not judged: the taking engine rebuilds the session from the start of its log, which
+// takes longer the longer the session is, and this one ends at 430 cutoffs. Gaps within the limit here
+// say nothing of a session of hours.
+// REQ: OA-REG-109
 #[test]
 fn a_hundred_switches_keep_the_picture_the_alerts_and_the_handoffs_when_the_feed_is_given_again() {
     const SWITCHES: usize = 100;
@@ -332,16 +351,20 @@ fn a_hundred_switches_keep_the_picture_the_alerts_and_the_handoffs_when_the_feed
     let mut dir = scratch("node-0");
     let mut engine = Engine::start(&dir, None, &last);
     let (mut silence, began) = (SilenceWatch::default(), Instant::now());
-    let (mut again, mut same_number, mut longest) = (0u32, 0u32, Duration::ZERO);
+    let (mut again, mut highest, mut longest) = (0u32, 0u64, Duration::ZERO);
+    let mut over = 0u32;
     let mut newest = 0;
     for switch in 1..=SWITCHES {
         for _ in 0..3 {
             let seen = std::iter::from_fn(|| engine.next())
                 .find_map(|c| shown(&c))
                 .unwrap();
-            assert_eq!(seen, reference[seen.second as usize - 1], "switch {switch}");
+            let due = &reference[seen.second as usize - 1];
+            assert_eq!(seen.unnumbered(), due.unnumbered(), "switch {switch}");
+            assert!(seen.sequence > highest, "switch {switch}");
+            highest = seen.sequence;
             let now = u64::try_from(began.elapsed().as_nanos()).unwrap();
-            silence_take(&mut silence, now, seen.sequence, None);
+            assert!(silence_take(&mut silence, now, seen.sequence, None));
             newest = seen.second;
         }
         let killed = Instant::now();
@@ -355,25 +378,29 @@ fn a_hundred_switches_keep_the_picture_the_alerts_and_the_handoffs_when_the_feed
             .find_map(|c| shown(&c))
             .unwrap();
         let gap = killed.elapsed();
-        assert_eq!(first, reference[kept as usize], "switch {switch}");
+        let due = &reference[kept as usize];
+        assert_eq!(first.unnumbered(), due.unnumbered(), "switch {switch}");
+        assert!(first.sequence > highest, "switch {switch}");
+        highest = first.sequence;
         let now = u64::try_from(began.elapsed().as_nanos()).unwrap();
-        same_number += u32::from(!silence_take(&mut silence, now, first.sequence, None));
+        assert!(silence_take(&mut silence, now, first.sequence, None));
         // The log can hold a cutoff more than the display was given.
         again += newest.saturating_sub(kept);
         longest = longest.max(gap);
         newest = first.second;
-        if switch % 10 == 0 {
-            say!(
-                "switch\t{switch}\tcutoffs kept {kept}\trebuild ms {}\tgap ms {}",
-                resumed[2],
-                gap.as_millis()
-            );
-        }
+        over += u32::from(gap > GAP_LIMIT);
+        say!(
+            "switch\t{switch}\tcutoffs kept {kept}\trebuild ms {}\tgap ms {} of {}",
+            resumed[2],
+            gap.as_millis(),
+            GAP_LIMIT.as_millis()
+        );
         let _ = std::fs::remove_dir_all(std::mem::replace(&mut dir, next));
     }
     say!(
-        "switches\t{SWITCHES}\tshown cutoffs not in the log {again}\tfirst frames a display takes for a repeat {same_number}\tlongest gap ms {}",
-        longest.as_millis()
+        "switches\t{SWITCHES}\tshown cutoffs not in the log {again}\tlongest gap ms {} of {}\tgaps over it {over}",
+        longest.as_millis(),
+        GAP_LIMIT.as_millis()
     );
     let _ = std::fs::remove_dir_all(dir);
 }

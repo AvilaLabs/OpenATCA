@@ -2117,7 +2117,24 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   is given as the most it can have been absent, `PICTURE ABSENT UP TO {s.t} S`, or as `UNKNOWN S` when the wall clock was
   stepped back as well. A build from before class 4 refuses the record by name. When the new log stops while the session is rebuilt it is told that too
   (`Resumed::new_log_stop`).
-  - **Tests.** `tests/os_faults.rs` (`kill_9_of_the_engine_and_a_restart_from_its_log_reach_the_state_digest_of_an_uninterrupted_run`,
+  - **The frame number.** The `sequence` of the first frame after a restart is higher than that of any frame a display was
+    shown before it. It is the count of the run's frames, which a rebuild takes from the log, plus a step for each restart:
+    2^20 and the milliseconds from the last logged cutoff to the end of the rebuild on the host wall clock (`number_step`).
+    `resume` writes the step as a `HostNotice` of class 5, on disk before that frame is made, so a replay gives the same
+    numbers. The milliseconds are past the frames the log did not keep, and past those of another engine that took over
+    from the same log in between; the 2^20, the frames of twelve days, holds when the wall clock was stepped back. The step is
+    in no state digest. A log from before class 5 holds none and replays as it did; a build from before it refuses the
+    record by name.
+  - **Its width.** The number is 64 bits on the wire. Frames at one a second use it up in 5 x 10^11 years, and restarts at one a
+    second, each 2^20 and the time since the last, in 5 x 10^5 years. Past 2^64 - 1 it goes on from 0, and a display takes the
+    lower number for a new frame.
+  - **Limit.** Two engines that go on from one log at the same time can give one number to two frames. An engine started
+    without the log of the one before numbers its frames from 1.
+  - **Tests.** `tests/switch_drill.rs` (`a_hundred_switches_keep_the_picture_the_alerts_and_the_handoffs_when_the_feed_is_given_again`),
+    `host_faults_tests.rs` (`a_frame_after_a_restart_is_numbered_past_every_frame_shown_before_it`),
+    `input_log_recover_tests.rs` (`the_first_frame_after_a_restart_is_new_to_a_display_when_the_log_lost_the_last_one_shown`),
+    `tools/oa-display-kit-reference/tests/os_faults.rs` (`a_frame_number_that_steps_by_a_million_changes_nothing_a_display_shows`),
+    `tests/os_faults.rs` (`kill_9_of_the_engine_and_a_restart_from_its_log_reach_the_state_digest_of_an_uninterrupted_run`,
     `host_faults_tests.rs`, the kit scenario `os_faults`.
 
 - **OA-REG-110** The engine runs on sensor time. No alert, coast, age or expiry reads the host wall clock, so a step of

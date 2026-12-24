@@ -41,7 +41,7 @@ A frame is a 128-byte header followed by sections.
 | 6 | 2 | minor | interface minor version: 1, 2 when the frame has the aural section (3.13), or 3 when it has the emergency section (3.14) |
 | 8 | 4 | frame_len | length of the whole frame in bytes, header included |
 | 12 | 4 | section_count | number of sections that follow |
-| 16 | 8 | sequence | the engine's update number; one more each frame |
+| 16 | 8 | sequence | the engine's update number; one more each frame, and at least a million more at the first frame after a restart, so it is no count of frames |
 | 24 | 8 | engine_time_ns | the engine time of the update (i64) |
 | 32 | 32 | build_id | SHA-256 of the engine build text |
 | 64 | 32 | adaptation | SHA-256 of the adaptation the engine runs on |
@@ -524,8 +524,8 @@ stopped, and the second can be stepped.
 
 **A new frame** is one that decoded and whose `sequence` differs from the sequence of the newest frame taken. A frame with the
 same sequence is a repeat, and a frame that arrives but cannot be decoded (section 5) is refused: neither is new, neither
-clears a silence, and a repeat plays no sound. A lower sequence is new, because an engine that restarted numbers its frames
-again.
+clears a silence, and a repeat plays no sound. A lower sequence is new, because an engine that is started anew, without the
+log of the one before, numbers its frames from 1.
 
 **The limit** is the `frozen_limit_ns` of the picture facts (3.11) of the newest new frame when it is more than 0 and under 5 s,
 and 5 s otherwise (a frame with no picture facts, a limit that is not positive, or a limit of 5 s or more). A frame can make

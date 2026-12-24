@@ -89,6 +89,13 @@ pub const CLASS_LATE: u8 = 3;
 /// log's last cutoff for a time nothing holds, so the value is the most it can have been absent.
 pub const CLASS_RESTARTED_AT_MOST: u8 = 4;
 
+/// A step of the frame number at a restart: the value is how far past the count of its frames the
+/// engine numbers them from then on ([`number_step`]). It makes no status.
+pub const CLASS_FRAME_NUMBER: u8 = 5;
+
+/// What the frame number steps by at a restart beside the time of absence: the frames of twelve days.
+const NUMBER_STEP: i64 = 1 << 20;
+
 /// `StatusRecord::subject` of the restart status of kind 24.
 pub const SUBJECT_RESTARTED: u8 = 0;
 /// The clock step status.
@@ -158,6 +165,8 @@ pub struct HostFaults {
     clock: Option<(i64, Option<i64>)>,
     /// The lateness standing, ms.
     late: Option<u64>,
+    /// How far the number of a frame is past the count of the run's frames ([`CLASS_FRAME_NUMBER`]).
+    number_past: u64,
 }
 
 impl HostFaults {
@@ -172,9 +181,19 @@ impl HostFaults {
             CLASS_LATE => {
                 self.late = u64::try_from(notice.value).ok().filter(|ms| *ms > 0);
             }
+            CLASS_FRAME_NUMBER => {
+                let step = u64::try_from(notice.value).map_err(|_| "frame number step back")?;
+                self.number_past = self.number_past.wrapping_add(step);
+            }
             other => return Err(format!("host notice of unknown class {other}")),
         }
         Ok(())
+    }
+
+    /// The number a display is given with the run's frame `count`. Past 2^64 it goes on from 0: a
+    /// display takes a lower number for a new frame, and one that stood still for a repeat.
+    pub fn frame_number(&self, count: u64) -> u64 {
+        count.wrapping_add(self.number_past)
     }
 
     /// The statuses of the frame at engine time `now_ns`: the subject and the words of each that
@@ -221,6 +240,17 @@ impl HostFaults {
     pub fn any(&self) -> bool {
         self.restarted.is_some() || self.clock.is_some() || self.late.is_some()
     }
+}
+
+/// How far the frame number steps at a restart, at `now_ms` of the host wall clock, from a log whose
+/// last cutoff was logged at `last_logged`. The rebuilt count is that of the frames in the log, and
+/// the old engine can have shown more. It showed fewer than one a millisecond, so the milliseconds
+/// since that cutoff are past all of them, whether it wrote them to no log or an engine that took over
+/// between did. [`NUMBER_STEP`] is for a wall clock stepped back: it alone is past the frames of
+/// twelve days. An engine that takes over writes it once, before its first frame.
+pub fn number_step(last_logged: Option<Stamp>, now_ms: i64) -> i64 {
+    let absent = last_logged.map_or(0, |last| now_ms.saturating_sub(last.wall_ms));
+    NUMBER_STEP.saturating_add(absent.max(0))
 }
 
 /// The time the picture was absent across a restart, in milliseconds: from the last cutoff the

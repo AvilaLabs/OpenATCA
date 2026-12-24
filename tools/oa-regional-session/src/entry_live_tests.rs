@@ -3643,7 +3643,7 @@ fn a_resumed_log_names_the_rule_the_run_goes_on_under() {
         let at: Vec<usize> = (0..evidence.len())
             .filter(|at| evidence[*at] == mark)
             .collect();
-        assert_eq!(evidence.len(), 3, "named {named}");
+        assert_eq!(evidence.len(), 4, "named {named}");
         assert_eq!(at, [usize::from(!named)], "named {named}");
         assert_eq!(crate::runtime::regional_entry_rule(&rt), now);
         let _ = std::fs::remove_dir_all(dir);

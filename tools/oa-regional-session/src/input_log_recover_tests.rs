@@ -255,3 +255,54 @@ fn a_log_behind_record_has_its_own_evidence_line_in_the_order_of_the_records() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// Derivation: the old engine showed frames 1 to 5 and the disk lost the end of its log with the record
+// of the fifth. The engine that takes over holds four and is given the fifth second again, so by its
+// count its first frame is number 5, the one a display was shown last and would take for a repeat. By
+// the logged step it is past it. The log of that engine, cut and taken again, goes past its frames too,
+// and a replay of the last log gives the number the display was given.
+// REQ: OA-REG-109
+#[test]
+fn the_first_frame_after_a_restart_is_new_to_a_display_when_the_log_lost_the_last_one_shown() {
+    use oa_display_interface::{silence_take_frame, SilenceWatch};
+    let dir = scratch("number");
+    let load = ScaleLoad::new(LoadSpec {
+        seed: 7,
+        aircraft: 50,
+        variant: LoadVariant::Conus,
+    });
+    let (mut old, _) = finished(&dir, 5);
+    let mut watch = SilenceWatch {
+        seen: true,
+        sequence: 5,
+        ..SilenceWatch::default()
+    };
+    for restart in 1..=2 {
+        // seal-allow: test cuts the end of a file it wrote in its temp dir
+        let file = std::fs::OpenOptions::new().write(true).open(&old).unwrap();
+        file.set_len(file.metadata().unwrap().len() - 17).unwrap();
+        let mut runtime = runtime();
+        let model = regional_adaptation_sha256(&runtime);
+        let new = dir.join(format!("run-{restart}.log"));
+        let fresh = FileLog::create(&new, model).unwrap();
+        let (mut log, resumed) =
+            crate::input_log_recover::resume(&old, fresh, &mut runtime).unwrap();
+        assert_eq!(resumed.cutoffs, 4);
+        let input = LogInput::Step {
+            batch: load.batch(5).unwrap(),
+            stamp: crate::commands::read_stamp(),
+        };
+        log.apply(&mut runtime, &input);
+        let shown = watch.sequence;
+        let frame = runtime.presentation_frame().unwrap();
+        assert!(silence_take_frame(&mut watch, 0, frame), "a repeat");
+        assert!(watch.sequence > shown);
+        assert_eq!(log.finish().stop, None);
+        old = new;
+    }
+    let mut again = runtime();
+    crate::input_log::replay_log(&mut again, &read(&old)).unwrap();
+    let replayed = again.presentation_frame().unwrap().header.sequence;
+    assert_eq!(replayed, watch.sequence);
+    let _ = std::fs::remove_dir_all(&dir);
+}

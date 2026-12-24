@@ -13,7 +13,7 @@
 use oa_display_interface as dif;
 use oa_display_kit_reference::{reference_display, ReferenceDisplay};
 use oa_regional_session::host_faults::{
-    HostNotice, CLASS_CLOCK_STEP, CLASS_LATE, CLASS_RESTARTED, NOTICE_SHOWN_NS,
+    HostNotice, CLASS_CLOCK_STEP, CLASS_FRAME_NUMBER, CLASS_LATE, CLASS_RESTARTED, NOTICE_SHOWN_NS,
 };
 use oa_regional_session::runtime::{
     regional_accept_report, regional_display_report, regional_set_host_notice, regional_step,
@@ -227,4 +227,34 @@ fn all_three_stand_together_each_in_its_own_status_and_all_are_presented() {
     all.raised(2, 702);
     // The same frame, drawn by the display with no engine behind it, reports the same.
     assert_eq!(all.required_not_presented, 0);
+}
+
+// Derivation: two sessions of the same traffic, one with a frame number that steps by a million and a
+// half between its 5th and 6th frames. The step is in the number and in the digest over it: the rest
+// of the frame, what the reference display reports it drew, and that its report is taken are those of
+// the other session. To the silence rule the frame is new, and the same frame again is not.
+// REQ: OA-REG-109, OA-DIF-042
+#[test]
+fn a_frame_number_that_steps_by_a_million_changes_nothing_a_display_shows() {
+    let (mut plain, mut stepped) = (Rig::new(), Rig::new());
+    let before = (plain.steps(5), stepped.steps(5)).1;
+    stepped.notice(CLASS_FRAME_NUMBER, 1_500_000);
+    let mut watch = dif::SilenceWatch::default();
+    let mut new = |frame: &dif::PresentationFrame| {
+        let now = u64::try_from(frame.header.engine_time_ns).unwrap();
+        dif::silence_take_frame(&mut watch, now, frame)
+    };
+    assert!(new(&before.frame));
+    for count in 6..=8 {
+        let (a, b) = (plain.step(), stepped.step());
+        assert_eq!(a.frame.header.sequence, count);
+        assert_eq!(b.frame.header.sequence, count + 1_500_000);
+        assert!(new(&b.frame) && !new(&b.frame));
+        assert_eq!(a.report.items, b.report.items);
+        assert_eq!(a.alone.items, b.alone.items);
+        assert_eq!(b.required_not_presented, a.required_not_presented);
+        let mut same = b.frame.clone();
+        same.header = a.frame.header;
+        assert!(same == a.frame, "frame {count}");
+    }
 }

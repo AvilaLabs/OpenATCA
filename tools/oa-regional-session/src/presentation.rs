@@ -781,7 +781,7 @@ fn assemble(
     p.frame.header = dif::Header {
         build_id: p.build_id,
         adaptation: p.adaptation,
-        sequence: frame.sequence,
+        sequence: rt.host_faults.frame_number(frame.sequence),
         engine_time_ns: frame.surveillance.time_ns,
         ..dif::Header::default()
     };

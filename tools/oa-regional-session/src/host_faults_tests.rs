@@ -341,3 +341,52 @@ fn a_notice_of_an_unknown_class_in_a_log_is_refused_where_it_is_applied() {
         matches!(refused.evidence, Evidence::Refused(ref t) if t == "host notice of unknown class 0")
     );
 }
+
+// Derivation: the step is 2^20 and the milliseconds since the last logged cutoff. The old engine
+// showed 5 frames past its log, one a second, and died; the step is past them. The same log taken
+// again after the engine that took over showed 30 more gives a higher number than any of those. A
+// wall clock an hour back, or a log with no cutoff, leaves the 2^20.
+// REQ: OA-REG-109
+#[test]
+fn a_frame_after_a_restart_is_numbered_past_every_frame_shown_before_it() {
+    let last = Some(stamp(10_000, 10));
+    let first_of = |now_ms| {
+        let mut held = HostFaults::default();
+        assert_eq!(held.frame_number(10), 10);
+        let value = number_step(last, now_ms);
+        let class = CLASS_FRAME_NUMBER;
+        held.apply(HostNotice { class, value }).unwrap();
+        assert!(!held.any(), "no status");
+        held.frame_number(11)
+    };
+    let second = first_of(16_000);
+    assert_eq!(second, 11 + (1 << 20) + 6_000);
+    assert!(first_of(16_000 + 30_000) > second + 30);
+    assert_eq!(first_of(10_000 - 3_600_000), 11 + (1 << 20));
+    assert_eq!(number_step(None, 16_000), 1 << 20);
+    // Steps add up, and one back is refused and changes nothing.
+    let mut held = HostFaults::default();
+    let step = |value| HostNotice {
+        class: CLASS_FRAME_NUMBER,
+        value,
+    };
+    held.apply(step(100)).unwrap();
+    held.apply(step(7)).unwrap();
+    assert!(held.apply(step(-1)).is_err());
+    assert_eq!(held.frame_number(3), 110);
+    // At the end of the number, 2^64 - 1, it goes on from 0, and each frame is new to a display.
+    let mut held = HostFaults::default();
+    held.apply(step(i64::MAX)).unwrap();
+    held.apply(step(i64::MAX)).unwrap();
+    let numbers = [1, 2, 3].map(|count| held.frame_number(count));
+    assert_eq!(numbers, [u64::MAX, 0, 1]);
+    let mut watch = oa_display_interface::SilenceWatch::default();
+    for number in numbers {
+        assert!(oa_display_interface::silence_take(
+            &mut watch, 0, number, None
+        ));
+    }
+    // Steps past the end add up the same way.
+    held.apply(step(5)).unwrap();
+    assert_eq!(held.frame_number(3), 6);
+}

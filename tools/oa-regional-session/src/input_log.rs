@@ -2244,8 +2244,8 @@ fn enable_msaw(runtime: &mut RegionalRuntime, side: &mut InputSide, cutoff_ms: i
 pub(crate) fn overlap_is_safe(runtime: &RegionalRuntime, input: &LogInput) -> bool {
     let batch = match input {
         LogInput::Step { batch, .. } | LogInput::StepPerformance { batch, .. } => batch,
-        // The flush that takes the writer's receipts touches no file.
-        LogInput::ChainFlush { .. } => return true,
+        // The flush that takes the writer's receipts touches no file, nor does a host notice.
+        LogInput::ChainFlush { .. } | LogInput::HostNotice { .. } => return true,
         _ => return false,
     };
     // With the chain deferred the step makes no call on its file.
@@ -2317,12 +2317,12 @@ impl Durable for Vec<u8> {
     }
 }
 
-/// True for the inputs that close a cutoff and publish a frame: the log is made durable at these.
+/// True for the inputs the log is made durable at: those that publish a frame, a flush, and the step
+/// of the frame numbers, which is on disk before the first frame that has it.
 fn closes_cutoff(input: &LogInput) -> bool {
-    matches!(
-        input,
-        LogInput::Step { .. } | LogInput::StepPerformance { .. } | LogInput::ChainFlush { .. }
-    )
+    const NUMBER: u8 = crate::host_faults::CLASS_FRAME_NUMBER;
+    let step = matches!(input, LogInput::HostNotice { class: NUMBER, .. });
+    step || closes_second(input) || matches!(input, LogInput::ChainFlush { .. })
 }
 
 /// True for the cutoffs that close a second of the session. A flush of the entry audit chain's rows
