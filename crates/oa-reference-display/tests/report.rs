@@ -317,9 +317,10 @@ fn the_report_states_the_rows_of_each_list_in_the_order_they_are_drawn() {
         a.state = state;
         f.alerts.push(a);
     }
-    scratch.terrain.push((base, true, true));
+    // As the draw leaves them: in the order of the list.
     scratch.terrain.push((base + 1, true, false));
     scratch.terrain.push((base + 2, true, true));
+    scratch.terrain.push((base, true, true));
     scratch.terrain.push((base + 3, false, false));
     let report = report_of(&f, &scratch, &[]);
     assert!(report.rows_stated);
@@ -331,7 +332,7 @@ fn the_report_states_the_rows_of_each_list_in_the_order_they_are_drawn() {
         .collect();
     assert_eq!(conflict, [1u16, 0, 2, 3, 4, 5, 6, 7]);
     assert_eq!(conflict.len(), CA_LIST_ROWS);
-    // The terrain list: no marker first, then warnings before cautions on the map.
+    // The terrain list: the alerts with a row, in the order drawn.
     let terrain: Vec<u16> = report
         .rows
         .iter()

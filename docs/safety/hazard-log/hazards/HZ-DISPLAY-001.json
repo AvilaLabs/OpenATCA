@@ -593,7 +593,7 @@
     },
     {
       "requirement_id": "OA-DSP-091",
-      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "file": "crates/oa-reference-display/tests/alert_lists.rs",
       "test_name": "ca_list_has_every_active_pair_with_the_reason_it_cannot_be_drawn"
     },
     {
@@ -603,7 +603,7 @@
     },
     {
       "requirement_id": "OA-DSP-091",
-      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "file": "crates/oa-reference-display/tests/alert_lists.rs",
       "test_name": "doubted_pairs_drawn_solid_past_the_dash_cap_are_counted_in_the_ca_list"
     },
     {
@@ -624,11 +624,11 @@
     {
       "requirement_id": "OA-DSP-095",
       "file": "tools/oa-regional-session/src/surveillance.rs",
-      "test_name": "msaw_list_rows_carry_identity_state_doubt_and_reason"
+      "test_name": "msaw_list_rows_carry_identity_state_and_doubt"
     },
     {
       "requirement_id": "OA-DSP-095",
-      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "file": "crates/oa-reference-display/tests/alert_lists.rs",
       "test_name": "msaw_list_has_every_active_alert_and_counts_those_it_cannot_fit"
     },
     {

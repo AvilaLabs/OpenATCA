@@ -5750,12 +5750,6 @@ impl CaNames {
 }
 
 /// The identity of an aircraft in a CA label or list row: its callsign, else its address in hex.
-#[cfg(test)]
-fn ca_identity(names: &CaNames, address: u32) -> String {
-    oa_display::core::text::text_str(&ca_identity_label(names, address)).to_owned()
-}
-
-/// [`ca_identity`] without the string.
 pub(crate) fn ca_identity_label(names: &CaNames, address: u32) -> oa_display::core::text::TextBuf {
     let callsign = names.get(&address).copied().unwrap_or([0; 8]);
     oa_display::core::alert_markers::identity_label(&callsign, address)
@@ -5815,17 +5809,7 @@ fn render_ca_overlay_with(
     )
 }
 
-/// What the CA list drew: every active pair is counted in `total`; `not_listed` of them did not
-/// fit the rows and are said so in the heading.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg(test)]
-struct CaListStats {
-    total: u32,
-    not_listed: u32,
-}
-
-/// One row of the CA list: the grade word, `<A>/<B>`, a `?` when any doubt flag of the alert is set, and why the
-/// pair cannot be seen on the scope, if it cannot.
+/// The row of [`ca_list_row_into`] as a string.
 #[cfg(test)]
 fn ca_list_row(alert: &oa_ca::Alert, state: CaPairState, names: &CaNames) -> String {
     let mut row = String::new();
@@ -5834,19 +5818,19 @@ fn ca_list_row(alert: &oa_ca::Alert, state: CaPairState, names: &CaNames) -> Str
     row
 }
 
-/// [`ca_list_row`] written to `out`: the text the list draws and the text the presentation frame
-/// carries for the alert are this function's output.
+/// Writes the row of the CA list the presentation frame carries for an alert: the grade word, `<A>/<B>`,
+/// a `?` when any doubt flag of the alert is set, and `SUPPRESSED` when a controller suppressed the pair.
+/// Why else a pair cannot be seen is the display's to add.
 pub(crate) fn ca_list_row_into(
     out: &mut impl core::fmt::Write,
     alert: &oa_ca::Alert,
     state: CaPairState,
     names: &CaNames,
 ) -> core::fmt::Result {
-    let tag = match state {
-        CaPairState::Drawn => "",
-        CaPairState::OffMap => " OFF MAP",
-        CaPairState::NoPosition => " NO POSITION",
-        CaPairState::Suppressed => " SUPPRESSED",
+    let tag = if state == CaPairState::Suppressed {
+        " SUPPRESSED"
+    } else {
+        ""
     };
     write!(
         out,
@@ -5864,108 +5848,6 @@ const CA_LISTED_RESERVE: usize = 64;
 /// An empty vector with room for `n`, a table the memory visitor lists.
 fn reserved_vec<T>(n: usize) -> Vec<T> {
     Vec::with_capacity(n)
-}
-
-/// The pairs in the order the CA list shows them: the written order (OA-CA-074), grade, then
-/// time to loss, then time open. Stable: of two alerts alike in all three, the pair that cannot
-/// be drawn comes first, then alert order. The list the scope draws and the order the
-/// presentation frame publishes are both this function's answer.
-#[cfg(test)]
-fn ca_pairs_ordered(pairs: &[(oa_ca::Alert, CaPairState)]) -> Vec<&(oa_ca::Alert, CaPairState)> {
-    let mut order: Vec<&(oa_ca::Alert, CaPairState)> = pairs.iter().collect();
-    order.sort_by(|a, b| ca_pair_cmp(a, b));
-    order
-}
-
-/// [`ca_pairs_ordered`] in place, for a caller that owns the pairs; the same order.
-#[cfg(test)]
-pub(crate) fn ca_pairs_sort(pairs: &mut [(oa_ca::Alert, CaPairState)]) {
-    pairs.sort_by(ca_pair_cmp);
-}
-
-/// The one comparison of the CA list order: [`oa_ca::grade::list_order_cmp`], then a pair that
-/// cannot be drawn before one that is.
-#[cfg(test)]
-fn ca_pair_cmp(
-    (a, a_state): &(oa_ca::Alert, CaPairState),
-    (b, b_state): &(oa_ca::Alert, CaPairState),
-) -> core::cmp::Ordering {
-    oa_ca::grade::list_order_cmp(a, b).then_with(|| {
-        matches!(a_state, CaPairState::Drawn).cmp(&matches!(b_state, CaPairState::Drawn))
-    })
-}
-
-/// The CA list: a heading `CA <n>` (n the total active pairs, drawn or not) and one row for each
-/// pair, at the top right of the scope below the status band, in the order of
-/// [`oa_ca::grade::list_order_cmp`] (grade, time to loss, time open). Of pairs alike in those,
-/// the ones that cannot be seen (not drawn, off the map, without a position, suppressed) come
-/// before the drawn ones. When the rows run out the heading says `CA <n> (+<k> NOT LISTED)`. When `doubt_solid` doubted connectors were drawn solid
-/// because of the dash cap, the row under the heading says `CA DOUBT NOT DASHED <n>`. Nothing is
-/// drawn for no pairs.
-#[cfg(test)]
-fn render_ca_list(
-    list: &mut oa_display::core::list::DisplayList,
-    projection: &oa_display::core::project::Projection,
-    pairs: &[(oa_ca::Alert, CaPairState)],
-    names: &CaNames,
-    doubt_solid: u32,
-) -> Result<CaListStats, String> {
-    render_ca_list_with(
-        list,
-        projection,
-        pairs,
-        names,
-        doubt_solid,
-        &TEXT_SIZES_TODAY,
-    )
-}
-
-/// [`render_ca_list`] with the rows at `sizes.alert_list` on the pitch that follows it.
-#[cfg(test)]
-fn render_ca_list_with(
-    list: &mut oa_display::core::list::DisplayList,
-    projection: &oa_display::core::project::Projection,
-    pairs: &[(oa_ca::Alert, CaPairState)],
-    names: &CaNames,
-    doubt_solid: u32,
-    sizes: &TextSizes,
-) -> Result<CaListStats, String> {
-    let pitch = alert_list_pitch(sizes.alert_list)?;
-    let total = u32::try_from(pairs.len()).map_err(|_| "CA list pair count overflow")?;
-    if pairs.is_empty() {
-        return Ok(CaListStats::default());
-    }
-    let order = ca_pairs_ordered(pairs);
-    let listed = order.len().min(CA_LIST_ROWS);
-    let not_listed = u32::try_from(order.len() - listed).map_err(|_| "CA list overflow")?;
-    let heading = if not_listed == 0 {
-        format!("CA {total}")
-    } else {
-        format!("CA {total} (+{not_listed} NOT LISTED)")
-    };
-    let x = (i32::try_from(projection.width).map_err(|_| "scope width")? - CA_LIST_MARGIN_PX) * 16;
-    let top = alert_list_band_top(projection, sizes)? + CA_LIST_MARGIN_PX;
-    let note = (doubt_solid > 0).then(|| format!("CA DOUBT NOT DASHED {doubt_solid}"));
-    let texts = std::iter::once(heading).chain(note).chain(
-        order
-            .iter()
-            .take(listed)
-            .map(|(alert, state)| ca_list_row(alert, *state, names)),
-    );
-    for (row, text) in texts.enumerate() {
-        let y = top + i32::try_from(row).map_err(|_| "CA list row")? * pitch;
-        oa_display::core::list::push_text(
-            list,
-            (x, y * 16),
-            sizes.alert_list,
-            oa_display::core::list::ALIGN_RIGHT,
-            oa_display::core::palette::ALERT,
-            CA_LABEL_LAYER,
-            &text,
-        )
-        .map_err(err)?;
-    }
-    Ok(CaListStats { total, not_listed })
 }
 
 pub fn surveillance_finish(
@@ -7286,18 +7168,6 @@ fn run_frame_products(
         ca_work_short: ca.work_short,
         ca_input_short: ca.input_short,
     })
-}
-
-/// Doubted connectors drawn solid: the first `CA_DASHED_CONNECTORS` doubted connectors drawn are
-/// dashed, the rest are solid, and the CA list says how many.
-#[cfg(test)]
-fn ca_doubt_solid(pairs: &[(oa_ca::Alert, CaPairState)]) -> Result<u32, String> {
-    let drawn = pairs
-        .iter()
-        .filter(|(alert, state)| *state == CaPairState::Drawn && ca_doubt(alert.flags))
-        .count();
-    u32::try_from(drawn.saturating_sub(CA_DASHED_CONNECTORS))
-        .map_err(|_| "CA doubt count overflow".to_owned())
 }
 
 /// Each displayed target is a track of the session, at the track's position. The first track of
@@ -9197,19 +9067,6 @@ pub(crate) fn set_refused_input_notice(s: &mut Surveillance, text: Option<String
     s.notice_refused_inputs = text;
 }
 
-/// What one active MSAW alert shows on the scope.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MsawPlace {
-    /// Marker drawn (budget permitting).
-    OnMap,
-    /// Located but outside the map area.
-    #[cfg_attr(not(test), allow(dead_code))]
-    OffMap,
-    /// No current position.
-    #[cfg_attr(not(test), allow(dead_code))]
-    NoPosition,
-}
-
 /// One active MSAW alert as the list shows it.
 // A7.2: cold struct, size guard waived (one per open alert, built once per frame).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -9217,7 +9074,6 @@ pub(crate) struct MsawListEntry {
     pub(crate) address: u32,
     pub(crate) state: oa_display::core::alert_markers::MarkerState,
     pub(crate) doubt: bool,
-    pub(crate) place: MsawPlace,
 }
 
 /// The order of the MSAW list in one tier: warnings and protection losses before cautions, then (in
@@ -9242,8 +9098,8 @@ pub(crate) fn msaw_order_cmp(
 }
 
 /// What the engine states of one open MSAW alert: the marker state and the doubt. Where the marker
-/// stands is for a display to say: the place is left on the map.
-fn msaw_entry_unplaced(
+/// stands is for a display to say.
+fn msaw_entry(
     frame: &crate::msaw_bridge::RegionalMsawFrame,
     alert: &oa_msaw::Alert,
 ) -> MsawListEntry {
@@ -9260,7 +9116,6 @@ fn msaw_entry_unplaced(
         address: alert.addr,
         state,
         doubt: msaw_doubt(alert.flags),
-        place: MsawPlace::OnMap,
     }
 }
 
@@ -9273,29 +9128,8 @@ fn msaw_state_word(state: oa_display::core::alert_markers::MarkerState) -> &'sta
     }
 }
 
-/// One row of the MSAW list: identity, state, a `?` when any doubt flag is set, and why the
-/// marker cannot be drawn, if it cannot.
-#[cfg(test)]
-fn msaw_list_row(entry: &MsawListEntry, names: &CaNames) -> String {
-    format!(
-        "{} {}{}{}",
-        ca_identity(names, entry.address),
-        msaw_state_word(entry.state),
-        if entry.doubt { "?" } else { "" },
-        msaw_place_tag(entry.place)
-    )
-}
-
-fn msaw_place_tag(place: MsawPlace) -> &'static str {
-    match place {
-        MsawPlace::OnMap => "",
-        MsawPlace::OffMap => " OFF MAP",
-        MsawPlace::NoPosition => " NO POSITION",
-    }
-}
-
-/// [`msaw_list_row`] written to `out`: the text the list draws and the text the presentation frame
-/// carries for the terrain alert are this function's output.
+/// Writes the row of the MSAW list the presentation frame carries for an alert: identity, state, and a
+/// `?` when any doubt flag is set. Why the marker cannot be drawn is the display's to add.
 pub(crate) fn msaw_list_row_into(
     out: &mut impl core::fmt::Write,
     entry: &MsawListEntry,
@@ -9303,11 +9137,10 @@ pub(crate) fn msaw_list_row_into(
 ) -> core::fmt::Result {
     write!(
         out,
-        "{} {}{}{}",
+        "{} {}{}",
         oa_display::core::text::text_str(&ca_identity_label(names, entry.address)),
         msaw_state_word(entry.state),
-        if entry.doubt { "?" } else { "" },
-        msaw_place_tag(entry.place)
+        if entry.doubt { "?" } else { "" }
     )
 }
 
@@ -9323,72 +9156,10 @@ pub(crate) fn surveillance_terrain_rows(
     let mut rows: Vec<(MsawListEntry, &oa_msaw::Alert)> = frame
         .open
         .iter()
-        .map(|alert| (msaw_entry_unplaced(frame, alert), alert))
+        .map(|alert| (msaw_entry(frame, alert), alert))
         .collect();
     rows.sort_by(|a, b| msaw_order_cmp((&a.0, a.1), (&b.0, b.1)));
     out.extend(rows.into_iter().map(|(entry, _)| entry));
-}
-
-/// The MSAW list, at the top left of the scope below the status band: a heading `LA <n>` (n the
-/// active alerts, marker or not) and one row per alert, laid out as the CA list is, in severity
-/// order and otherwise the engine's, so the rows left off when they run out
-/// (`LA <n> (+<k> NOT LISTED)`) are the least severe alerts. Nothing is drawn for no alerts.
-#[cfg(test)]
-fn render_msaw_list(
-    list: &mut oa_display::core::list::DisplayList,
-    projection: &oa_display::core::project::Projection,
-    entries: &[MsawListEntry],
-    names: &CaNames,
-) -> Result<CaListStats, String> {
-    render_msaw_list_with(list, projection, entries, names, &TEXT_SIZES_TODAY)
-}
-
-/// [`render_msaw_list`] with the rows at `sizes.alert_list` on the pitch that follows it.
-#[cfg(test)]
-fn render_msaw_list_with(
-    list: &mut oa_display::core::list::DisplayList,
-    projection: &oa_display::core::project::Projection,
-    entries: &[MsawListEntry],
-    names: &CaNames,
-    sizes: &TextSizes,
-) -> Result<CaListStats, String> {
-    let pitch = alert_list_pitch(sizes.alert_list)?;
-    let total = u32::try_from(entries.len()).map_err(|_| "MSAW list alert count overflow")?;
-    if entries.is_empty() {
-        return Ok(CaListStats::default());
-    }
-    let mut order: Vec<&MsawListEntry> = entries.iter().collect();
-    // Stable: warnings and protection losses before cautions, each tier in the engine's order.
-    order.sort_by_key(|entry| msaw_list_key(entry));
-    let listed = order.len().min(MSAW_LIST_ROWS);
-    let not_listed = u32::try_from(order.len() - listed).map_err(|_| "MSAW list overflow")?;
-    let heading = if not_listed == 0 {
-        format!("LA {total}")
-    } else {
-        format!("LA {total} (+{not_listed} NOT LISTED)")
-    };
-    let x = CA_LIST_MARGIN_PX * 16;
-    let top = alert_list_band_top(projection, sizes)? + CA_LIST_MARGIN_PX;
-    let texts = std::iter::once(heading).chain(
-        order
-            .iter()
-            .take(listed)
-            .map(|entry| msaw_list_row(entry, names)),
-    );
-    for (row, text) in texts.enumerate() {
-        let y = top + i32::try_from(row).map_err(|_| "MSAW list row")? * pitch;
-        oa_display::core::list::push_text(
-            list,
-            (x, y * 16),
-            sizes.alert_list,
-            oa_display::core::list::ALIGN_LEFT,
-            oa_display::core::palette::ALERT,
-            CA_LABEL_LAYER,
-            &text,
-        )
-        .map_err(err)?;
-    }
-    Ok(CaListStats { total, not_listed })
 }
 
 fn scope_warnings(list: &DisplayList) -> Result<Vec<String>, String> {
@@ -11188,8 +10959,10 @@ mod tests {
         ..DEFAULT_STYLE
     };
     use crate::track_counts::NotShownBasis;
+    use alert_list_rows::{draw_alert_lists, WIDE_ROWS};
 
     mod adsb_check_tests;
+    mod alert_list_rows;
     mod flood_notice_tests;
     mod flood_raw_tests;
     mod frame_index_tests;
@@ -19543,14 +19316,14 @@ mod tests {
             bare(&ca_list_row(&swapped, CaPairState::Drawn, &names)),
             "DAL9/UAL123"
         );
-        // Doubt is a `?` after the pair, and the reason follows it.
+        // Doubt is a `?` after the pair, and the suppression follows it.
         assert_eq!(
-            row(oa_ca::AF_COAST, CaPairState::OffMap, &names),
-            "UAL123/DAL9? OFF MAP"
+            row(oa_ca::AF_COAST, CaPairState::Drawn, &names),
+            "UAL123/DAL9?"
         );
         assert_eq!(
-            row(0, CaPairState::NoPosition, &names),
-            "UAL123/DAL9 NO POSITION"
+            row(oa_ca::AF_COAST, CaPairState::Suppressed, &names),
+            "UAL123/DAL9? SUPPRESSED"
         );
         assert_eq!(
             row(oa_ca::AF_RADAR_ONLY, CaPairState::Suppressed, &names),
@@ -19741,33 +19514,9 @@ mod tests {
                 frame_top >= top,
                 "{size} px: traffic reaches {frame_top}, radar top {top}"
             );
-            // The lists, full: 12 pairs and 12 terrain entries, every one OFF MAP and doubted.
-            let (_, alert, _) = pair_session();
+            // The lists, full: 12 pairs and 12 terrain alerts, none on the map and every one doubted.
             let mut list = oa_display::list::list_new(caps).map_err(err)?;
-            let names = CaNames::new();
-            let pairs: Vec<_> = (0..12u32)
-                .map(|i| {
-                    (
-                        oa_ca::Alert {
-                            addr_a: 0x1000_0000 + i,
-                            addr_b: 0x2000_0000 + i,
-                            flags: oa_ca::AF_COAST,
-                            ..alert
-                        },
-                        CaPairState::OffMap,
-                    )
-                })
-                .collect();
-            render_ca_list_with(&mut list, &proj, &pairs, &names, 3, &sizes)?;
-            let entries: Vec<_> = (0..12u32)
-                .map(|i| MsawListEntry {
-                    address: 0x3000_0000 + i,
-                    state: oa_display::core::alert_markers::MarkerState::Warning,
-                    doubt: true,
-                    place: MsawPlace::OffMap,
-                })
-                .collect();
-            render_msaw_list_with(&mut list, &proj, &entries, &names, &sizes)?;
+            draw_alert_lists(&mut list, &proj, &sizes, (12, 12), WIDE_ROWS);
             let shown = list_texts(&list);
             assert!(shown.iter().any(|r| r.ends_with("? OFF MAP")), "{shown:?}");
             assert!(shown[0].starts_with("CA 12 (+4 NOT LISTED)"), "{shown:?}");
@@ -19827,152 +19576,9 @@ mod tests {
         assert_eq!(clip_below((0, 1601), (0, 799), 800), ((0, 1601), (0, 800)));
     }
 
-    // Mutation killed: drop a pair that cannot be drawn from the list, mis-sort the problem pairs
-    // behind the drawn ones, or mis-count the heading at the row limit.
-    // REQ: OA-DSP-091
-    #[test]
-    fn ca_list_has_every_active_pair_with_the_reason_it_cannot_be_drawn() {
-        let (s, alert, _) = pair_session();
-        let pair = |a: u32, b: u32, state| {
-            (
-                oa_ca::Alert {
-                    addr_a: a,
-                    addr_b: b,
-                    ..alert
-                },
-                state,
-            )
-        };
-        let mut list = oa_display::list::list_new(oa_display::list::ListCaps {
-            lines: 0,
-            rects: 0,
-            circles: 0,
-            polylines: 0,
-            poly_vertices: 0,
-            texts: 16,
-            text_bytes: 1024,
-        })
-        .expect("list for the CA list");
-        let proj = &s.scope.view.proj;
-        let mut names = CaNames::new();
-        names.insert(0x10, callsign("AAL1"));
-
-        // Four pairs, one of each state, drawn first in the input: the three that cannot be seen
-        // come first and the drawn one last, in input order within each group.
-        let pairs = [
-            pair(0x10, 0x11, CaPairState::Drawn),
-            pair(0x20, 0x21, CaPairState::OffMap),
-            pair(0x30, 0x31, CaPairState::NoPosition),
-            pair(0x40, 0x41, CaPairState::Suppressed),
-        ];
-        let stats = render_ca_list(&mut list, proj, &pairs, &names, 0).expect("four pairs fit");
-        assert_eq!(
-            stats,
-            CaListStats {
-                total: 4,
-                not_listed: 0
-            }
-        );
-        assert_eq!(
-            list_texts(&list)
-                .iter()
-                .map(|row| bare(row))
-                .collect::<Vec<_>>(),
-            [
-                "CA 4",
-                "000020/000021 OFF MAP",
-                "000030/000031 NO POSITION",
-                "000040/000041 SUPPRESSED",
-                "AAL1/000011",
-            ]
-        );
-        // Right aligned 8 px from the right edge, first row 8 px below the status band and 16 px
-        // between rows, in sixteenths, in the alert colour at size 10.
-        let top = i32::try_from(proj.top_inset).unwrap() + 8;
-        let right = (i32::try_from(proj.width).unwrap() - 8) * 16;
-        for row in 0..5usize {
-            assert_eq!(list.texts.x[row], right);
-            assert_eq!(
-                list.texts.y[row],
-                (top + 16 * i32::try_from(row).unwrap()) * 16
-            );
-            assert_eq!(list.texts.align[row], oa_display::list::ALIGN_RIGHT);
-            assert_eq!(list.texts.colour[row], oa_display::palette::ALERT);
-            assert_eq!(list.texts.size[row], 10);
-        }
-
-        // Exactly eight pairs fit: no `NOT LISTED`. Nine do not: the heading counts the one left
-        // off, and it is a drawn pair (the suppressed one, which cannot be seen, is listed).
-        for (count, expected_heading) in [(8usize, "CA 8"), (9, "CA 9 (+1 NOT LISTED)")] {
-            oa_display::list::list_clear(&mut list);
-            let mut many: Vec<_> = (0..count - 1)
-                .map(|i| pair(0x100 + i as u32, 0x200 + i as u32, CaPairState::Drawn))
-                .collect();
-            many.push(pair(0x900, 0x901, CaPairState::Suppressed));
-            let stats = render_ca_list(&mut list, proj, &many, &names, 0).expect("rows fit");
-            assert_eq!(stats.total as usize, count);
-            assert_eq!(stats.not_listed as usize, count - 8);
-            let shown = list_texts(&list);
-            assert_eq!(shown[0], expected_heading);
-            assert_eq!(shown.len(), 1 + 8);
-            assert_eq!(bare(&shown[1]), "000900/000901 SUPPRESSED");
-            if count == 9 {
-                // Pairs 0..7 are drawn and listed in order; the last one is not listed.
-                assert_eq!(bare(&shown[8]), "000106/000206");
-                assert!(!shown.iter().any(|row| row.contains("000107")));
-            }
-        }
-
-        // Eleven pairs, eight of which cannot be seen: every row is one of those eight, and the
-        // heading counts the three drawn pairs left off.
-        oa_display::list::list_clear(&mut list);
-        let mut eleven: Vec<_> = (0..3)
-            .map(|i| pair(0x100 + i, 0x200 + i, CaPairState::Drawn))
-            .collect();
-        eleven.extend((0..8).map(|i| pair(0x300 + i, 0x400 + i, CaPairState::OffMap)));
-        let stats = render_ca_list(&mut list, proj, &eleven, &names, 0).expect("rows fit");
-        assert_eq!(
-            stats,
-            CaListStats {
-                total: 11,
-                not_listed: 3
-            }
-        );
-        let shown = list_texts(&list);
-        assert_eq!(shown[0], "CA 11 (+3 NOT LISTED)");
-        assert!(shown[1..].iter().all(|row| row.ends_with(" OFF MAP")));
-        assert_eq!(shown.len(), 9);
-
-        // No active pair: nothing at all is drawn.
-        oa_display::list::list_clear(&mut list);
-        assert_eq!(
-            render_ca_list(&mut list, proj, &[], &names, 0).expect("empty list"),
-            CaListStats::default()
-        );
-        assert!(list.texts.x.is_empty());
-    }
-
-    /// The CA list of a frame with `alerts` (all drawn), as its rows and its statistics.
-    fn ca_list_of(alerts: &[oa_ca::Alert]) -> (Vec<String>, CaListStats) {
-        let (s, _, _) = pair_session();
-        let mut list = oa_display::list::list_new(oa_display::list::ListCaps {
-            lines: 0,
-            rects: 0,
-            circles: 0,
-            polylines: 0,
-            poly_vertices: 0,
-            texts: 16,
-            text_bytes: 1024,
-        })
-        .expect("list for the CA list");
-        let pairs: Vec<_> = alerts.iter().map(|a| (*a, CaPairState::Drawn)).collect();
-        let stats = render_ca_list(&mut list, &s.scope.view.proj, &pairs, &CaNames::new(), 0)
-            .expect("rows fit");
-        (list_texts(&list), stats)
-    }
-
-    // The order the presentation frame ranks conflict alerts in is the scope's list order on every
-    // alert, past the eight rows: the pairs the frame takes are the whole written order, and a
+    // The presentation frame ranks every conflict alert in the written order, past the eight rows of the
+    // list: warnings by time to loss then time open (5 s open longer first, then 5 s, then 25 s),
+    // cautions by time to loss (35, 45, 55, 60 s), then advisories (70 s open longer first). A
     // suppressed pair is among them in its place.
     // REQ: OA-CA-074, OA-DIF-004
     #[test]
@@ -20018,6 +19624,9 @@ mod tests {
         surveillance_ca_pairs_into(&s, &drawn, &mut out);
         let order: Vec<u32> = out.iter().map(|(a, _)| a.addr_a - 0x1000).collect();
         assert_eq!(order, [5, 2, 7, 9, 4, 10, 12, 3, 8, 6, 1, 11]);
+        let words = out.iter().map(|(a, _)| oa_ca::grade::grade_now(a).word());
+        let expected = [("WARN", 3), ("CAUT", 4), ("ADV", 5)];
+        assert!(words.eq(expected.iter().flat_map(|&(word, n)| [word].repeat(n))));
         assert_eq!(
             out.iter()
                 .filter(|(_, st)| *st == CaPairState::Suppressed)
@@ -20031,83 +19640,6 @@ mod tests {
         let mut again = Vec::new();
         surveillance_ca_pairs_into(&s, &reversed, &mut again);
         assert_eq!(again, out);
-    }
-
-    // The list is in the written order of OA-CA-074 on a frame with more alerts than rows, and the
-    // heading counts the ones left off. Mutation killed: an order by input, by address or by time
-    // open alone, a list that drops the most severe alert, or a heading that does not count.
-    // REQ: OA-CA-074, OA-DSP-174
-    #[test]
-    fn the_ca_list_is_in_the_written_order_and_counts_the_alerts_that_do_not_fit() {
-        let (_, template, _) = pair_session();
-        let s = 1_000_000_000i64;
-        // (number, start s, seconds to loss). Twelve alerts, past the eight rows, in no order.
-        let spec: [(u32, i64, f32); 12] = [
-            (1, 900, 100.0),
-            (2, 950, 5.0),
-            (3, 800, 70.0),
-            (4, 900, 45.0),
-            (5, 900, 5.0),
-            (6, 700, 90.0),
-            (7, 900, 25.0),
-            (8, 990, 70.0),
-            (9, 900, 35.0),
-            (10, 900, 55.0),
-            (11, 900, 110.0),
-            (12, 800, 60.0),
-        ];
-        let alerts: Vec<oa_ca::Alert> = spec
-            .iter()
-            .map(|&(n, start, ttl)| oa_ca::Alert {
-                addr_a: 0x1000 + n,
-                addr_b: 0x2000 + n,
-                start_ns: start * s,
-                end_ns: 1_000 * s,
-                ttl_first_s: ttl,
-                ttl_peak_s: ttl,
-                flags: 0,
-                ..template
-            })
-            .collect();
-        let (shown, stats) = ca_list_of(&alerts);
-        assert_eq!(
-            stats,
-            CaListStats {
-                total: 12,
-                not_listed: 4
-            }
-        );
-        assert_eq!(shown[0], "CA 12 (+4 NOT LISTED)");
-        assert_eq!(shown.len(), 1 + 8);
-        // Warnings by time to loss then time open (5 s open longer first, then 5 s, then 25 s),
-        // cautions by time to loss (35, 45, 55, 60 s), then the advisory that has been open longest
-        // of the shortest time to loss (70 s, open since 800).
-        let order: Vec<u32> = shown[1..]
-            .iter()
-            .map(|row| u32::from_str_radix(&bare(row)[4..6], 16).unwrap())
-            .collect();
-        assert_eq!(order, [5, 2, 7, 9, 4, 10, 12, 3], "{shown:?}");
-        let words: Vec<&str> = shown[1..]
-            .iter()
-            .map(|row| row.split(' ').next().unwrap())
-            .collect();
-        assert_eq!(
-            words,
-            ["WARN", "WARN", "WARN", "CAUT", "CAUT", "CAUT", "CAUT", "ADV"]
-        );
-        // The three left off that are listed last are advisories, and so is the fourth.
-        for left_off in [8u32, 6, 1, 11] {
-            assert!(
-                !shown
-                    .iter()
-                    .any(|row| row.contains(&format!("{:06X}/", 0x1000 + left_off))),
-                "{left_off} {shown:?}"
-            );
-        }
-        // The input order changes nothing.
-        let mut reversed = alerts.clone();
-        reversed.reverse();
-        assert_eq!(ca_list_of(&reversed).0, shown);
     }
 
     // The grade of an alert is the word of its row, the tag of its label and of its blocks, all one
@@ -20911,69 +20443,6 @@ mod tests {
         );
     }
 
-    fn entry(address: u32, state: MarkerState, doubt: bool, place: MsawPlace) -> MsawListEntry {
-        MsawListEntry {
-            address,
-            state,
-            doubt,
-            place,
-        }
-    }
-
-    // The terrain list is in its written order on a frame with more alerts than rows: warnings and
-    // protection losses before cautions, each tier in the order the engine gives the entries, wherever
-    // the marker stands, and the heading counts the four left off, the last cautions.
-    // REQ: OA-CA-074, OA-DSP-095
-    #[test]
-    fn the_terrain_list_is_in_the_written_order_and_counts_the_alerts_that_do_not_fit() {
-        let s = new_surveillance();
-        let mut list = oa_display::list::list_new(oa_display::list::ListCaps {
-            lines: 0,
-            rects: 0,
-            circles: 0,
-            polylines: 0,
-            poly_vertices: 0,
-            texts: 16,
-            text_bytes: 1024,
-        })
-        .expect("list for the MSAW list");
-        let kinds = [
-            (MarkerState::Caution, MsawPlace::OnMap),
-            (MarkerState::Warning, MsawPlace::OnMap),
-            (MarkerState::Caution, MsawPlace::NoPosition),
-            (MarkerState::ProtectionLost, MsawPlace::OnMap),
-            (MarkerState::Caution, MsawPlace::OnMap),
-            (MarkerState::Warning, MsawPlace::OffMap),
-            (MarkerState::Caution, MsawPlace::OnMap),
-            (MarkerState::Warning, MsawPlace::OnMap),
-            (MarkerState::Caution, MsawPlace::OnMap),
-            (MarkerState::ProtectionLost, MsawPlace::OnMap),
-            (MarkerState::Caution, MsawPlace::OnMap),
-            (MarkerState::Warning, MsawPlace::OnMap),
-        ];
-        let entries: Vec<_> = kinds
-            .iter()
-            .enumerate()
-            .map(|(at, &(state, place))| entry(at as u32 + 1, state, false, place))
-            .collect();
-        let stats = render_msaw_list(&mut list, &s.scope.view.proj, &entries, &CaNames::new())
-            .expect("rows fit");
-        assert_eq!(
-            stats,
-            CaListStats {
-                total: 12,
-                not_listed: 4
-            }
-        );
-        let shown = list_texts(&list);
-        assert_eq!(shown[0], "LA 12 (+4 NOT LISTED)");
-        let order: Vec<u32> = shown[1..]
-            .iter()
-            .map(|row| u32::from_str_radix(&row[4..6], 16).unwrap())
-            .collect();
-        assert_eq!(order, [2, 4, 6, 8, 10, 12, 1, 3], "{shown:?}");
-    }
-
     fn terrain_alert(addr: u32, ttv_min_s: f32, start_ns: i64) -> oa_msaw::Alert {
         oa_msaw::Alert {
             addr,
@@ -21010,29 +20479,31 @@ mod tests {
     }
 
     // The written order of the terrain list (OA-CA-074): severity (warning and protection lost before
-    // caution), the sooner time to impact, the longer open, the lower address last, and where the marker
-    // stands in none of them. Eight alerts, every key decided in turn.
+    // caution), the sooner time to impact, the longer open, the lower address last. Eight alerts, every
+    // key decided in turn.
     // REQ: OA-CA-074, OA-DSP-095
     #[test]
     fn the_terrain_order_is_severity_then_time_to_impact_then_time_open_then_address() {
         let rows = [
-            // (address, state, place, time to impact in s, start in ns)
-            (1, MarkerState::Caution, MsawPlace::OnMap, 10.0, 5),
-            (2, MarkerState::Warning, MsawPlace::NoPosition, 40.0, 5),
-            (3, MarkerState::Warning, MsawPlace::OnMap, 20.0, 9),
-            (4, MarkerState::ProtectionLost, MsawPlace::OffMap, 20.0, 9),
-            (5, MarkerState::Warning, MsawPlace::OnMap, 20.0, 4),
-            (6, MarkerState::Caution, MsawPlace::OnMap, 10.0, 5),
-            (7, MarkerState::Caution, MsawPlace::OnMap, 90.0, 1),
-            (8, MarkerState::Caution, MsawPlace::NoPosition, 30.0, 1),
+            // (address, state, time to impact in s, start in ns)
+            (1, MarkerState::Caution, 10.0, 5),
+            (2, MarkerState::Warning, 40.0, 5),
+            (3, MarkerState::Warning, 20.0, 9),
+            (4, MarkerState::ProtectionLost, 20.0, 9),
+            (5, MarkerState::Warning, 20.0, 4),
+            (6, MarkerState::Caution, 10.0, 5),
+            (7, MarkerState::Caution, 90.0, 1),
+            (8, MarkerState::Caution, 30.0, 1),
         ];
         let mut listed: Vec<(MsawListEntry, oa_msaw::Alert)> = rows
             .iter()
-            .map(|&(address, state, place, ttv, start)| {
-                (
-                    entry(address, state, false, place),
-                    terrain_alert(address, ttv, start),
-                )
+            .map(|&(address, state, ttv, start)| {
+                let entry = MsawListEntry {
+                    address,
+                    state,
+                    doubt: false,
+                };
+                (entry, terrain_alert(address, ttv, start))
             })
             .collect();
         listed.sort_by(|a, b| msaw_order_cmp((&a.0, &a.1), (&b.0, &b.1)));
@@ -21042,207 +20513,27 @@ mod tests {
         assert_eq!(order, [5, 3, 4, 2, 1, 6, 8, 7]);
     }
 
-    // Mutation killed: drop the doubt mark or the reason from a row, or name a state wrongly.
+    // Mutation killed: drop the doubt mark from a row, or name a state wrongly.
     // REQ: OA-DSP-095
     #[test]
-    fn msaw_list_rows_carry_identity_state_doubt_and_reason() {
+    fn msaw_list_rows_carry_identity_state_and_doubt() {
         let mut names = CaNames::new();
         names.insert(0xAB12, callsign("UAL123"));
-        let row = |address, state, doubt, place| {
-            msaw_list_row(&entry(address, state, doubt, place), &names)
-        };
-        assert_eq!(
-            row(0xAB12, MarkerState::Warning, false, MsawPlace::OnMap),
-            "UAL123 WARNING"
-        );
-        assert_eq!(
-            row(0xAB12, MarkerState::Caution, true, MsawPlace::OnMap),
-            "UAL123 CAUTION?"
-        );
         // No callsign: the address in hex, at least six digits.
-        assert_eq!(
-            row(
-                0xAB13,
-                MarkerState::ProtectionLost,
-                false,
-                MsawPlace::OffMap
-            ),
-            "00AB13 LOST OFF MAP"
-        );
-        assert_eq!(
-            row(0xAB13, MarkerState::Warning, true, MsawPlace::NoPosition),
-            "00AB13 WARNING? NO POSITION"
-        );
-    }
-
-    // Mutation killed: leave an active alert out of the list, count the heading wrongly at the
-    // row limit, or draw for no alerts.
-    // REQ: OA-DSP-095
-    #[test]
-    fn msaw_list_has_every_active_alert_and_counts_those_it_cannot_fit() {
-        let s = new_surveillance();
-        let proj = &s.scope.view.proj;
-        let new_list = || {
-            oa_display::list::list_new(oa_display::list::ListCaps {
-                lines: 0,
-                rects: 0,
-                circles: 0,
-                polylines: 0,
-                poly_vertices: 0,
-                texts: 16,
-                text_bytes: 1024,
-            })
-            .expect("list for the MSAW list")
-        };
-        let mut names = CaNames::new();
-        names.insert(1, callsign("AAL1"));
-        let mut list = new_list();
-        // One alert of each kind, caution first in the input: the warnings first (the marker is no key),
-        // then the cautions, each tier in input order.
-        let entries = [
-            entry(1, MarkerState::Caution, false, MsawPlace::OnMap),
-            entry(2, MarkerState::Warning, true, MsawPlace::OffMap),
-            entry(3, MarkerState::Caution, false, MsawPlace::NoPosition),
-            entry(4, MarkerState::Warning, false, MsawPlace::OnMap),
-        ];
-        let stats = render_msaw_list(&mut list, proj, &entries, &names).expect("four alerts fit");
-        assert_eq!(
-            stats,
-            CaListStats {
-                total: 4,
-                not_listed: 0
-            }
-        );
-        assert_eq!(
-            list_texts(&list),
-            [
-                "LA 4",
-                "000002 WARNING? OFF MAP",
-                "000004 WARNING",
-                "AAL1 CAUTION",
-                "000003 CAUTION NO POSITION",
-            ]
-        );
-        // Left aligned 8 px from the left edge, first row 8 px below the status band and 16 px
-        // between rows, in sixteenths, in the alert colour at size 10.
-        let top = i32::try_from(proj.top_inset).unwrap() + 8;
-        for row in 0..5usize {
-            assert_eq!(list.texts.x[row], 8 * 16);
-            assert_eq!(
-                list.texts.y[row],
-                (top + 16 * i32::try_from(row).unwrap()) * 16
-            );
-            assert_eq!(list.texts.align[row], oa_display::list::ALIGN_LEFT);
-            assert_eq!(list.texts.colour[row], oa_display::palette::ALERT);
-            assert_eq!(list.texts.size[row], 10);
-        }
-        // Exactly eight fit; nine do not, and the heading counts the one left off, the drawn
-        // caution that sorts last.
-        for (count, expected_heading) in [(8usize, "LA 8"), (9, "LA 9 (+1 NOT LISTED)")] {
-            let mut list = new_list();
-            let mut many: Vec<_> = (0..count - 1)
-                .map(|i| {
-                    entry(
-                        0x100 + i as u32,
-                        MarkerState::Caution,
-                        false,
-                        MsawPlace::OnMap,
-                    )
-                })
-                .collect();
-            many.push(entry(
-                0x900,
-                MarkerState::Caution,
-                false,
-                MsawPlace::NoPosition,
-            ));
-            let stats = render_msaw_list(&mut list, proj, &many, &names).expect("rows fit");
-            assert_eq!(stats.total as usize, count);
-            assert_eq!(stats.not_listed as usize, count - 8);
-            let shown = list_texts(&list);
-            assert_eq!(shown[0], expected_heading);
-            assert_eq!(shown.len(), 1 + 8);
-            assert_eq!(shown[1], "000100 CAUTION");
-            if count == 9 {
-                assert_eq!(shown[8], "000107 CAUTION");
-                assert!(!shown.iter().any(|row| row.contains("000900")));
-            } else {
-                assert_eq!(shown[8], "000900 CAUTION NO POSITION");
-            }
-        }
-        // No active alert: nothing at all is drawn.
-        let mut list = new_list();
-        assert_eq!(
-            render_msaw_list(&mut list, proj, &[], &names).expect("empty list"),
-            CaListStats::default()
-        );
-        assert!(list.texts.x.is_empty());
-    }
-
-    // Mutation killed: leave doubted connectors past the dash cap solid with no sign on the scope,
-    // or count the cap off by one.
-    // REQ: OA-DSP-091
-    #[test]
-    fn doubted_pairs_drawn_solid_past_the_dash_cap_are_counted_in_the_ca_list() {
-        let (s, alert, tracks) = pair_session();
-        let alert_plain = |a: &oa_ca::Alert| oa_ca::Alert { flags: 0, ..*a };
-        let doubted = oa_ca::Alert {
-            flags: oa_ca::AF_COAST,
-            ..alert
-        };
-        // Expected: the first 64 doubted connectors are dashed and the rest are solid, so with 64
-        // pairs there is no note, with 65 the note says 1, and with 66 it says 2.
-        for (count, note) in [
-            (64usize, None),
-            (65, Some("CA DOUBT NOT DASHED 1")),
-            (66, Some("CA DOUBT NOT DASHED 2")),
+        for (address, state, doubt, row) in [
+            (0xAB12, MarkerState::Warning, false, "UAL123 WARNING"),
+            (0xAB12, MarkerState::Caution, true, "UAL123 CAUTION?"),
+            (0xAB13, MarkerState::ProtectionLost, false, "00AB13 LOST"),
+            (0xAB13, MarkerState::Warning, true, "00AB13 WARNING?"),
         ] {
-            let alerts = vec![doubted; count];
-            let mut list = oa_display::list::list_new(oa_display::list::ListCaps {
-                lines: 64 * 16 + 80,
-                rects: 0,
-                circles: 0,
-                polylines: 0,
-                poly_vertices: 0,
-                texts: 100,
-                text_bytes: 4096,
-            })
-            .expect("list for the doubt note");
-            let mut states = Vec::new();
-            render_ca_overlay(&mut list, &s.scope.view.proj, &alerts, &tracks, &mut states)
-                .expect("pairs are drawn");
-            let pairs: Vec<_> = alerts.iter().copied().zip(states).collect();
-            // Only doubted pairs that are drawn count; an undoubted pair never does.
-            let mut mixed = pairs.clone();
-            mixed.push((alert_plain(&alert), CaPairState::Drawn));
-            mixed.push((doubted, CaPairState::OffMap));
-            assert_eq!(
-                ca_doubt_solid(&mixed).unwrap(),
-                ca_doubt_solid(&pairs).unwrap()
-            );
-            let solid = ca_doubt_solid(&pairs).unwrap();
-            assert_eq!(solid as usize, count - 64.min(count));
-            render_ca_list(
-                &mut list,
-                &s.scope.view.proj,
-                &pairs,
-                &CaNames::new(),
-                solid,
-            )
-            .expect("list is drawn");
-            let texts = list_texts(&list);
-            // The first row after the connector labels is the heading, then the note if any.
-            let heading = texts
-                .iter()
-                .position(|text| text.starts_with(&format!("CA {count}")))
-                .expect("heading");
-            if let Some(note) = note {
-                assert_eq!(texts.get(heading + 1).map(String::as_str), Some(note));
-            }
-            assert_eq!(
-                texts.iter().any(|text| text.starts_with("CA DOUBT")),
-                note.is_some()
-            );
+            let entry = MsawListEntry {
+                address,
+                state,
+                doubt,
+            };
+            let mut out = String::new();
+            msaw_list_row_into(&mut out, &entry, &names).expect("a string takes the row");
+            assert_eq!(out, row);
         }
     }
 

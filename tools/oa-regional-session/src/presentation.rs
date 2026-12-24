@@ -4,7 +4,7 @@
 //! The engine decides and the display draws. Every decision the scope's renderer makes about what
 //! is alerted, against which aircraft, at what grade, in what order, which statuses stand and
 //! whether the picture is frozen is made here by calling the code the renderer calls, never a
-//! copy: the list order is `ca_pairs_sort`, the grade `oa_ca::grade::grade_now`, the marks
+//! copy: the list order is `oa_ca::grade::list_order_cmp`, the grade `oa_ca::grade::grade_now`, the marks
 //! `block_marks::scene_marks_into`, the status lines `oa_display::core::safety::status_lines` and
 //! the frozen decision `picture_state`. The picture is unchanged: nothing here is read back by
 //! the renderer, the frame is not in `RegionalFrame`'s text and in no existing digest.

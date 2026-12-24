@@ -11,7 +11,7 @@
 //! display's own.
 
 use crate::controls::LEAD_NEXT_STEP;
-use crate::declutter::{CaPairState, CA_LIST_ROWS, MSAW_LIST_ROWS};
+use crate::declutter::{CaPairState, CA_LIST_ROWS};
 use crate::scope::DisplayScratch;
 use oa_display::core::alert_markers::NO_POSITION_E7;
 use oa_display::core::list::DisplayList;
@@ -325,14 +325,9 @@ fn item_of(section: u8, outcome: Outcome) -> ReportItem {
 }
 
 /// The rows of the lists the display drew, top row first: the conflict list (the pairs, then the
-/// mode C intruder pairs, as the display ordered them) and the terrain list (the alerts whose
-/// marker is not on the map first, then warnings and protection losses before cautions, the order
-/// the list is drawn in). Each is the place of its alert in the frame.
-fn list_rows(
-    out: &mut PresentationReport,
-    frame: &dif::PresentationFrame,
-    scratch: &DisplayScratch,
-) {
+/// mode C intruder pairs, as the display ordered them) and the terrain list. Each is the place of
+/// its alert in the frame.
+fn list_rows(out: &mut PresentationReport, scratch: &DisplayScratch) {
     out.rows_stated = true;
     out.rows.clear();
     for (at, _) in scratch.pairs.iter().take(CA_LIST_ROWS) {
@@ -341,33 +336,11 @@ fn list_rows(
             index: u16::try_from(*at).unwrap_or(u16::MAX),
         });
     }
-    let start = out.rows.len();
-    let mut listed = 0usize;
-    for (at, in_list, _) in &scratch.terrain {
-        if *in_list && listed < MSAW_LIST_ROWS {
-            listed += 1;
-            out.rows.push(dif::ReportRow {
-                list: dif::ROW_LIST_TERRAIN,
-                index: u16::try_from(*at).unwrap_or(u16::MAX),
-            });
-        }
-    }
-    // The rows the draw counted are the first of the list; the list's own order sorts them (stable,
-    // at most `MSAW_LIST_ROWS` of them, so nothing is allocated).
-    let key = |row: &dif::ReportRow| {
-        let on_map = scratch
-            .terrain
-            .iter()
-            .find(|(at, _, _)| *at == u32::from(row.index))
-            .is_some_and(|(_, _, on_map)| *on_map);
-        let caution = frame
-            .alerts
-            .get(usize::from(row.index))
-            .is_some_and(|a| a.state == dif::MARK_CAUTION);
-        (on_map, caution)
-    };
-    if let Some(rows) = out.rows.get_mut(start..) {
-        rows.sort_by_key(key);
+    for (at, _, _) in scratch.terrain.iter().filter(|(_, listed, _)| *listed) {
+        out.rows.push(dif::ReportRow {
+            list: dif::ROW_LIST_TERRAIN,
+            index: u16::try_from(*at).unwrap_or(u16::MAX),
+        });
     }
 }
 
@@ -424,7 +397,7 @@ pub fn build_report(
         item.index = u16::try_from(index).unwrap_or(u16::MAX);
         out.items.push(item);
     }
-    list_rows(out, frame, placed.scratch);
+    list_rows(out, placed.scratch);
     out.text = Some(text_stated(placed.sizes));
     aural_entries(out, frame, placed.scratch);
 }

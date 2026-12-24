@@ -252,13 +252,13 @@ to 10 pixels (its row pitch from 12 to 14) to meet FAA-HF-STD-010A 5.6.3.2: at 5
 24.0 floor. That widens the strip's minimum frame to 1,200 pixels and its least height to 604.
 
 The reference display states its rows (minor 1): the conflict list's rows as it drew them, the first
-rows of the list in its order, and the terrain list's rows in the order it draws them (the alerts whose
-marker is not on the map first, then warnings and protection losses before cautions, each group in the
-frame's order).
+rows of the list in its order, and the terrain list's rows in the order it draws them (warnings and
+protection losses before cautions, each group in the frame's order).
 
 A mode C intruder alert is presented like a conflict pair: a connector tagged `MCI` between the two
 aircraft and a row in the conflict list, after the conflict pairs, in the frame's order for its own net
-(the row reads `MCI` and the two addresses in hex, since the frame carries no row text for it). The list
+(the row reads `MCI` and the two addresses in hex, since the frame carries no row text for it, and
+`SUPPRESSED` when a controller suppressed the pair). The list
 holds the same rows for both, so intruders past the rows are list full. A special use airspace alert is
 presented by the tag `SUA`, our own short text (no ERAM reference names a data block text for it), in
 the red row of tags above the block of the aircraft it is about, after `CA`, `LA`, `ALT` and `RTE`;

@@ -178,8 +178,8 @@ of the records and says nothing of urgency. Within a net:
 
 - conflict alert: the order of the conflict list on the scope: higher grade first, then sooner
   time to loss, then longer open, and ties by alert order.
-- terrain: the order of the terrain list on the scope: an alert whose marker is not drawn first,
-  then warnings and protection-lost before cautions, then by aircraft address.
+- terrain: the order of the terrain list on the scope: warnings and protection-lost before cautions,
+  then sooner time to impact, longer open and lower aircraft address.
 - final monitor: soonest to the runway entry first, then address.
 - mode C intruder, level bust, route conformance, wake cue, converging runway: by the aircraft
   address (the controlled aircraft first for mode C).

@@ -2536,7 +2536,8 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
     no place of its own for the pair of the scenario being worked.
   - **Not here.** Approach runway verification (JO 7110.65 5-14-9) is held, by Connor's decision of 9 Dec 2026: held 9 Dec:
     terminal function, not in the en route demo scope.
-  - **Tests.** `the_ca_list_is_in_the_written_order_and_counts_the_alerts_that_do_not_fit` and
+  - **Tests.** `the_ca_list_is_in_the_written_order_and_counts_the_alerts_that_do_not_fit`
+    (`crates/oa-reference-display/tests/alert_lists.rs`),
     `the_row_the_label_and_the_block_tags_carry_the_one_grade` (`surveillance.rs`), `crates/oa-display/src/core/eram.rs`
     (`a_graded_banner_...`), `crates/oa-demo-engine/tests/scenario_view.rs`.
 

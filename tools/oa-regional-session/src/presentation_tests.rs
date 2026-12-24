@@ -255,16 +255,16 @@ fn the_alert_order_grade_text_and_marks_are_the_scopes_list_and_marks() {
     assert_eq!(published, conflicts(&silent));
     // The list order is the written order: the higher grade first, then the sooner loss.
     let open = &frames.last().unwrap().surveillance.ca_open;
-    let mut expected: Vec<_> = open.iter().map(|a| (*a, CaPairState::Drawn)).collect();
-    surv::ca_pairs_sort(&mut expected);
+    let mut expected = open.clone();
+    expected.sort_by(oa_ca::grade::list_order_cmp);
     let keys: Vec<(u32, u32)> = published.iter().map(|(a, b, _, _)| (*a, *b)).collect();
     let expected_keys: Vec<(u32, u32)> = expected
         .iter()
-        .filter(|(alert, _)| alert.flags & oa_ca::AF_SUPPRESSED == 0)
-        .map(|(alert, _)| (alert.addr_a, alert.addr_b))
+        .filter(|alert| alert.flags & oa_ca::AF_SUPPRESSED == 0)
+        .map(|alert| (alert.addr_a, alert.addr_b))
         .collect();
     assert_eq!(keys, expected_keys);
-    for (alert, _) in &expected {
+    for alert in &expected {
         let row = drawn
             .presentation_frame()
             .unwrap()

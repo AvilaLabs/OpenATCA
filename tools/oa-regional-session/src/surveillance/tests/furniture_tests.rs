@@ -1,6 +1,7 @@
 //! The coast list and the status area stand below the alert lists' reserved areas, clear of every
 //! other text, and a frame that cannot hold them refuses the session by name. Checked by the
 //! geometry of the drawn rows, not by a digest.
+use super::alert_list_rows::{draw_alert_lists, ROWS};
 use super::*;
 use oa_display::core::coast_list::{build_coast_list_at, CoastEntry};
 use oa_display::core::font::text_block_bounds_px;
@@ -55,7 +56,7 @@ struct Drawn {
     status: (usize, usize),
 }
 
-fn draw_all(s: &Surveillance, pairs: usize, alerts: usize) -> Drawn {
+fn draw_all(s: &Surveillance, pairs: u32, alerts: u32) -> Drawn {
     let proj = &s.scope.view.proj;
     let mut list = list_new(ListCaps {
         lines: 0,
@@ -67,23 +68,8 @@ fn draw_all(s: &Surveillance, pairs: usize, alerts: usize) -> Drawn {
         text_bytes: 4096,
     })
     .expect("list");
-    let (_, alert, _) = pair_session();
-    let names = CaNames::new();
-    let ca_pairs = vec![(alert, CaPairState::NoPosition); pairs];
     let a0 = list.texts.x.len();
-    render_ca_list(&mut list, proj, &ca_pairs, &names, 3).expect("CA list");
-    let a1 = list.texts.x.len();
-    let entries: Vec<MsawListEntry> = (0..alerts)
-        .map(|i| {
-            entry(
-                0x100 + i as u32,
-                MarkerState::Warning,
-                true,
-                MsawPlace::NoPosition,
-            )
-        })
-        .collect();
-    render_msaw_list(&mut list, proj, &entries, &names).expect("MSAW list");
+    let a1 = draw_alert_lists(&mut list, proj, &TEXT_SIZES_TODAY, (pairs, alerts), ROWS);
     let a2 = list.texts.x.len();
     let layout = furniture_layout(proj.top_inset);
     let coast: Vec<CoastEntry> = (0..20)

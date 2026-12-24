@@ -79,7 +79,7 @@
     "tools/oa-regional-session/src/runtime.rs": 13469,
     "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs": 3511,
     "tools/oa-regional-session/src/separation_mode.rs": 3050,
-    "tools/oa-regional-session/src/surveillance.rs": 25471,
+    "tools/oa-regional-session/src/surveillance.rs": 24762,
     "tools/oa-regional-session/src/surveillance/tag_audit.rs": 2079,
     "tools/oa-regional-session/src/surveillance/tests/radar_fusion_tests.rs": 3357,
     "tools/oa-regional-session/src/wake_session_tests.rs": 3753,
@@ -88,5 +88,5 @@
     "tools/oa-trace/tests/classcheck.rs": 4918,
     "validation/oa-cov-check/tests/calibration.rs": 2091
   },
-  "rust_lines": 974274
+  "rust_lines": 973890
 }

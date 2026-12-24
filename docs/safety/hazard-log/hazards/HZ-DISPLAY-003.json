@@ -328,7 +328,7 @@
     },
     {
       "requirement_id": "OA-DSP-174",
-      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "file": "crates/oa-reference-display/tests/alert_lists.rs",
       "test_name": "the_ca_list_is_in_the_written_order_and_counts_the_alerts_that_do_not_fit"
     },
     {
@@ -638,7 +638,7 @@
     },
     {
       "requirement_id": "OA-CA-074",
-      "file": "tools/oa-regional-session/src/surveillance.rs",
+      "file": "crates/oa-reference-display/tests/alert_lists.rs",
       "test_name": "the_terrain_list_is_in_the_written_order_and_counts_the_alerts_that_do_not_fit"
     },
     {
@@ -705,6 +705,21 @@
       "requirement_id": "OA-DIF-015",
       "file": "crates/oa-reference-display/tests/placement.rs",
       "test_name": "each_alert_is_answered_for_its_own_aircraft"
+    },
+    {
+      "requirement_id": "OA-DIF-015",
+      "file": "crates/oa-reference-display/tests/alert_lists.rs",
+      "test_name": "mode_c_intruder_pairs_are_listed_after_the_conflict_pairs_with_the_reason_they_are_not_drawn"
+    },
+    {
+      "requirement_id": "OA-DIF-015",
+      "file": "crates/oa-reference-display/tests/alert_lists.rs",
+      "test_name": "the_report_states_the_terrain_rows_the_list_drew"
+    },
+    {
+      "requirement_id": "OA-DIF-019",
+      "file": "crates/oa-reference-display/tests/alert_lists.rs",
+      "test_name": "the_report_states_the_terrain_rows_the_list_drew"
     },
     {
       "requirement_id": "OA-DIF-015",

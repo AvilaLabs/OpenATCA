@@ -942,9 +942,10 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     written order each second, the worst wait for a row is 322 s and 8,610 alerts never held a row. The nationwide hour is a
     flood of tracking-error alerts, not a count of what a controller would see; the clip's per-frame list is the measurement
     this row's list order is judged on.
-  - **Tests of order.** `the_ca_list_is_in_the_written_order_and_counts_the_alerts_that_do_not_fit`,
+  - **Tests of order.** `the_ca_list_is_in_the_written_order_and_counts_the_alerts_that_do_not_fit` and
+    `the_terrain_list_is_in_the_written_order_and_counts_the_alerts_that_do_not_fit`
+    (`crates/oa-reference-display/tests/alert_lists.rs`);
     `the_frames_conflict_pairs_are_in_the_written_order_past_the_rows_of_the_list` and
-    `the_terrain_list_is_in_the_written_order_and_counts_the_alerts_that_do_not_fit` and
     `the_terrain_order_is_severity_then_time_to_impact_then_time_open_then_address` (`surveillance.rs`).
   - **Tests.** `crates/oa-ca/tests/grade.rs`.
 - **OA-CA-075** `oa_ca::grade::pair_diverging` says whether two tracks are diverging: the horizontal distance is

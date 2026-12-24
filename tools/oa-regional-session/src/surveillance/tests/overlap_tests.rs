@@ -3,6 +3,7 @@
 //! A frame is built whole (the display list before pixels), every pair of text, box and mark items
 //! of different owners is tested for overlap of their ink, and each overlap with an alert is a
 //! failure.
+use super::alert_list_rows::{draw_alert_lists, ROWS};
 use super::furniture_tests::session_at;
 use super::*;
 use oa_display::core::alert_markers::FinalMonitorMarker;
@@ -326,18 +327,10 @@ fn worst_scene_with(
         }
     }
     // Both alert lists at their largest, in the rows the frame draws them in.
-    let (_, alert, _) = pair_session();
-    let names = CaNames::new();
-    let pairs = vec![(alert, CaPairState::NoPosition); 12];
     // The overlay base is where the control redraw starts over: it keeps these rows.
     s.overlay_base = None;
     let ca0 = s.scope.list.texts.x.len();
-    render_ca_list_with(&mut s.scope.list, &proj, &pairs, &names, 3, &s.sizes).expect("CA list");
-    let ca1 = s.scope.list.texts.x.len();
-    let entries: Vec<MsawListEntry> = (0..12)
-        .map(|i| entry(0x100 + i, MarkerState::Warning, true, MsawPlace::NoPosition))
-        .collect();
-    render_msaw_list_with(&mut s.scope.list, &proj, &entries, &names, &s.sizes).expect("MSAW list");
+    let ca1 = draw_alert_lists(&mut s.scope.list, &proj, &s.sizes, (12, 12), ROWS);
     let la1 = s.scope.list.texts.x.len();
     let (coast0, coast1) = draw_full_coast_list(&mut s);
     set_log_stopped_notice(&mut s, Some(9_999_999));
@@ -519,7 +512,7 @@ fn no_data_block_is_drawn_over_the_stamp_line() {
 /// The top of the lost-surveillance notice's row after the CA list is drawn with `pairs` pairs on
 /// a frame `w` by `h`. A frame under the session's 1200 px minimum is the 1200 px session's scope
 /// with its width cut to `w` and its height to `h`, to reach the placement a narrower scope would have.
-fn lost_notice_top(w: u32, h: u32, pairs: usize) -> i32 {
+fn lost_notice_top(w: u32, h: u32, pairs: u32) -> i32 {
     let s = session_at(w.max(1200), h.max(604)).expect("session");
     let mut proj = s.scope.view.proj;
     proj.width = w;
@@ -534,10 +527,7 @@ fn lost_notice_top(w: u32, h: u32, pairs: usize) -> i32 {
         text_bytes: 2048,
     })
     .expect("list");
-    let (_, alert, _) = pair_session();
-    let names = CaNames::new();
-    let ca_pairs = vec![(alert, CaPairState::NoPosition); pairs];
-    render_ca_list(&mut list, &proj, &ca_pairs, &names, 3).expect("CA list");
+    draw_alert_lists(&mut list, &proj, &TEXT_SIZES_TODAY, (pairs, 0), ROWS);
     append_lost_notice(&mut list, &proj, &TEXT_SIZES_TODAY, (0, 0)).expect("notice");
     let row = (0..list.texts.x.len())
         .find(|&row| text_at(&list, row) == "SURVEILLANCE LOST")
@@ -747,8 +737,8 @@ fn the_same_alerts_are_listed_and_decided_at_10_px_and_at_17_px() {
 type ListRow = (i32, i32, u8);
 
 /// The alert lists at `px` on a frame whose strip is `inset` px tall, both full: the anchors and
-/// sizes of every row of the conflict list (right) and of the terrain list (left).
-fn full_lists_at(px: u8, inset: u32) -> (Vec<ListRow>, Vec<ListRow>) {
+/// sizes of every row of the conflict list (right) and of the terrain list (left), and every text.
+fn full_lists_at(px: u8, inset: u32) -> (Vec<ListRow>, Vec<ListRow>, Vec<String>) {
     let sizes = TextSizes {
         alert_list: px,
         ..TEXT_SIZES_TODAY
@@ -762,8 +752,6 @@ fn full_lists_at(px: u8, inset: u32) -> (Vec<ListRow>, Vec<ListRow>) {
         inset,
     )
     .expect("a projection");
-    let (_, alert, _) = pair_session();
-    let names = CaNames::new();
     let mut list = oa_display::core::list::list_new(oa_display::core::list::ListCaps {
         lines: 0,
         rects: 0,
@@ -774,19 +762,17 @@ fn full_lists_at(px: u8, inset: u32) -> (Vec<ListRow>, Vec<ListRow>) {
         text_bytes: 2_000,
     })
     .expect("list");
-    let pairs = vec![(alert, CaPairState::NoPosition); 12];
-    render_ca_list_with(&mut list, &proj, &pairs, &names, 3, &sizes).expect("CA list");
-    let first_msaw = list.texts.x.len();
-    let entries: Vec<MsawListEntry> = (0..12)
-        .map(|i| entry(0x100 + i, MarkerState::Warning, true, MsawPlace::NoPosition))
-        .collect();
-    render_msaw_list_with(&mut list, &proj, &entries, &names, &sizes).expect("MSAW list");
+    let first_msaw = draw_alert_lists(&mut list, &proj, &sizes, (12, 12), ROWS);
     let rows = |range: std::ops::Range<usize>| {
         range
             .map(|r| (list.texts.x[r], list.texts.y[r], list.texts.size[r]))
             .collect::<Vec<_>>()
     };
-    (rows(0..first_msaw), rows(first_msaw..list.texts.x.len()))
+    (
+        rows(0..first_msaw),
+        rows(first_msaw..list.texts.x.len()),
+        list_texts(&list),
+    )
 }
 
 // Derivation: the rows stand `top_inset + 8` px under the frame top, one pitch apart, and the
@@ -798,7 +784,7 @@ fn full_lists_at(px: u8, inset: u32) -> (Vec<ListRow>, Vec<ListRow>) {
 fn the_alert_list_rows_stand_at_the_exact_pitch_and_top_for_10_13_and_17_px() {
     for (px, pitch) in [(10u8, 16i32), (13, 19), (17, 24)] {
         let inset = 150u32;
-        let (ca, la) = full_lists_at(px, inset);
+        let (ca, la, _) = full_lists_at(px, inset);
         assert_eq!((ca.len(), la.len()), (10, 9), "{px}");
         let top = i32::try_from(inset).unwrap() + 8;
         for (i, row) in ca.iter().enumerate() {
@@ -836,43 +822,9 @@ fn the_alert_list_rows_stand_at_the_exact_pitch_and_top_for_10_13_and_17_px() {
 // REQ: OA-DSP-129
 #[test]
 fn the_alert_lists_hold_the_same_rows_in_the_same_order_at_every_size() {
-    let sizes_of = |px: u8| {
-        let sizes = TextSizes {
-            alert_list: px,
-            ..TEXT_SIZES_TODAY
-        };
-        let proj = oa_display::core::project::projection_new(
-            410_000_000,
-            -870_000_000,
-            100.0,
-            2048,
-            1080,
-            150,
-        )
-        .unwrap();
-        let (_, alert, _) = pair_session();
-        let mut names = CaNames::new();
-        names.insert(0x123456, callsign("UAL123"));
-        let mut list = oa_display::core::list::list_new(oa_display::core::list::ListCaps {
-            lines: 0,
-            rects: 0,
-            circles: 0,
-            polylines: 0,
-            poly_vertices: 0,
-            texts: 40,
-            text_bytes: 2_000,
-        })
-        .unwrap();
-        let pairs = vec![(alert, CaPairState::OffMap); 12];
-        let stats = render_ca_list_with(&mut list, &proj, &pairs, &names, 0, &sizes).unwrap();
-        let texts: Vec<String> = (0..list.texts.x.len())
-            .map(|r| text_at(&list, r).to_owned())
-            .collect();
-        (stats.not_listed, texts)
-    };
-    let (a, b, c) = (sizes_of(10), sizes_of(13), sizes_of(17));
-    assert_eq!(a.0, 4);
-    assert_eq!(a.1.len(), 9);
+    let [a, b, c] = [10, 13, 17].map(|px| full_lists_at(px, 150).2);
+    assert_eq!(a[0], "CA 12 (+4 NOT LISTED)");
+    assert_eq!(a.len(), 10 + 9);
     assert_eq!(a, b);
     assert_eq!(a, c);
 }

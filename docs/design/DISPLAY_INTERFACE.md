@@ -18,8 +18,7 @@ several crates and has no version.
 
 Several things a controller relies on are decided in the renderer, not in the engine:
 
-- the conflict alert list order and its eight-row cap (session `render_ca_list_with`, repeated in
-  the demo);
+- the conflict alert list order and its eight-row cap (in the session, repeated in the demo);
 - the grade words on a data block (`CA_TAGS` in oa-display, held equal to `oa_ca` by tests only);
 - which banner lines are shown, in what order, and which are dropped for room;
 - which aircraft an alert marks, and with what grade;
