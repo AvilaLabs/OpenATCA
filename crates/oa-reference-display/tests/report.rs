@@ -4,7 +4,9 @@
 //! place for is not drawn, and a status the track-loss row was cut short of is off the visible area.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
+use oa_display::core::list::{list_new, DisplayList, ListCaps};
 use oa_display::core::profile::{TextSizes, TEXT_SIZES_TODAY};
+use oa_display::core::traffic::BlockSpans;
 use oa_display_interface as dif;
 use oa_display_interface::{PresentationFrame, PresentationReport};
 use oa_reference_display::declutter::{CaPairState, CA_LIST_ROWS};
@@ -49,11 +51,24 @@ fn frame() -> PresentationFrame {
     }
 }
 
+/// The list of a draw that placed no row.
+fn no_rows() -> DisplayList {
+    list_new(ListCaps {
+        lines: 0,
+        rects: 0,
+        circles: 0,
+        polylines: 0,
+        poly_vertices: 0,
+        texts: 0,
+        text_bytes: 0,
+    })
+    .unwrap()
+}
+
 fn report_of(
     frame: &PresentationFrame,
     scratch: &DisplayScratch,
     on_map: &[u32],
-    blockless: &[u32],
 ) -> PresentationReport {
     let mut out = PresentationReport::default();
     build_report(
@@ -62,7 +77,8 @@ fn report_of(
         &Placed {
             scratch,
             on_map,
-            blockless,
+            spans: &BlockSpans::default(),
+            list: &no_rows(),
             sizes: &TEXT_SIZES_TODAY,
         },
         &id(),
@@ -98,7 +114,7 @@ fn the_conflict_list_past_its_rows_with_no_connector_is_list_full() {
     }
     // The last pair has a connector, so it is on the screen with no row.
     scratch.pairs.last_mut().unwrap().1 = CaPairState::Drawn;
-    let report = report_of(&f, &scratch, &[], &[]);
+    let report = report_of(&f, &scratch, &[]);
     let got = outcomes(&report);
     assert_eq!(got.len(), total);
     assert!(got[..CA_LIST_ROWS].iter().all(|o| *o == YES));
@@ -125,41 +141,19 @@ fn terrain_alerts_are_presented_by_a_row_or_a_marker_and_otherwise_list_full() {
     scratch.terrain.push((0, true, false));
     scratch.terrain.push((1, false, true));
     scratch.terrain.push((2, false, false));
-    let got = outcomes(&report_of(&f, &scratch, &[], &[]));
+    let got = outcomes(&report_of(&f, &scratch, &[]));
     assert_eq!(got, vec![YES, YES, not(dif::REASON_LIST_FULL)]);
 }
 
 // REQ: OA-DIF-015
 #[test]
-fn a_tag_on_a_block_needs_the_aircraft_on_the_map_with_a_block_and_the_rest_are_not_drawn() {
+fn a_pair_alert_the_draw_made_no_pair_of_is_not_drawn() {
     let mut f = frame();
-    let scratch = DisplayScratch::new(0, false);
-    for key in [10u32, 20, 30] {
-        f.alerts.push(alert(dif::NET_LEVEL_BUST, key));
-    }
-    f.alerts.push(alert(dif::NET_ROUTE_CONFORMANCE, 10));
-    // The mode C intruder, probe and special use airspace nets have no place on this display.
-    for net in [
-        dif::NET_MODE_C_INTRUDER,
-        dif::NET_CONFLICT_PROBE,
-        dif::NET_SPECIAL_USE_AIRSPACE,
-    ] {
+    for net in [dif::NET_MODE_C_INTRUDER, dif::NET_CONFLICT_PROBE] {
         f.alerts.push(alert(net, 10));
     }
-    // 10 is on the map with a block; 20 is on the map as a symbol alone; 30 is off the map.
-    let got = outcomes(&report_of(&f, &scratch, &[10, 20], &[20]));
-    assert_eq!(
-        got,
-        vec![
-            YES,
-            not(dif::REASON_NOT_DRAWN),
-            not(dif::REASON_OFF_AREA),
-            YES,
-            not(dif::REASON_NOT_DRAWN),
-            not(dif::REASON_NOT_DRAWN),
-            YES,
-        ]
-    );
+    let got = outcomes(&report_of(&f, &DisplayScratch::new(0, false), &[10]));
+    assert_eq!(got, vec![not(dif::REASON_NOT_DRAWN); 2]);
 }
 
 // REQ: OA-DIF-015
@@ -198,7 +192,7 @@ fn a_status_is_presented_by_the_row_that_drew_it_and_only_required_items_are_lis
     scratch
         .loss_row
         .push_str("INPUT LOG BEHIND 9 S | INPUT LOG");
-    let report = report_of(&f, &scratch, &[], &[]);
+    let report = report_of(&f, &scratch, &[]);
     assert_eq!(
         outcomes(&report),
         vec![YES, YES, not(dif::REASON_OFF_AREA), YES, YES, YES, YES]
@@ -223,17 +217,17 @@ fn the_missing_entry_records_are_presented_when_the_row_holds_their_line() {
     scratch
         .loss_row
         .push_str("INPUT LOG STOPPED 3 | ENTRY NOT AUDITED 2 - REPORT TO TECHNICIAN");
-    assert_eq!(outcomes(&report_of(&f, &scratch, &[], &[])), vec![YES]);
+    assert_eq!(outcomes(&report_of(&f, &scratch, &[])), vec![YES]);
     // Drawn without its next step, for want of room, it is still the line.
     scratch.loss_row.clear();
     scratch
         .loss_row
         .push_str("INPUT LOG STOPPED 3 | ENTRY NOT AUDITED 2 | 12 TRACKS NOT SHOWN");
-    assert_eq!(outcomes(&report_of(&f, &scratch, &[], &[])), vec![YES]);
+    assert_eq!(outcomes(&report_of(&f, &scratch, &[])), vec![YES]);
     scratch.loss_row.clear();
     scratch.loss_row.push_str("INPUT LOG STOPPED 3 | ENTRY");
     assert_eq!(
-        outcomes(&report_of(&f, &scratch, &[], &[])),
+        outcomes(&report_of(&f, &scratch, &[])),
         vec![not(dif::REASON_OFF_AREA)]
     );
 }
@@ -247,7 +241,7 @@ fn the_banner_has_room_for_its_lines_and_a_display_with_no_scope_draws_no_alert(
     for _ in 0..=lines {
         f.statuses.push(status(dif::STATUS_FEED, "FEED X LOST"));
     }
-    let got = outcomes(&report_of(&f, &scratch, &[], &[]));
+    let got = outcomes(&report_of(&f, &scratch, &[]));
     assert!(got[..lines].iter().all(|o| *o == YES));
     assert_eq!(got[lines], not(dif::REASON_LIST_FULL));
     // With no surveillance drawn every alert is not drawn.
@@ -256,7 +250,7 @@ fn the_banner_has_room_for_its_lines_and_a_display_with_no_scope_draws_no_alert(
     bare.alerts.push(alert(dif::NET_TERRAIN, 1));
     bare.alerts.push(alert(dif::NET_CONFLICT_ALERT, 2));
     assert_eq!(
-        outcomes(&report_of(&bare, &scratch, &[], &[])),
+        outcomes(&report_of(&bare, &scratch, &[])),
         vec![not(dif::REASON_NOT_DRAWN); 2]
     );
 }
@@ -274,7 +268,7 @@ fn mode_c_intruder_pairs_follow_the_conflict_pairs_in_the_list_and_run_out_of_ro
             .push(alert(dif::NET_MODE_C_INTRUDER, 50 + at as u32));
         scratch.pairs.push((at as u32 + 1, CaPairState::NoPosition));
     }
-    let got = outcomes(&report_of(&f, &scratch, &[], &[]));
+    let got = outcomes(&report_of(&f, &scratch, &[]));
     assert_eq!(got.len(), CA_LIST_ROWS + 1);
     assert!(got[..CA_LIST_ROWS].iter().all(|o| *o == YES));
     assert_eq!(got[CA_LIST_ROWS], not(dif::REASON_LIST_FULL));
@@ -282,7 +276,7 @@ fn mode_c_intruder_pairs_follow_the_conflict_pairs_in_the_list_and_run_out_of_ro
     f.alerts.truncate(4);
     scratch.pairs.truncate(4);
     scratch.pairs[2].1 = CaPairState::Drawn;
-    assert!(outcomes(&report_of(&f, &scratch, &[], &[]))
+    assert!(outcomes(&report_of(&f, &scratch, &[]))
         .iter()
         .all(|o| *o == YES));
 }
@@ -327,7 +321,7 @@ fn the_report_states_the_rows_of_each_list_in_the_order_they_are_drawn() {
     scratch.terrain.push((base + 1, true, false));
     scratch.terrain.push((base + 2, true, true));
     scratch.terrain.push((base + 3, false, false));
-    let report = report_of(&f, &scratch, &[], &[]);
+    let report = report_of(&f, &scratch, &[]);
     assert!(report.rows_stated);
     let conflict: Vec<u16> = report
         .rows
@@ -348,7 +342,7 @@ fn the_report_states_the_rows_of_each_list_in_the_order_they_are_drawn() {
     // The conflict rows come before the terrain rows.
     assert!(report.rows.windows(2).all(|w| w[0].list <= w[1].list));
     // A display that drew no list states no rows, not a missing block.
-    let none = report_of(&frame(), &DisplayScratch::new(0, false), &[], &[]);
+    let none = report_of(&frame(), &DisplayScratch::new(0, false), &[]);
     assert!(none.rows_stated && none.rows.is_empty());
 }
 
@@ -362,7 +356,7 @@ fn the_report_states_the_rows_of_each_list_in_the_order_they_are_drawn() {
 #[test]
 fn the_report_states_the_smallest_text_the_display_drew() {
     let (f, scratch) = (frame(), DisplayScratch::new(0, false));
-    let report = report_of(&f, &scratch, &[], &[]);
+    let report = report_of(&f, &scratch, &[]);
     assert_eq!(
         report.text,
         Some(dif::ReportText {
@@ -382,7 +376,8 @@ fn the_report_states_the_smallest_text_the_display_drew() {
         &Placed {
             scratch: &scratch,
             on_map: &[],
-            blockless: &[],
+            spans: &BlockSpans::default(),
+            list: &no_rows(),
             sizes: &small,
         },
         &id(),
@@ -420,7 +415,7 @@ fn sound(kind: u8, grade: u8, phase: u8) -> dif::AuralEvent {
 #[test]
 fn the_report_states_what_the_display_showed_of_each_sounding_event() {
     let mut f = frame();
-    let none = report_of(&f, &DisplayScratch::new(0, false), &[], &[]);
+    let none = report_of(&f, &DisplayScratch::new(0, false), &[]);
     assert_eq!(none.aural, Some(Vec::new()));
     f.aural = vec![
         sound(dif::AURAL_CONFLICT_ALERT, 3, dif::AURAL_START),
@@ -430,7 +425,7 @@ fn the_report_states_what_the_display_showed_of_each_sounding_event() {
     ];
     let mut scratch = DisplayScratch::new(0, false);
     scratch.aural_shown = vec![0, 3];
-    let report = report_of(&f, &scratch, &[], &[]);
+    let report = report_of(&f, &scratch, &[]);
     let entries: Vec<(u16, u8)> = report
         .aural
         .unwrap()
@@ -480,7 +475,7 @@ fn an_emergency_alert_is_shown_when_its_word_is_drawn_beside_the_aircraft() {
         f.alerts.push(alert(dif::NET_EMERGENCY_CODE, key));
     }
     // 15 is off the map; 99 is on the map and has no track in the frame.
-    let got = outcomes(&report_of(&f, &scratch, &[10, 11, 12, 13, 14, 99], &[]));
+    let got = outcomes(&report_of(&f, &scratch, &[10, 11, 12, 13, 14, 99]));
     assert_eq!(
         got,
         vec![
@@ -537,7 +532,7 @@ fn an_emergency_the_adsb_status_states_is_shown_beside_a_target_with_any_code() 
         f.alerts.push(a);
     }
     // 24 is off the map and 25 has no track; the last alert names a code with no word.
-    let got = outcomes(&report_of(&f, &scratch, &[20, 21, 22, 23, 25], &[]));
+    let got = outcomes(&report_of(&f, &scratch, &[20, 21, 22, 23, 25]));
     assert_eq!(
         got,
         vec![
@@ -564,13 +559,13 @@ fn a_training_status_is_a_banner_line_and_is_presented_with_the_banner_full_behi
     for _ in 1..lines {
         f.statuses.push(status(dif::STATUS_FEED, "FEED X LOST"));
     }
-    let got = outcomes(&report_of(&f, &scratch, &[], &[]));
+    let got = outcomes(&report_of(&f, &scratch, &[]));
     assert_eq!(got, vec![YES; lines]);
-    let report = report_of(&f, &scratch, &[], &[]);
+    let report = report_of(&f, &scratch, &[]);
     assert_eq!(report.items[0].class, dif::STATUS_TRAINING);
     // The line behind a full banner is the one cut, and the display says so.
     f.statuses.push(status(dif::STATUS_FEED, "FEED Y LOST"));
-    let got = outcomes(&report_of(&f, &scratch, &[], &[]));
+    let got = outcomes(&report_of(&f, &scratch, &[]));
     assert!(got[..lines].iter().all(|o| *o == YES));
     assert_eq!(got[lines], not(dif::REASON_LIST_FULL));
 }

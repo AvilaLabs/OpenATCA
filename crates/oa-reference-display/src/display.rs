@@ -170,14 +170,14 @@ impl Display {
         id: &ReportId,
         out: &mut dif::PresentationReport,
     ) {
-        let on_map = targets_columns(&self.scope.set).addr;
         build_report(
             out,
             frame,
             &Placed {
                 scratch: &self.scratch,
-                on_map,
-                blockless: &self.symbol_only_targets,
+                on_map: targets_columns(&self.scope.set).addr,
+                spans: &self.scope.spans,
+                list: &self.scope.list,
                 sizes: &self.sizes,
             },
             id,

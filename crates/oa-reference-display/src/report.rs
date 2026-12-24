@@ -1,10 +1,11 @@
 //! The reference display's presentation report (row w2-73, step 4, OA-DIF-015): after a draw it
 //! says, for each required alert and status of the frame, whether it put the item on the screen
 //! (`docs/interface/PRESENTATION_REPORT.md`). The answer is built from what the draw placed: the
-//! conflict and terrain list rows it drew and the places it had for them, the data blocks it left
-//! as symbols, the targets on its map, the markers, ghosts and cues it drew, the banner lines it
-//! had room for and the track-loss row as it was fitted. Where the engine says something and the
-//! display did not draw it, the report says so; it is never filled in from the frame.
+//! conflict and terrain list rows it drew and the places it had for them, the alert tags its data
+//! blocks and symbols have on the scope, the targets on its map, the markers, ghosts and cues it
+//! drew, the banner lines it had room for and the track-loss row as it was fitted. Where the engine
+//! says something and the display did not draw it, the report says so; it is never filled in from
+//! the frame.
 //!
 //! Class: shell. Nothing here names the engine: the frame is data and the placements are the
 //! display's own.
@@ -13,8 +14,10 @@ use crate::controls::LEAD_NEXT_STEP;
 use crate::declutter::{CaPairState, CA_LIST_ROWS, MSAW_LIST_ROWS};
 use crate::scope::DisplayScratch;
 use oa_display::core::alert_markers::NO_POSITION_E7;
+use oa_display::core::list::DisplayList;
 use oa_display::core::profile::{angle_tenths, TextClass, TextSizes, DEFAULT_PROFILE};
 use oa_display::core::safety::MAX_BANNER_LINES;
+use oa_display::core::traffic::{block_alert, block_span, BlockSpans};
 use oa_display_interface as dif;
 use oa_display_interface::{PresentationReport, ReportItem};
 
@@ -36,8 +39,10 @@ pub struct Placed<'a> {
     pub scratch: &'a DisplayScratch,
     /// The addresses of the targets on this display's map.
     pub on_map: &'a [u32],
-    /// The addresses of the targets drawn with no data block.
-    pub blockless: &'a [u32],
+    /// Where the traffic build put the block of each of those targets, in the same order, and the
+    /// list the last placing left them in: a block it found no place for has rows of no length.
+    pub spans: &'a BlockSpans,
+    pub list: &'a DisplayList,
     /// The text sizes the display drew at, pixels.
     pub sizes: &'a TextSizes,
 }
@@ -56,19 +61,47 @@ pub fn text_stated(sizes: &TextSizes) -> dif::ReportText {
 /// The reason an item is not presented, or `Ok` when it is.
 type Outcome = Result<(), u8>;
 
-fn has(sorted: bool, list: &[u32], address: u32) -> bool {
-    if sorted {
-        list.binary_search(&address).is_ok()
+/// The place of `address` among the targets on the map.
+fn place_on_map(on_map: &[u32], address: u32) -> Option<usize> {
+    if on_map.is_sorted() {
+        on_map.binary_search(&address).ok()
     } else {
-        list.contains(&address)
+        on_map.iter().position(|&a| a == address)
+    }
+}
+
+/// The aircraft an alert marks on the scope.
+const fn marked_aircraft(alert: &dif::AlertRecord) -> u32 {
+    if alert.mark_a != 0 {
+        alert.mark_a
+    } else {
+        alert.key_a
+    }
+}
+
+/// How an alert that is shown by a tag alone (`ALT`, `RTE`, `SUA`) was shown. The tags of an
+/// aircraft are the first row the traffic build made for it, above its block or, where it has no
+/// block, beside its symbol; every shortened form of the block keeps them, and a block with no place
+/// has none of its rows. So they are on the scope when that row has a length: in the off half of the
+/// flash too, where a tag that is not acknowledged is blanks.
+fn tag_outcome(placed: &Placed<'_>, alert: &dif::AlertRecord) -> Outcome {
+    let Some(target) = place_on_map(placed.on_map, marked_aircraft(alert)) else {
+        return Err(dif::REASON_OFF_AREA);
+    };
+    let tags = block_span(placed.spans, target)
+        .filter(|_| block_alert(placed.spans, target))
+        .and_then(|(first, _)| placed.list.texts.len.get(first));
+    match tags {
+        Some(&length) if length > 0 => Ok(()),
+        _ => Err(dif::REASON_NOT_DRAWN),
     }
 }
 
 /// How an alert of the frame was shown: a conflict pair by its connector or its list row, a terrain
-/// alert by its list row or its marker, a level bust or route alert by the tag on its aircraft's
-/// block, a final monitor, wake or converging runway alert by its marker, cue or ghost. A mode C
-/// intruder pair is listed and connected like a conflict pair, and the special use airspace tag stands
-/// on the block like the level bust tag. A net the display has no place for is not drawn.
+/// alert by its list row or its marker, a level bust, route or special use airspace alert by the tag
+/// of its aircraft ([`tag_outcome`]), a final monitor, wake or converging runway alert by its marker,
+/// cue or ghost. A mode C intruder pair is listed and connected like a conflict pair. A net the
+/// display has no place for is not drawn.
 fn alert_outcome(
     frame: &dif::PresentationFrame,
     placed: &Placed<'_>,
@@ -113,19 +146,8 @@ fn alert_outcome(
             Some(_) => Err(dif::REASON_LIST_FULL),
             None => Err(dif::REASON_NOT_DRAWN),
         },
-        dif::NET_LEVEL_BUST | dif::NET_ROUTE_CONFORMANCE => {
-            let aircraft = if alert.mark_a != 0 {
-                alert.mark_a
-            } else {
-                alert.key_a
-            };
-            if !has(placed.on_map.is_sorted(), placed.on_map, aircraft) {
-                Err(dif::REASON_OFF_AREA)
-            } else if has(placed.blockless.is_sorted(), placed.blockless, aircraft) {
-                Err(dif::REASON_NOT_DRAWN)
-            } else {
-                Ok(())
-            }
+        dif::NET_LEVEL_BUST | dif::NET_ROUTE_CONFORMANCE | dif::NET_SPECIAL_USE_AIRSPACE => {
+            tag_outcome(placed, alert)
         }
         dif::NET_FINAL_MONITOR => {
             let marker = frame
@@ -168,30 +190,11 @@ fn alert_outcome(
                 None => Err(dif::REASON_NOT_DRAWN),
             }
         }
-        // The special use airspace tag stands on the block of the aircraft the alert is about.
-        dif::NET_SPECIAL_USE_AIRSPACE => {
-            let aircraft = if alert.mark_a != 0 {
-                alert.mark_a
-            } else {
-                alert.key_a
-            };
-            if !has(placed.on_map.is_sorted(), placed.on_map, aircraft) {
-                Err(dif::REASON_OFF_AREA)
-            } else if has(placed.blockless.is_sorted(), placed.blockless, aircraft) {
-                Err(dif::REASON_NOT_DRAWN)
-            } else {
-                Ok(())
-            }
-        }
         // The emergency word stands beside the symbol of the aircraft: shown when the aircraft is on
         // the map and the word is drawn, from the code its track states or, for an alert the ADS-B
         // status states, from the code that stands (`BlockEmergency`).
         dif::NET_EMERGENCY_CODE => {
-            let aircraft = if alert.mark_a != 0 {
-                alert.mark_a
-            } else {
-                alert.key_a
-            };
+            let aircraft = marked_aircraft(alert);
             let scope = frame
                 .tracks
                 .iter()
@@ -212,7 +215,7 @@ fn alert_outcome(
                     .is_some()
                 });
             let word = own || stated;
-            if !has(placed.on_map.is_sorted(), placed.on_map, aircraft) {
+            if place_on_map(placed.on_map, aircraft).is_none() {
                 Err(dif::REASON_OFF_AREA)
             } else if word {
                 Ok(())

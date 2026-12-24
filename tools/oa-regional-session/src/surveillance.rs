@@ -8135,7 +8135,7 @@ pub(crate) fn surveillance_draw_for_report(
 }
 
 /// The report of the display on the draw just made, from what it placed: the conflict and terrain
-/// rows and markers, the targets on its map and their blocks, the markers, ghosts and cues, the
+/// rows and markers, the targets on its map and their alert tags, the markers, ghosts and cues, the
 /// banner lines and the track-loss row (OA-DIF-015). `frame` is the frame it drew.
 pub(crate) fn surveillance_build_report(
     s: &Surveillance,
@@ -8143,14 +8143,14 @@ pub(crate) fn surveillance_build_report(
     id: &oa_reference_display::report::ReportId,
     out: &mut oa_display_interface::PresentationReport,
 ) {
-    let on_map = targets_columns(&s.scope.set).addr;
     oa_reference_display::report::build_report(
         out,
         frame,
         &oa_reference_display::report::Placed {
             scratch: &s.display_scratch,
-            on_map,
-            blockless: &s.symbol_only_targets,
+            on_map: targets_columns(&s.scope.set).addr,
+            spans: &s.scope.spans,
+            list: &s.scope.list,
             sizes: &TEXT_SIZES_TODAY,
         },
         id,

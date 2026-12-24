@@ -233,8 +233,9 @@ sent. An item is presented when:
 - a conflict alert has a connector on the map or a row in the conflict list (the list holds the first rows in
   its order; a pair past them with no connector is list full);
 - a terrain alert has a row in the terrain list or its marker on the map (list full when neither);
-- a level bust or route conformance alert's aircraft is on the display's map and has a data block, which carries
-  the tag (off the visible area when the aircraft is off the map, not drawn when it is a symbol alone);
+- a level bust or route conformance alert's aircraft is on the display's map and its row of alert tags is in the
+  picture, on its data block or beside the symbol of an aircraft that has none (off the visible area when the aircraft is
+  off the map, not drawn when its block found no place, though the strip may name the aircraft);
 - a final monitor alert has its marker among the first the display had room for, at a position it knows;
 - a wake cue alert has its cue, and a converging runway alert its ghost, among those it drew;
 - a banner status has a banner line (the two statuses of this section among them), a status of the strip its words on the track-loss row as it was fitted
@@ -261,7 +262,7 @@ aircraft and a row in the conflict list, after the conflict pairs, in the frame'
 holds the same rows for both, so intruders past the rows are list full. A special use airspace alert is
 presented by the tag `SUA`, our own short text (no ERAM reference names a data block text for it), in
 the red row of tags above the block of the aircraft it is about, after `CA`, `LA`, `ALT` and `RTE`;
-it needs the aircraft on the map with a block, like the level bust tag. A display without a scope
+it needs the row of tags in the picture, like the level bust tag. A display without a scope
 reports every alert not drawn.
 
 ## 8. Vectors

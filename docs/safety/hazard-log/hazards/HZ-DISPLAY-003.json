@@ -689,7 +689,22 @@
     {
       "requirement_id": "OA-DIF-015",
       "file": "crates/oa-reference-display/tests/report.rs",
-      "test_name": "a_tag_on_a_block_needs_the_aircraft_on_the_map_with_a_block_and_the_rest_are_not_drawn"
+      "test_name": "a_pair_alert_the_draw_made_no_pair_of_is_not_drawn"
+    },
+    {
+      "requirement_id": "OA-DIF-015",
+      "file": "crates/oa-reference-display/tests/placement.rs",
+      "test_name": "an_alert_whose_block_found_no_place_is_not_reported_presented"
+    },
+    {
+      "requirement_id": "OA-DIF-015",
+      "file": "crates/oa-reference-display/tests/placement.rs",
+      "test_name": "the_tags_beside_a_symbol_with_no_block_are_reported_presented"
+    },
+    {
+      "requirement_id": "OA-DIF-015",
+      "file": "crates/oa-reference-display/tests/placement.rs",
+      "test_name": "each_alert_is_answered_for_its_own_aircraft"
     },
     {
       "requirement_id": "OA-DIF-015",
