@@ -17,6 +17,10 @@
 //! at most `SESSION_BLOCKS + REPLAY_BLOCKS` blocks, whatever the length of the log. A node reads
 //! at most once in [`super::DEEP_TICKS`] plus [`super::DEEP_COOLDOWN`] ticks, whoever asks.
 //!
+//! A member that waits (below) causes no read, but a session that another caused serves it too, from
+//! the places the others leave: a block is read for it only when none is wanted for them and a
+//! place is free, and gives way to the next one that is.
+//!
 //! A range that the disk does not give whole, or whose frames fail their check or do not read, is
 //! a damaged disk, as at the start of a node: the node says so and goes quiet, and the next start
 //! finds it again. Nothing is skipped in silence.
@@ -40,6 +44,23 @@
 
 use super::audit::AUDIT_HOLD_TICKS;
 use super::*;
+
+/// What peers asked of the log.
+#[derive(Default)]
+// A7.2: cold struct, size guard waived: one per node
+pub(super) struct LogAsks {
+    /// The windows each peer asked about since the node last looked.
+    wanted: BTreeMap<usize, BTreeSet<u64>>,
+    /// The block on its way for a member that waits.
+    spare: Option<u64>,
+}
+
+impl LogAsks {
+    /// `from` asked about windows older than memory that the node does not hold.
+    pub(super) fn want(&mut self, from: usize, windows: impl IntoIterator<Item = u64>) {
+        self.wanted.entry(from).or_default().extend(windows);
+    }
+}
 
 impl<E: Engine> Machine<E> {
     /// The members each window is missing that the claims of each member show: those whose
@@ -118,19 +139,17 @@ impl<E: Engine> Machine<E> {
         if self.deep_reading || self.ticks < self.deep_ready {
             return;
         }
-        let (asked_by, search) = self.deep_askers_free();
-        self.deep_wanted_by.clear();
+        let (asked_by, waiting) = self.log_askers();
         // A proof against a member in a window older than memory asks for the read by itself: it
         // is the node's own, not a peer's, and it is paid for by the proof.
-        if asked_by == 0 && self.owed.is_empty() {
-            self.deep_wanted.clear();
-            return;
-        }
-        let blocks = self.blocks_wanted(asked_by, search);
-        self.deep_wanted.clear();
+        let blocks = self.blocks_wanted(asked_by, true);
+        let room = !blocks.is_empty() && (blocks.len() as u64) < SESSION_BLOCKS;
+        self.tell_waits(waiting, room, &blocks);
+        self.log_asks.wanted.clear();
         if blocks.is_empty() {
             return;
         }
+        self.log_asks.spare = None;
         self.deep_blame = asked_by;
         self.deep_gain_at_read = (self.deep_gain, self.deep_replays);
         self.deep_reading = true;
@@ -141,46 +160,54 @@ impl<E: Engine> Machine<E> {
         self.session_ready();
     }
 
-    /// The members whose claims, questions and search want the log read and are not waiting out
-    /// a wait of their own, and the windows the search of one of them needs.
-    fn deep_askers_free(&mut self) -> (u64, Option<Vec<u64>>) {
+    /// The members whose claims, questions and search want the log read, one bit each: those that
+    /// may cause a read, and those that wait out a wait of their own.
+    fn log_askers(&mut self) -> (u64, u64) {
         // A member's wait is forgotten once `DEEP_FORGET_TICKS` ticks have passed since it ended:
         // a member that was down for a stretch and needs this node's old windows is not held to
         // the level of the outages before, for as long as the node runs.
         let now = self.ticks;
         self.deep_backoff
             .retain(|_, (_, until)| now < until.saturating_add(DEEP_FORGET_TICKS));
+        let search = self.search_wants_log().map(|(peer, _)| peer);
+        let asking = self
+            .log_asks
+            .wanted
+            .keys()
+            .copied()
+            .chain(search)
+            .fold(self.deep_askers(), |mask, p| mask | 1 << p);
         // Whoever made the node read its log for nothing waits longer each time before it can
         // cause another read.
-        let free = |p: usize| {
-            self.deep_backoff
-                .get(&p)
-                .is_none_or(|(_, until)| self.ticks >= *until)
-        };
-        // A member that asks and is not free is told when it will be (`on_log_wait`).
+        let waiting = self
+            .deep_backoff
+            .iter()
+            .filter(|(p, (_, until))| asking >> **p & 1 == 1 && now < *until)
+            .fold(0u64, |mask, (p, _)| mask | 1 << p);
+        (asking & !waiting, waiting)
+    }
+
+    /// Tells each member of `waiting` that asked about a window when it can cause a read
+    /// (`on_log_wait`), unless the window is served: its block is held or one of `blocks`, or the
+    /// session has `room` for it.
+    fn tell_waits(&mut self, waiting: u64, room: bool, blocks: &[u64]) {
         let told: Vec<(usize, u64)> = self
-            .deep_wanted_by
+            .log_asks
+            .wanted
             .iter()
-            .filter(|p| !free(**p))
-            .filter_map(|p| self.deep_backoff.get(p).map(|(_, until)| (*p, *until)))
+            .filter(|(p, _)| !room && waiting >> **p & 1 == 1)
+            .filter(|(_, windows)| {
+                windows.iter().any(|w| {
+                    let block = self.block_of(*w);
+                    !blocks.contains(&block) && !self.block_held(block)
+                })
+            })
+            .filter_map(|(p, _)| self.deep_backoff.get(p).map(|(_, until)| (*p, *until)))
             .collect();
-        let askers = self.deep_askers();
-        let covers = (0..self.cfg.members)
-            .filter(|p| askers >> p & 1 == 1 && free(*p))
-            .fold(0u64, |mask, p| mask | 1 << p);
-        let asked_by = self
-            .deep_wanted_by
-            .iter()
-            .filter(|p| free(**p))
-            .fold(covers, |mask, p| mask | 1 << p);
-        // The peer of a search that wants the headers of windows older than memory.
-        let search = self.search_wants_log().filter(|(p, _)| free(*p));
-        let asked_by = search.as_ref().map_or(asked_by, |(p, _)| asked_by | 1 << p);
         for (peer, until) in told {
-            let ticks = until.saturating_sub(now);
+            let ticks = until.saturating_sub(self.ticks);
             self.send(peer, Message::LogWait { ticks });
         }
-        (asked_by, search.map(|(_, windows)| windows))
     }
 
     /// A peer does not read its log for this node for `ticks` more: this node does not read its
@@ -202,19 +229,31 @@ impl<E: Engine> Machine<E> {
     /// longest ago makes room, whichever way in time the new one lies, once it was held for long
     /// enough to be of use (`session_stay`). So a question, a search or a proof about any window
     /// is served while a session is open, and a session reads at most [`SESSION_READS`] blocks.
+    /// One of a member that waits is served when no other wants a block and a place is free; its
+    /// block counts as read longest ago, so the next one wanted takes its place at once.
     fn extend_session(&mut self) {
         if self.deep_reading || !self.session_wait.is_empty() || !self.loading.is_empty() {
             return;
         }
-        let (asked_by, search) = self.deep_askers_free();
-        self.deep_wanted_by.clear();
-        let wanted = self.blocks_wanted(asked_by, search);
-        self.deep_wanted.clear();
-        let limit = usize::try_from(SESSION_BLOCKS).unwrap_or(usize::MAX);
-        let Some(block) = wanted.into_iter().find(|b| !self.block_held(*b)) else {
+        let (asked_by, waiting) = self.log_askers();
+        let room = (self.session.len() as u64) < SESSION_BLOCKS;
+        let next = |of: u64, owed: bool| {
+            let blocks = self.blocks_wanted(of, owed);
+            blocks.into_iter().find(|b| !self.block_held(*b))
+        };
+        let first = next(asked_by, true);
+        let spare = if first.is_none() && room {
+            next(waiting, false)
+        } else {
+            None
+        };
+        self.tell_waits(waiting, room, &[]);
+        self.log_asks.wanted.clear();
+        let Some(block) = first.or(spare) else {
             return;
         };
-        if self.session.len() >= limit {
+        self.log_asks.spare = spare;
+        if !room {
             let oldest = self
                 .session
                 .iter()
@@ -244,14 +283,15 @@ impl<E: Engine> Machine<E> {
         }
     }
 
-    /// The blocks a session reads, those wanted most first: of the windows a proof made void, of
-    /// those the node's own search needs, of those the claims of the members in `asked_by` want
-    /// and of those that peers asked about. At most as many as a session holds. A replay does not
-    /// go back, so a window to adopt again that is behind one waits for the next, and is not read
-    /// for; a question about it is answered from the log as it is.
-    fn blocks_wanted(&self, asked_by: u64, search: Option<Vec<u64>>) -> Vec<u64> {
+    /// The blocks a session reads for the members in `asked_by`, those wanted most first: with
+    /// `owed` of the windows a proof made void, then of those the node's own search with one of the
+    /// members needs, of those their claims want and of those they asked about. At most as many as a
+    /// session holds. A replay does not go back, so a window to adopt again that is behind one waits
+    /// for the next, and is not read for; a question about it is answered from the log as it is.
+    fn blocks_wanted(&self, asked_by: u64, owed: bool) -> Vec<u64> {
         let floor = self.normal_horizon();
-        if self.cfg.bugs.has(Bug::WholeLogRead) {
+        if self.cfg.bugs.has(Bug::WholeLogRead) && (asked_by != 0 || owed && !self.owed.is_empty())
+        {
             // The planted bug: the whole log, a block after another.
             let last = self.block_of(floor.saturating_sub(1).max(self.cfg.first_window));
             return (0..=last).collect();
@@ -261,14 +301,23 @@ impl<E: Engine> Machine<E> {
         // While an audit has blocks to ask, what it needs of the log comes first and the windows
         // owed wait: they are read for the one replay that follows. They wait as long as a replay does.
         let waited = |at: u64| self.ticks.saturating_sub(at) >= AUDIT_HOLD_TICKS;
-        if !self.audit_holds() || self.owed_from.is_some_and(waited) {
+        if owed && (!self.audit_holds() || self.owed_from.is_some_and(waited)) {
             windows.extend(self.owed.keys().filter(|w| **w >= behind));
         }
-        if asked_by != 0 {
-            windows.extend(search.unwrap_or_default());
-            windows.extend(self.cover_wants().keys().filter(|w| **w >= behind));
-            windows.extend(self.deep_wanted.iter());
+        let of = |p: usize| asked_by >> p & 1 == 1;
+        if let Some((_, search)) = self.search_wants_log().filter(|(p, _)| of(*p)) {
+            windows.extend(search);
         }
+        let covers = self.cover_wants_by();
+        let claims: BTreeSet<u64> = covers
+            .iter()
+            .enumerate()
+            .filter(|(p, _)| of(*p))
+            .flat_map(|(_, wants)| wants.keys().copied())
+            .collect();
+        windows.extend(claims.into_iter().filter(|w| *w >= behind));
+        let asked = self.log_asks.wanted.iter().filter(|(p, _)| of(**p));
+        windows.extend(asked.flat_map(|(_, w)| w).collect::<BTreeSet<_>>());
         let limit = usize::try_from(SESSION_BLOCKS).unwrap_or(usize::MAX);
         let mut blocks: Vec<u64> = Vec::new();
         for window in windows {
@@ -354,7 +403,9 @@ impl<E: Engine> Machine<E> {
     /// what the node holds of their members are late.
     fn block_done(&mut self, block: u64) {
         if self.session_wait.remove(&block) {
-            self.session.insert(block, self.ticks);
+            let spare = self.log_asks.spare == Some(block);
+            self.session
+                .insert(block, if spare { 0 } else { self.ticks });
         }
         if self.replay_wait.remove(&block) {
             self.replay_blocks.insert(block);

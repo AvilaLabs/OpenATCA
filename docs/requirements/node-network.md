@@ -378,6 +378,14 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   together. It only ever puts a read off, by `DEEP_BACKOFF_MAX` at most, so it adds no read to those of L7. A search
   whose next windows are in the log only is put off to the same time (OA-NOD-032), and an audit too (OA-NOD-043).
 
+  A wait keeps a member from causing a read, and not from being served by one. In a session that another member or a
+  proof caused, a member that waits is served from the places the others leave: a block that its questions or its
+  claims want is read only in a tick in which no other wants one and while the session holds fewer than
+  `SESSION_BLOCKS`. That block gives way at once to the next one wanted for another, without the `SESSION_STAY` ticks
+  of theirs. So it causes no session, does not make one longer, and takes no place from a member that does not wait.
+  It is told the wait (`LogWait`) only when the session has no place for it, so a search or an audit is not put off by
+  a wait of a peer whose log is open and has a place.
+
   A revision publishes the windows from the first whose members changed on. A window before that one, adopted again
   only because the snapshot gone back to is older, has the checkpoint the node published. If it comes out another way,
   the engine computed wrong one of the two times (its memory was damaged): the node publishes no second checkpoint for

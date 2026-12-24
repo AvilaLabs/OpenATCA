@@ -718,10 +718,8 @@ pub struct Machine<E: Engine> {
     deep: Option<u64>,
     /// Whether the reads of a session are on their way.
     deep_reading: bool,
-    /// The peers whose messages about windows older than memory ask for the log, and the windows
-    /// they asked about.
-    deep_wanted_by: BTreeSet<usize>,
-    deep_wanted: BTreeSet<u64>,
+    /// What peers asked of the log.
+    log_asks: deep::LogAsks,
     /// Where in the log the frames of each block of windows are.
     index: index::LogIndex,
     /// Where in the log the newest frame of each window's set is, for the sets a read brought.
@@ -904,8 +902,7 @@ impl<E: Engine> Machine<E> {
             lost_read: BTreeMap::new(),
             deep: None,
             deep_reading: false,
-            deep_wanted_by: BTreeSet::new(),
-            deep_wanted: BTreeSet::new(),
+            log_asks: deep::LogAsks::default(),
             index: index::LogIndex::default(),
             union_at: BTreeMap::new(),
             log_len: 0,
@@ -2401,8 +2398,7 @@ impl<E: Engine> Machine<E> {
             // Older than memory by more than the windows two nodes may differ by: the log is read,
             // and the question asked again after.
             if window.saturating_add(DEEP_MARGIN) < self.normal_horizon() {
-                self.deep_wanted_by.insert(from);
-                self.deep_wanted.insert(window);
+                self.log_asks.want(from, [window]);
             }
             return;
         }
@@ -2498,8 +2494,7 @@ impl<E: Engine> Machine<E> {
             if window >= self.cfg.first_window
                 && window.saturating_add(DEEP_MARGIN) < self.normal_horizon()
             {
-                self.deep_wanted_by.insert(from);
-                self.deep_wanted.insert(window);
+                self.log_asks.want(from, [window]);
             }
         } else {
             self.send(from, Message::Report { window, items });

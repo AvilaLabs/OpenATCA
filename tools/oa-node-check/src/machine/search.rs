@@ -29,7 +29,7 @@
 //!    member is made void for the window (`make_void`), the proof is logged and passed on, and
 //!    the node goes back over the window by the deep path. A window older than memory has its
 //!    headers only in the log, so each of the two reads its log, once, as for any question about
-//!    a window older than memory (`deep_wanted_by`).
+//!    a window older than memory (`LogAsks`).
 //! 4. **Nothing found.** If the headers are all the same the record of one of them is not what its
 //!    summaries make (a corrupted record, or a peer that lies about its own): that is a
 //!    [`Notice::Record`], and the peer waits from [`SEARCH_WAIT_TICKS`] doubling up to an hour
@@ -741,13 +741,12 @@ impl<E: Engine> Machine<E> {
         if windows.iter().any(|w| !self.holds(*w)) {
             // The headers of a window older than memory are in the log: the node reads it, once,
             // as for any question about a window older than memory, and the peer asks again.
-            self.deep_wanted_by.insert(from);
             let missing: Vec<u64> = windows
                 .iter()
                 .copied()
                 .filter(|w| !self.holds(*w))
                 .collect();
-            self.deep_wanted.extend(missing);
+            self.log_asks.want(from, missing);
             return;
         }
         let mut entries: Vec<(usize, SignedHeader)> = Vec::new();
