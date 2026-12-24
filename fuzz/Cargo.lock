@@ -146,6 +146,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-field-codec"
+version = "0.0.1"
+dependencies = [
+ "oa-math",
+]
+
+[[package]]
 name = "oa-fixm"
 version = "0.0.1"
 dependencies = [
@@ -332,6 +339,7 @@ name = "oa-track-core"
 version = "0.0.1"
 dependencies = [
  "oa-adsb-model",
+ "oa-field-codec",
  "oa-geo",
  "oa-ieee",
  "oa-math",

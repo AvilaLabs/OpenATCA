@@ -21,6 +21,7 @@
 //! them when it confirms: confirmation delays data, it does not lose it.
 
 use crate::params::CLOCK_STEP_CONFIRM;
+use oa_field_codec::{CodecError, Dec, Enc};
 
 /// Capacity of the buffer of (sensor, address) pairs of a run: the last this many are kept. The
 /// default Kani model uses the smallest value that holds the late run; `kani_full_capacity` uses
@@ -240,6 +241,111 @@ pub fn gate_new() -> GateState {
         step_sensor: [0; RUN_BUF],
         step_used: [false; RUN_BUF],
     }
+}
+
+fn run_encode(run: &Run, enc: &mut Enc) {
+    let Run {
+        n,
+        last_ns,
+        first_ns,
+        newest_ns,
+        toa,
+        sensor,
+        addr,
+        head,
+        used,
+    } = run;
+    enc.u32(*n);
+    enc.i64(*last_ns);
+    enc.i64(*first_ns);
+    enc.i64(*newest_ns);
+    for value in toa {
+        enc.i64(*value);
+    }
+    for value in sensor {
+        enc.u16(*value);
+    }
+    for value in addr {
+        enc.u32(*value);
+    }
+    enc.usize(*head);
+    for value in used {
+        enc.bool(*value);
+    }
+}
+
+fn run_decode(dec: &mut Dec<'_>) -> Result<Run, CodecError> {
+    let run = Run {
+        n: dec.u32()?,
+        last_ns: dec.i64()?,
+        first_ns: dec.i64()?,
+        newest_ns: dec.i64()?,
+        toa: dec.i64s()?,
+        sensor: dec.u16s()?,
+        addr: dec.u32s()?,
+        head: dec.usize()?,
+        used: dec.bools()?,
+    };
+    if run.head >= RUN_BUF {
+        return Err(CodecError::BadValue("gate.head"));
+    }
+    Ok(run)
+}
+
+/// The gate's state as bytes.
+pub(crate) fn gate_encode(g: &GateState, enc: &mut Enc) {
+    let GateState {
+        runs,
+        sensor_id,
+        sensor_ns,
+        sensor_used,
+        evicted,
+        step_ns,
+        step_sensor,
+        step_used,
+    } = g;
+    let Runs {
+        fwd,
+        back,
+        restarted,
+    } = runs;
+    run_encode(fwd, enc);
+    run_encode(back, enc);
+    enc.bool(*restarted);
+    for value in sensor_id {
+        enc.u16(*value);
+    }
+    for value in sensor_ns {
+        enc.i64(*value);
+    }
+    for value in sensor_used {
+        enc.bool(*value);
+    }
+    enc.u64(*evicted);
+    enc.i64(*step_ns);
+    for value in step_sensor {
+        enc.u16(*value);
+    }
+    for value in step_used {
+        enc.bool(*value);
+    }
+}
+
+pub(crate) fn gate_decode(dec: &mut Dec<'_>) -> Result<GateState, CodecError> {
+    Ok(GateState {
+        runs: Runs {
+            fwd: run_decode(dec)?,
+            back: run_decode(dec)?,
+            restarted: dec.bool()?,
+        },
+        sensor_id: dec.u16s()?,
+        sensor_ns: dec.i64s()?,
+        sensor_used: dec.bools()?,
+        evicted: dec.u64()?,
+        step_ns: dec.i64()?,
+        step_sensor: dec.u16s()?,
+        step_used: dec.bools()?,
+    })
 }
 
 /// Sensors with a measurement accepted within `drop_ns` of `clock_ns`.

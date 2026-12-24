@@ -13,6 +13,8 @@ use crate::input_log_file::{evidence_path, open_log, FileLog};
 use crate::runtime::regional_adaptation_sha256;
 use crate::scale_load::{LoadVariant, ScaleLoad};
 use crate::scale_run::{centre_for, new_runtime, profile_for, RunConfig};
+use oa_field_codec::{Dec, Enc};
+use oa_track_core::{tracker_config, tracker_decode, tracker_encode, Tracker};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::time::Instant;
@@ -41,6 +43,40 @@ pub struct Recorded {
     pub log_bytes: u64,
     /// Nanoseconds spent applying the cutoffs and closing the log (batch generation excluded).
     pub live_ns: u64,
+    pub tracker: TrackerState,
+}
+
+/// The run's last tracker, written as bytes, read back and written again (OA-REG-150). The bytes
+/// are not put on disk and nothing resumes from them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrackerState {
+    pub bytes: u64,
+    /// Nanoseconds to write the state once, and to read it back.
+    pub encode_ns: u64,
+    pub decode_ns: u64,
+    /// The tracker read back wrote the same bytes.
+    pub same: bool,
+}
+
+fn tracker_state(tracker: &Tracker) -> Result<TrackerState, String> {
+    let before = Instant::now();
+    let mut written = Enc::new();
+    tracker_encode(tracker, &mut written);
+    let encode_ns = elapsed_ns(before);
+    let before = Instant::now();
+    let mut dec = Dec::new(&written.bytes);
+    let back = tracker_decode(tracker_config(tracker), &mut dec)
+        .and_then(|back| dec.finish().map(|()| back))
+        .map_err(|e| format!("tracker state: {}", e.text()))?;
+    let decode_ns = elapsed_ns(before);
+    let mut again = Enc::new();
+    tracker_encode(&back, &mut again);
+    Ok(TrackerState {
+        bytes: u64::try_from(written.bytes.len()).unwrap_or(u64::MAX),
+        encode_ns,
+        decode_ns,
+        same: again.bytes == written.bytes,
+    })
 }
 
 /// What a replay child reports about itself.
@@ -71,6 +107,11 @@ pub struct RecoveryReport {
     pub first_frame_note: String,
 }
 
+/// `ns` as milliseconds with three decimals.
+fn millis_text(ns: u64) -> String {
+    format!("{}.{:03}", ns / 1_000_000, ns % 1_000_000 / 1_000)
+}
+
 /// `ns` as seconds with three decimals.
 pub fn seconds_text(ns: u64) -> String {
     format!("{}.{:03}", ns / SECOND_NS, ns % SECOND_NS / 1_000_000)
@@ -84,9 +125,10 @@ impl RecoveryReport {
     }
 
     /// Whether the replay's evidence, frame digests included, equalled the live run's, with the
-    /// record count the live run wrote.
+    /// record count the live run wrote, and the tracker read back wrote the bytes it came from.
     pub fn matches(&self) -> bool {
-        self.child.matched
+        self.recorded.tracker.same
+            && self.child.matched
             && self.child.answer
                 == format!(
                     "replay matches live evidence: {} records",
@@ -124,7 +166,9 @@ impl RecoveryReport {
              replay_wall_s\t{}\t({})\n\
              replay_setup_s\t{}\nreplay_run_s\t{}\n\
              replay_speed_session_s_per_wall_s\t{}\n\
-             first_frame_s\t{}\nresult\t{}\t{}",
+             first_frame_s\t{}\n\
+             tracker_state_bytes\t{}\ntracker_encode_ms\t{}\ntracker_decode_ms\t{}\n\
+             result\t{}\t{}",
             self.variant,
             self.aircraft,
             self.session_seconds,
@@ -137,6 +181,9 @@ impl RecoveryReport {
             seconds_text(self.child.replay_ns),
             speed,
             first,
+            self.recorded.tracker.bytes,
+            millis_text(self.recorded.tracker.encode_ns),
+            millis_text(self.recorded.tracker.decode_ns),
             verdict,
             self.child.answer,
         )
@@ -195,6 +242,7 @@ pub fn record(config: &RunConfig, log: &Path) -> Result<Recorded, String> {
         records: summary.records,
         log_bytes,
         live_ns,
+        tracker: tracker_state(runtime.surveillance.trk())?,
     })
 }
 

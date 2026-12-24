@@ -90,6 +90,9 @@ use crate::types::{
 };
 use crate::vfilter::{VFilter, VModel};
 
+mod state;
+pub use state::{tracker_checkpoint, tracker_decode, tracker_encode};
+
 const FREE: u8 = 0;
 const TENTATIVE: u8 = 1;
 const CONFIRMED: u8 = 2;
@@ -220,68 +223,6 @@ pub struct Tracker {
     /// Open-addressing key index: slot numbers, [`EMPTY`] if unused; `mask + 1` entries.
     index: Vec<u32>,
     mask: usize,
-}
-
-/// Owned checkpoint for an offline transaction; fixed buffer reservations are retained.
-pub fn tracker_checkpoint(t: &Tracker) -> Option<Tracker> {
-    Some(Tracker {
-        cfg: t.cfg,
-        stats: t.stats,
-        log: crate::types::log_checkpoint(&t.log)?,
-        clock_ns: t.clock_ns,
-        gate: t.gate,
-        flood: t.flood,
-        held: crate::checkpoint_vec(&t.held, t.held.len())?,
-        held_n: t.held_n,
-        newest_update_ns: t.newest_update_ns,
-        next_tick_ns: t.next_tick_ns,
-        high: t.high,
-        active: t.active,
-        shadow_skipped: t.shadow_skipped,
-        shadow_full: t.shadow_full,
-        shadow_check: t.shadow_check,
-        shadow_checked: t.shadow_checked,
-        shadow_mismatches: t.shadow_mismatches,
-        key: crate::checkpoint_vec(&t.key, t.key.len())?,
-        ident: crate::checkpoint_vec(&t.ident, t.ident.len())?,
-        ident_ns: crate::checkpoint_vec(&t.ident_ns, t.ident_ns.len())?,
-        ident_conflict: crate::checkpoint_vec(&t.ident_conflict, t.ident_conflict.len())?,
-        state: crate::checkpoint_vec(&t.state, t.state.len())?,
-        confirmed: t.confirmed.clone(),
-        confirmed_n: t.confirmed_n,
-        first_ns: crate::checkpoint_vec(&t.first_ns, t.first_ns.len())?,
-        confirmed_ns: crate::checkpoint_vec(&t.confirmed_ns, t.confirmed_ns.len())?,
-        last_ns: crate::checkpoint_vec(&t.last_ns, t.last_ns.len())?,
-        disagree_until_ns: crate::checkpoint_vec(&t.disagree_until_ns, t.disagree_until_ns.len())?,
-        code_conflict: crate::checkpoint_vec(&t.code_conflict, t.code_conflict.len())?,
-        expected_ns: crate::checkpoint_vec(&t.expected_ns, t.expected_ns.len())?,
-        updates: crate::checkpoint_vec(&t.updates, t.updates.len())?,
-        hits: crate::checkpoint_vec(&t.hits, t.hits.len())?,
-        cur: crate::checkpoint_vec(&t.cur, t.cfg.max_tracks)?,
-        ring_len: crate::checkpoint_vec(&t.ring_len, t.ring_len.len())?,
-        ring_head: crate::checkpoint_vec(&t.ring_head, t.ring_head.len())?,
-        cat: crate::checkpoint_vec(&t.cat, t.cat.len())?,
-        anchor: crate::checkpoint_vec(&t.anchor, t.cfg.max_tracks)?,
-        ring_m: crate::checkpoint_vec(&t.ring_m, t.cfg.max_tracks * RING_DEPTH)?,
-        mv_on: crate::checkpoint_vec(&t.mv_on, t.mv_on.len())?,
-        mv_start_ns: crate::checkpoint_vec(&t.mv_start_ns, t.mv_start_ns.len())?,
-        mv_first_ns: crate::checkpoint_vec(&t.mv_first_ns, t.mv_first_ns.len())?,
-        mv_first_sens: crate::checkpoint_vec(&t.mv_first_sens, t.mv_first_sens.len())?,
-        mv_old_vote_ns: crate::checkpoint_vec(&t.mv_old_vote_ns, t.mv_old_vote_ns.len())?,
-        mv_resync_until_ns: crate::checkpoint_vec(
-            &t.mv_resync_until_ns,
-            t.mv_resync_until_ns.len(),
-        )?,
-        mv_snap: crate::checkpoint_vec(&t.mv_snap, t.mv_snap.len())?,
-        snaps: crate::checkpoint_vec(&t.snaps, t.snap_pool)?,
-        snap_free: crate::checkpoint_vec(&t.snap_free, t.snap_pool)?,
-        snap_pool: t.snap_pool,
-        mv_live: t.mv_live,
-        hold_on: t.hold_on,
-        free: crate::checkpoint_vec(&t.free, t.key.len())?,
-        index: crate::checkpoint_vec(&t.index, t.index.len())?,
-        mask: t.mask,
-    })
 }
 
 fn blank_filter() -> Filter {

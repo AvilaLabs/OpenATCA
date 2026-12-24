@@ -3413,7 +3413,6 @@ fn a_core_crate_refuses_a_non_64_bit_target_in_its_lib_rs() {
         ws.failures()
     };
     const WHY: &str = "fx-a: B10: src/lib.rs of a core crate must have the 64-bit guard";
-    // clean
     let clean_failures = planted("w0", &format!("{GUARD}pub fn f() {{}}\n"));
     assert!(clean_failures.is_empty(), "{clean_failures:#?}");
     assert!(planted(
@@ -3536,6 +3535,7 @@ fn wasm32_package_allowlist_is_the_explicit_f2_runtime_closure() {
             "oa-demo-engine",
             "oa-demo-scenario",
             "oa-display",
+            "oa-field-codec",
             "oa-flight",
             "oa-geo",
             "oa-ieee",

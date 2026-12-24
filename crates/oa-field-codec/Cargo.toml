@@ -1,0 +1,19 @@
+[package]
+name = "oa-field-codec"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "Fixed-width little-endian fields, written and read with every bound checked"
+
+[package.metadata.openatca]
+class = "core"
+role = "product"
+
+[lints]
+workspace = true
+
+[dependencies]
+# The one NaN a float is written as.
+oa-math = { path = "../oa-math" }

@@ -146,16 +146,16 @@ pub const ALLOWLIST: &str = "tools/oa-trace/unsplit-allowlist.txt";
 /// here that is no longer unsplit fails the check.
 pub const UNSPLIT_ALLOWED: [&str; 0] = [];
 
-/// Exact runtime/compilation packages whose wasm32-unknown-unknown source and width assumptions
-/// are reviewed for the F2 demo. Includes named split packages whose unused shell modules compile
-/// in the target closure; it does not authorize other split packages or general 32-bit builds.
-pub const WASM32_PACKAGE_ALLOWLIST: [&str; 18] = [
+/// Exact packages reviewed for the F2 demo's wasm32-unknown-unknown width assumptions, split ones
+/// whose unused shell modules compile there included; no other split package or 32-bit build.
+pub const WASM32_PACKAGE_ALLOWLIST: [&str; 19] = [
     "oa-adsb-model",
     "oa-airspace",
     "oa-ca",
     "oa-demo-engine",
     "oa-demo-scenario",
     "oa-display",
+    "oa-field-codec",
     "oa-flight",
     "oa-geo",
     "oa-ieee",

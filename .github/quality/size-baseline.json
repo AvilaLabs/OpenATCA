@@ -34,8 +34,8 @@
     "crates/oa-stdds/tests/stdds.rs": 2144,
     "crates/oa-terminal-aids/src/wake_types.rs": 2660,
     "crates/oa-tfms/tests/tfms.rs": 2429,
-    "crates/oa-track-core/src/filter.rs": 2628,
-    "crates/oa-track-core/src/tracker.rs": 7376,
+    "crates/oa-track-core/src/filter.rs": 2624,
+    "crates/oa-track-core/src/tracker.rs": 7317,
     "crates/oa-track/src/core/assoc.rs": 2527,
     "crates/oa-track/src/core/coarse.rs": 2275,
     "crates/oa-track/src/core/radar_split.rs": 4604,
@@ -88,5 +88,5 @@
     "tools/oa-trace/tests/classcheck.rs": 4918,
     "validation/oa-cov-check/tests/calibration.rs": 2091
   },
-  "rust_lines": 1009134
+  "rust_lines": 1012337
 }

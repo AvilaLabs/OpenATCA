@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-150",
+  "function": "tracker_state_bytes",
+  "rationale": "Only the load measurement writes and reads the bytes, in memory; no session resumes from them and nothing a controller is shown depends on them.",
+  "register_clause": "The tracker's whole state is written as bytes and read back as a tracker that does in every later call what the written one does."
+}

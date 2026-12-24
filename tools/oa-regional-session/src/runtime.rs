@@ -608,7 +608,7 @@ pub struct RegionalRuntime {
     issued_manifest_sha256: Option<[u8; 32]>,
     package_approval: Option<oa_adapt::approval::Approval>,
     flights: FlightDriver,
-    surveillance: Surveillance,
+    pub(crate) surveillance: Surveillance,
     routes: RouteStore,
     /// The navaid variations and counts of the NAS route texts (OA-FLT-073).
     nas_routes: crate::nas_route_stage::NasRouteState,

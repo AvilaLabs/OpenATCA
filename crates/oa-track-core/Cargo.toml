@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 # Pure engine dependencies only; parser, truth selection, sealing and I/O stay outside this crate.
 oa-adsb-model = { path = "../oa-adsb-model" }
+oa-field-codec = { path = "../oa-field-codec" }
 oa-geo = { path = "../oa-geo" }
 oa-math = { path = "../oa-math" }
 # F1: deterministic sqrt/round primitives are absent from core and not re-exported by oa-math.

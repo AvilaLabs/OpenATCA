@@ -2709,7 +2709,7 @@ impl crate::memory_guard::ReservedTables for Surveillance {
 
 impl Surveillance {
     /// The tracker the session's tracks live in: the fusion's with radar fusion, else its own.
-    fn trk(&self) -> &Tracker {
+    pub(crate) fn trk(&self) -> &Tracker {
         self.tracks.tracker()
     }
 }
