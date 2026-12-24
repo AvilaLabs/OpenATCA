@@ -783,6 +783,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-serve-witness"
+version = "0.0.1"
+dependencies = [
+ "oa-sealed",
+]
+
+[[package]]
 name = "oa-sha256"
 version = "0.0.1"
 

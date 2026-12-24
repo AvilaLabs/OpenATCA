@@ -1089,6 +1089,37 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   draws its own picture and so has no standby, says `SESSION STARTED WITHOUT A STANDBY` once at its start (class 7, OA-REG-140).
   - **Source.** Ours.
   - **Tests.** `src/host_faults_tests.rs`, `src/standby_tests.rs`.
+- **OA-REG-143** The witness of a session served from two machines. `oa-serve-witness run FOLDER` (`tools/oa-serve-witness`), on a third machine, says
+  which of the session's two engines, 1 and 2, may serve. It holds one record on its disk: the session, the term, the engine that serves in it, and whether
+  that one serves ALONE, which is without asking. An engine asks with the session, its number, its run (another number at each start, never 0), a term,
+  and whether it wants ALONE or enrols the witness. The answer is yes or why not, with the record; the first line that fits decides:
+  | Case | Answer |
+  |---|---|
+  | no record, and the question enrols | yes; the question's session, term, engine and ALONE are written |
+  | no record | not enrolled |
+  | another session | other session |
+  | the engine of the record, a lower term | old term |
+  | the engine of the record, the same or a higher term | yes; written only when the term or ALONE changes |
+  | the other engine, the same or a lower term | old term |
+  | the other engine, a higher term, the record says ALONE | alone, however long ago |
+  | the other engine, a higher term, within 1.6 s of the last yes | bound |
+  | the other engine, a higher term | yes; written |
+
+  - **A yes binds** the witness for 1.6 s, counted from the answer: until then it says yes to no other engine. A no changes nothing.
+  - **After a start** it says no to the other engine for 1.6 s, since it no longer knows whom it said yes to.
+  - **A yes follows the write.** The record is written beside itself, synced, renamed and its folder synced before the yes goes. A write that fails is
+    answered as a disk failure and ends the program with status 1; a new start reads what the disk really holds.
+  - **Ended.** The supervisor on an engine's machine may say that a run of its engine has ended. It frees the witness at once, but only from a yes to the
+    run it names: a late word, after the engine was started again and had a new yes, frees nobody. The record stays, so ALONE still holds.
+  - **A lost record** means a witness that says no to all until the engine that serves enrols it. **An old record** is never put back, since two engines
+    could then serve. A record that cannot be read refuses the start.
+  - **The bytes** are 48 to the witness and 40 back, on `witness.sock` in the folder, at most 8 connections, each closed when it is silent for 5 s or says
+    something that is no question.
+  - **Limits.** No engine asks it yet. Whoever can open the socket can speak for an engine. It opens no network port; bytes between machines are for the
+    gateway of row w5-08.
+  - **Model.** `docs/tla/ServingLease.tla` (`tools/check_node_model.sh`).
+  - **Source.** Ours.
+  - **Tests.** `tools/oa-serve-witness/src/rule.rs`, `src/wire.rs`, `src/folder.rs`, `tests/program.rs`.
 - **OA-REG-105** A session with radar fusion (OA-REG-098) checks each ADS-B position against the radar's plots of the
   same aircraft (`oa-adsb-check`, OA-TRK-425 to 428) and publishes what it found. The check describes only: it changes
   no track, report, alert or digest of the tracks, and with neither `--radar-fusion` nor a fusion attached it does not

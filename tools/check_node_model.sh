@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Runs TLC on the node record model (docs/tla/NodeRecord.tla, NodeLanes.tla, NodeSets.tla and NodeSearch.tla): the model must pass, each weakened
+# Runs TLC on the node record model (docs/tla/NodeRecord.tla, NodeLanes.tla, NodeSets.tla and NodeSearch.tla) and on
+# that of who serves from two machines (ServingLease.tla): the model must pass, each weakened
 # variant must fail with a counterexample, and each reachability check must be violated (the
 # model is not vacuous). Needs Java 21 and the TLA+ tools jar; set JAVA and TLA2TOOLS to override.
 # One TLC run at a time, in the foreground. Prints one line for each run and exits non-zero if any
-# run does not end as expected.
+# run does not end as expected. With `full` three more searches of ServingLease are run, of 6, 10 and 9 minutes; they
+# came to their end without an error on 24 Dec, so the workflow leaves them out.
 set -uo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 java=${JAVA:-$HOME/.local/opt/jdk-21.0.13.1+2-jre/bin/java}
@@ -87,6 +89,24 @@ run NodeSearch_NoOldSearch "$spec/NodeSearch_NoOldSearch.cfg" deadlock NodeSearc
 for reach in NeverApart NeverVoid; do
   sed "s/^INVARIANTS.*/INVARIANTS $reach/" "$spec/NodeSearch.cfg" > "$spec/search-$reach.cfg"
   run "search-reach-$reach" "$spec/search-$reach.cfg" "$reach" NodeSearch
+done
+# Who serves of two engines, with a witness on a third machine (OA-REG-143): never two, and no confirmed entry lost;
+# each rule switched off fails, and a takeover and ALONE are reached.
+run ServingLease "$spec/ServingLease.cfg" pass ServingLease
+if [ "${1:-}" = full ]; then
+  run ServingLease_TwoFaults "$spec/ServingLease_TwoFaults.cfg" pass ServingLease
+  run ServingLease_TwoFaultsEntry "$spec/ServingLease_TwoFaultsEntry.cfg" pass ServingLease
+  run ServingLease_AnyDelay "$spec/ServingLease_AnyDelay.cfg" pass ServingLease
+fi
+run ServingLease_WeakMargin "$spec/ServingLease_WeakMargin.cfg" OneServes ServingLease
+run ServingLease_WeakAlone "$spec/ServingLease_WeakAlone.cfg" OneServes ServingLease
+run ServingLease_WeakStart "$spec/ServingLease_WeakStart.cfg" OneServes ServingLease
+run ServingLease_WeakRun "$spec/ServingLease_WeakRun.cfg" OneServes ServingLease
+run ServingLease_WeakBlank "$spec/ServingLease_WeakBlank.cfg" OneServes ServingLease
+run ServingLease_WeakEntry "$spec/ServingLease_WeakEntry.cfg" NoConfirmedLost ServingLease
+for reach in NeverTakesOver NeverAlone; do
+  sed "s/^INVARIANTS.*/INVARIANTS $reach/" "$spec/ServingLease.cfg" > "$spec/lease-$reach.cfg"
+  run "lease-reach-$reach" "$spec/lease-$reach.cfg" "$reach" ServingLease
 done
 [ $fail = 0 ] && echo "NODE-MODEL-OK"
 exit $fail
