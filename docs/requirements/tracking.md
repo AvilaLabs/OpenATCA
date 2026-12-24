@@ -2511,7 +2511,7 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
   counted, and kept where a caller reads its state and newest plots. The pool is allocated whole at the start; full,
   it sheds a path of the fewest plots and counts it, and a plot no path can hold is counted.
   - **Limits.** An aircraft that flies within 30 m/s of the drift is held back until it turns, and one under 25 m/s
-    is never shown. A radar keeps its 1,024 newest drift samples, a plot is judged against its 8 cheapest paths,
+    is never shown. A radar keeps its 256 newest drift samples, a plot is judged against its 8 cheapest paths,
     paths of 32 plots or more are shed as equals, and a radar's paths end only when its next plots arrive.
   - **Source.** None; row w4-22. The figures were chosen by counting on recordings of public NTSB dockets.
   - **Hazard.** None while no session uses it.

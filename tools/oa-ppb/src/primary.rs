@@ -8,16 +8,12 @@ use crate::reader::{read_capture, Capture, Options};
 use crate::run::{run_plots_with, site_plots, Engine, RunResult, Tweaks};
 use crate::sites::{fit_sites, SiteFit};
 use oa_track::fusion::{FORENSIC_APPLIED, FORENSIC_INIT};
-use oa_track::primary::{PrimaryCounts, PrimaryPaths, PrimaryPlot};
+use oa_track::primary::{PrimaryCounts, PrimaryPaths, PrimaryPlot, PATHS_MAX, PLOTS_MAX};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::BufReader;
 use std::path::Path;
 
 const NS: i64 = 1_000_000_000;
-/// Paths of the pool, all radars together.
-pub const PATHS_MAX: usize = 65_536;
-/// Plots of one radar in one second the pool takes.
-const PLOTS_MAX: usize = 1024;
 /// A radar whose scan fit is under this has no period to work with, and is left out.
 const COHERENCE_MIN: f64 = 0.5;
 /// An aircraft is silenced only when this many of its beacon and primary plots were applied.
