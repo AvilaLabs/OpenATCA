@@ -155,7 +155,8 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   held the same inputs, size and root as the wrong claim, because a node whose claim is not among those of the window
   has nothing to name from (OA-NOD-030). A healthy node that so held two claims of the same inputs with two members behind
   each, and neither with more than half, has said a split of that window, unless it named a member in it (a claim passed on by
-  another gave it the majority: seed 30,000,992); what others published and it did not have
+  another gave it the majority: seed 30,000,992). A member that had given it two claims of the window that contradict is
+  not counted from then on, since the node holds the proof and leaves it out too (OA-NOD-030). What others published and it did not have
   in time is not counted (seed 27,400,564: two wrong claims alike, and the second right one from a node cut off
   until the window had left memory). A claim of a window older than memory is not published again after a
   revision, so a node's last claim of such a window may keep other inputs than the others' though the sets end equal
@@ -186,7 +187,10 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   ticks), the 10 s they wait for the reports, two replays of all the windows there are, three ticks and 1 s for the
   clocks (140 s at 220 s in the toy). When every window apart at the end is one of those and that time is not over,
   the check asks at the end of it, in the run gone on with, for the same sets in every window and one checkpoint of a
-  later window that all of them published the same. The run summary prints how many were asked so, and how
+  later window that all of them published the same. The check decides from the logs whether to give that time, and
+  judges the checkpoints the nodes published. A checkpoint is sent after its sync, so a node whose log holds the value
+  and whose checkpoint still waits for the sync is given the time too: a window that was apart a tick before the end
+  counts as apart. The run summary prints how many were asked so, and how
   many could not be because such values went on coming to 500 s;
   (j) no healthy node ends with a log of more than `LOG_CEILING` (1,000,000 bytes, about 2.3 times the largest log
   of seeds 0 to 6,399, 432,893 bytes; 435,253 bytes over seeds 0 to 12,799) or holds of one member more than its

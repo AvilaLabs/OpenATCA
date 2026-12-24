@@ -39,6 +39,7 @@
 //!   window apart is gone on with to `SETTLE_END_MS`, and there is none then.
 
 mod prompt;
+mod splits;
 
 use super::plan::{Fault, Plan, STOP_MS, WHOLE_RUN};
 use super::world::{Pub, Received, Record, Scenario, END_MS, FEED_END_MS};
@@ -52,6 +53,7 @@ use oa_record::{
     compare, majority_checkpoint, CheckpointBody, Majority, Verdict, SHADOW_MATCHES, WINDOW_NS,
 };
 use prompt::{check_o, replay_spans};
+use splits::{even_splits, kept_until_ms};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use prompt::PROMPT_MS;
@@ -707,66 +709,6 @@ fn check_b_namings(slack: u64, plan: &Plan, f: &Facts, record: &Record, out: &mu
             );
         }
     }
-}
-
-/// The healthy nodes, each with a comparison window, that held two claims of their own inputs with
-/// two nodes behind each and neither with more than half: a split, which that node is to say.
-/// Counted from what the node had, as the namings are: its own claim and those that reached it
-/// while the window was in its memory. Two wrong claims against two right ones are no split to
-/// say when the second right one reached no healthy node in time (seed 27400564: its node was cut
-/// off from all until the window had left memory, and the other, with one against two, said that
-/// the claims disagree).
-fn even_splits(
-    (first_window, keep): (u64, u64),
-    f: &Facts,
-    record: &Record,
-    windows: &[u64],
-) -> Vec<(usize, u64)> {
-    let list = list_least(f);
-    let mut out = Vec::new();
-    for w in windows {
-        // A member a healthy node proved void for the window is no part of its count (the
-        // naming rule), so its claim is no holder of a split here either (seed 18506037: the
-        // claim of a member that gave two summaries made two against two, where the nodes
-        // counted one against two and said they disagree).
-        let counted: Vec<usize> = (0..f.members)
-            .filter(|m| {
-                !record.notices.iter().any(|(_, n, notice)| {
-                    f.healthy.contains(n)
-                        && matches!(notice, Notice::Voided { member, window } if member == m && window == w)
-                })
-            })
-            .collect();
-        let pubs = final_pubs(record, LaneKind::Compare, *w, &counted);
-        let kept_until = kept_until_ms(first_window, keep, *w);
-        for (h, own) in pubs.iter().filter(|(n, _)| f.healthy.contains(n)) {
-            let held: Vec<CheckpointBody> = pubs
-                .iter()
-                .filter(|(n, p)| {
-                    n == h
-                        || (same_inputs_as(&p.body, &own.body)
-                            && record
-                                .received
-                                .get(&(*n, LaneKind::Compare, *w))
-                                .is_some_and(|got| {
-                                    got.iter().any(|(to, b, _, at)| {
-                                        to == h && *b == p.body && *at <= kept_until
-                                    })
-                                }))
-                })
-                .map(|(_, p)| p.body.clone())
-                .collect();
-            if majority_checkpoint(&held, list) == Majority::Split {
-                out.push((*h, *w));
-            }
-        }
-    }
-    out
-}
-
-/// Until when a claim of the window counts for a node: the window is in its memory so long.
-fn kept_until_ms(first_window: u64, keep: u64, window: u64) -> u64 {
-    (window - first_window + 1 + keep) * (WINDOW_NS as u64 / 1_000_000)
 }
 
 /// The splits and the namings (b) demands: what is said or named of the claims that differ.
@@ -2382,7 +2324,8 @@ pub fn late_value_ms(t: u64, replay: u64) -> u64 {
 /// a value of a liar come to one of them late, after it had left that node's memory, and the time a node
 /// has for the last such value (`late_value_ms`) is not over at `t`. A value comes when it is in a
 /// form a node may take (`takeable_at`), as in check (m). None when they hold a window apart for
-/// which that is not so.
+/// which that is not so. A window whose set changed in the last tick counts as apart: the checkpoint
+/// of it is sent after a sync, for which a tick is more than enough.
 fn late_until(
     first: u64,
     (keep, replay): (u64, u64),
@@ -2392,7 +2335,9 @@ fn late_until(
 ) -> Option<u64> {
     let healthy = &f.healthy;
     let mut until = None;
-    for w in (first..first + REQUIRED_WINDOWS).filter(|w| apart_at(record, healthy, *w, t)) {
+    let sent = t.saturating_sub(TICK_MS);
+    let apart = |w: &u64| [sent, t].iter().any(|t| apart_at(record, healthy, *w, *t));
+    for w in (first..first + REQUIRED_WINDOWS).filter(apart) {
         // The first time each value of a liar for the window reached a healthy node in a form it may
         // take, and the node.
         let mut firsts: BTreeMap<(usize, [u8; 32], u32), (u64, usize)> = BTreeMap::new();
