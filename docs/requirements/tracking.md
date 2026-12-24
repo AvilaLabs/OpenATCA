@@ -1349,8 +1349,8 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
   - **Limits.** Codes ending in 00, 1200, and absent, garbled or invalid codes never count, so the flag can't
     see two aircraft on the same code or with no code (OA-TRK-323). The flag is above the low byte, so the
     canonical row, the output digest and spill files don't hold it. The scopes draw it as the tag `2AC?`
-    (OA-DSP-131) from the rows a fusion writes; the regional session runs no radar fusion yet, so none of its live
-    rows carries it.
+    (OA-DSP-131) from the rows a fusion writes; a regional session's rows carry it only when it runs radar fusion
+    (`--radar-fusion`).
 - **OA-TRK-431** `O_RADARS_SPLIT` (1024) marks every row of a radar-only track on which two radars' own plots follow
   different paths. For each radar the last 8 applied plots are kept (time, east and north in a local frame, the
   plot's covariance), and each pair of radars is compared by one joint fit of both radars' plots (OA-TRK-476): the

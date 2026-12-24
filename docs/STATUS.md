@@ -30,8 +30,8 @@ confirmed.
 | Function | Implemented in | Current limits |
 |---|---|---|
 | Airspace model | `oa-airspace`, built by `oa-adapt` from FAA NASR and CIFP | The snapshot's AIRAC cycle is not checked against the session date. |
-| Surveillance input | `oa-adsb`, `oa-feed`, regional-session recordings | ADS-B only in the product. Refused and lost input is counted and published; aircraft the tracker loses degrade the nets for that frame. |
-| Tracking | `oa-track-core`, `oa-track` | Radar fusion is implemented but switched off in the product. Every ADS-B aircraft with a valid position is tracked at its own reported accuracy. One that fails the 14 CFR 91.227 bar is flagged low quality and counted. Aircraft without barometric altitude are tracked with altitude unknown. A session holds 12,288 tracks by default (it reserves about 121 MiB, which the console writes at start); the console has no option for a smaller profile. |
+| Surveillance input | `oa-adsb`, `oa-feed`, regional-session recordings | ADS-B by default; radar plots (CAT048) are taken when a session is started with `--radar-fusion`. Refused and lost input is counted and published; aircraft the tracker loses degrade the nets for that frame. |
+| Tracking | `oa-track-core`, `oa-track` | Radar fusion runs in a session started with `--radar-fusion` and is off by default. Every ADS-B aircraft with a valid position is tracked at its own reported accuracy. One that fails the 14 CFR 91.227 bar is flagged low quality and counted. Aircraft without barometric altitude are tracked with altitude unknown. A session holds 12,288 tracks by default (it reserves about 121 MiB, which the console writes at start); the console has no option for a smaller profile. |
 | Flight data | `oa-flight`, `oa-flight-sfdps` | Plans attach only on an exact address and callsign match with one claimant. A plan held back as ambiguous, unmatched or refused is marked `FP?` on the target. |
 | Conflict alert | `oa-ca` | A session from an issued adaptation package runs on its verified facility preset and refuses to start without one. Snapshot and synthetic sessions run on development settings and show DEVELOPMENT SETTINGS. The preset carries the separation volumes and the limits on operator suppressions and area inhibits; the look-ahead and hysteresis are session values. A suppressed or inhibited conflict is still detected and recorded. No facility preset has yet been issued from FAA values. |
 | Minimum safe altitude warning | `oa-msaw`, regional MSAW provider | Floors come from terrain and obstacles. A minimum IFR altitude chart can be loaded; a track below it is counted and listed, not alerted. Approach corridors are entered by hand, and there are no departure or runway corridors. |
@@ -69,8 +69,8 @@ These are the rules in [RULESET.md](RULESET.md) that the code does not yet meet.
 | S6 Product code is reached by the product | Some product crates hold code with no product caller. |
 | S7 Every dataset is current | AIRAC and MVA currency are not checked. |
 | S8 A partial input is not presented as complete | Airspace builds and METAR loads accept refused records without publishing them. |
-| V3 Decision coverage | Not yet measured. |
+| V3 Decision coverage | Measured after every landing for conflict alert, terrain alert, net state, SHA-256 and 28 files of the display core: 240 regions the tests do not reach, each with a written reason (`docs/verification/coverage/`). Five files of the display core, the tracker and `oa-sha256-ni` are not reviewed yet. |
 | A8 Content verified on load | A bare airspace snapshot is not verified against a hash. |
 | B6 Bit-for-bit replay | The regional session's frame index includes wall-clock timings. |
 | C7 Bounded work | Not uniform. The XML parser has a quadratic case. |
-| E7 Ambiguity shown on the target | Ambiguity is counted but not shown. |
+| E7 Ambiguity shown on the target | A plan held back as doubtful shows `FP?`, and with radar fusion on a track that may be two aircraft shows `2AC?`. Other ambiguity is counted and not shown. |

@@ -61,7 +61,7 @@ the public SWIM feeds and ADS-B archives. [docs/STATUS.md](docs/STATUS.md) lists
 current limits. The most important are:
 - conflict alert needs a facility preset; without one it runs on development settings and says so;
 - some aircraft are not yet tracked;
-- radar fusion is not yet enabled in the product.
+- radar fusion is off unless a session is started with `--radar-fusion`.
 
 Contains airplane data from [adsb.lol](https://adsb.lol) licensed under ODbL 1.0.
 

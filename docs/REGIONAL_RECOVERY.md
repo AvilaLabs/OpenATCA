@@ -5,7 +5,7 @@
 Run it on this host with the pinned toolchain:
 
 ```sh
-cargo +1.89.0 test --release --locked -p oa-regional-session --test recovery
+cargo +1.89.0 test --release --locked -p oa-regional-measure --test recovery
 ```
 
 The test is enabled by default and needs no network, FAA input, environment setting, or external

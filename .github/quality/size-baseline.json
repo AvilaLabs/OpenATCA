@@ -40,7 +40,7 @@
     "crates/oa-track/src/core/coarse.rs": 2275,
     "crates/oa-track/src/core/radar_split.rs": 4617,
     "crates/oa-track/src/core/registration.rs": 2923,
-    "crates/oa-track/src/shell/fusion.rs": 14941,
+    "crates/oa-track/src/shell/fusion.rs": 14940,
     "crates/oa-track/src/shell/fusion/late_tests.rs": 2134,
     "crates/oa-track/tests/network_capacity.rs": 2569,
     "crates/oa-wx/src/tests.rs": 2723,
@@ -88,5 +88,5 @@
     "tools/oa-trace/tests/classcheck.rs": 4918,
     "validation/oa-cov-check/tests/calibration.rs": 2091
   },
-  "rust_lines": 977355
+  "rust_lines": 977378
 }
