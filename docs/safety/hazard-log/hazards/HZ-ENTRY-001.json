@@ -54,7 +54,8 @@
     "OA-AUDIT-018",
     "OA-AUDIT-019",
     "OA-AUDIT-020",
-    "OA-AUDIT-021"
+    "OA-AUDIT-021",
+    "OA-AUDIT-022"
   ],
   "source_refs": [
     {
@@ -63,7 +64,7 @@
     },
     {
       "document": "docs/requirements/operations.md",
-      "locator": "OA-AUDIT-015 and OA-AUDIT-017 through OA-AUDIT-021"
+      "locator": "OA-AUDIT-015 and OA-AUDIT-017 through OA-AUDIT-022"
     }
   ],
   "verification_refs": [
@@ -951,6 +952,11 @@
       "requirement_id": "OA-AUDIT-021",
       "file": "tools/oa-regional-session/src/operator_session_tests.rs",
       "test_name": "a_lost_record_is_acknowledged_until_the_next_one"
+    },
+    {
+      "requirement_id": "OA-AUDIT-022",
+      "file": "crates/oa-adsb/src/main.rs",
+      "test_name": "a_clip_has_its_record_first_and_another_when_it_is_not_made"
     }
   ],
   "proof_refs": []

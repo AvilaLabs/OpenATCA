@@ -7,6 +7,8 @@ name = "oa-adsb"
 version = "0.0.1"
 dependencies = [
  "oa-adsb-model",
+ "oa-audit-core",
+ "oa-audit-log",
  "oa-feed",
  "oa-json",
  "oa-sealed",
@@ -58,6 +60,20 @@ version = "0.0.1"
 [[package]]
 name = "oa-asterix"
 version = "0.0.1"
+
+[[package]]
+name = "oa-audit-core"
+version = "0.0.1"
+
+[[package]]
+name = "oa-audit-log"
+version = "0.0.1"
+dependencies = [
+ "oa-audit-core",
+ "oa-sealed",
+ "oa-sha256",
+ "oa-techops",
+]
 
 [[package]]
 name = "oa-ca"
@@ -210,6 +226,10 @@ version = "0.0.1"
 
 [[package]]
 name = "oa-tar"
+version = "0.0.1"
+
+[[package]]
+name = "oa-techops"
 version = "0.0.1"
 
 [[package]]

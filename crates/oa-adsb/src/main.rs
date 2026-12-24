@@ -5,15 +5,16 @@
 //!
 //! ```text
 //! oa-adsb-clip --out <file|-> [--box lat_min,lat_max,lon_min,lon_max]
-//!              [--from <time>] [--to <time>] [--frame-ms <n>] [--allow-truncated] <part>...
+//!              [--from <time>] [--to <time>] [--frame-ms <n>] [--allow-truncated] [--audit <file>] <part>...
 //! ```
 //!
 //! The box is in degrees (default: ZAU, 38.5,46.5,-93.5,-83.5). Times are Unix seconds or
 //! `YYYY-MM-DDTHH:MM:SSZ`; the window is `[from, to)`. Parts are the pieces of one split tar in
 //! order, or a single tar. A frame holds the reports within `--frame-ms` (1 to 60000, default
 //! 1000) of its first report, at most 60 000; its receive time is the first report's time. If the parts end early the tool says so and exits 3 unless
-//! `--allow-truncated` is given (the frames written are still valid). A summary goes to
-//! standard error; standard output carries frames only, and only with `--out -`.
+//! `--allow-truncated` is given (the frames written are still valid); the clip's `.source` says it
+//! either way. Who made the clip and from what is on a chain beside it, `<out>.audit`, or in the file
+//! `--audit` names, before the clip is written (OA-AUDIT-022). A summary goes to standard error; standard output carries frames only, and only with `--out -`.
 
 use std::io::{self, BufWriter, Write};
 use std::process::ExitCode;
@@ -23,6 +24,7 @@ use oa_adsb::{
     encode_payload, frame_ranges, printable, reports_extend, reports_len, scan_archive_counted,
     summarize, unknown_value_text, Reports, ScanEnd, ScanError, FIELD_NAMES, REJECT_NAMES,
 };
+use oa_audit_log::offline::{chain_beside, plain, record_offline};
 use oa_feed::{encode_frame, FLAG_BYTES, MAX_FRAME_LEN};
 
 /// Limit: reports held before sorting, 40 Mi (about 2.5 GB). A day over the ZAU box is a few
@@ -68,29 +70,124 @@ fn reorder(src: &Reports, ix: &[u32]) -> Reports {
     dst
 }
 
-/// Writes `<out>.source` next to the clip: each input path and its SHA-256, the window
-/// (`--from`, `--to`; `none` when open) and the counts.
+/// What a clip is made of, and what is said of it.
+struct Clip<'a> {
+    st: &'a oa_adsb::Stats,
+    /// The reports, sorted by time.
+    sorted: &'a Reports,
+    /// SHA-256 of the frames, in hex.
+    sha256: String,
+    /// `complete`, or where the archive broke off.
+    archive: String,
+}
+
+/// Takes what is written to it into a digest.
+struct Hashing(oa_sha256::Sha256);
+
+impl Write for Hashing {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.update(bytes).map_err(io::Error::other)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> Clip<'a> {
+    /// The clip of `sorted`, its frames digested as they will be written.
+    fn new(
+        a: &Args,
+        st: &'a oa_adsb::Stats,
+        sorted: &'a Reports,
+        end: &ScanEnd,
+    ) -> Result<Self, String> {
+        let mut digest = Hashing(oa_sha256::Sha256::default());
+        write_frames(sorted, a.frame_ms, &mut digest)?;
+        Ok(Self {
+            st,
+            sorted,
+            sha256: oa_sha256::to_hex(&digest.0.finalize()),
+            archive: archive_text(end),
+        })
+    }
+
+    /// The fields of its record.
+    fn fields(&self, a: &Args) -> String {
+        let f = &a.filter;
+        let mut fields = format!(
+            "clip\t{}\nclip_sha256\t{}\narchive\t{}\nallow_truncated\t{}\n",
+            plain(&a.out),
+            self.sha256,
+            self.archive,
+            if a.allow_truncated { "yes" } else { "no" }
+        );
+        fields.push_str(&format!(
+            "box_e7\t{},{},{},{}\nwindow_unix_ns\t{} to {}\nkept\t{} of {}\nparts\t{}\n",
+            f.lat_min_e7,
+            f.lat_max_e7,
+            f.lon_min_e7,
+            f.lon_max_e7,
+            bound(f.from_ns),
+            bound(f.to_ns),
+            self.st.kept,
+            self.st.rows_seen,
+            a.parts.len()
+        ));
+        for part in a.parts.iter().take(MAX_PARTS_NAMED) {
+            fields.push_str(&format!("part\t{}\n", plain(part)));
+        }
+        fields
+    }
+}
+
+/// The parts of an archive that a record names; it has the count of all of them.
+const MAX_PARTS_NAMED: usize = 32;
+
+fn archive_text(end: &ScanEnd) -> String {
+    match end {
+        ScanEnd::Complete => "complete".to_owned(),
+        ScanEnd::Truncated(t) => format!(
+            "TRUNCATED at byte {} ({:?}, entry `{}`, {} of {} data bytes present)",
+            t.offset,
+            t.stage,
+            printable(&t.entry),
+            t.data_present,
+            t.entry_size
+        ),
+    }
+}
+
+/// One end of the time window, `none` when it is open.
+fn bound(ns: i64) -> String {
+    if ns == i64::MIN || ns == i64::MAX {
+        "none".to_string()
+    } else {
+        ns.to_string()
+    }
+}
+
+/// Writes `<out>.source` next to the clip: the clip's SHA-256, whether its archive was whole, each
+/// input path and its SHA-256, the window (`--from`, `--to`; `none` when open) and the counts.
 fn write_source(
     a: &Args,
-    st: &oa_adsb::Stats,
+    clip: &Clip<'_>,
     frames: u64,
     out: &mut impl Write,
     path: &str,
 ) -> Result<(), String> {
+    let st = clip.st;
     let mut text = String::from("oa-adsb-clip source\n");
-    text.push_str(&format!("out: {}\n", a.out));
+    text.push_str(&format!(
+        "out: {}\nclip_sha256: {}\narchive: {}\n",
+        a.out, clip.sha256, clip.archive
+    ));
     for p in &a.parts {
         let f = oa_sealed::open(std::path::Path::new(p)).map_err(|e| format!("{p}: {e}"))?;
         let d = oa_sha256::sha256_reader(f).map_err(|e| format!("{p}: {e:?}"))?;
         text.push_str(&format!("input: {p} sha256 {}\n", oa_sha256::to_hex(&d)));
     }
-    let bound = |ns: i64| {
-        if ns == i64::MIN || ns == i64::MAX {
-            "none".to_string()
-        } else {
-            ns.to_string()
-        }
-    };
     text.push_str(&format!(
         "window_from_unix_ns: {}\nwindow_to_unix_ns: {}\n",
         bound(a.filter.from_ns),
@@ -121,8 +218,7 @@ fn create_new(path: &str) -> Result<std::fs::File, String> {
 /// created, so a failure can remove those and only those.
 fn write_outputs(
     a: &Args,
-    st: &oa_adsb::Stats,
-    sorted: &Reports,
+    clip: &Clip<'_>,
     side: &str,
     made: &mut Vec<String>,
 ) -> Result<u64, String> {
@@ -130,9 +226,9 @@ fn write_outputs(
     made.push(side.to_string());
     let mut w = BufWriter::new(create_new(&a.out)?);
     made.push(a.out.clone());
-    let n = write_frames(sorted, a.frame_ms, &mut w)?;
+    let n = write_frames(clip.sorted, a.frame_ms, &mut w)?;
     w.flush().map_err(|e| format!("{}: {e}", a.out))?;
-    write_source(a, st, n, &mut sf, side)?;
+    write_source(a, clip, n, &mut sf, side)?;
     Ok(n)
 }
 
@@ -160,7 +256,7 @@ thread_local! {
 }
 
 /// Writes the outputs after the pre-check; a failure removes the files this run created.
-fn produce(a: &Args, st: &oa_adsb::Stats, sorted: &Reports, side: &str) -> Result<u64, String> {
+fn produce(a: &Args, clip: &Clip<'_>, side: &str) -> Result<u64, String> {
     #[cfg(test)]
     BETWEEN_CHECK_AND_CREATE.with(|h| {
         if let Some(f) = h.borrow().as_ref() {
@@ -168,13 +264,37 @@ fn produce(a: &Args, st: &oa_adsb::Stats, sorted: &Reports, side: &str) -> Resul
         }
     });
     let mut made = Vec::new();
-    match write_outputs(a, st, sorted, side, &mut made) {
+    match write_outputs(a, clip, side, &mut made) {
         Ok(n) => Ok(n),
         Err(e) => {
             remove_made(&made);
             Err(e)
         }
     }
+}
+
+/// Writes the clip to where it goes. Its record is on the chain first, and a clip that then could
+/// not be written has a second one that says so.
+fn write_clip(a: &Args, clip: &Clip<'_>, side: &str) -> Result<u64, String> {
+    let chain = match &a.audit {
+        Some(path) => std::path::PathBuf::from(path),
+        None => chain_beside(&a.out),
+    };
+    let after = record_offline(&chain, oa_audit_core::CLIP_MADE, &clip.fields(a))?;
+    let written = if a.out == "-" {
+        let mut w = BufWriter::new(io::stdout().lock());
+        write_frames(clip.sorted, a.frame_ms, &mut w)
+            .and_then(|n| w.flush().map(|()| n).map_err(|e| e.to_string()))
+    } else {
+        produce(a, clip, side)
+    };
+    written.map_err(|e| {
+        let fields = format!("of_record\t{}\nreason\t{}\n", after.count, plain(&e));
+        match record_offline(&chain, oa_audit_core::CLIP_NOT_MADE, &fields) {
+            Ok(_) => e,
+            Err(lost) => format!("{e}; and {lost}"),
+        }
+    })
 }
 
 /// Removes the files a failed run created, and no others.
@@ -240,14 +360,8 @@ fn run(a: &Args, drops: &mut oa_sealed::DropReport) -> Result<ExitCode, String> 
         precheck(a, &side)?;
     }
     let st = &res.stats;
-    let frames = if a.out == "-" {
-        let mut w = BufWriter::new(io::stdout().lock());
-        let n = write_frames(&sorted, a.frame_ms, &mut w)?;
-        w.flush().map_err(|e| e.to_string())?;
-        n
-    } else {
-        produce(a, st, &sorted, &side)?
-    };
+    let clip = Clip::new(a, st, &sorted, &res.end)?;
+    let frames = write_clip(a, &clip, &side)?;
     let sum = summarize(&sorted);
     eprintln!(
         "traces_read={} traces_refused={} trace_entries={} other_entries={} rows_seen={} outside_box={} outside_time={} kept={} frames={frames}",
@@ -299,27 +413,11 @@ fn run(a: &Args, drops: &mut oa_sealed::DropReport) -> Result<ExitCode, String> 
     for s in &res.error_samples {
         eprintln!("refused: {}", printable(s));
     }
-    match &res.end {
-        ScanEnd::Complete => {
-            eprintln!("archive: complete");
-            Ok(ExitCode::SUCCESS)
-        }
-        ScanEnd::Truncated(t) => {
-            eprintln!(
-                "archive: TRUNCATED at byte {} ({:?}, entry `{}`, {} of {} data bytes present)",
-                t.offset,
-                t.stage,
-                printable(&t.entry),
-                t.data_present,
-                t.entry_size
-            );
-            Ok(if a.allow_truncated {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::from(3)
-            })
-        }
-    }
+    eprintln!("archive: {}", clip.archive);
+    Ok(match &res.end {
+        ScanEnd::Truncated(_) if !a.allow_truncated => ExitCode::from(3),
+        _ => ExitCode::SUCCESS,
+    })
 }
 
 fn main() -> ExitCode {
@@ -355,6 +453,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// `made` given the clip of no reports.
+    fn with_clip<T>(a: &Args, made: impl FnOnce(&Clip<'_>) -> T) -> T {
+        let (st, sorted) = (oa_adsb::Stats::default(), Reports::default());
+        made(&Clip::new(a, &st, &sorted, &ScanEnd::Complete).unwrap())
     }
 
     fn args(out: &str, part: &str) -> Args {
@@ -395,7 +499,7 @@ mod tests {
         BETWEEN_CHECK_AND_CREATE.with(|h| {
             *h.borrow_mut() = Some(Box::new(move || std::fs::write(&theirs, "theirs").unwrap()));
         });
-        let r = produce(&a, &oa_adsb::Stats::default(), &Reports::default(), &side);
+        let r = with_clip(&a, |clip| produce(&a, clip, &side));
         BETWEEN_CHECK_AND_CREATE.with(|h| *h.borrow_mut() = None);
         assert!(r.is_err());
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "theirs");
@@ -413,7 +517,7 @@ mod tests {
                 std::fs::write(&theirs2, "theirs").unwrap()
             }));
         });
-        let r = produce(&a2, &oa_adsb::Stats::default(), &Reports::default(), &side2);
+        let r = with_clip(&a2, |clip| produce(&a2, clip, &side2));
         BETWEEN_CHECK_AND_CREATE.with(|h| *h.borrow_mut() = None);
         assert!(r.is_err());
         assert_eq!(std::fs::read_to_string(&side2).unwrap(), "theirs");
@@ -431,18 +535,50 @@ mod tests {
         std::fs::write(&out, "theirs").unwrap();
         let a = args(out.to_str().unwrap(), "/nonexistent/part");
         let mut made = Vec::new();
-        let r = write_outputs(
-            &a,
-            &oa_adsb::Stats::default(),
-            &Reports::default(),
-            &side,
-            &mut made,
-        );
+        let r = with_clip(&a, |clip| write_outputs(&a, clip, &side, &mut made));
         assert!(r.is_err());
         assert_eq!(made.as_slice(), std::slice::from_ref(&side));
         remove_made(&made);
         assert!(!std::path::Path::new(&side).exists());
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "theirs");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    // Derivation: the input the sidecar names is not there, so the clip fails after its record. The
+    // chain beside it says that it was made and then that it was not, and of which record. Where the
+    // record cannot be made (a directory is in its place) nothing is written at all.
+    // REQ: OA-AUDIT-022
+    #[test]
+    fn a_clip_has_its_record_first_and_another_when_it_is_not_made() {
+        let d = dir("record");
+        let out = d.join("c.oaf");
+        let side = format!("{}.source", out.display());
+        let a = args(out.to_str().unwrap(), "/nonexistent/part");
+        assert!(with_clip(&a, |clip| write_clip(&a, clip, &side)).is_err());
+        assert!(!out.exists() && !std::path::Path::new(&side).exists());
+        let chain = chain_beside(&a.out);
+        let end = oa_audit_log::shell::chain_end(&chain).unwrap();
+        let mut records = Vec::new();
+        oa_audit_log::shell::read_records(&chain, end.verified.checkpoint, &mut |record| {
+            let event = record.event;
+            let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+            records.push((
+                text(&event.target[..usize::from(event.target_len)]),
+                text(&event.details[..usize::from(event.details_len)]),
+            ));
+        })
+        .unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].0, oa_audit_core::CLIP_MADE);
+        assert!(records[0].1.contains("\npart\t/nonexistent/part\n"));
+        assert_eq!(records[1].0, oa_audit_core::CLIP_NOT_MADE);
+        assert!(records[1].1.contains("\nof_record\t1\n"));
+
+        std::fs::remove_file(&chain).unwrap();
+        std::fs::create_dir(&chain).unwrap();
+        let refused = with_clip(&a, |clip| write_clip(&a, clip, &side)).unwrap_err();
+        assert!(refused.contains("audit record"), "{refused}");
+        assert!(!out.exists() && !std::path::Path::new(&side).exists());
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -458,13 +594,7 @@ mod tests {
         // the clip was written whole.
         let a = args(out.to_str().unwrap(), "/nonexistent/part");
         let mut made = Vec::new();
-        let r = write_outputs(
-            &a,
-            &oa_adsb::Stats::default(),
-            &Reports::default(),
-            &side,
-            &mut made,
-        );
+        let r = with_clip(&a, |clip| write_outputs(&a, clip, &side, &mut made));
         assert!(r.is_err());
         assert_eq!(made.len(), 2);
         remove_made(&made);

@@ -19,6 +19,9 @@ oa-zip = { path = "../oa-zip" }
 oa-feed = { path = "../oa-feed" }
 # Workspace crate, not an outside dependency (RULESET F1): digests the inputs named in the clip's .source sidecar.
 oa-sha256 = { path = "../oa-sha256" }
+# Workspace crates, not outside dependencies (RULESET F1): the record of who made a clip (OA-AUDIT-022).
+oa-audit-core = { path = "../oa-audit-core" }
+oa-audit-log = { path = "../oa-audit-log" }
 # Pure classification and position-jump rules, shared by the tracker and truth selector.
 oa-adsb-model = { path = "../oa-adsb-model" }
 # F1a: reuse civil timestamp parsing while retaining the archive CLI's date policy.

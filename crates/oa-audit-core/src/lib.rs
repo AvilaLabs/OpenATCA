@@ -51,6 +51,9 @@ pub enum Action {
     /// entries are made from, and the entries that came to no record of their own. The target says
     /// which ([`SESSION_START`] and those after it).
     SessionChange = 13,
+    /// What a person made or let pass with a program that runs by itself, outside a session. The
+    /// target says what ([`CLIP_MADE`] and those after it).
+    OfflineTool = 14,
 }
 
 /// The targets of a [`Action::SessionChange`] record. A chain with a start and no end behind it is
@@ -65,11 +68,16 @@ pub const TAKE_DROPPED: &str = "TAKE DROPPED";
 pub const PILOT_TOLD: &str = "PILOT TOLD";
 pub const LOSS_ACKNOWLEDGED: &str = "LOSS ACKNOWLEDGED";
 
+/// The targets of an [`Action::OfflineTool`] record.
+pub const CLIP_MADE: &str = "CLIP MADE";
+pub const CLIP_NOT_MADE: &str = "CLIP NOT MADE";
+pub const SESSION_INPUT_MADE: &str = "SESSION INPUT MADE";
+
 /// The principal of a [`Action::SessionChange`] record made with no position set: the program
 /// itself. It is no person and no position, and no registry needs to name it.
 pub const CONSOLE_PRINCIPAL: u64 = u64::MAX;
 
-/// Set in the principal of a [`SESSION_START`]: the rest is a user id of the operating system the
+/// Set in the principal of a [`SESSION_START`] and of an [`Action::OfflineTool`] record: the rest is a user id of the operating system the
 /// program was started on, which is no controller's and no position's.
 const OS_USER: u64 = 1 << 63;
 
@@ -182,7 +190,8 @@ pub const fn authorize(role: Role, action: Action) -> Result<(), AuditError> {
         | Action::RunwayAssignment
         | Action::AlertAcknowledge
         | Action::ControllerEntry
-        | Action::SessionChange => matches!(role, Role::Operate | Role::Configure),
+        | Action::SessionChange
+        | Action::OfflineTool => matches!(role, Role::Operate | Role::Configure),
     };
     if allowed {
         Ok(())

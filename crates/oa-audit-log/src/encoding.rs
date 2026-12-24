@@ -229,6 +229,7 @@ fn decode_action(code: u8) -> Result<Action, AuditError> {
         11 => Action::ControllerEntry,
         12 => Action::ChainGap,
         13 => Action::SessionChange,
+        14 => Action::OfflineTool,
         _ => return Err(AuditError::InvalidChain),
     })
 }

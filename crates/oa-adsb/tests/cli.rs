@@ -97,9 +97,10 @@ fn every_flag_is_read() {
     assert_eq!(a.frame_ms, DEFAULT_FRAME_MS);
     assert!(!a.allow_truncated);
 
-    let a = args(&["p", "--allow-truncated", "--out", "-"]).unwrap();
+    let a = args(&["p", "--allow-truncated", "--out", "-", "--audit", "a"]).unwrap();
     assert!(a.allow_truncated);
     assert_eq!(a.out, "-");
+    assert_eq!(a.audit.as_deref(), Some("a"));
     assert_eq!(a.parts, ["p"]);
 
     let a = args(&["--out", "o", "--box", "41.5, 42.5,-91,-89.25", "p"]).unwrap();

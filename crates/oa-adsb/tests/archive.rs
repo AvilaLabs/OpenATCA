@@ -246,6 +246,7 @@ fn tmp(name: &str) -> PathBuf {
     let p = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = std::fs::remove_file(&p);
     let _ = std::fs::remove_file(format!("{}.source", p.display()));
+    let _ = std::fs::remove_file(format!("{}.audit", p.display()));
     p
 }
 
@@ -256,6 +257,7 @@ fn clip_cmd(exe: &str, args: &[&str]) -> std::process::Output {
         if let Some(o) = args.get(i + 1).filter(|o| **o != "-") {
             let _ = std::fs::remove_file(o);
             let _ = std::fs::remove_file(format!("{o}.source"));
+            let _ = std::fs::remove_file(format!("{o}.audit"));
         }
     }
     // seal-allow: runs the built binary of this package on the test's own temp files
@@ -343,8 +345,36 @@ fn clip_binary_writes_time_sorted_oaf_frames_and_reports_truncation() {
     assert_eq!(reports_len(&r), 8);
     let o = run(&["--out", so, "--allow-truncated", sa]);
     assert!(o.status.success());
+    // The exit says nothing then, and the clip's own files do: its sidecar and its record.
+    // seal-allow: reads back a file the test wrote in its own temp dir
+    let source = std::fs::read_to_string(format!("{so}.source")).unwrap();
+    assert!(source.contains("\narchive: TRUNCATED at byte "), "{source}");
+    // seal-allow: reads back a file the test wrote in its own temp dir
+    let digest = oa_sha256::to_hex(&oa_sha256::sha256(&std::fs::read(so).unwrap()));
+    assert!(
+        source.contains(&format!("\nclip_sha256: {digest}\n")),
+        "{source}"
+    );
+    // seal-allow: reads back a file the test wrote in its own temp dir
+    let chain = std::fs::read(format!("{so}.audit")).unwrap();
+    let chain = String::from_utf8_lossy(&chain);
+    assert!(chain.contains(&format!(
+        "\nclip_sha256\t{digest}\narchive\tTRUNCATED at byte "
+    )));
+    assert!(chain.contains("\nallow_truncated\tyes\n"));
+    let audit = tmp("stdout.audit");
+    let audit = audit.to_str().unwrap();
     // Frames to standard output with `--out -`, and nothing else there.
-    let o = run(&["--out", "-", "--frame-ms", "60000", sa, sb]);
+    let o = run(&[
+        "--out",
+        "-",
+        "--audit",
+        audit,
+        "--frame-ms",
+        "60000",
+        sa,
+        sb,
+    ]);
     let mut buf = vec![0u8; MAX_FRAME_LEN];
     let mut rd = FrameReader::new(&mut buf).unwrap();
     rd.push(&o.stdout);
@@ -358,6 +388,7 @@ fn clip_binary_writes_time_sorted_oaf_frames_and_reports_truncation() {
         &["--out", so, "--box", "1,2,3", sa][..],
         &["--out", so, "--from", "yesterday", sa][..],
         &["--out", so, "--bogus", sa][..],
+        &["--out", "-", sa][..],
     ] {
         assert_eq!(run(bad).status.code(), Some(2), "{bad:?}");
     }
@@ -627,7 +658,8 @@ fn clip_refuses_a_report_in_a_sealed_window_and_writes_a_source_sidecar_otherwis
     let o = run(&["--out", out.to_str().unwrap(), &tar]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     // Standard output has no sidecar.
-    let o = run(&["--out", "-", &tar]);
+    let audit = tmp("seal-after.audit");
+    let o = run(&["--out", "-", "--audit", audit.to_str().unwrap(), &tar]);
     assert!(o.status.success());
 }
 

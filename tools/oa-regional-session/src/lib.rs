@@ -131,7 +131,6 @@ pub mod nas_route_stage;
 pub mod operator;
 mod operator_frames;
 mod operator_journal;
-mod os_user;
 pub mod performance;
 pub mod plan_confirm;
 #[cfg(test)]

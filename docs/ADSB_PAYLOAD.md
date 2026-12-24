@@ -132,7 +132,7 @@ can read and counts the rest (`PayloadCounts`):
 
 ```
 oa-adsb-clip --out <file|-> [--box lat_min,lat_max,lon_min,lon_max]
-             [--from <time>] [--to <time>] [--frame-ms <n>] [--allow-truncated] <part>...
+             [--from <time>] [--to <time>] [--frame-ms <n>] [--allow-truncated] [--audit <file>] <part>...
 ```
 
 Streams the parts of one archive in order (or a single tar), keeps reports inside the box
@@ -142,4 +142,7 @@ default 1000; anything else is refused with exit 2). Reports are held in memory 
 tool stops with an error rather than dropping any). Counts, the number of distinct aircraft, the
 `nac_p` figures and the position-jump check go to standard error. Exit codes: 0 done, 1 error, 2
 bad arguments, 3 the parts ended early (only the first part of a split archive, for instance) and
-`--allow-truncated` was not given; the frames written are valid either way.
+`--allow-truncated` was not given; the frames written are valid either way. `<out>.source` has the clip's SHA-256
+and an `archive:` line that says `complete` or where the parts broke off, with the option or without it. The
+record of who made the clip goes to the chain `<out>.audit` before the clip is written, or to `--audit`, which
+`--out -` needs (OA-AUDIT-022).

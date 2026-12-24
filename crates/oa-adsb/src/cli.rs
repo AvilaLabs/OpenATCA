@@ -15,13 +15,15 @@ pub struct Args {
     pub frame_ms: u32,
     /// Exit 0 although the archive parts ended early.
     pub allow_truncated: bool,
+    /// Where the record of the clip goes, when not beside it (OA-AUDIT-022).
+    pub audit: Option<String>,
     /// Archive parts, in order.
     pub parts: Vec<String>,
 }
 
 /// The usage line.
 pub fn usage() -> &'static str {
-    "usage: oa-adsb-clip --out <file|-> [--box lat_min,lat_max,lon_min,lon_max] [--from <time>] [--to <time>] [--frame-ms <n>] [--allow-truncated] <part>..."
+    "usage: oa-adsb-clip --out <file|-> [--box lat_min,lat_max,lon_min,lon_max] [--from <time>] [--to <time>] [--frame-ms <n>] [--allow-truncated] [--audit <file>] <part>..."
 }
 
 /// `YYYY-MM-DDTHH:MM:SSZ` to Unix seconds (proleptic Gregorian, UTC).
@@ -52,6 +54,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut filter = ZAU_BOX;
     let mut frame_ms = DEFAULT_FRAME_MS;
     let mut allow_truncated = false;
+    let mut audit = None;
     let mut parts = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -94,6 +97,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
                     ))?;
             }
             "--allow-truncated" => allow_truncated = true,
+            "--audit" => audit = Some(value("--audit")?),
             "--help" | "-h" => return Err(String::new()),
             s if s.starts_with("--") => return Err(format!("unknown option {s}")),
             _ => parts.push(a.clone()),
@@ -103,11 +107,15 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     if parts.is_empty() {
         return Err("no archive parts given".into());
     }
+    if out == "-" && audit.is_none() {
+        return Err("--out - needs --audit FILE, the chain its record goes on".into());
+    }
     Ok(Args {
         out,
         filter,
         frame_ms,
         allow_truncated,
+        audit,
         parts,
     })
 }

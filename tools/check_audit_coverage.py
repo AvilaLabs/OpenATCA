@@ -169,6 +169,7 @@ WRITERS = (
     "append_certification_with_receipt",
     "record_limit_refusal",
     "record_not_issued",
+    "record_offline",
 )
 WRITES = re.compile(r"(?<!\w)(" + "|".join(WRITERS) + r")\s*\(")
 # `append` and `land` are common words: only these are the audit chain's.
@@ -185,6 +186,7 @@ CHAIN_TYPES = re.compile(r"\b(?:AlertControlAudit|EntryAudit|oa_audit_core::(?:C
 # is a writer this check does not watch; elsewhere it is one if it calls a writer or takes a chain.
 WRITER_FILES = (
     "crates/oa-audit-log/src/shell/mod.rs",
+    "crates/oa-audit-log/src/offline.rs",
     f"{SESSION}/entry_audit.rs",
     f"{SESSION}/sua.rs",
     "tools/oa-certification/src/lib.rs",

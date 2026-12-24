@@ -18,9 +18,9 @@ use crate::input_log_audit::AuditInput;
 use crate::input_log_codec::{decode_stamp, encode_stamp, CodecError, Dec, Enc};
 use crate::input_log_file::FileLog;
 use crate::input_log_more::{get_string, put_text};
-use crate::os_user::OsUser;
 use crate::runtime::{regional_append_unwaited, regional_signin_config_sha256, RegionalRuntime};
 use oa_audit_core::{os_user, Action, Event, Role, CONSOLE_PRINCIPAL};
+use oa_audit_log::offline::OsUser;
 use std::fmt::Write as _;
 
 /// The record kind of [`AuditInput::Session`].

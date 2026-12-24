@@ -23,6 +23,8 @@ name = "oa-adsb"
 version = "0.0.1"
 dependencies = [
  "oa-adsb-model",
+ "oa-audit-core",
+ "oa-audit-log",
  "oa-feed",
  "oa-json",
  "oa-sealed",

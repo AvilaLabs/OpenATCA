@@ -1481,7 +1481,7 @@
     },
     {
       "name": "recording_made_into_session_input",
-      "class": "GAP",
+      "class": "RECORDED",
       "what": "regional-recording-import turns recordings into the input file of a session; --no-adsb leaves out every surveillance row that is not of the radar files.",
       "file": "tools/oa-regional-session/src/bin/regional-recording-import.rs",
       "function": "build_radar_bundle",
@@ -1490,28 +1490,33 @@
           "--no-adsb"
         ]
       },
-      "record": "the reports and the manifest beside the file it writes",
-      "when": "none",
-      "named": "nobody",
-      "on_failure": "Does not apply: no audit record is made.",
-      "reason": "A session is started on the file, so what is left out here is not on the scope. The input log has the digest of the file, and neither the session nor its chain says how it was made or by whom."
+      "record": "import-audit.log in the directory the import makes, SESSION INPUT MADE, with the digests of the input files and of what was made",
+      "when": "before",
+      "named": "the user of the operating system",
+      "on_failure": "No input file is written.",
+      "reason": "The start of a session has the digest of its input, which is in this record. The user is one of the machine, and nobody is checked as allowed.",
+      "test": "tools/oa-regional-session/tests/radar_import_cli.rs::leaving_out_adsb_removes_the_surveillance_rows_and_a_bad_table_refuses_the_import",
+      "actions": [
+        "OfflineTool"
+      ]
     },
     {
       "name": "archive_cut_into_a_clip",
-      "class": "GAP",
+      "class": "RECORDED",
       "what": "oa-adsb-clip keeps the reports of an archive inside a box and a time window; --allow-truncated ends as a success on an archive that breaks off.",
-      "file": "crates/oa-adsb/src/cli.rs",
-      "function": "parse_args",
+      "file": "crates/oa-adsb/src/main.rs",
+      "function": "write_clip",
       "options": {
         "other": [
           "--allow-truncated"
         ]
       },
-      "record": "the lines the program prints",
-      "when": "none",
-      "named": "nobody",
-      "on_failure": "Does not apply: no audit record is made.",
-      "reason": "The clip is written the same with the option and without it: only the exit status changes. The importer takes such a clip and a session is started on what it makes, and nothing in the clip says that the archive was cut short."
+      "record": "the chain beside the clip, CLIP MADE, with where the archive broke off and whether the option was given; also the clip's .source file",
+      "when": "before",
+      "named": "the user of the operating system",
+      "on_failure": "The clip is not written.",
+      "reason": "The importer reads the .source file and puts what it says on the record of the input it makes.",
+      "test": "crates/oa-adsb/src/main.rs::a_clip_has_its_record_first_and_another_when_it_is_not_made"
     },
     {
       "name": "bundle_keys_and_signature",

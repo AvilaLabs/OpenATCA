@@ -11,7 +11,7 @@ position reports. The format and its sources are documented in `src/lib.rs`.
 
   ```text
   oa-adsb-clip --out <file|-> [--box lat_min,lat_max,lon_min,lon_max] [--from <time>] [--to <time>]
-               [--frame-ms <n>] [--allow-truncated] <part>...
+               [--frame-ms <n>] [--allow-truncated] [--audit <file>] <part>...
   ```
 
 adsb.lol data are published under the ODbL. This crate holds no data.

@@ -357,7 +357,7 @@ fn import_plain(f: &Fixture, out: &str) -> PathBuf {
     f.scratch.join(out)
 }
 
-// REQ: OA-REG-013, OA-REG-068
+// REQ: OA-REG-013, OA-REG-068, OA-AUDIT-022
 #[test]
 fn leaving_out_adsb_removes_the_surveillance_rows_and_a_bad_table_refuses_the_import() {
     let f = fixture();
@@ -382,6 +382,24 @@ fn leaving_out_adsb_removes_the_surveillance_rows_and_a_bad_table_refuses_the_im
     assert!(fs::read_to_string(dir.join("normalized.tsv"))
         .unwrap()
         .contains("\tSURVEILLANCE\t"));
+    // The record of the import says what was left out, of which files, and binds what it made.
+    let chain = fs::read(dir.join("import-audit.log")).unwrap();
+    let chain = String::from_utf8_lossy(&chain);
+    let digest = |name: &str| {
+        let bytes = fs::read(dir.join(name)).unwrap();
+        oa_sha256::to_hex(&oa_sha256::sha256(&bytes))
+    };
+    for line in [
+        format!("manifest_sha256\t{}", digest("manifest.tsv")),
+        format!("radar_recording_sha256\t{}", digest("radar-recording.tsv")),
+        "surveillance_not_of_radar\tLEFT OUT".to_owned(),
+    ] {
+        assert!(chain.contains(&format!("\n{line}\n")), "{line}: {chain}");
+    }
+    assert!(
+        chain.contains(", archive not known, there is no .source file"),
+        "{chain}"
+    );
     // A malformed table, a missing CAT048 file and mismatched options refuse before any output.
     fs::write(f.scratch.join("sites.tsv"), "not a table").unwrap();
     for (out, extra) in [

@@ -3,6 +3,7 @@
 //! `oa-audit-core`; this package owns fixed record encoding, hashing, verification and file I/O.
 
 mod encoding;
+pub mod offline;
 pub mod sessions;
 pub mod shell;
 

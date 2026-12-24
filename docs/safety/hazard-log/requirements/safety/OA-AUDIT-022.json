@@ -1,0 +1,6 @@
+{
+  "id": "OA-AUDIT-022",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "What is left out of a recording before a session starts on it is missing from the scope with nothing to show it. The record says who made the input and what was left out or cut short."
+}

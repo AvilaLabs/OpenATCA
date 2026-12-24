@@ -325,6 +325,22 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
   record missing since the session began, and what the close says of the chain (OA-AUDIT-004) does not change. An
   acknowledgement the chain does not take is a loss like any other: the line stays, or comes back when the loss is
   found. With no loss to acknowledge it is refused. It is replayed as it was made.
+- **OA-AUDIT-022** A program that makes what a session is started on leaves a record of who ran it, in a record of
+  action 14 (`OfflineTool`, role `operate` or `configure`). `oa-audit-verify` prints it, as it does a session's.
+  - **Who.** The principal is the operating system's user, read as for a start (OA-AUDIT-019), with the effective
+    user and the login. That is a user of the machine and no controller, and nobody is checked as allowed.
+  - **Where.** On a chain beside what was made: `<clip>.audit`, or the file `oa-adsb-clip --audit` names, which a
+    clip written to standard output needs; `import-audit.log` in the directory of an import. A second run on the same
+    chain adds to it. A chain that is broken or cut short is left as it is and the program stops.
+  - **`CLIP MADE`** has the clip's SHA-256, the parts, the box, the window, the counts, whether the archive was
+    whole or where it broke off, and whether `--allow-truncated` was given. A clip that then could not be written
+    has a second record, `CLIP NOT MADE`, with the number of the first and why.
+  - **`SESSION INPUT MADE`** has the SHA-256 of the manifest, of `normalized.tsv` and of the radar recording, which
+    is what the start of a session names as its input, whether `--no-adsb` left out the surveillance that is not of
+    the radar files, whether the import lost data, and each input. Of an ADS-B input it says what the `.source` beside it says
+    of its archive, when that file is of that clip, and otherwise that it is not known.
+  - **Before.** The record is on disk before the clip, or any other file of the import, is written. Without it nothing
+    is written.
 
 ## Release build (A1)
 

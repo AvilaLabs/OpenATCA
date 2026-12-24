@@ -42,6 +42,7 @@ fn registry_action_matrix_keeps_added_actions_at_the_declared_levels() {
         Action::AlertAcknowledge,
         Action::ControllerEntry,
         Action::SessionChange,
+        Action::OfflineTool,
     ] {
         assert_eq!(
             authorize(Role::Monitor, action),
@@ -73,6 +74,7 @@ fn a_chain_gap_marker_may_be_recorded_under_any_role() {
     }
     assert_eq!(Action::ChainGap as u8, 12);
     assert_eq!(Action::SessionChange as u8, 13);
+    assert_eq!(Action::OfflineTool as u8, 14);
 }
 
 // REQ: OA-AUDIT-019

@@ -97,7 +97,7 @@ pub(super) fn start_of(
         ],
     };
     let fields = started.fields(runtime);
-    let user = crate::os_user::OsUser::of_this_process();
+    let user = oa_audit_log::offline::OsUser::of_this_process();
     let stamp = crate::commands::read_stamp();
     SessionChange::start(runtime, user, given.first_ns, stamp, &fields)
 }

@@ -90,10 +90,10 @@ impl Pagemap {
     }
 }
 
-/// The text of one file of `/proc/self` (`status`, `smaps`, `loginuid`), `None` where it is unreadable. A
+/// The text of one file of `/proc/self` (`status`, `smaps`), `None` where it is unreadable. A
 /// shared helper with its one `seal-allow`; it is not a guard.
 pub fn proc_self_text(name: &str) -> Option<String> {
-    // seal-allow: a /proc file of this process's memory or of its user; never an input
+    // seal-allow: a /proc file of this process's memory; never an input
     std::fs::read_to_string(format!("/proc/self/{name}")).ok()
 }
 

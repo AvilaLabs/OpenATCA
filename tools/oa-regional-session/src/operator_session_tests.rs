@@ -101,7 +101,7 @@ fn a_session_tells_its_start_its_terminal_and_its_end_and_its_log_replays_to_the
     );
     assert!(told.last, "the end is the last record");
     let principals: Vec<u64> = told.records.iter().map(|(_, p, _)| *p).collect();
-    let started_by = crate::os_user::OsUser::of_this_process().principal();
+    let started_by = oa_audit_log::offline::OsUser::of_this_process().principal();
     assert_eq!(
         principals,
         [started_by, 1, 1, CONSOLE_PRINCIPAL, CONSOLE_PRINCIPAL]
@@ -415,7 +415,7 @@ fn the_size_of_a_record_does_not_depend_on_the_clock() {
         let adaptation = crate::runtime::regional_adaptation_sha256(&runtime);
         let mut log = FileLog::create(&path, adaptation).unwrap();
         start_entry_audit_at(&mut runtime, Some(&mut log), &chain).unwrap();
-        let user = crate::os_user::OsUser::of_this_process();
+        let user = oa_audit_log::offline::OsUser::of_this_process();
         let start = crate::session_change::SessionChange::start(
             &runtime,
             user,

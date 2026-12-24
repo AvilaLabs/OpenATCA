@@ -1,5 +1,5 @@
-//! What a chain says of its session itself (OA-AUDIT-019): the lines `oa-audit-verify` prints for
-//! its start, its end and its terminal, and what a reader says of a record of a later program.
+//! What a chain says of its session itself (OA-AUDIT-019), or of the work of an offline program
+//! (OA-AUDIT-022): the lines `oa-audit-verify` prints for each, and what a reader says of a record of a later program.
 
 use crate::shell::LogError;
 use oa_audit_core::{
@@ -24,9 +24,11 @@ impl Sessions {
     /// Takes the next record of the chain.
     pub fn push(&mut self, record: &Record) {
         let event = &record.event;
-        if event.action != Action::SessionChange {
-            return;
-        }
+        let of = match event.action {
+            Action::SessionChange => "session",
+            Action::OfflineTool => "offline",
+            _ => return,
+        };
         let target = text(&event.target, usize::from(event.target_len));
         if target == SESSION_START {
             self.open = Some(record.sequence);
@@ -45,7 +47,7 @@ impl Sessions {
             format!("position {}", event.principal)
         };
         let mut line = format!(
-            "session\t{}\t{target}\t{principal}\t{}",
+            "{of}\t{}\t{target}\t{principal}\t{}",
             record.sequence, event.time_ns
         );
         for field in text(&event.details, usize::from(event.details_len)).lines() {

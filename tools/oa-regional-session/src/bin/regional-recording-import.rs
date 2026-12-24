@@ -8,6 +8,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
+use oa_audit_log::offline::{plain, record_offline};
 use oa_regional_session::recordings_cli::{
     convert_recorded_hour_window_scoped, convert_recordings, validate_recorded_hour_window,
     WindowRecordingCliOutput, MAX_WINDOW_OUTPUT_BYTES,
@@ -285,6 +286,80 @@ fn radar_manifest_lines(bundle: &RadarBundle) -> String {
         bundle.sites_name,
         oa_sha256::to_hex(&oa_sha256::sha256(&bundle.sites_bytes)),
     )
+}
+
+/// The chain of the import, in the directory it makes (OA-AUDIT-022).
+const AUDIT_FILE: &str = "import-audit.log";
+/// Most bytes of a clip's `.source` file that are read.
+const MAX_CLIP_SOURCE_BYTES: usize = 1024 * 1024;
+
+/// What the `.source` beside the clip at `path`, whose SHA-256 is `sha256`, says of the archive the
+/// clip was cut from.
+fn clip_archive(path: &Path, sha256: &str) -> String {
+    let mut side = path.as_os_str().to_owned();
+    side.push(".source");
+    let Ok(bytes) = oa_regional_session::cli::read_guarded(Path::new(&side), MAX_CLIP_SOURCE_BYTES)
+    else {
+        return "not known, there is no .source file beside it that can be read".to_owned();
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let field = |name: &str| text.lines().find_map(|line| line.strip_prefix(name));
+    match (field("clip_sha256: "), field("archive: ")) {
+        (Some(of), Some(archive)) if of == sha256 => plain(archive),
+        (Some(_), Some(_)) => "not known, the .source file beside it is of another clip".to_owned(),
+        _ => "not known, the .source file beside it does not say".to_owned(),
+    }
+}
+
+/// What an import made, for its record.
+struct Imported<'a> {
+    inputs: &'a [RecordingInput],
+    /// The place in `inputs` and the SHA-256 of each stream.
+    streams: Vec<(u8, [u8; 32])>,
+    normalized: [u8; 32],
+    manifest: [u8; 32],
+    radar: Option<&'a RadarBundle>,
+    /// `--no-adsb` was given.
+    left_out: bool,
+    reasons: &'a [String],
+}
+
+impl Imported<'_> {
+    fn fields(&self) -> String {
+        let hex = |digest: &[u8; 32]| oa_sha256::to_hex(digest);
+        let mut fields = format!(
+            "manifest_sha256\t{}\nnormalized_sha256\t{}\n",
+            hex(&self.manifest),
+            hex(&self.normalized)
+        );
+        if let Some(radar) = self.radar {
+            fields.push_str(&format!(
+                "radar_recording_sha256\t{}\nradar_report_sha256\t{}\nsurveillance_not_of_radar\t{}\n",
+                hex(&oa_sha256::sha256(radar.recording.as_bytes())),
+                hex(&oa_sha256::sha256(radar.report.as_bytes())),
+                if self.left_out { "LEFT OUT" } else { "kept" }
+            ));
+        }
+        fields.push_str(&import_status(self.reasons));
+        for (index, sha256) in &self.streams {
+            let sha256 = hex(sha256);
+            let line = match self.inputs.get(usize::from(*index)) {
+                Some(RecordingInput {
+                    source: RecordingSource::Adsb,
+                    path,
+                }) => format!("ADSB {sha256}, archive {}", clip_archive(path, &sha256)),
+                _ => format!("SFDPS {sha256}"),
+            };
+            fields.push_str(&format!("input\t{line}\n"));
+        }
+        fields
+    }
+
+    /// Puts the import on the chain in `dir`, ahead of every file the import writes there.
+    fn record(&self, dir: &Path) -> Result<(), String> {
+        let what = oa_audit_core::SESSION_INPUT_MADE;
+        record_offline(&dir.join(AUDIT_FILE), what, &self.fields()).map(|_| ())
+    }
 }
 
 /// Refuses a manifest past its limit.
@@ -813,6 +888,7 @@ fn publish_window_bundle(
     output: &WindowRecordingCliOutput,
     executable_sha: [u8; 32],
     radar: Option<&RadarBundle>,
+    record: impl FnOnce([u8; 32], [u8; 32]) -> Result<(), String>,
 ) -> Result<(), String> {
     let quarantine_tsv = serialize_window_quarantine(output);
     if quarantine_tsv.len() > MAX_QUARANTINE_BYTES {
@@ -843,6 +919,7 @@ fn publish_window_bundle(
     let manifest_hash = oa_sha256::sha256(manifest.as_bytes());
 
     create_output_dir(output_dir)?;
+    record(normalized_hash, manifest_hash)?;
     let normalized_path = output_dir.join("normalized.tsv");
     let provenance_path = output_dir.join("provenance.tsv");
     let quarantine_path = output_dir.join("quarantine.tsv");
@@ -907,12 +984,26 @@ fn run_window_import(
     let radar_bundle = radar
         .map(|radar| build_radar_bundle(radar, &output.normalized_tsv))
         .transpose()?;
+    let reasons = output.summary.incomplete_reasons();
+    let streams = &output.summary.recording.streams;
     publish_window_bundle(
         output_dir,
         centre,
         &output,
         executable_sha,
         radar_bundle.as_ref(),
+        |normalized, manifest| {
+            Imported {
+                inputs,
+                streams: streams.iter().map(|s| (s.stream_index, s.sha256)).collect(),
+                normalized,
+                manifest,
+                radar: radar_bundle.as_ref(),
+                left_out: radar.is_some_and(|radar| radar.drop_surveillance),
+                reasons: &reasons,
+            }
+            .record(output_dir)
+        },
     )?;
     eprintln!(
         "window recording import: normalized_events={} selected_events={} excluded_other_centre={} quarantine_rows={} manual_handling={} streams={} frames={} output={}",
@@ -925,7 +1016,7 @@ fn run_window_import(
         output.summary.recording.counts.frames,
         output_dir.display()
     );
-    Ok(output.summary.incomplete_reasons())
+    Ok(reasons)
 }
 
 fn create_output_dir(path: &Path) -> Result<(), String> {
@@ -1118,6 +1209,23 @@ fn run() -> Result<Vec<String>, String> {
     let manifest_hash = oa_sha256::sha256(manifest.as_bytes());
 
     create_output_dir(output_path)?;
+    Imported {
+        inputs: &args.inputs,
+        streams: output
+            .streams
+            .iter()
+            .map(|s| (s.stream_index, s.sha256))
+            .collect(),
+        normalized: normalized_hash,
+        manifest: manifest_hash,
+        radar: radar_bundle.as_ref(),
+        left_out: args
+            .radar
+            .as_ref()
+            .is_some_and(|radar| radar.drop_surveillance),
+        reasons: &reasons,
+    }
+    .record(output_path)?;
     let normalized_path = output_path.join("normalized.tsv");
     let provenance_path = output_path.join("provenance.tsv");
     let quarantine_path = output_path.join("quarantine.tsv");
@@ -1208,7 +1316,35 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
+
+    // Derivation: the clip's program writes the digest of the clip and how its archive ended beside
+    // it. That is believed of the clip with that digest and of no other, and what is missing is said.
+    // REQ: OA-AUDIT-022
+    #[test]
+    fn an_input_is_said_to_be_of_a_whole_archive_only_when_its_own_source_file_says_so() {
+        let clip = env::temp_dir().join(format!("oa-import-clip-{}", std::process::id()));
+        let side = clip.with_extension("source");
+        let _ = fs::remove_file(&side);
+        assert!(clip_archive(&clip, "ab").contains("no .source file"));
+        for (text, said) in [
+            ("clip_sha256: ab\narchive: complete\n", "complete"),
+            (
+                "clip_sha256: cd\narchive: complete\n",
+                "not known, the .source file beside it is of another clip",
+            ),
+            (
+                "rows_seen: 3\n",
+                "not known, the .source file beside it does not say",
+            ),
+        ] {
+            fs::write(&side, text).unwrap();
+            assert_eq!(clip_archive(&clip, "ab"), said);
+        }
+        fs::remove_file(&side).unwrap();
+    }
 
     #[test]
     fn the_manifest_limit_is_exact() {
