@@ -299,20 +299,23 @@ impl PrimaryPaths {
 
     /// Writes the pages of the room `new` reserved by capacity alone, once, before traffic.
     pub fn prefault(&mut self) {
-        fn commit<T: Clone + Default>(v: &mut Vec<T>) {
+        fn commit<T: Clone + Default>(v: &mut Vec<T>, room: usize) {
             if v.is_empty() {
-                v.resize(v.capacity(), T::default());
+                v.resize(room, T::default());
                 v.clear();
             }
         }
+        let plots = self.plots_max;
         for r in &mut self.radars {
-            commit(&mut r.samples.ring);
+            commit(&mut r.samples.ring, DRIFT_SAMPLES_MAX);
         }
-        commit(&mut self.spots);
-        commit(&mut self.cands);
-        commit(&mut self.outcomes);
-        commit(&mut self.took);
-        self.work.iter_mut().for_each(commit);
+        commit(&mut self.spots, plots);
+        commit(&mut self.cands, plots.saturating_mul(PATHS_PER_PLOT));
+        commit(&mut self.outcomes, plots);
+        commit(&mut self.took, plots);
+        self.work
+            .iter_mut()
+            .for_each(|w| commit(w, DRIFT_SAMPLES_MAX));
     }
 
     pub fn counts(&self) -> &PrimaryCounts {

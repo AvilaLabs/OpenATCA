@@ -783,8 +783,8 @@ fn primary_polar(t: i64) -> (u16, u16) {
 /// Sixty seconds of that aircraft, a plot every five.
 fn primary_inputs(primary_paths: bool) -> Vec<LogInput> {
     use oa_asterix::cat048::{Cat048, Polar, Trd048};
-    let row = &two_sites().rows()[0];
-    let (sac, sic) = (row.sac, row.sic);
+    let sites = two_sites();
+    let (sac, sic) = (sites.rows()[0].sac, sites.rows()[0].sic);
     let mut inputs = vec![LogInput::RadarSetup {
         sha256: SHA,
         options: RadarFusionOptions::new(false).with_primary_paths(primary_paths),
