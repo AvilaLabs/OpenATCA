@@ -155,6 +155,11 @@ fn a_stop_file_that_could_not_be_written_is_tried_again() {
     assert!(begun.err().unwrap().contains("earlier log"));
     assert!(!folder.join("run.log").exists(), "nothing of it was made");
     assert_eq!(refuse_stale(&dir.join("other.stopped")), Ok(()));
+    // What the guard refuses, here a link to itself, has the guard's reason: no earlier log is there.
+    let round = dir.join("round");
+    std::os::unix::fs::symlink(&round, &round).unwrap();
+    let refused = refuse_stale(&round.join("run.log.stopped")).unwrap_err();
+    assert!(refused.contains("cannot be resolved"), "{refused}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

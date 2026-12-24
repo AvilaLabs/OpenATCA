@@ -30,6 +30,7 @@ pub fn successor_path(log: &Path) -> PathBuf {
 /// file returned is dropped.
 pub(crate) fn hold(log: &Path) -> Result<File, String> {
     let successor = successor_path(log);
+    oa_sealed::refuse(&successor)?;
     if !matches!(oa_sealed::open_regular(&successor), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
     {
         return Err(format!(

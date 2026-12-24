@@ -356,8 +356,9 @@ fn folder(path: &Path) -> &Path {
 }
 
 /// Refuses to begin a log whose stop file is there already: it is of another log, and the new one
-/// would be taken for one that stopped.
+/// would be taken for one that stopped. A path the guard refuses is refused with the guard's reason.
 pub(crate) fn refuse_stale(stop: &Path) -> Result<(), String> {
+    oa_sealed::refuse(stop)?;
     // A name that is there and is not a file is refused too: the stop file could not be made there.
     match oa_sealed::open_regular(stop) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
