@@ -322,16 +322,31 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     manifest, MSAW input and session manifest readers do the same, as do the scope replay position
     profile and raw witness and the certification roster and observations.
 - **OA-REG-073** Every 5 frames the session runs the conflict probe over the active flights' 20-minute
-  trajectories. It reports a pair in loss when the two flights are predicted within 9,260 m and 1,000 ft
-  at the same instant. One cycle does at most a fixed amount of work, set from the measured cost of the
+  trajectories. It reports a pair in loss when the two flights are predicted within 9,260 m and the pair's vertical
+  minimum, 1,000 ft or that of conflict alert's volumes where it is larger, at the same instant. One cycle does at most a fixed amount of work, set from the measured cost of the
   worst pair with a twofold margin. Pairs are evaluated closest first, and a pair not evaluated in a
   cycle is never reported clear. While any pair is left out, the safety banner shows
   `PROBE DEGRADED: <n> PAIRS NOT EVALUATED`. While special-use volumes are not loaded, it shows
   `PROBE: SUA NOT LOADED (<k>)`.
-  - **Its minima are constants and not a preset's.** 5 NM and 1,000 ft hold at every place: inside a 3 NM area, where conflict alert
-    may judge at 3 NM, and above FL 410, where it judges at 2,000 ft on a preset with an upper volume (OA-CA-008). So the
-    probe reports pairs the alert does not in the first, and in the second does not report a pair predicted 1,000 to 2,000 ft apart
-    (open item `CA-PROBE-1000-FT-ABOVE-FL-410`).
+  - **The vertical minimum is conflict alert's, by segment.** For each segment of the prediction (30 s at most) it is the largest
+    that the volumes conflict alert runs on (OA-CA-008) give any place and altitude of either aircraft or of their midpoint
+    during it, and never under 1,000 ft. A place too far below the higher aircraft for a loss by any volume's minimum is
+    left out. So a pair is judged at 2,000 ft on every segment in which either is in a preset's upper
+    volume, one that climbs into it during the look-ahead too, unless a volume listed before it holds the place: the first
+    that holds a place gives its minimum, as in conflict alert, a smaller one too. The level is the preset's and not the
+    probe's, and a session with no preset has no 2,000 ft. Where a
+    volume's edge crosses a segment, the larger minimum holds for the whole of it.
+  - **The horizontal minimum is a constant.** 5 NM holds at every place, inside a 3 NM area too, where conflict alert may judge
+    at 3 NM (OA-CA-070): the probe reports pairs there that the alert does not.
+  - **Limits: where the probe is clear and conflict alert alerts.** A flight without an altitude or a climb rate has no
+    prediction and is listed as not probed, never as clear. One the tracker has a rate for is predicted by that one rate,
+    however uncertain, where conflict alert tests a range of rates or goes by the horizontal alone. The probe takes no
+    account of an altitude that has aged. Conflict alert adds 100 ft to the vertical minimum for each coasting or uncertain
+    track (`COAST_V_ALLOWANCE_FT`), the probe nothing. A pair that leaves a volume during the look-ahead is judged by the
+    minima of where it then is, where conflict alert keeps those of now for its 120 s.
+  - **Limits: the budget (open item `CA-PROBE-BUDGET-WIDER-MINIMUM`).** A pair that needs the larger minimum takes work from
+    pairs further apart. The order is by present horizontal separation alone, so closing speed and time to loss play no
+    part, and the first pair that does not fit leaves every later one out. Each is counted as not evaluated.
   - **The oldest track the probe predicts from (Connor, 12 Dec 2026, replacing the fixed 5 s).** A track is stale, and the
     flight is not probed (`StaleTrack`), once its age at the cutoff (the cutoff less the newest source time) is over the
     larger of `MIN_TRACK_AGE_MS` (5 s) and `STALE_INTERVALS` (2) times the expected update interval of its source
@@ -349,13 +364,13 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     tracker's own covariance (`ObservedTrack::r95_mm`, which grows while a track coasts), so an older track has a wider
     berth and a fresh one the fixed value nearly alone. No margin constant is added. A track with no radius (zero) is
     not probed and is counted under its own name (`NotProbed::NoUncertainty`, "no position radius" in the report), never
-    treated as exact. The vertical value stays 1,000 ft, unwidened. The radius rides in the sampled trajectory
+    treated as exact. The vertical minimum is not widened by it. The radius rides in the sampled trajectory
     (`ProbeTrajectory::r95_mm`); the prefilters are widened by it, each flight's box and each segment's box by that
     flight's radius (`FlightBox::of`, `segments_of`), so they leave out no pair the widened test finds in loss. Tests
     (`a_pair_9500_m_apart_is_clear_with_fresh_tracks_and_in_loss_when_one_has_coasted_30_s`: radii of 61 m fresh and
     281 m after 30 s on the tracker's `H_Q_CV`; `a_flight_with_no_position_radius_is_refused_by_name_and_not_probed_as_if_exact`;
     `the_prefilters_never_leave_out_a_pair_the_widened_probe_finds_in_loss`). The pair functions of `conflict_probe`
-    that are given no radius (`probe_active_pair`, `probe_trial_plan`, used by tests) keep the fixed value.
+    that are given no radius (`probe_active_pair`, `probe_trial_plan`, used by tests) keep the fixed value, and 1,000 ft.
   - **The cost of the airspace query.** A flight's path is tested against each special-use volume its box meets, at every
     sample, and the distance to the nearest edge of the volume was found exactly for every edge at every sample (a scan
     and search of tens of geodesic solutions each): one volume of 128 edges cost 0.67 s for one flight, and a cycle with
@@ -413,7 +428,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 - **OA-REG-074** A pair that the probe's prefilters leave out (the cell index, the whole-horizon box test
   and the per-segment box test) is one the full probe would report clear. Skipping a segment inside the
   probe never changes any value the probe reports. Each prefilter's reach is derived from the probe's
-  separation with a stated margin. A flight whose position or trajectory defeats a prefilter (near a
+  separation with a stated margin; where a larger vertical minimum can apply to a flight's pairs, that flight's boxes
+  reach lower by the difference (the higher of a pair answers for it). A flight whose position or trajectory defeats a prefilter (near a
   pole, across the antimeridian, a box too wide for the index, or a trajectory that does not cover the
   horizon) is probed in full.
 - **OA-REG-075** An aircraft's first report is drawn at once as a plain dim plus with no data block,
@@ -2520,11 +2536,15 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   replay runs the present rules, whatever the log names, and says first, naming both, when the log's are earlier ones that
   can have judged that session otherwise. A log that names a later number than the program knows is refused.
   - **When it is said.** For the conflict-alert rules of number 1 (OA-CA-008, OA-CA-035): when the preset has two vertical minima, or an
-    area inhibit of conflict alert was accepted in the log. A session with no preset has one minimum and admits no inhibit
+    area inhibit of conflict alert was accepted in the log. For the probe's of number 2 (OA-REG-073): when a volume of the
+    preset, the default included, has a vertical minimum over 1,000 ft. The probe's list is in no digest of the evidence, only the banner's count of
+    pairs not evaluated is, in the picture, so such a replay can match and list other conflicts, and the notice says so.
+    Each change has a line of its own. A session with no preset has one minimum and admits no inhibit
     (OA-CA-060), so its log names no rules and its replay says nothing.
   - **A resumed session.** Its new log is judged as it is written, under the present rules, and names them.
   - **Source.** Ours.
   - **Tests.** `a_replay_says_the_conflict_alert_rule_changed_only_when_it_can_have_mattered` (`operator_log_limit_tests.rs`),
+    `a_log_of_rules_1_says_the_probe_rule_changed_and_what_the_evidence_leaves_out` (`operator_probe_rule_tests.rs`),
     `a_session_resumed_from_a_log_that_names_no_rules_names_them_in_its_own` (the same file),
     `a_record_of_other_rules_than_a_build_has_had_is_refused` (`session_rules.rs`).
 

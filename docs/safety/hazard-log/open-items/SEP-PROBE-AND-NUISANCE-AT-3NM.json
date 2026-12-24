@@ -2,5 +2,5 @@
   "type": "UNMET",
   "id": "SEP-PROBE-AND-NUISANCE-AT-3NM",
   "revisit": true,
-  "detail": "The conflict probe reads no preset: its minima are constants, 9,260 m widened by both position radii and 1,000 ft, at every place, so inside a 3 NM area it reports a loss where the session's alert does not. The nuisance measurement of scale_nuisance counts 3 NM volumes without eligibility, so it too disagrees with the session's alert there. Revisit after 0.1.0."
+  "detail": "The horizontal minimum of the conflict probe is a constant, 9,260 m widened by both position radii, at every place, so inside a 3 NM area it reports a loss where the session's alert does not. The nuisance measurement of scale_nuisance counts 3 NM volumes without eligibility, so it too disagrees with the session's alert there. Revisit after 0.1.0."
 }

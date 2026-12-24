@@ -7380,9 +7380,8 @@ fn execute(
         );
     }
     stage_clock::leave(monitor_mark);
-    // The probe is a planning tool, not a net, and the first rank to go that costs the nets time:
-    // shed, its cycle is not run and the frame carries none (the banner keeps what the last cycle
-    // said of the pairs it could not evaluate).
+    // A planning tool, not a net, so the first rank to go that costs the nets time: shed, its cycle
+    // is not run (the banner keeps what the last one said of the pairs it could not evaluate).
     let probe_mark = stage_clock::enter(Stage::ConflictProbe);
     let conflict_probe = if work_admit(runtime, crate::frame_work::FrameWork::ConflictProbe) {
         let mut workspace = runtime
@@ -7402,6 +7401,7 @@ fn execute(
                 &runtime.sua_volumes,
                 runtime.sua_not_loaded,
                 surveillance::route_conform_limit_m(&runtime.surveillance),
+                surveillance::surveillance_ca_config(&runtime.surveillance),
             ),
             &mut workspace,
         )

@@ -542,6 +542,21 @@
       "test_name": "an_unloaded_special_use_volume_reaches_the_safety_banner_text"
     },
     {
+      "requirement_id": "OA-REG-073",
+      "file": "tools/oa-regional-session/tests/conflict_probe.rs",
+      "test_name": "flights_in_the_presets_upper_volume_are_judged_at_its_vertical_minimum"
+    },
+    {
+      "requirement_id": "OA-REG-073",
+      "file": "crates/oa-ca/src/probe_minima_tests.rs",
+      "test_name": "the_probe_finds_every_loss_by_the_minima_conflict_alert_gives_along_the_way"
+    },
+    {
+      "requirement_id": "OA-REG-074",
+      "file": "tools/oa-regional-session/src/probe_cycle/tests/upper_volume.rs",
+      "test_name": "the_prefilters_leave_out_no_pair_in_loss_by_the_upper_volumes_minimum"
+    },
+    {
       "requirement_id": "OA-REG-074",
       "file": "tools/oa-regional-session/src/probe_cycle.rs",
       "test_name": "the_segment_prefilter_never_clears_a_pair_the_probe_does_not_find_clear"

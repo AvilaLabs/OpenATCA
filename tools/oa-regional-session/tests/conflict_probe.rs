@@ -12,8 +12,9 @@ use oa_regional_session::probe_cycle::{
     PROBE_CYCLE_FRAMES, PROBE_DEVELOPMENT_HORIZONTAL_M, PROBE_DEVELOPMENT_VERTICAL_FT,
 };
 use oa_regional_session::runtime::{
-    regional_new, regional_set_probe_solve_budget, regional_set_sua_volumes, regional_step,
-    RegionalFrame, RegionalRuntime,
+    regional_new, regional_new_with_ca_preset_and_profile, regional_set_probe_solve_budget,
+    regional_set_sua_volumes, regional_step, RegionalFrame, RegionalRuntime,
+    DEFAULT_REGIONAL_RUN_PROFILE,
 };
 use oa_regional_session::surveillance::{ObservedTrack, SurveillanceConfig};
 use oa_regional_session::{NormalizedEvent, ReceiptBatch};
@@ -38,6 +39,10 @@ struct Spec {
     cursor: Option<&'static str>,
     /// Plan status the flight is filed with.
     plan_state: u8,
+    /// Altitude at the start and climb rate, feet and feet per minute, and the assigned altitude.
+    altitude_ft: i64,
+    climb_fpm: i64,
+    assigned_ft: i64,
 }
 
 fn east_flight(number: u128, lat_deg: f64, lon_deg: f64) -> Spec {
@@ -50,6 +55,9 @@ fn east_flight(number: u128, lat_deg: f64, lon_deg: f64) -> Spec {
         route: Some((EAST_ROUTE, EAST_HASH)),
         cursor: Some("FIX:FIXB:K1:1:-"),
         plan_state: 2,
+        altitude_ft: 10_000,
+        climb_fpm: 0,
+        assigned_ft: 12_000,
     }
 }
 
@@ -144,8 +152,10 @@ impl Feed {
                 "SURVEILLANCE",
                 &spec,
                 &format!(
-                    "POS\t{lat}\t{lon}\t10000\t{}\t0\t0\tCALLSIGN\t{}",
+                    "POS\t{lat}\t{lon}\t{}\t{}\t0\t{}\tCALLSIGN\t{}",
+                    spec.altitude_ft + spec.climb_fpm * (second - 1) / 60,
                     (spec.east_mps * 1000.0) as i64,
+                    spec.climb_fpm,
                     callsign(&spec)
                 ),
             ));
@@ -167,7 +177,7 @@ impl Feed {
                 format!("FLIGHT\tPLAN\t{plan}\t{}", spec.plan_state),
                 "FLIGHT\tADDRESS".into(),
                 format!("FLIGHT\tIDENTITY_PARTIAL\t{}\t-\t-", callsign(&spec)),
-                "FLIGHT\tASSIGNED\t12000".into(),
+                format!("FLIGHT\tASSIGNED\t{}", spec.assigned_ft),
                 "FLIGHT\tOWNER\tSECTOR1".into(),
             ] {
                 self.flight_sequence += 1;
@@ -391,6 +401,80 @@ fn converging_flights_each_get_one_alert_at_the_expected_time() {
         row(cycle, a.address).alerts[0].time_to_loss_ms,
         row(cycle, b.address).alerts[0].time_to_loss_ms
     );
+}
+
+/// A runtime on an issued conflict-alert preset: 5 NM and 1,000 ft everywhere, and 2,000 ft from
+/// `floor_ft` up when it is given.
+fn runtime_on_preset(floor_ft: Option<i32>) -> RegionalRuntime {
+    let world = "box,-900000000,900000000,-1800000000,1800000000";
+    let upper = floor_ft.map_or(String::new(), |floor| {
+        format!("volume={world},{floor},60000,9260,2000\n")
+    });
+    let preset = format!(
+        "OACA-PRESET-1\nfacility=ZAU\ndefault={world},-2000,60000,9260,1000\nmax_alert_suppression_ns=none\nallow_military_group_suppression=false\n{upper}"
+    );
+    let model = synthetic_model().unwrap();
+    let bytes = oa_airspace::core::snapshot::encode(&model).unwrap();
+    regional_new_with_ca_preset_and_profile(
+        model,
+        oa_sha256::sha256(&bytes),
+        *b"ZAU1",
+        SurveillanceConfig {
+            centre_lat_e7: 410000000,
+            centre_lon_e7: -860000000,
+            range_nm: 180.0,
+        },
+        DEFAULT_REGIONAL_RUN_PROFILE,
+        preset.as_bytes(),
+    )
+    .unwrap()
+}
+
+// Two flights head-on on one airway pass over each other about 14 minutes ahead. The vertical
+// minimum they are judged by is the preset's: 2,000 ft while either is in the upper volume, from
+// the floor the preset gives, and 1,000 ft below it. The two that climb at 200 ft/min start under
+// the floor and are 2,600 ft higher when they pass.
+// REQ: OA-REG-073
+#[test]
+fn flights_in_the_presets_upper_volume_are_judged_at_its_vertical_minimum() {
+    let upper = Some(41_300);
+    let mut wrong = Vec::new();
+    for (floor_ft, altitudes_ft, climb_fpm, in_loss) in [
+        (upper, [42_000, 43_500], 0, true),
+        (upper, [43_500, 42_000], 0, true),
+        (upper, [40_300, 41_500], 0, true),
+        (upper, [39_000, 40_500], 200, true),
+        (upper, [42_000, 44_100], 0, false),
+        (upper, [39_000, 40_500], 0, false),
+        (Some(38_500), [37_300, 38_800], 0, true),
+        (Some(45_000), [42_000, 43_500], 0, false),
+        (None, [42_000, 43_500], 0, false),
+        (None, [42_000, 42_900], 0, true),
+    ] {
+        let at = |spec: Spec, altitude_ft: i64| Spec {
+            altitude_ft,
+            climb_fpm,
+            assigned_ft: 45_000,
+            ..spec
+        };
+        let a = at(east_flight(1, 41.0, -87.0), altitudes_ft[0]);
+        let b = at(west_flight(2, 41.0, -85.0), altitudes_ft[1]);
+        let frames = run(&mut runtime_on_preset(floor_ft), &[a, b], 5);
+        let cycle = cycle_frame(&frames);
+        assert_eq!(cycle.probed_flights, 2);
+        assert_eq!(cycle.state, ProbeState::Complete);
+        let found = [(a, b), (b, a)].map(|(this, other)| {
+            row(cycle, this.address).alerts.iter().any(|alert| {
+                alert.status == AlertStatus::Predicted
+                    && alert.min_horizontal_m.unwrap() < 1_000.0
+                    && matches!(&alert.target, ProbeTarget::Aircraft(key) if key.aircraft_address == other.address)
+            })
+        });
+        if found != [in_loss; 2] {
+            wrong.push((floor_ft, altitudes_ft, climb_fpm, in_loss, found));
+        }
+    }
+    assert!(wrong.is_empty(), "not judged as expected: {wrong:?}");
 }
 
 // REQ: OA-ENC-023, OA-REG-073

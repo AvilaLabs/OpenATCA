@@ -15,7 +15,9 @@
 //! Widening one segment's box by the reach and finding the other flight's box outside it means no
 //! point of one flight's path in that segment, at any time, is within the reach of any point of the
 //! other's, so none is within the probe's separation at the shared instant. The longitude reach is
-//! taken at the larger of the two flights' absolute latitudes, which is the widest.
+//! taken at the larger of the two flights' absolute latitudes, which is the widest. Where conflict
+//! alert's volumes give a larger vertical minimum, the higher flight's boxes reach lower by the
+//! difference ([`widen_for_minima`]).
 //!
 //! A pair is never cleared here when its flights have different state epochs (the probe refuses
 //! those), when either has no complete segment boxes, or when either is at a position the
@@ -23,9 +25,10 @@
 
 use crate::probe_cycle::{
     r95_whole_m, reach_lat_e7, reach_lon_e7, span_lat_e7, span_lon_e7, spans_meet, FlightBox,
-    PREFILTER_REACH_FT,
+    PREFILTER_REACH_FT, PREFILTER_REACH_M,
 };
-use oa_ca::probe::{ProbeTrajectory, PROBE_HORIZON_MS, PROBE_MAX_GAP_MS};
+use oa_ca::probe::{ProbeTrajectory, PROBE_HORIZON_MS, PROBE_MAX_GAP_MS, PROBE_VERTICAL_FT};
+use oa_ca::probe_minima::{ProbeMinima, Stretch};
 use oa_flight::trajectory as t;
 
 /// Segment length: the probe's longest gap between samples, which its time axis requires.
@@ -134,6 +137,93 @@ pub(crate) fn segments_of(trajectory: &ProbeTrajectory, out: &mut FlightSegments
         }
     }
     counts.iter().all(|&seen| seen >= 2)
+}
+
+/// How far to the side one flight can be from the box of another it loses separation with in the
+/// same segment, beyond the prefilter's reach: the most any flight moves in one segment, on each
+/// axis, and the radii.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Aside {
+    radii_m: i64,
+    lat_e7: i64,
+    lon_e7: i64,
+}
+
+/// [`Aside`] over the flights of a cycle. One that every pair of is admitted has no part in it.
+pub(crate) fn aside_of(
+    widest_radius_m: i64,
+    boxes: &[FlightBox],
+    segments: &[FlightSegments],
+) -> Aside {
+    let mut aside = Aside {
+        radii_m: 2 * widest_radius_m,
+        ..Aside::default()
+    };
+    let screened = boxes.iter().zip(segments);
+    for (_, of_flight) in screened.filter(|(extent, _)| !extent.always_admitted()) {
+        for slot in of_flight {
+            let moved = |low: i32, high: i32| i64::from(high) - i64::from(low);
+            aside.lat_e7 = aside.lat_e7.max(moved(slot.lat_min, slot.lat_max));
+            aside.lon_e7 = aside.lon_e7.max(moved(slot.lon_min, slot.lon_max));
+        }
+    }
+    aside
+}
+
+/// Lower the floors of a flight's whole-horizon box and segment boxes by what the vertical minimum
+/// of its pairs can be over `PROBE_VERTICAL_FT`, with a tenth added, so that `PREFILTER_REACH_FT`
+/// stays the reach between any two boxes. A flight with no larger minimum near its path keeps its
+/// boxes.
+///
+/// The higher flight of a pair at a loss answers for the pair, so the lower one's box needs
+/// nothing. The pair's minimum is the largest at its places and their midpoint's in the segment
+/// (`ProbeMinima`), and those lie no further below the higher flight's box than the widest minimum
+/// and no further to the side than the reach and `aside`. One above the higher flight's box means
+/// that the lower flight has been above it, and then the two boxes meet as they are. A segment lies
+/// in the whole horizon, so its minimum is no larger.
+pub(crate) fn widen_for_minima(
+    minima: &ProbeMinima<'_>,
+    aside: &Aside,
+    extent: &mut FlightBox,
+    segments: &mut FlightSegments,
+) {
+    let aside_m = PREFILTER_REACH_M + aside.radii_m;
+    let lat_aside = span_lat_e7(aside_m) + aside.lat_e7;
+    let lon_aside =
+        span_lon_e7(aside_m, extent.abs_lat_e7().saturating_add(lat_aside)) + aside.lon_e7;
+    let below_ft = minima.widest_ft().ceil() as i64;
+    let anywhere = extent.always_admitted();
+    let extra_ft = |lat: (i64, i64), lon: (i64, i64), alt: (i64, i64)| {
+        let minimum_ft = if anywhere {
+            minima.widest_ft()
+        } else {
+            minima.over(&Stretch {
+                lat_e7: (lat.0 - lat_aside, lat.1 + lat_aside),
+                lon_e7: (lon.0 - lon_aside, lon.1 + lon_aside),
+                alt_ft: (alt.0.saturating_sub(below_ft), alt.1),
+            })
+        };
+        ((minimum_ft - PROBE_VERTICAL_FT) * 1.1).ceil() as i64
+    };
+    let whole = extra_ft(
+        (extent.lat_min, extent.lat_max),
+        (extent.lon_min, extent.lon_max),
+        (extent.alt_min, extent.alt_max),
+    );
+    if whole == 0 {
+        return;
+    }
+    extent.alt_min = extent.alt_min.saturating_sub(whole);
+    for slot in segments.iter_mut() {
+        let extra = extra_ft(
+            (i64::from(slot.lat_min), i64::from(slot.lat_max)),
+            (i64::from(slot.lon_min), i64::from(slot.lon_max)),
+            (i64::from(slot.alt_min), i64::from(slot.alt_max)),
+        );
+        slot.alt_min = slot
+            .alt_min
+            .saturating_sub(i32::try_from(extra).unwrap_or(i32::MAX));
+    }
 }
 
 /// True when the two flights are provably clear: in every segment their boxes, widened by the

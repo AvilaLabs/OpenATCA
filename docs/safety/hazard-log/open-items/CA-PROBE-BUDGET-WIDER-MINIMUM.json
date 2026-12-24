@@ -1,0 +1,6 @@
+{
+  "type": "UNMET",
+  "id": "CA-PROBE-BUDGET-WIDER-MINIMUM",
+  "revisit": true,
+  "detail": "The conflict probe has a fixed amount of work a cycle, and the pairs that need a vertical minimum over 1,000 ft (OA-REG-073) take work from pairs further apart. The order is by present horizontal separation alone, so closing speed and time to loss play no part, and the first pair that does not fit leaves every later one out. Every pair left out is counted as not evaluated. Measured on the hour of public ADS-B of OA-REG-084, which has no flight plans, with a straight route made up for every airborne aircraft and a 2,000 ft volume from 41,300 ft, one cycle a minute: with the work not limited, 133,391 conflicts became 135,592, none lost; within the budget, where a third of the pairs were already left out, 93,104 became 92,471, 1,072 lost and 439 new. Whether filed routes fill the budget so has not been measured."
+}

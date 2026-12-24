@@ -9,6 +9,7 @@ use oa_airspace::core::geom::Area;
 #[cfg(test)]
 use oa_ca::probe::probe_pair;
 use oa_ca::probe::{probe_pair_counting_skips, ProbeResult, ProbeTrajectory, NO_PROBE_TIME_MS};
+use oa_ca::probe_minima::ProbeMinima;
 use oa_flight::trajectory as t;
 
 pub const CONFLICT_PROBE_SCRATCH_BYTES: usize = 102_008;
@@ -498,88 +499,84 @@ fn fill_merged(
     true
 }
 
-fn probe_sampled(
-    a_flight: SampledFlight<'_, '_>,
-    b_flight: SampledFlight<'_, '_>,
-    buffers: PairBuffers<'_>,
-) -> (ProbeResult, usize) {
-    let (a_input, a, b_input, b) = (
-        a_flight.input,
-        a_flight.trajectory,
-        b_flight.input,
-        b_flight.trajectory,
-    );
-    seed_trajectory(a_input, buffers.trajectory_a);
-    seed_trajectory(b_input, buffers.trajectory_b);
-    // The merged pair keeps each flight's position radius, as the sampled flight holds it.
-    buffers.trajectory_a.r95_mm = a.r95_mm;
-    buffers.trajectory_b.r95_mm = b.r95_mm;
+/// Put both flights' samples on their common time axis, in the buffers' two trajectories. `None`,
+/// with the two not to be used, when they have none or a sample cannot be had.
+fn merge_sampled(
+    a: SampledFlight<'_, '_>,
+    b: SampledFlight<'_, '_>,
+    buffers: &mut PairBuffers<'_>,
+) -> Option<()> {
     // One synchronized state epoch, as `build_pair` requires.
-    if a_input.track.state_ms != b_input.track.state_ms {
-        return probe_pair_counting_skips(buffers.trajectory_a, buffers.trajectory_b);
+    if a.input.track.state_ms != b.input.track.state_ms {
+        return None;
     }
-    let (Some(a_count), Some(b_count)) = (
-        own_offsets(a, &mut buffers.offsets_a[..]),
-        own_offsets(b, &mut buffers.offsets_b[..]),
-    ) else {
-        return probe_pair_counting_skips(buffers.trajectory_a, buffers.trajectory_b);
-    };
-    let (Some(a_offsets), Some(b_offsets)) = (
-        buffers.offsets_a.get(..a_count),
-        buffers.offsets_b.get(..b_count),
-    ) else {
-        return probe_pair_counting_skips(buffers.trajectory_a, buffers.trajectory_b);
-    };
-    let Some(count) = merge_offsets(a_offsets, b_offsets, buffers.pair_offsets) else {
-        return probe_pair_counting_skips(buffers.trajectory_a, buffers.trajectory_b);
-    };
-    let Some(merged) = buffers.pair_offsets.get(..count) else {
-        return probe_pair_counting_skips(buffers.trajectory_a, buffers.trajectory_b);
-    };
-    if fill_merged(
-        a_input,
-        a,
-        a_flight.legs,
+    let a_count = own_offsets(a.trajectory, &mut buffers.offsets_a[..])?;
+    let b_count = own_offsets(b.trajectory, &mut buffers.offsets_b[..])?;
+    let count = merge_offsets(
+        buffers.offsets_a.get(..a_count)?,
+        buffers.offsets_b.get(..b_count)?,
+        buffers.pair_offsets,
+    )?;
+    let merged = buffers.pair_offsets.get(..count)?;
+    (fill_merged(
+        a.input,
+        a.trajectory,
+        a.legs,
         merged,
         &mut buffers.offsets_a[..],
         &mut buffers.samples_a[..],
         buffers.trajectory_a,
     ) && fill_merged(
-        b_input,
-        b,
-        b_flight.legs,
+        b.input,
+        b.trajectory,
+        b.legs,
         merged,
         &mut buffers.offsets_b[..],
         &mut buffers.samples_b[..],
         buffers.trajectory_b,
-    ) {
-        return probe_pair_counting_skips(buffers.trajectory_a, buffers.trajectory_b);
+    ))
+    .then_some(())
+}
+
+fn probe_sampled(
+    a: SampledFlight<'_, '_>,
+    b: SampledFlight<'_, '_>,
+    minima: &ProbeMinima<'_>,
+    mut buffers: PairBuffers<'_>,
+) -> (ProbeResult, usize) {
+    if merge_sampled(a, b, &mut buffers).is_none() {
+        // A refused merge compares empty trajectories, which the probe refuses, as `build_pair` does.
+        seed_trajectory(a.input, buffers.trajectory_a);
+        seed_trajectory(b.input, buffers.trajectory_b);
     }
-    // A refused merge compares empty trajectories, which the probe refuses, as `build_pair` does.
-    seed_trajectory(a_input, buffers.trajectory_a);
-    seed_trajectory(b_input, buffers.trajectory_b);
-    probe_pair_counting_skips(buffers.trajectory_a, buffers.trajectory_b)
+    // The merged pair keeps each flight's position radius, as the sampled flight holds it.
+    buffers.trajectory_a.r95_mm = a.trajectory.r95_mm;
+    buffers.trajectory_b.r95_mm = b.trajectory.r95_mm;
+    probe_pair_counting_skips(buffers.trajectory_a, buffers.trajectory_b, minima)
 }
 
 /// Compare two flights already sampled once each (`sample_active_trajectory_into`). The flights'
 /// samples are put on their common time axis: a sample both flights have is reused, and only the
 /// route vertices one flight alone has are evaluated by the predictor for the other. The result
-/// equals the pair sampled together (`build_pair`, kept as the test oracle).
+/// equals the pair sampled together (`build_pair`, kept as the test oracle). The vertical minimum
+/// is 1,000 ft everywhere.
 pub fn probe_sampled_pair(
     a: SampledFlight<'_, '_>,
     b: SampledFlight<'_, '_>,
     scratch: &mut ConflictProbeScratch,
 ) -> ProbeResult {
-    probe_sampled(a, b, scratch.pair_buffers()).0
+    probe_sampled(a, b, &ProbeMinima::UNIFORM, scratch.pair_buffers()).0
 }
 
-/// [`probe_sampled_pair`] and how many segments the probe skipped, for charging the cycle's work.
+/// [`probe_sampled_pair`] by the session's vertical minima, and how many segments the probe
+/// skipped, for charging the cycle's work.
 pub fn probe_sampled_pair_counting_skips(
     a: SampledFlight<'_, '_>,
     b: SampledFlight<'_, '_>,
+    minima: &ProbeMinima<'_>,
     scratch: &mut ConflictProbeScratch,
 ) -> (ProbeResult, usize) {
-    probe_sampled(a, b, scratch.pair_buffers())
+    probe_sampled(a, b, minima, scratch.pair_buffers())
 }
 
 /// Sample both active plans once, then compare them on their common 30-second/route-vertex time
@@ -630,6 +627,7 @@ pub fn probe_active_pair(
             trajectory: trajectory_of_b,
             legs: legs_b,
         },
+        &ProbeMinima::UNIFORM,
         PairBuffers {
             offsets_a,
             offsets_b,
@@ -652,10 +650,10 @@ pub(crate) fn probe_active_pair_against_unskipped(
     scratch: &mut ConflictProbeScratch,
 ) -> (ProbeResult, ProbeResult, usize) {
     let skipping = probe_active_pair(a, b, scratch);
-    let (_, skipped) =
-        oa_ca::probe::probe_pair_counting_skips(&scratch.trajectory_a, &scratch.trajectory_b);
-    let unskipped =
-        oa_ca::probe::probe_pair_unskipped(&scratch.trajectory_a, &scratch.trajectory_b);
+    let uniform = &ProbeMinima::UNIFORM;
+    let (merged_a, merged_b) = merged_pair(scratch);
+    let (_, skipped) = probe_pair_counting_skips(merged_a, merged_b, uniform);
+    let unskipped = oa_ca::probe::probe_pair_unskipped(merged_a, merged_b, uniform);
     (skipping, unskipped, skipped)
 }
 

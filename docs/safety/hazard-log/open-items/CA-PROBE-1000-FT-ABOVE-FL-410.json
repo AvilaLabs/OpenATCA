@@ -1,6 +1,0 @@
-{
-  "type": "UNMET",
-  "id": "CA-PROBE-1000-FT-ABOVE-FL-410",
-  "revisit": true,
-  "detail": "The conflict probe judges every pair at 1,000 ft vertically (OA-REG-073), and FAA JO 7110.65BB para 4-5-1c asks 2,000 ft above FL 410. Two flights predicted 1,000 to 2,000 ft apart above that level are not reported in loss by the probe; conflict alert, on a preset with the upper volume, judges them at 2,000 ft up to its own look-ahead of 120 s. To close: the probe takes its minima from the preset's volumes, by OA-CA-008."
-}

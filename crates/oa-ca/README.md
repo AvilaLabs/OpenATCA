@@ -57,7 +57,11 @@ normal mode C fluctuation"; from 41,001 ft an aircraft level at FL 410 that read
 judged at 2,000 ft from one at FL 400. The cost is that an aircraft truly between 41,001 and 41,299 ft is
 judged at 1,000 ft.
 
-The conflict probe (`probe`) reads no volume: 5 NM and 1,000 ft everywhere.
+A session with no preset has no such volume: it is judged at the development settings, and the
+conflict probe at 1,000 ft, above FL 410 too.
+
+The conflict probe (`probe`) takes its vertical minimum from the same volumes for each segment of its
+prediction, at least 1,000 ft, and its horizontal one, 5 NM, from none (`probe_minima`).
 
 ## Facility preset
 

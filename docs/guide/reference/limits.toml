@@ -196,7 +196,7 @@ file = "crates/oa-ca/src/area_hide.rs"
 group = "Conflict alert, MSAW and area limits"
 unit = "s"
 why = "How long after the last cycle in conflict that no area inhibit held a pair its alert, once let go, may be hidden again."
-note = "A pair is judged at the largest minimum of three lookups in the preset's volumes: each aircraft at its own position and altitude, and the midpoint at the mean altitude (OA-CA-008), horizontally and vertically apart. The conflict probe reads no volume and judges every pair at 5 NM and 1,000 ft (OA-REG-073). For the 2,000 ft of FAA JO 7110.65BB para 4-5-1 above FL 410, start the upper volume at 41,300 ft, the tolerance EUROCONTROL's guidelines for STCA (Part III, 3.2) give Mode C. The cost is that an aircraft truly between 41,001 and 41,299 ft is judged at 1,000 ft."
+note = "A pair is judged at the largest minimum of three lookups in the preset's volumes: each aircraft at its own position and altitude, and the midpoint at the mean altitude (OA-CA-008), horizontally and vertically apart. The conflict probe takes the vertical minimum from the same volumes for each segment of its prediction, at least 1,000 ft, and judges every pair at 5 NM (OA-REG-073). For the 2,000 ft of FAA JO 7110.65BB para 4-5-1 above FL 410, start the upper volume at 41,300 ft, the tolerance EUROCONTROL's guidelines for STCA (Part III, 3.2) give Mode C. The cost is that an aircraft truly between 41,001 and 41,299 ft is judged at 1,000 ft. A session with no preset has no 2,000 ft."
 
 [[limit]]
 key = "oa_ca::COAST_V_ALLOWANCE_FT"
@@ -231,7 +231,7 @@ key = "oa_ca::PROBE_VERTICAL_FT"
 file = "crates/oa-ca/src/probe.rs"
 group = "Conflict alert, MSAW and area limits"
 unit = "ft"
-why = "Vertical threshold of the conflict probe, at every altitude; an engineering value, not a facility minimum. The probe reads no preset."
+why = "The least vertical threshold of the conflict probe; an engineering value, not a facility minimum. A preset's volume with a larger vertical minimum raises it there (OA-REG-073)."
 
 [[limit]]
 key = "oa_msaw::MAX_LOOK_AHEAD_S"

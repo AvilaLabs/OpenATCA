@@ -151,6 +151,20 @@ impl ProbeGrid {
 mod tests {
     use super::*;
 
+    impl FlightBox {
+        /// A box from its extents, for tests of the prefilter and the bucket index.
+        pub(crate) fn from_extent(lat: (i64, i64), lon: (i64, i64), alt: (i64, i64)) -> Self {
+            Self {
+                lat_min: lat.0,
+                lat_max: lat.1,
+                lon_min: lon.0,
+                lon_max: lon.1,
+                alt_min: alt.0,
+                alt_max: alt.1,
+            }
+        }
+    }
+
     struct Lcg(u64);
 
     impl Lcg {

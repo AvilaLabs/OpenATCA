@@ -14,8 +14,8 @@
 //! schedule unknown, and every other airspace refusal on a flight's path is listed with its
 //! reason (RULESET S1).
 //!
-//! The separation values are the probe's development values (5 NM, 1,000 ft). They are not
-//! facility minima or an operational claim.
+//! The separation values are the probe's development values (5 NM, 1,000 ft), the vertical one
+//! raised to that of conflict alert's volumes. They are not an operational claim.
 
 use crate::conflict_probe::{
     probe_sampled_pair_counting_skips, probe_sua_bands, sample_active_trajectory_into,
@@ -24,7 +24,9 @@ use crate::conflict_probe::{
 };
 use crate::flight::MAX_OFFLINE_DRIVER_FLIGHTS;
 use crate::probe_grid::ProbeGrid;
-use crate::probe_segments::{provably_clear, segments_of, FlightSegments, EMPTY_SEGMENTS};
+use crate::probe_segments::{
+    aside_of, provably_clear, segments_of, widen_for_minima, FlightSegments, EMPTY_SEGMENTS,
+};
 use crate::route;
 use crate::runtime::FlightEvidence;
 use crate::surveillance::ObservedTrack;
@@ -34,6 +36,7 @@ use oa_airspace::core::model::{self, Model};
 use oa_ca::probe::{
     ProbeStatus, ProbeTrajectory, PROBE_HORIZONTAL_M, PROBE_MAX_SAMPLES, PROBE_VERTICAL_FT,
 };
+use oa_ca::probe_minima::ProbeMinima;
 use oa_flight::trajectory as t;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
@@ -102,8 +105,9 @@ pub const SUA_UNLIMITED_CEILING_MSL_FT: i32 = 100_000;
 
 /// Reach of the pair prefilter: the probe's horizontal and vertical values with a tenth added
 /// (the probe measures in a local projection) and a fixed margin for the bulge of a geodesic
-/// between two samples and the rounding of the integer reach.
-const PREFILTER_REACH_M: i64 = (PROBE_HORIZONTAL_M * 1.1) as i64 + 1_000 + 1;
+/// between two samples and the rounding of the integer reach. A larger vertical minimum is in the
+/// flights' boxes ([`widen_for_minima`]).
+pub(crate) const PREFILTER_REACH_M: i64 = (PROBE_HORIZONTAL_M * 1.1) as i64 + 1_000 + 1;
 pub(crate) const PREFILTER_REACH_FT: i64 = (PROBE_VERTICAL_FT * 1.1) as i64 + 100 + 1;
 /// A box this close to a pole or to the antimeridian is never prefiltered.
 const PREFILTER_MAX_LAT_E7: i64 = 800_000_000;
@@ -389,6 +393,7 @@ pub struct ProbeCycle {
     /// Track state time of the cycle, Unix milliseconds.
     pub state_ms: i64,
     pub development_horizontal_m: f64,
+    /// The least a pair is judged at; a volume of conflict alert's can give more.
     pub development_vertical_ft: f64,
     pub active_flights: u32,
     pub probed_flights: u32,
@@ -441,13 +446,13 @@ pub(crate) struct CycleFlight<'a> {
 /// The extent of one flight's sampled path over the horizon: fixed-point degrees and feet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FlightBox {
-    lat_min: i64,
-    lat_max: i64,
-    lon_min: i64,
-    lon_max: i64,
+    pub(crate) lat_min: i64,
+    pub(crate) lat_max: i64,
+    pub(crate) lon_min: i64,
+    pub(crate) lon_max: i64,
     /// An unknown sample altitude makes the band unbounded, so the pair is always probed.
-    alt_min: i64,
-    alt_max: i64,
+    pub(crate) alt_min: i64,
+    pub(crate) alt_max: i64,
 }
 
 impl FlightBox {
@@ -498,19 +503,6 @@ impl FlightBox {
             out.lon_max = out.lon_max.saturating_add(lon_span);
         }
         out
-    }
-
-    /// A box from its extents, for tests of the prefilter and the bucket index.
-    #[cfg(test)]
-    pub(crate) fn from_extent(lat: (i64, i64), lon: (i64, i64), alt: (i64, i64)) -> Self {
-        Self {
-            lat_min: lat.0,
-            lat_max: lat.1,
-            lon_min: lon.0,
-            lon_max: lon.1,
-            alt_min: alt.0,
-            alt_max: alt.1,
-        }
     }
 
     /// The largest absolute latitude of the box, fixed-point degrees.
@@ -1216,6 +1208,7 @@ fn sample_flights(
     cycle: &mut ProbeCycle,
     flights: &[CycleFlight<'_>],
     volumes: &[SuaVolume],
+    minima: &ProbeMinima<'_>,
     workspace: &mut ProbeWorkspace,
 ) {
     let ProbeWorkspace {
@@ -1260,11 +1253,11 @@ fn sample_flights(
                     let extent = FlightBox::of(trajectory);
                     probe_volumes(cycle, &mut row, trajectory, &extent, volumes);
                     probeable.push(u32::try_from(index).unwrap_or(u32::MAX));
-                    boxes.push(extent);
                     let mut here = FlightNow::of(trajectory);
                     here.segments_ok = segments
                         .get_mut(slot)
                         .is_some_and(|out| segments_of(trajectory, out));
+                    boxes.push(extent);
                     now.push(here);
                 }
                 _ => {
@@ -1279,6 +1272,14 @@ fn sample_flights(
         cycle.aircraft.push(row);
     }
     cycle.probed_flights = count_of(probeable.len());
+    if minima.widest_ft() <= PROBE_VERTICAL_FT {
+        return;
+    }
+    let widest_radius_m = flights.iter().map(|f| r95_whole_m(f.r95_mm)).max();
+    let aside = aside_of(widest_radius_m.unwrap_or(0), boxes, segments);
+    for (extent, of_flight) in boxes.iter_mut().zip(segments) {
+        widen_for_minima(minima, &aside, extent, of_flight);
+    }
 }
 
 /// Screen the pairs by their boxes through the bucket index and keep the closest of those that
@@ -1364,6 +1365,7 @@ fn evaluate_pairs(
     cycle: &mut ProbeCycle,
     flights: &[CycleFlight<'_>],
     solve_budget: usize,
+    minima: &ProbeMinima<'_>,
     workspace: &mut ProbeWorkspace,
 ) {
     let ProbeWorkspace {
@@ -1415,6 +1417,7 @@ fn evaluate_pairs(
                 trajectory: b_trajectory,
                 legs: b_legs,
             },
+            minima,
             scratch,
         );
         let saved = if result.status == ProbeStatus::Unavailable {
@@ -1461,8 +1464,7 @@ pub(crate) fn probe_cycle(
     state_ms: i64,
     flights: &[CycleFlight<'_>],
     solve_budget: usize,
-    volumes: &[SuaVolume],
-    sua_not_loaded: SuaNotLoaded,
+    (volumes, sua_not_loaded, minima): (&[SuaVolume], SuaNotLoaded, &ProbeMinima<'_>),
     workspace: &mut ProbeWorkspace,
 ) -> ProbeCycle {
     // The volumes probed as active and those skipped as inactive, each with its basis, in the
@@ -1517,9 +1519,9 @@ pub(crate) fn probe_cycle(
         sua_overrides: count_of(sua_overrides),
         aircraft: Vec::with_capacity(flights.len()),
     };
-    sample_flights(&mut cycle, flights, volumes, workspace);
+    sample_flights(&mut cycle, flights, volumes, minima, workspace);
     select_pairs(&mut cycle, workspace);
-    evaluate_pairs(&mut cycle, flights, solve_budget, workspace);
+    evaluate_pairs(&mut cycle, flights, solve_budget, minima, workspace);
     for (slot, &count) in workspace.deferred.iter().enumerate() {
         if let (true, Some(&row)) = (count > 0, workspace.probeable.get(slot)) {
             push_alert(
@@ -1642,16 +1644,21 @@ fn tally_reasons(
 /// Run the cycle for one published frame, or return `None` off-cycle. `sua` is the held volumes
 /// and the count of those not loaded. `flights` and `observed` are the frame's rows, aligned by
 /// index. `leg_limit_m` is the route conformance's lateral limit (`None` when it is off), with
-/// which a flight whose source sends no cursor is given one from its track (`active_leg`). An
-/// active flight is a track with a matched flight view;
-/// the runtime matches one only for an active or departed plan.
+/// which a flight whose source sends no cursor is given one from its track (`active_leg`). `ca` is
+/// conflict alert's configuration, whose volumes give the vertical minima. An active flight is a
+/// track with a matched flight view; the runtime matches one only for an active or departed plan.
 pub(crate) fn run_frame_cycle(
     store: &route::RouteStore,
     flights: &[FlightEvidence],
     (observed, ground): (&[ObservedTrack], &[u8]),
     cutoff_ns: i64,
     frame_sequence: u64,
-    (volumes, sua_not_loaded, leg_limit_m): (&[SuaVolume], SuaNotLoaded, Option<f64>),
+    (volumes, sua_not_loaded, leg_limit_m, ca): (
+        &[SuaVolume],
+        SuaNotLoaded,
+        Option<f64>,
+        &oa_ca::CaConfig,
+    ),
     workspace: &mut ProbeWorkspace,
 ) -> Result<Option<ProbeCycle>, String> {
     if frame_sequence % PROBE_CYCLE_FRAMES != 0 {
@@ -1785,8 +1792,7 @@ pub(crate) fn run_frame_cycle(
         state_ms,
         &cycle_flights,
         workspace.solve_budget,
-        volumes,
-        sua_not_loaded,
+        (volumes, sua_not_loaded, &ProbeMinima::of(ca)),
         workspace,
     );
     cycle.on_ground = on_ground;
@@ -2079,7 +2085,10 @@ mod tests {
     use oa_ca::probe::ProbeResult;
     use oa_flight::trajectory::*;
 
+    mod upper_volume;
+
     const NO_VOLUMES: &[SuaVolume] = &[];
+    const UNIFORM: &ProbeMinima<'_> = &ProbeMinima::UNIFORM;
 
     fn fix() -> FixIdentity {
         FixIdentity {
@@ -2252,8 +2261,7 @@ mod tests {
             1_000_000,
             flights,
             budget,
-            volumes,
-            SuaNotLoaded::default(),
+            (volumes, SuaNotLoaded::default(), UNIFORM),
             &mut ProbeWorkspace::new(capacity, budget),
         )
     }
@@ -2612,7 +2620,7 @@ mod tests {
                     };
                     let (ta, tb) = (sampled(&a, ra_mm), sampled(&b, rb_mm));
                     // The same pair on the common axis, solved in every segment.
-                    let merged = oa_ca::probe::probe_pair_unskipped(&ta, &tb);
+                    let merged = oa_ca::probe::probe_pair_unskipped(&ta, &tb, UNIFORM);
                     if merged.status == ProbeStatus::Loss {
                         want = ProbeStatus::Loss;
                     }
@@ -2738,8 +2746,7 @@ mod tests {
             1_000_000,
             &flights,
             64 * MIN_PAIR_SAMPLES,
-            NO_VOLUMES,
-            SuaNotLoaded::default(),
+            (NO_VOLUMES, SuaNotLoaded::default(), UNIFORM),
             &mut workspace,
         );
         assert_eq!(cycle.probed_flights, count as u32);
@@ -2771,8 +2778,7 @@ mod tests {
             1_000_000,
             &flights[..10],
             64 * MIN_PAIR_SAMPLES,
-            NO_VOLUMES,
-            SuaNotLoaded::default(),
+            (NO_VOLUMES, SuaNotLoaded::default(), UNIFORM),
             &mut workspace,
         );
         assert_eq!(again.probed_flights, 10);
@@ -2828,8 +2834,7 @@ mod tests {
                 1_000_000,
                 &flights,
                 budget,
-                NO_VOLUMES,
-                SuaNotLoaded::default(),
+                (NO_VOLUMES, SuaNotLoaded::default(), UNIFORM),
                 workspace,
             )
         };
@@ -2876,8 +2881,7 @@ mod tests {
             1_000_000,
             &flights[..capacity],
             budget,
-            NO_VOLUMES,
-            SuaNotLoaded::default(),
+            (NO_VOLUMES, SuaNotLoaded::default(), UNIFORM),
             &mut workspace,
         );
         assert_eq!(
@@ -2890,8 +2894,7 @@ mod tests {
             1_000_000,
             &flights,
             budget,
-            NO_VOLUMES,
-            SuaNotLoaded::default(),
+            (NO_VOLUMES, SuaNotLoaded::default(), UNIFORM),
             &mut workspace,
         );
         assert_eq!(
@@ -4207,7 +4210,9 @@ mod tests {
             let (merged_a, merged_b) = crate::conflict_probe::merged_pair(&scratch);
             let started = Instant::now();
             for _ in 0..reps {
-                last = Some(oa_ca::probe::probe_pair_unskipped(merged_a, merged_b));
+                last = Some(oa_ca::probe::probe_pair_unskipped(
+                    merged_a, merged_b, UNIFORM,
+                ));
             }
             let unskipped = started.elapsed().as_secs_f64() * 1e3 / f64::from(reps);
             let started = Instant::now();
@@ -4215,7 +4220,7 @@ mod tests {
                 last = Some(oa_ca::probe::probe_pair(merged_a, merged_b));
             }
             let skipping = started.elapsed().as_secs_f64() * 1e3 / f64::from(reps);
-            let (_, skips) = oa_ca::probe::probe_pair_counting_skips(merged_a, merged_b);
+            let (_, skips) = oa_ca::probe::probe_pair_counting_skips(merged_a, merged_b, UNIFORM);
             // The cost of a skipped segment: what skipping took beyond the solved segments' share.
             let segments = usize::from(merged_a.sample_count).saturating_sub(1);
             let solved = segments - skips;
@@ -4756,8 +4761,7 @@ mod tests {
                 1_000_000,
                 &flights,
                 budget,
-                NO_VOLUMES,
-                SuaNotLoaded::default(),
+                (NO_VOLUMES, SuaNotLoaded::default(), UNIFORM),
                 &mut ProbeWorkspace::new(2, 81),
             );
             assert_eq!(
@@ -4801,8 +4805,7 @@ mod tests {
             1_000_000,
             flights,
             budget,
-            NO_VOLUMES,
-            SuaNotLoaded::default(),
+            (NO_VOLUMES, SuaNotLoaded::default(), UNIFORM),
             &mut ProbeWorkspace::new(5, 10 * MIN_PAIR_SAMPLES),
         )
     }
@@ -4992,8 +4995,7 @@ mod tests {
             1_000_000,
             &flights,
             100 * MIN_PAIR_SAMPLES,
-            NO_VOLUMES,
-            SuaNotLoaded::default(),
+            (NO_VOLUMES, SuaNotLoaded::default(), UNIFORM),
             &mut workspace,
         )
     }
@@ -5177,8 +5179,7 @@ mod tests {
             1_000_000,
             &[],
             64 * MIN_PAIR_SAMPLES,
-            &volumes,
-            SuaNotLoaded::default(),
+            (&volumes, SuaNotLoaded::default(), UNIFORM),
             &mut workspace,
         );
         let listed: Vec<(u32, SuaListState, SuaBasis, bool)> = workspace
@@ -5209,8 +5210,7 @@ mod tests {
             1_000_000,
             &[],
             64 * MIN_PAIR_SAMPLES,
-            &[],
-            SuaNotLoaded::default(),
+            (&[], SuaNotLoaded::default(), UNIFORM),
             &mut workspace,
         );
         assert!(workspace.sua_listed().is_empty());

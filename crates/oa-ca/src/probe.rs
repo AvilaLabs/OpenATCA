@@ -2,16 +2,16 @@
 //!
 //! The probe does not forecast aircraft motion. Its caller supplies the positions emitted by
 //! the shared issue-time predictor; each adjacent pair of knots is joined by the straight-line
-//! segment used by `solve`. The result is bounded to 20 minutes and uses the requested 5 NM / 1,000
-//! ft engineering thresholds. Those values are not facility minima or an operational claim.
+//! segment used by `solve`. The result is bounded to 20 minutes.
 //!
-//! They are constants: the probe reads no volume of a `CaConfig` or a preset, so where the cycle
-//! judges a pair at the largest minimum of three lookups (each aircraft and the midpoint, OA-CA-008)
-//! the probe judges it at 5 NM and 1,000 ft, inside a 3 NM area and above FL 410 too.
+//! The horizontal minimum is a constant, 5 NM at every place, a 3 NM area too. The vertical one is
+//! that of the caller's conflict-alert volumes for each segment, at least 1,000 ft
+//! ([`ProbeMinima`]). Neither constant is a facility minimum or an operational claim.
 
 use oa_geo::{wgs84, LatLon};
 
 use crate::probe_bound::{segment_floor, SegmentFloor};
+use crate::probe_minima::ProbeMinima;
 use crate::solve::{
     closest_time, horizontal_miss, horizontal_span, meet, vertical_miss, vertical_span,
 };
@@ -23,10 +23,11 @@ pub const PROBE_HORIZONTAL_M: f64 = 9_260.0;
 
 /// The horizontal separation under which a pair is in loss, metres: the fixed value widened by the
 /// position radius of each flight, so a track that has coasted, and is less certain, is given a
-/// wider berth (OA-REG-073). The vertical value is unchanged.
+/// wider berth (OA-REG-073).
 pub fn horizontal_limit_m(a: &ProbeTrajectory, b: &ProbeTrajectory) -> f64 {
     PROBE_HORIZONTAL_M + f64::from(a.r95_mm) / 1_000.0 + f64::from(b.r95_mm) / 1_000.0
 }
+/// The vertical minimum where the volumes of [`ProbeMinima`] give no larger one, feet.
 pub const PROBE_VERTICAL_FT: f64 = 1_000.0;
 pub const NO_PROBE_TIME_MS: i64 = i64::MIN;
 pub const NO_PROBE_DISTANCE_M: f64 = -1.0;
@@ -274,18 +275,22 @@ fn checked_count(a: &ProbeTrajectory, b: &ProbeTrajectory) -> Result<usize, Prob
 /// A segment is not solved when it provably cannot change any value this returns: it cannot hold
 /// a loss, it cannot refuse, and its closest approach cannot beat another segment's (see
 /// `probe_bound`). The result equals the one that solves every segment ([`probe_pair_unskipped`]).
+///
+/// The vertical minimum is 1,000 ft everywhere; a session's pairs are judged by its volumes
+/// ([`probe_pair_counting_skips`]).
 pub fn probe_pair(a: &ProbeTrajectory, b: &ProbeTrajectory) -> ProbeResult {
-    match checked_count(a, b) {
-        Ok(count) => probe_segments(a, b, count).0,
-        Err(refused) => refused,
-    }
+    probe_pair_counting_skips(a, b, &ProbeMinima::UNIFORM).0
 }
 
-/// [`probe_pair`] and how many of its segments were skipped (zero for a pair refused before its
-/// segments), so a caller can charge the work the pair took.
-pub fn probe_pair_counting_skips(a: &ProbeTrajectory, b: &ProbeTrajectory) -> (ProbeResult, usize) {
+/// [`probe_pair`] by the vertical minima of `minima`, and how many of its segments were skipped
+/// (zero for a pair refused before its segments), so a caller can charge the work the pair took.
+pub fn probe_pair_counting_skips(
+    a: &ProbeTrajectory,
+    b: &ProbeTrajectory,
+    minima: &ProbeMinima<'_>,
+) -> (ProbeResult, usize) {
     match checked_count(a, b) {
-        Ok(count) => probe_segments(a, b, count),
+        Ok(count) => probe_segments(a, b, count, minima),
         Err(refused) => (refused, 0),
     }
 }
@@ -427,7 +432,7 @@ fn fold_segment(
     out: &mut ProbeResult,
     best_cpa_m: &mut f64,
     segment: &Segment,
-    limit_m: f64,
+    (limit_m, limit_ft): (f64, f64),
 ) -> Result<f64, ProbeRefusal> {
     let Segment {
         time0,
@@ -441,7 +446,7 @@ fn fold_segment(
         dvz,
     } = *segment;
     if let Some(horizontal) = horizontal_span(rx, ry, vx, vy, limit_m, duration_s) {
-        if let Some(vertical) = vertical_span(dz, dvz, PROBE_VERTICAL_FT, duration_s) {
+        if let Some(vertical) = vertical_span(dz, dvz, limit_ft, duration_s) {
             if let Some(loss) = meet(&horizontal, &vertical) {
                 if let Some(offset_ms) = loss_offset_ms(&loss, duration_ms)? {
                     let Some(loss_ms) = time0.checked_add(offset_ms) else {
@@ -512,7 +517,12 @@ fn lowest_floor(floors: &[Option<SegmentFloor>]) -> Option<usize> {
 }
 
 /// The result, and how many segments were skipped.
-fn probe_segments(a: &ProbeTrajectory, b: &ProbeTrajectory, count: usize) -> (ProbeResult, usize) {
+fn probe_segments(
+    a: &ProbeTrajectory,
+    b: &ProbeTrajectory,
+    count: usize,
+    minima: &ProbeMinima<'_>,
+) -> (ProbeResult, usize) {
     let unavailable = |refusal| (result(a, b, ProbeStatus::Unavailable, refusal), 0);
     let segments = count - 1;
     let limit_m = horizontal_limit_m(a, b);
@@ -550,7 +560,9 @@ fn probe_segments(a: &ProbeTrajectory, b: &ProbeTrajectory, count: usize) -> (Pr
         let seeded = seed.filter(|(seeded, _)| *seeded == index).map(|(_, s)| s);
         if seeded.is_none() {
             if let Some(floor) = floor {
-                if floor.cannot_lose(limit_m) && known.beats(floor.horizontal_m, index) {
+                if known.beats(floor.horizontal_m, index)
+                    && floor.cannot_lose(limit_m, || minima.of_segment(a, b, index))
+                {
                     out.examined_segments = out.examined_segments.saturating_add(1);
                     skipped += 1;
                     continue;
@@ -564,7 +576,8 @@ fn probe_segments(a: &ProbeTrajectory, b: &ProbeTrajectory, count: usize) -> (Pr
                 Err(refusal) => return unavailable(refusal),
             },
         };
-        match fold_segment(&mut out, &mut best_cpa_m, &segment, limit_m) {
+        let limits = (limit_m, minima.of_segment(a, b, index));
+        match fold_segment(&mut out, &mut best_cpa_m, &segment, limits) {
             Ok(miss) => known.note(miss, index),
             Err(refusal) => return unavailable(refusal),
         }
@@ -575,10 +588,14 @@ fn probe_segments(a: &ProbeTrajectory, b: &ProbeTrajectory, count: usize) -> (Pr
     (out, skipped)
 }
 
-/// The reference path of [`probe_pair`]: every segment is solved. Kept so tests can prove that
-/// skipping a segment never changes a result.
+/// The reference path of [`probe_pair_counting_skips`]: every segment is solved. Kept so tests can
+/// prove that skipping a segment never changes a result.
 #[cfg(any(test, feature = "probe-oracle"))]
-pub fn probe_pair_unskipped(a: &ProbeTrajectory, b: &ProbeTrajectory) -> ProbeResult {
+pub fn probe_pair_unskipped(
+    a: &ProbeTrajectory,
+    b: &ProbeTrajectory,
+    minima: &ProbeMinima<'_>,
+) -> ProbeResult {
     let count = match checked_count(a, b) {
         Ok(count) => count,
         Err(refused) => return refused,
@@ -684,7 +701,8 @@ pub fn probe_pair_unskipped(a: &ProbeTrajectory, b: &ProbeTrajectory) -> ProbeRe
         if let Some(horizontal) =
             horizontal_span(rx, ry, vx, vy, horizontal_limit_m(a, b), duration_s)
         {
-            if let Some(vertical) = vertical_span(dz, dvz, PROBE_VERTICAL_FT, duration_s) {
+            let limit_ft = minima.of_segment(a, b, index);
+            if let Some(vertical) = vertical_span(dz, dvz, limit_ft, duration_s) {
                 if let Some(loss) = meet(&horizontal, &vertical) {
                     let loss_offset_ms = if loss.now {
                         Some(0)
@@ -762,6 +780,8 @@ mod tests {
     #![allow(clippy::indexing_slicing, clippy::unwrap_used)]
 
     use super::*;
+
+    const UNIFORM: &ProbeMinima<'_> = &ProbeMinima::UNIFORM;
 
     fn trajectory(
         address: u32,
@@ -937,16 +957,16 @@ mod tests {
             [3_000_000, 1_000_000, 1_000_000, 3_000_000],
             [10_000; 4],
         );
-        let (out, skipped) = probe_pair_counting_skips(&a, &flat);
-        assert_eq!(out, probe_pair_unskipped(&a, &flat));
+        let (out, skipped) = probe_pair_counting_skips(&a, &flat, UNIFORM);
+        assert_eq!(out, probe_pair_unskipped(&a, &flat, UNIFORM));
         assert_eq!(out.status, ProbeStatus::Clear);
         assert_eq!(out.examined_segments, 40);
         assert_eq!(out.cpa_ms, a.time_ms[10]);
         assert!(skipped >= 20, "{skipped}");
         // The same with a loss at the bottom: the loss and its time are kept.
         let close = trajectory(2, 2, [3_000_000, 50_000, 50_000, 3_000_000], [10_000; 4]);
-        let (out, skipped) = probe_pair_counting_skips(&a, &close);
-        assert_eq!(out, probe_pair_unskipped(&a, &close));
+        let (out, skipped) = probe_pair_counting_skips(&a, &close, UNIFORM);
+        assert_eq!(out, probe_pair_unskipped(&a, &close, UNIFORM));
         assert_eq!(out.status, ProbeStatus::Loss);
         assert_eq!(out.first_loss_ms, 1_220_491);
         assert!(skipped >= 15, "{skipped}");
@@ -957,15 +977,15 @@ mod tests {
             [9_000_000, 12_000_000, 14_000_000, 16_000_000],
             [30_000; 4],
         );
-        let (out, skipped) = probe_pair_counting_skips(&a, &far);
-        assert_eq!(out, probe_pair_unskipped(&a, &far));
+        let (out, skipped) = probe_pair_counting_skips(&a, &far, UNIFORM);
+        assert_eq!(out, probe_pair_unskipped(&a, &far, UNIFORM));
         assert_eq!(out.examined_segments, 40);
         assert_eq!(skipped, 36);
         // A refusal in a segment is still found, and nothing is skipped past it that matters.
         let mut bad = flat;
         bad.altitude_ft[5] = 2_000_000_000;
-        let (out, _) = probe_pair_counting_skips(&a, &bad);
-        assert_eq!(out, probe_pair_unskipped(&a, &bad));
+        let (out, _) = probe_pair_counting_skips(&a, &bad, UNIFORM);
+        assert_eq!(out, probe_pair_unskipped(&a, &bad, UNIFORM));
         assert_eq!(out.refusal, ProbeRefusal::ProjectionOutOfBounds);
         assert_eq!(out.examined_segments, 0);
     }
@@ -1060,8 +1080,8 @@ mod tests {
             ),
         ];
         for ((a, b), (status, loss, cpa, miss, vertical)) in moving_pairs().iter().zip(expected) {
-            let (out, _) = probe_pair_counting_skips(a, b);
-            assert_eq!(out, probe_pair_unskipped(a, b));
+            let (out, _) = probe_pair_counting_skips(a, b, UNIFORM);
+            assert_eq!(out, probe_pair_unskipped(a, b, UNIFORM));
             assert_eq!(
                 (out.status, out.first_loss_ms, out.cpa_ms),
                 (status, loss, cpa)
@@ -1332,8 +1352,8 @@ mod tests {
     fn refused_with(a: &ProbeTrajectory, b: &ProbeTrajectory, refusal: ProbeRefusal) {
         for out in [
             probe_pair(a, b),
-            probe_pair_unskipped(a, b),
-            probe_pair_counting_skips(a, b).0,
+            probe_pair_unskipped(a, b, UNIFORM),
+            probe_pair_counting_skips(a, b, UNIFORM).0,
         ] {
             assert_eq!(out.status, ProbeStatus::Unavailable);
             assert_eq!(out.refusal, refusal);
@@ -1343,7 +1363,7 @@ mod tests {
             assert_eq!(out.cpa_horizontal_m, NO_PROBE_DISTANCE_M);
             assert_eq!(out.cpa_vertical_ft, NO_PROBE_VERTICAL_FT);
         }
-        assert_eq!(probe_pair_counting_skips(a, b).1, 0);
+        assert_eq!(probe_pair_counting_skips(a, b, UNIFORM).1, 0);
     }
 
     // Derivation: a padded identifier is printable graphic ASCII, then zero padding to its end, with
@@ -1750,7 +1770,8 @@ mod tests {
         let b = plain(2, 2);
         let mut out = result(&a, &b, ProbeStatus::Clear, ProbeRefusal::None);
         let mut best = f64::INFINITY;
-        let miss = fold_segment(&mut out, &mut best, &segment, PROBE_HORIZONTAL_M).unwrap();
+        let limits = (PROBE_HORIZONTAL_M, PROBE_VERTICAL_FT);
+        let miss = fold_segment(&mut out, &mut best, &segment, limits).unwrap();
         assert_eq!(out.first_loss_ms, NO_PROBE_TIME_MS);
         assert_eq!(miss, PROBE_HORIZONTAL_M);
         assert_eq!(out.cpa_ms, 6_000);

@@ -59,6 +59,7 @@ pub mod keys;
 mod preset;
 pub mod probe;
 mod probe_bound;
+pub mod probe_minima;
 mod rename;
 pub mod solve;
 mod state;
@@ -98,3 +99,5 @@ mod cycle_equiv;
 mod cycle_oracle;
 #[cfg(test)]
 mod cycle_overflow_tests;
+#[cfg(test)]
+mod probe_minima_tests;

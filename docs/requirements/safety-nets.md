@@ -230,7 +230,7 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     little over 41,000 ft at times, and a band from 41,001 ft gives it 2,000 ft from one at FL 400 while it does. The same
     EUROCONTROL text (3.2) sets its level at 41,300 ft "to allow some tolerance for normal mode C fluctuation". Where the band
     starts is the facility's. We recommend 41,300 ft. The cost is that an aircraft truly between 41,001 and 41,299 ft is judged at
-    1,000 ft.
+    1,000 ft. A session with no preset has no 2,000 ft at any altitude, in conflict alert or in the probe.
   - **Climbing and descending aircraft.** Each cycle uses the aircraft's altitude of that cycle: one climbing through the
     level is given 2,000 ft from the cycle it is in the upper volume, and one descending keeps it until it has left. It
     is not given 2,000 ft ahead of the level.
@@ -644,8 +644,7 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     (`tests/separation_session.rs`); the eligibility tests are listed under OA-CA-089 to OA-CA-092.
   - **Not done.** The reliability test of the preferred sensor beyond plots and feed state (the position of a plot against
     the track, a registration check, an equipment ISR trigger); whether a facility's directive narrows the area further; the
-    conflict probe's own minima (it reads no preset: 9,260 m and 1,000 ft everywhere, OA-REG-073, so above FL 410 it judges at 1,000 ft
-    where 2,000 ft applies); the nuisance measurement of `scale_nuisance`, which counts 3 NM
+    conflict probe's horizontal minimum (9,260 m at every place, OA-REG-073); the nuisance measurement of `scale_nuisance`, which counts 3 NM
     volumes without eligibility. The 60 NM limit of an MSSR is OA-CA-089, ADS-B OA-CA-090, track-based mode OA-CA-091, the scan
     gap OA-CA-092, WAM OA-CA-093 and the tag OA-DSP-181. Each of the others is a hole to revisit after 0.1.0.
   - **Not done: the minimum of the place a loss is predicted at.** Two eligible aircraft in a 3 NM area that will be under 5 NM
@@ -2396,7 +2395,8 @@ alone.
       the first aircraft and move in straight lines. Route vertices are samples, so no segment spans
       a turn. Between them this is a piecewise-linear approximation, not a performance model.
   - **Conflict.**
-    - Loss is horizontal separation under 9,260 m together with vertical separation under 1,000 ft,
+    - Loss is horizontal separation under 9,260 m together with vertical separation under the pair's
+      vertical minimum (1,000 ft, or more by conflict alert's volumes: OA-REG-073),
       over the whole 20 minutes.
     - The probe reports the earliest millisecond of loss, the minimum horizontal closest approach,
       and the vertical separation at that point. A tie keeps the earlier pair.

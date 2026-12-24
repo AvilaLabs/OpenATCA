@@ -61,7 +61,7 @@
     "tools/oa-regional-measure/src/whole_nas.rs": 3235,
     "tools/oa-regional-session/src/adsb_check.rs": 2318,
     "tools/oa-regional-session/src/alert_control.rs": 2865,
-    "tools/oa-regional-session/src/cli.rs": 5201,
+    "tools/oa-regional-session/src/cli.rs": 5198,
     "tools/oa-regional-session/src/commands.rs": 2587,
     "tools/oa-regional-session/src/entry_live_tests.rs": 4127,
     "tools/oa-regional-session/src/flight.rs": 3264,
@@ -88,5 +88,5 @@
     "tools/oa-trace/tests/classcheck.rs": 4918,
     "validation/oa-cov-check/tests/calibration.rs": 2091
   },
-  "rust_lines": 977981
+  "rust_lines": 979409
 }

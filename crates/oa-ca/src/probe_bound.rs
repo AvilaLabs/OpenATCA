@@ -7,7 +7,8 @@
 //! only when that bound shows all of the following (`probe_segments`):
 //!
 //! * it holds no loss: the horizontal bound exceeds the horizontal minimum, or the vertical miss
-//!   (exact, from the altitudes) exceeds the vertical minimum;
+//!   (exact, from the altitudes) exceeds the vertical minimum, the same one the segment would be
+//!   solved with (`ProbeMinima::of_segment`);
 //! * its closest approach cannot be the one reported: the horizontal bound is at least the miss
 //!   already found, with the first segment of equal misses holding it;
 //! * it cannot refuse. The bound is returned only when the segment's own solves would pass the
@@ -65,9 +66,12 @@ pub(crate) struct SegmentFloor {
 }
 
 impl SegmentFloor {
-    /// True when no loss is possible in the segment.
-    pub(crate) fn cannot_lose(&self, limit_m: f64) -> bool {
-        self.horizontal_m > limit_m || self.vertical_ft > PROBE_VERTICAL_FT + VERTICAL_EDGE_FT
+    /// True when no loss is possible in the segment. `limit_ft` gives its vertical minimum, which is
+    /// never below `PROBE_VERTICAL_FT` and is looked up only when that alone does not decide.
+    pub(crate) fn cannot_lose(&self, limit_m: f64, limit_ft: impl FnOnce() -> f64) -> bool {
+        self.horizontal_m > limit_m
+            || (self.vertical_ft > PROBE_VERTICAL_FT + VERTICAL_EDGE_FT
+                && self.vertical_ft > limit_ft() + VERTICAL_EDGE_FT)
     }
 }
 
@@ -500,14 +504,21 @@ mod tests {
             horizontal_m,
             vertical_ft,
         };
-        assert!(!floor(PROBE_HORIZONTAL_M, 0.0).cannot_lose(PROBE_HORIZONTAL_M));
-        assert!(floor(PROBE_HORIZONTAL_M + 0.001, 0.0).cannot_lose(PROBE_HORIZONTAL_M));
-        assert!(!floor(PROBE_HORIZONTAL_M - 0.001, 0.0).cannot_lose(PROBE_HORIZONTAL_M));
-        assert!(!floor(0.0, PROBE_VERTICAL_FT + 1.0).cannot_lose(PROBE_HORIZONTAL_M));
-        assert!(floor(0.0, PROBE_VERTICAL_FT + 1.001).cannot_lose(PROBE_HORIZONTAL_M));
-        assert!(!floor(0.0, PROBE_VERTICAL_FT).cannot_lose(PROBE_HORIZONTAL_M));
-        assert!(floor(PROBE_HORIZONTAL_M + 1.0, PROBE_VERTICAL_FT + 2.0)
-            .cannot_lose(PROBE_HORIZONTAL_M));
+        for limit_ft in [PROBE_VERTICAL_FT, 2_000.0] {
+            for (horizontal_m, vertical_ft, ruled_out) in [
+                (PROBE_HORIZONTAL_M, 0.0, false),
+                (PROBE_HORIZONTAL_M + 0.001, 0.0, true),
+                (PROBE_HORIZONTAL_M - 0.001, 0.0, false),
+                (0.0, limit_ft + 1.0, false),
+                (0.0, limit_ft + 1.001, true),
+                (0.0, limit_ft, false),
+                (PROBE_HORIZONTAL_M + 1.0, limit_ft + 2.0, true),
+            ] {
+                let found =
+                    floor(horizontal_m, vertical_ft).cannot_lose(PROBE_HORIZONTAL_M, || limit_ft);
+                assert_eq!(found, ruled_out, "{horizontal_m} {vertical_ft} {limit_ft}");
+            }
+        }
     }
 
     // An index past the trajectory is never bounded.

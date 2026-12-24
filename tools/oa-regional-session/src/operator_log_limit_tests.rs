@@ -5,6 +5,9 @@
 
 use super::*;
 
+#[path = "operator_probe_rule_tests.rs"]
+mod probe_rule;
+
 /// The synthetic session with a new input log at `log`, advanced five frames.
 fn logged_runner(name: &str, log: &Path) -> (SessionRunner, PathBuf) {
     logged_runner_with(name, log, false)
@@ -364,7 +367,8 @@ fn replay_said(name: &str, preset: &str, inhibit: bool, named: bool) -> String {
 // up at, at the midpoint alone. With one vertical minimum everywhere and no area inhibit the two
 // rules give the same alerts, so nothing is said. With a second vertical minimum, or with an area
 // inhibit made in the log, a log that names no rules is said to be replayed under others; one whose
-// session named them is not. 9,260 m is 5 NM, so the 3 NM notice has no part in it.
+// session named them is not. The rules before 2 probed at 1,000 ft, so any minimum over it is said
+// too, also where it is the only one. 9,260 m is 5 NM, so the 3 NM notice has no part in it.
 // REQ: OA-REG-136, OA-CA-008, OA-CA-035
 #[test]
 fn a_replay_says_the_conflict_alert_rule_changed_only_when_it_can_have_mattered() {
@@ -372,17 +376,32 @@ fn a_replay_says_the_conflict_alert_rule_changed_only_when_it_can_have_mattered(
     let upper = "volume=box,-900000000,900000000,-1800000000,1800000000,41300,60000,9260,";
     let two = format!("{one}{upper}2000\n");
     let same = format!("{one}{upper}1000\n");
+    let high = ACCEPTING_PRESET.replace(",5556,1000", ",9260,2000");
+    let none: &[&str] = &[];
     for (name, preset, inhibit, named, expected) in [
-        ("one", &one, false, false, false),
-        ("same", &same, false, false, false),
-        ("two", &two, false, false, true),
-        ("two-named", &two, false, true, false),
-        ("inhibit", &one, true, false, true),
-        ("inhibit-named", &one, true, true, false),
+        ("one", &one, false, false, none),
+        ("same", &same, false, false, none),
+        (
+            "two",
+            &two,
+            false,
+            false,
+            &[RULE_CHANGED, probe_rule::CHANGED],
+        ),
+        ("two-named", &two, false, true, none),
+        ("high", &high, false, false, &[probe_rule::CHANGED]),
+        ("inhibit", &one, true, false, &[RULE_CHANGED]),
+        ("inhibit-named", &one, true, true, none),
     ] {
         let said = replay_said(name, preset, inhibit, named);
-        assert_eq!(said.starts_with(RULE_CHANGED), expected, "{name}: {said}");
-        assert_eq!(said.matches("RULE CHANGED").count(), usize::from(expected));
+        for (line, begins) in said.lines().zip(expected) {
+            assert!(line.starts_with(begins), "{name}: {said}");
+        }
+        assert_eq!(
+            said.matches("RULE CHANGED").count(),
+            expected.len(),
+            "{name}"
+        );
     }
 }
 
@@ -418,6 +437,7 @@ fn a_session_resumed_from_a_log_that_names_no_rules_names_them_in_its_own() {
         )
         .unwrap();
         assert_eq!(said.starts_with(RULE_CHANGED), says, "{said}");
+        assert_eq!(said.contains("RULE CHANGED"), says, "{said}");
     }
     let _ = fs::remove_dir_all(&dir);
 }

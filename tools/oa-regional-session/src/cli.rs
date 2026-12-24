@@ -2672,12 +2672,9 @@ fn with_rule_notes(
 ) -> Result<String, String> {
     let separation = crate::runtime::regional_separation_unstated(runtime);
     let mut notes = String::new();
-    for note in [
-        separation.then_some(SEPARATION_RULE_CHANGED),
-        crate::session_rules::changes_since(runtime),
-    ]
-    .into_iter()
-    .flatten()
+    for note in std::iter::once(separation.then_some(SEPARATION_RULE_CHANGED))
+        .chain(crate::session_rules::changes_since(runtime))
+        .flatten()
     {
         notes.push_str(note);
         notes.push('\n');
