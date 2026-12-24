@@ -2133,6 +2133,11 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   is given as the most it can have been absent, `PICTURE ABSENT UP TO {s.t} S`, or as `UNKNOWN S` when the wall clock was
   stepped back as well. A build from before class 4 refuses the record by name. When the new log stops while the session is rebuilt it is told that too
   (`Resumed::new_log_stop`).
+  - **What does not stand.** What the old run said of itself and of its host (the log behind, a late frame, the host on
+    battery) is cleared by a record at the end of the rebuild when it stood at the end of the log, since the new engine's
+    own watches begin with nothing raised. They raise it again when it is so of the new engine.
+  - **The old records.** The new log begins with the records of the old one, byte for byte: how far the rebuild itself is
+    behind its disk is not recorded.
   - **The frame number.** The `sequence` of the first frame after a restart is higher than that of any frame a display was
     shown before it. It is the count of the run's frames, which a rebuild takes from the log, plus a step for each restart:
     2^20 and the milliseconds from the last logged cutoff to the end of the rebuild on the host wall clock (`number_step`).
@@ -2146,9 +2151,17 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     lower number for a new frame.
   - **Limit.** Two engines that go on from one log at the same time can give one number to two frames. An engine started
     without the log of the one before numbers its frames from 1.
+  - **Limit: conflict alerts after a gap.** When the reports of the time between the engines are missing, a pair can be in alert
+    that would not be in an uninterrupted run, until both its aircraft have reported again and for the 3 s an alert then stays
+    (OA-CA-076). Measured on 160 synthetic aircraft within 100 NM that each report every 1 to 5 s: 4, 20 and 44 such alerts after gaps of
+    2, 10 and 30 s, all of them conflict alerts, none longer than 5 s; none that was due was missing. In 67 of the 68 the vertical rate of
+    a climbing or descending aircraft had become unknown without a report (OA-CA-064, OA-CA-065, OA-CA-077); in one its place had become uncertain
+    (OA-CA-005). They are shown and not held back, since each may be real. An engine that hears the feed itself through the switch has no gap.
   - **Tests.** `tests/switch_drill.rs` (`a_hundred_switches_keep_the_picture_the_alerts_and_the_handoffs_when_the_feed_is_given_again`),
     `host_faults_tests.rs` (`a_frame_after_a_restart_is_numbered_past_every_frame_shown_before_it`),
     `input_log_recover_tests.rs` (`the_first_frame_after_a_restart_is_new_to_a_display_when_the_log_lost_the_last_one_shown`),
+    `input_log_recover_tests.rs` (`what_the_old_engine_said_of_itself_does_not_stand_after_a_resume`),
+    `entry_slow_disk_tests.rs` (`a_session_rebuilt_on_a_slow_disk_has_its_whole_log_on_disk_before_it_goes_on`),
     `tools/oa-display-kit-reference/tests/os_faults.rs` (`a_frame_number_that_steps_by_a_million_changes_nothing_a_display_shows`),
     `tests/os_faults.rs` (`kill_9_of_the_engine_and_a_restart_from_its_log_reach_the_state_digest_of_an_uninterrupted_run`,
     `host_faults_tests.rs`, the kit scenario `os_faults`.

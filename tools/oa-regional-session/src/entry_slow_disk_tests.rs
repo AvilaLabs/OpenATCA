@@ -719,8 +719,9 @@ fn a_run_with_nobody_at_it_waits_for_the_disk_and_its_log_is_whole() {
 // on a disk that takes 0.1 s a call. The run it makes ready has a person at it, whose log would
 // stop at eleven seconds behind; the rebuild has nobody at it and waits: the new log holds every
 // record of the old one, all of them are on disk when the rebuild hands the session over, and the run
-// goes on with the picture first.
-// REQ: OA-REG-115
+// goes on with the picture first. The old run was never behind, so its records are the new log's too, with
+// none between them that tells of the rebuild's own lag.
+// REQ: OA-REG-109, OA-REG-115
 #[test]
 fn a_session_rebuilt_on_a_slow_disk_has_its_whole_log_on_disk_before_it_goes_on() {
     let mut live = Live::start("rebuild-slow", None, None, &[]);
@@ -741,10 +742,14 @@ fn a_session_rebuilt_on_a_slow_disk_has_its_whole_log_on_disk_before_it_goes_on(
     assert_eq!(log.session.stop(), None);
     assert_eq!(resumed.records, old_summary.records);
     let records = log.session.log().records();
-    assert!(records >= resumed.records);
     assert_eq!(log.session.durable_watermark().unwrap().1, records);
     assert_eq!(log.pacing(), Some(crate::durable_sync::Pacing::Paced));
     assert_eq!(log.finish().stop, None);
+    // The rebuild fell seconds behind its disk and says nothing of it: what it writes of the old run
+    // is the old log, byte for byte.
+    let (was, is) = (bytes_of(&old), bytes_of(&again.join("new.log")));
+    let same = was.iter().zip(&is).take_while(|(a, b)| a == b).count();
+    assert_eq!(same, was.len(), "the new log begins with the old one");
     for dir in [again, dir] {
         let _ = std::fs::remove_dir_all(dir);
     }

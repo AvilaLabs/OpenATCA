@@ -306,3 +306,67 @@ fn the_first_frame_after_a_restart_is_new_to_a_display_when_the_log_lost_the_las
     assert_eq!(replayed, watch.sequence);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// Derivation: the old engine's log ends with its own "log behind" line, its frame late and its host on
+// battery, all three on its last frame. The engine that takes over has caught up with its disk, has
+// made no late frame and has been told nothing of its power, and its own watches start with nothing
+// raised, so they write no record that clears any of them. The resume does: the first frame has none.
+// A replay of the new log gives the same.
+// REQ: OA-REG-078, OA-REG-109
+#[test]
+fn what_the_old_engine_said_of_itself_does_not_stand_after_a_resume() {
+    let dir = scratch("standing");
+    let load = ScaleLoad::new(LoadSpec {
+        seed: 7,
+        aircraft: 50,
+        variant: LoadVariant::Conus,
+    });
+    let step = |second| LogInput::Step {
+        batch: load.batch(second).unwrap(),
+        stamp: crate::commands::read_stamp(),
+    };
+    let said = |runtime: &RegionalRuntime| -> Vec<&'static str> {
+        let frame = runtime.presentation_frame().unwrap();
+        ["LOG BEHIND", "PICTURE LATE", "ON BATTERY"]
+            .into_iter()
+            .filter(|words| {
+                let mut statuses = frame.statuses.iter();
+                statuses.any(|status| status.text.as_str().contains(words))
+            })
+            .collect()
+    };
+    let mut runtime = self::runtime();
+    let model = regional_adaptation_sha256(&runtime);
+    let old = dir.join("old.log");
+    let mut log = FileLog::create(&old, model).unwrap();
+    crate::input_log_audit::start(&mut log, &mut runtime).unwrap();
+    for input in [
+        step(1),
+        LogInput::LogBehind { lag: 4 },
+        LogInput::HostNotice {
+            class: crate::host_faults::CLASS_LATE,
+            value: 400,
+        },
+        LogInput::Power {
+            on_mains: false,
+            runtime_left_s: 0,
+        },
+        step(2),
+    ] {
+        log.apply(&mut runtime, &input);
+    }
+    assert_eq!(said(&runtime), ["LOG BEHIND", "PICTURE LATE", "ON BATTERY"]);
+    assert_eq!(log.finish().stop, None);
+
+    let mut runtime = self::runtime();
+    let new = dir.join("new.log");
+    let fresh = FileLog::create(&new, model).unwrap();
+    let (mut log, _) = crate::input_log_recover::resume(&old, fresh, &mut runtime).unwrap();
+    log.apply(&mut runtime, &step(3));
+    assert_eq!(said(&runtime), [""; 0]);
+    assert_eq!(log.finish().stop, None);
+    let mut again = self::runtime();
+    crate::input_log::replay_log(&mut again, &read(&new)).unwrap();
+    assert_eq!(said(&again), [""; 0]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

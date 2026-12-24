@@ -123,6 +123,9 @@ pub(crate) struct Carried {
     /// The stamp of the last cutoff and the state digest there.
     pub(crate) last_stamp: Option<crate::entry_audit::Stamp>,
     pub(crate) last_state: Option<[u8; 32]>,
+    /// Whether the old engine last said that its picture was late, and that its host ran on battery.
+    late: bool,
+    on_battery: bool,
 }
 
 /// Applies every record `reader` has to `runtime` and writes it to `log`, counting in `carried`.
@@ -157,10 +160,76 @@ pub(crate) fn apply_records<R: Read>(
                 carried.last_state = Some(*state);
             }
         }
+        match input {
+            LogInput::HostNotice { class, value } if class == crate::host_faults::CLASS_LATE => {
+                carried.late = crate::frame_work::late_standing(value);
+            }
+            LogInput::Power { on_mains, .. } => carried.on_battery = !on_mains,
+            _ => {}
+        }
         if let Some(frame) = applied.frame {
             crate::runtime::regional_reclaim(runtime, *frame);
         }
     }
+}
+
+/// Ends the rebuild of an old engine's session as the session of this one, which goes on in `log`: the
+/// records between the old engine's last and this one's first cutoff.
+pub(crate) fn begin_own_run(
+    log: &mut crate::input_log_file::FileLog,
+    runtime: &mut crate::runtime::RegionalRuntime,
+    carried: &Carried,
+) -> Result<(), String> {
+    use crate::host_faults::CLASS_LATE;
+    use crate::input_log::LogInput;
+    // What the old engine last said of itself and of its host's power is not said of this one, whose
+    // own watches begin with nothing raised and would never clear it.
+    let behind = crate::runtime::regional_log_behind(runtime).is_some();
+    let cleared = [
+        (behind, LogInput::LogBehind { lag: 0 }),
+        (
+            carried.late,
+            LogInput::HostNotice {
+                class: CLASS_LATE,
+                value: 0,
+            },
+        ),
+        (
+            carried.on_battery,
+            LogInput::Power {
+                on_mains: true,
+                runtime_left_s: crate::frame_work::MAINS.runtime_left_s,
+            },
+        ),
+    ];
+    for (_, input) in cleared.iter().filter(|(stands, _)| *stands) {
+        log.apply_strict(runtime, input)?;
+    }
+    // The run goes on under the rule of today, and its log says from where.
+    if crate::runtime::regional_entry_rule(runtime) == crate::input_log_audit::EntryRule::Before {
+        log.apply_strict(
+            runtime,
+            &LogInput::Audit(crate::input_log_audit::AuditInput::EntryRule),
+        )?;
+    }
+    // The records were judged again as they were written to the new log, under the present rules
+    // whatever the old log named.
+    if crate::runtime::regional_rules(runtime).named != crate::session_rules::PRESENT {
+        crate::session_rules::name_in_log(runtime, log)?;
+    }
+    // The first frame of this engine is newer to a display than any the old one showed. The step is on
+    // disk before that frame is made, as the rest of the rebuild is.
+    let now = std::time::UNIX_EPOCH
+        .elapsed()
+        .map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(0));
+    log.apply_strict(
+        runtime,
+        &LogInput::HostNotice {
+            class: crate::host_faults::CLASS_FRAME_NUMBER,
+            value: crate::host_faults::number_step(carried.last_stamp, now),
+        },
+    )
+    .map(drop)
 }
 
 /// Restarts a session from the log of the run that was killed (row w5-05). The old log is recovered
@@ -173,7 +242,6 @@ pub fn resume(
     mut log: crate::input_log_file::FileLog,
     runtime: &mut crate::runtime::RegionalRuntime,
 ) -> Result<(crate::input_log_file::FileLog, Resumed), String> {
-    use crate::input_log::LogInput;
     // The restart is of a live run: the log of a training run is simulated input (OA-TRN-008),
     // refused before anything is written beside it.
     let mut head = Vec::with_capacity(crate::training::LOG_HEAD_BYTES);
@@ -201,46 +269,17 @@ pub fn resume(
     if let Some(fault) = apply_records(&mut reader, &mut log, runtime, &mut carried)? {
         return Err(crate::input_log_file::fault_text(&fault));
     }
-    let Carried {
-        records,
-        cutoffs,
-        last_stamp,
-        last_state,
-    } = carried;
-    // The run goes on under the rule of today, and its log says from where.
-    if crate::runtime::regional_entry_rule(runtime) == crate::input_log_audit::EntryRule::Before {
-        log.apply_strict(
-            runtime,
-            &LogInput::Audit(crate::input_log_audit::AuditInput::EntryRule),
-        )?;
-    }
-    // The records were judged again as they were written to the new log, under the present rules
-    // whatever the old log named.
-    if crate::runtime::regional_rules(runtime).named != crate::session_rules::PRESENT {
-        crate::session_rules::name_in_log(runtime, &mut log)?;
-    }
-    // The first frame of this engine is newer to a display than any the old one showed. The step is on
-    // disk before that frame is made, as the rest of the rebuild is.
-    let now = std::time::UNIX_EPOCH
-        .elapsed()
-        .map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(0));
-    log.apply_strict(
-        runtime,
-        &LogInput::HostNotice {
-            class: crate::host_faults::CLASS_FRAME_NUMBER,
-            value: crate::host_faults::number_step(last_stamp, now),
-        },
-    )?;
+    begin_own_run(&mut log, runtime, &carried)?;
     log.end_rebuild();
     let new_log_stop = log.stop().cloned();
     Ok((
         log,
         Resumed {
-            records,
+            records: carried.records,
             cut_bytes: recovery.cut_bytes,
-            last_stamp,
-            cutoffs,
-            last_state,
+            last_stamp: carried.last_stamp,
+            cutoffs: carried.cutoffs,
+            last_state: carried.last_state,
             stopped: crate::log_stop::known(old),
             new_log_stop,
             panic: panic_reason(old),

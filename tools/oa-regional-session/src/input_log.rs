@@ -2737,7 +2737,7 @@ impl<W: Write> SessionLog<W> {
             _ => return self.apply_live_sequential(runtime, input),
         };
         let second = closes_second(input);
-        if second {
+        if second && self.rebuilding.is_none() {
             self.note_behind(runtime);
         }
         if let Err(error) = self.log.append(input) {
@@ -2806,7 +2806,7 @@ impl<W: Write> SessionLog<W> {
     /// Reads how far behind the step the log is, as the cutoff of a second is about to be written,
     /// and when the "log behind" line changes records the change before the cutoff and applies it:
     /// the cutoff's frame shows the line, and a replay of the log shows it at the same frame. A flush
-    /// has no frame and reads nothing.
+    /// has no frame and reads nothing; a rebuild has nobody at it and its lag is not the session's.
     fn note_behind(&mut self, runtime: &mut RegionalRuntime) {
         let Some(writer) = self.writer.as_mut() else {
             return;
