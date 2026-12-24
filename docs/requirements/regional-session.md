@@ -1022,12 +1022,13 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     (`Own::old_chain`), so a record is on both chains or on neither.
   - **What the standby says.** The last cutoff it has from the live log: when it has a new one, and at each cutoff its own feed gives, so its silence means that it hangs itself, whatever the live engine does.
   - **Limits.** A live engine that hangs keeps its lock, and only a supervisor ends it (OA-REG-140). Power and weather watches and the console are not carried by this
-    program, which steps the synthetic feed alone. A display is not moved to the standby. The time from the last frame to the first new one is held under 5 s by the test, for a
+    program, which steps the synthetic feed alone. A display finds the standby at the same path (OA-DIF-056) when it connects again (OA-DIF-057). The time from the last frame to the first new one is held under 5 s by the test, for a
     small session on one machine.
   - **Source.** Ours.
   - **Tests.** `src/standby_tests.rs`, `src/standby_entry_tests.rs`, `tools/oa-regional-measure/tests/serving_cli.rs`.
 - **OA-REG-140** A supervisor keeps a session served by two engines on one machine: `regional-scale-load --supervise DIR --feed-from UNIX_S` starts one that serves and one that
-  stands by (OA-REG-139), and after each switch a new one that stands by for the next. Each engine has its log in a folder of its own, `DIR/<number>`.
+  stands by (OA-REG-139), and after each switch a new one that stands by for the next. Each engine has its log in a folder of its own, `DIR/<number>`,
+  and all offer their frames at the one path of `--displays` (OA-DIF-056).
   - **An engine that is gone** needs nothing from it: the standby goes on by the lock (OA-REG-138).
   - **An engine that hangs** keeps its log, so the supervisor ends its process once it has said no frame for 2.5 s (`SILENT`), and the standby goes on. It does so only when the standby is
     in step: the standby has said in the last second that it holds the last cutoff the engine showed. With none in step the engine is left as it is, the supervisor says

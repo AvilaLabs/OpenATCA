@@ -56,6 +56,7 @@
     "OA-DIF-053",
     "OA-DIF-054",
     "OA-DIF-055",
+    "OA-DIF-056",
     "OA-DIF-057",
     "OA-DSP-202",
     "OA-DSP-203"
@@ -95,10 +96,30 @@
     },
     {
       "document": "docs/requirements/display.md",
-      "locator": "OA-DIF-055, OA-DIF-057"
+      "locator": "OA-DIF-055, OA-DIF-056, OA-DIF-057"
     }
   ],
   "verification_refs": [
+    {
+      "requirement_id": "OA-DIF-056",
+      "file": "tools/oa-regional-measure/tests/serving_displays.rs",
+      "test_name": "a_display_hears_the_engine_that_serves_and_then_the_standby_at_the_same_path"
+    },
+    {
+      "requirement_id": "OA-DIF-056",
+      "file": "tools/oa-regional-measure/tests/serving_displays.rs",
+      "test_name": "a_display_sees_every_switch_of_a_supervised_session_inside_the_limit"
+    },
+    {
+      "requirement_id": "OA-DIF-056",
+      "file": "tools/oa-regional-measure/tests/serving_displays.rs",
+      "test_name": "an_engine_given_no_path_says_that_it_offers_no_frames"
+    },
+    {
+      "requirement_id": "OA-DIF-057",
+      "file": "tools/oa-regional-measure/tests/serving_displays.rs",
+      "test_name": "a_display_over_a_killed_engine_says_nothing_when_a_standby_comes_and_the_age_when_none_does"
+    },
     {
       "requirement_id": "OA-DIF-057",
       "file": "tools/oa-display-kit-reference/tests/silence.rs",

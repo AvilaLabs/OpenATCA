@@ -11,7 +11,11 @@
 //! milliseconds when the session has become its own, before its first frame. On its input `close` ends
 //! the session it serves, and `switch` orders the standby to go on when the session is closed. A supervisor
 //! (`--supervised`) also says `standby` and `no standby`, and its end closes the input.
+//!
+//! With `--displays SOCKET` the engine that serves offers its frames there, and its first line says where, or
+//! that it offers none. The standby opens the path of the engine it follows when the session is its own.
 
+use crate::offer::{where_line, Offer};
 use oa_regional_session::commands::read_stamp;
 use oa_regional_session::host_faults::{Cover, HostWatch};
 use oa_regional_session::input_log::{Applied, Evidence};
@@ -46,6 +50,8 @@ pub struct ServingArgs {
     supervised: bool,
     /// The wall second, from 1970, that the feed counts its cutoffs from.
     feed_from: Option<i64>,
+    /// Offer the frames to displays on this socket (OA-DIF-056).
+    displays: Option<PathBuf>,
 }
 
 impl ServingArgs {
@@ -61,6 +67,7 @@ impl ServingArgs {
         };
         match flag {
             "--serve" => self.serve = Some(path()?),
+            "--displays" => self.displays = Some(path()?),
             "--supervised" => self.supervised = true,
             "--supervise" => self.supervise = Some(path()?),
             "--standby" => self.standby = Some((path()?, path()?)),
@@ -83,7 +90,7 @@ impl ServingArgs {
             feed.and_then(|feed| self.serve_session(load, render, log, feed))
         } else {
             let (log, own_dir) = self.standby.as_ref()?;
-            standby(load, render, log, own_dir, feed(), self.supervised)
+            self.standby(load, render, log, own_dir, feed())
         };
         Some(match ended {
             Ok(code) => code,
@@ -102,10 +109,13 @@ impl ServingArgs {
         path: &Path,
         feed: Receiver<ReceiptBatch>,
     ) -> Result<ExitCode, String> {
+        let displays = self.displays.as_deref();
+        let offer = Offer::start(displays)?;
         let mut runtime = new_runtime(centre_for(load.variant), profile_for(render), false)?;
         let mut log = FileLog::create(path, regional_adaptation_sha256(&runtime))?;
         oa_regional_session::input_log_audit::start(&mut log, &mut runtime)?;
         let (told, says) = (Told::listen(self.supervised), Says::new());
+        says.line(where_line(displays));
         let next = || {
             feed.recv()
                 .ok()
@@ -113,7 +123,8 @@ impl ServingArgs {
         };
         // A session started by hand has no standby on purpose, and says so once.
         let cover = || self.supervised.then(|| told.cover());
-        let mut shown = |runtime: &RegionalRuntime, applied: &Applied| says.frame(runtime, applied);
+        let mut shown =
+            |runtime: &RegionalRuntime, applied: &Applied| says.shown(&offer, runtime, applied);
         serve(
             &mut runtime,
             &mut log,
@@ -122,9 +133,62 @@ impl ServingArgs {
             &mut shown,
             &cover,
         );
+        // Before the log's lock, which lets the standby go on.
+        let displays = offer.end();
         let summary = log.finish();
-        says.end(summary.line());
+        says.end(format!("{displays}\n{}", summary.line()));
         Ok(ExitCode::from(u8::from(summary.stop.is_some())))
+    }
+
+    /// Follows a session, and serves it when it has become this process's own.
+    fn standby(
+        &self,
+        load: LoadSpec,
+        render: bool,
+        log: &Path,
+        own_dir: &Path,
+        feed: Option<Receiver<ReceiptBatch>>,
+    ) -> Result<ExitCode, String> {
+        // One with no feed makes no frame.
+        let displays = self.displays.as_ref().filter(|_| feed.is_some());
+        let runtime = new_runtime(centre_for(load.variant), profile_for(render), false)?;
+        let (told, says) = (Told::listen(self.supervised), Says::new());
+        says.line(where_line(displays.map(PathBuf::as_path)));
+        let offer = Offer::default();
+        let mut at = |applied: Option<i64>| {
+            if let Some(applied) = applied {
+                let order = if told.switch.load(Ordering::Acquire) {
+                    "\tordered"
+                } else {
+                    ""
+                };
+                says.line(format!("follows\t{}{order}", second_of(applied)));
+            }
+        };
+        let mut taken = || {
+            if let Some(path) = displays {
+                offer.take_over(path.clone());
+            }
+            says.line(format!("taken\t{}", read_stamp().wall_ms));
+        };
+        let mut shown =
+            |runtime: &RegionalRuntime, applied: &Applied| says.shown(&offer, runtime, applied);
+        let cover = || Some(told.cover());
+        let own = feed.map(|feed| Own {
+            feed,
+            at: &mut at,
+            ordered: &told.switch,
+            closed: &told.close,
+            taken: &mut taken,
+            shown: &mut shown,
+            // This program's session takes no entries. One it follows that has a chain is said to lack it.
+            old_chain: None,
+            cover: &cover,
+        });
+        let followed =
+            stand_by(runtime, log, own_dir, own).map_err(|why| format!("standby: {why}"))?;
+        says.end(format!("{}\n{}", offer.end(), followed.text()));
+        Ok(ExitCode::from(u8::from(!followed.in_step())))
     }
 
     /// Runs the supervisor, whose engines take the options this program was given.
@@ -145,6 +209,10 @@ impl ServingArgs {
             ("--variant", load.variant.name().to_owned()),
         ] {
             options.extend([name.to_owned(), value]);
+        }
+        if let Some(path) = &self.displays {
+            let path = path.to_str().ok_or("--displays needs a path in UTF-8")?;
+            options.extend(["--displays".to_owned(), path.to_owned()]);
         }
         options.push("--supervised".to_owned());
         options.extend(render.then(|| "--render".to_owned()));
@@ -210,8 +278,11 @@ impl Says {
         let _ = self.writer.join();
     }
 
-    /// The line of one frame, or the reason there is none.
-    fn frame(&self, runtime: &RegionalRuntime, applied: &Applied) {
+    /// Gives a frame to the displays, then says its line, or the reason there is none.
+    fn shown(&self, offer: &Offer, runtime: &RegionalRuntime, applied: &Applied) {
+        if matches!(applied.evidence, Evidence::Frame { .. }) {
+            offer.frame(runtime.presentation_bytes());
+        }
         self.line(frame_line(runtime, applied));
     }
 }
@@ -285,45 +356,6 @@ fn frame_line(runtime: &RegionalRuntime, applied: &Applied) -> String {
 
 fn second_of(ns: i64) -> i64 {
     ns.div_euclid(1_000_000_000)
-}
-
-fn standby(
-    load: LoadSpec,
-    render: bool,
-    log: &Path,
-    own_dir: &Path,
-    feed: Option<Receiver<ReceiptBatch>>,
-    supervised: bool,
-) -> Result<ExitCode, String> {
-    let runtime = new_runtime(centre_for(load.variant), profile_for(render), false)?;
-    let (told, says) = (Told::listen(supervised), Says::new());
-    let mut at = |applied: Option<i64>| {
-        if let Some(applied) = applied {
-            let order = if told.switch.load(Ordering::Acquire) {
-                "\tordered"
-            } else {
-                ""
-            };
-            says.line(format!("follows\t{}{order}", second_of(applied)));
-        }
-    };
-    let mut taken = || says.line(format!("taken\t{}", read_stamp().wall_ms));
-    let mut shown = |runtime: &RegionalRuntime, applied: &Applied| says.frame(runtime, applied);
-    let cover = || Some(told.cover());
-    let own = feed.map(|feed| Own {
-        feed,
-        at: &mut at,
-        ordered: &told.switch,
-        closed: &told.close,
-        taken: &mut taken,
-        shown: &mut shown,
-        // This program's session takes no entries. One it follows that has a chain is said to lack it.
-        old_chain: None,
-        cover: &cover,
-    });
-    let followed = stand_by(runtime, log, own_dir, own).map_err(|why| format!("standby: {why}"))?;
-    says.end(followed.text());
-    Ok(ExitCode::from(u8::from(!followed.in_step())))
 }
 
 #[cfg(test)]

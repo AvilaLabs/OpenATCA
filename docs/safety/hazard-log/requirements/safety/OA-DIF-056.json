@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-056",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "If the engine that takes a session over did not offer its frames where the old one did, or an engine offered none and did not say so, every display would keep the old picture."
+}

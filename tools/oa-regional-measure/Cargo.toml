@@ -16,6 +16,7 @@ workspace = true
 [dependencies]
 oa-regional-session = { path = "../oa-regional-session", features = ["measure"] }
 oa-ca = { path = "../../crates/oa-ca" }
+oa-display-stream = { path = "../../crates/oa-display-stream" }
 oa-display = { path = "../../crates/oa-display" }
 oa-sealed = { path = "../../crates/oa-sealed" }
 oa-airspace = { path = "../../crates/oa-airspace" }
@@ -56,5 +57,9 @@ path = "src/bin/regional-recovery-worker.rs"
 
 [dev-dependencies]
 # The placing of the data blocks, timed over made-up aircraft in an alert.
+oa-display-interface = { path = "../../crates/oa-display-interface" }
+oa-display-kit = { path = "../../crates/oa-display-kit" }
+oa-display-kit-reference = { path = "../oa-display-kit-reference" }
+oa-reference-adapter = { path = "../../crates/oa-reference-adapter" }
 oa-reference-display = { path = "../../crates/oa-reference-display" }
 oa-regional-input = { path = "../oa-regional-input", features = ["test-support"] }

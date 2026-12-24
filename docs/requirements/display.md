@@ -3066,6 +3066,19 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   - **Tests.** `crates/oa-display-stream/tests/stream.rs` (`a_dead_engines_path_is_taken_over_and_one_that_answers_or_is_no_socket_is_left`),
     `tools/oa-display-demo/tests/demo.rs` (`a_hung_display_is_dropped_and_counted_and_the_step_takes_the_time_it_takes_with_none`).
 
+- **OA-DIF-056** `regional-scale-load --serve`, `--standby` and `--supervise` with `--displays SOCKET` offer the frames of the session on the local
+  stream at that path. An engine's first line says where, or that no frames are offered when no path is given or the standby has no feed to go on
+  with. A session is not started at a path that is not free (OA-DIF-055). The standby follows with the path of the engine it follows and opens it
+  as soon as the session is its own (OA-REG-139), before its first frame, on a thread of its own, trying every 10 ms: the old engine's lock can be
+  free before its socket is closed. An engine that is closed lets the path go before the lock. A supervisor gives both engines the one path.
+  The end says how many displays there were, how many went, and the frames sent and lost.
+  - **Limits.** A display that connects after the first frame of the new engine has its picture from the second, up to 1 s later. The reports and
+    entries of these displays are not taken, so a display that does not present is not told to the controller here (OA-DIF-017).
+  - **Source.** Ours.
+  - **Hazard.** HZ-DISPLAY-003.
+  - **Tests.** `tools/oa-regional-measure/tests/serving_displays.rs` (`a_display_hears_the_engine_that_serves_and_then_the_standby_at_the_same_path`,
+    `a_display_sees_every_switch_of_a_supervised_session_inside_the_limit`, `an_engine_given_no_path_says_that_it_offers_no_frames`).
+
 - **OA-DIF-057** A display whose stream ends, or that finds no engine, connects again by itself every 100 ms until one is there
   (`CONNECT_EVERY`). Its silence watch (OA-DIF-046) runs on across the break and is told of frames alone, so over a gap under its limit it shows the
   last picture with nothing moved and says nothing, and from the limit on it states the notice with the age of the last new frame, until a new
@@ -3076,6 +3089,7 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   - **Hazard.** HZ-DISPLAY-003.
   - **Tests.** `tools/oa-display-demo/tests/demo.rs` (`a_display_connects_again_by_itself_and_says_the_picture_is_old_only_when_no_engine_comes`,
     `a_page_stays_over_a_switch_and_an_entry_made_with_no_engine_is_said_not_to_be_sent`),
+    `tools/oa-regional-measure/tests/serving_displays.rs` (`a_display_over_a_killed_engine_says_nothing_when_a_standby_comes_and_the_age_when_none_does`),
     `tools/oa-display-kit-reference/tests/silence.rs` (`the_first_frame_of_another_engine_is_drawn_as_by_a_display_that_never_saw_the_one_before`).
 
 - **OA-DSP-193** The reference display draws the status of kind 26 as the first line of the safety banner, the line of

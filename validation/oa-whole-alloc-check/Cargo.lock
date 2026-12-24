@@ -152,8 +152,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-display-kit"
+version = "0.0.1"
+dependencies = [
+ "oa-display-interface",
+]
+
+[[package]]
 name = "oa-display-present"
 version = "0.0.1"
+
+[[package]]
+name = "oa-display-stream"
+version = "0.0.1"
+dependencies = [
+ "oa-display-kit",
+]
 
 [[package]]
 name = "oa-dof"
@@ -332,6 +346,7 @@ dependencies = [
  "oa-ca",
  "oa-deflate",
  "oa-display",
+ "oa-display-stream",
  "oa-feed",
  "oa-flight",
  "oa-geo",
