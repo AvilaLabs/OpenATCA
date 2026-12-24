@@ -39,6 +39,7 @@ fn alert(a: u32, b: u32, start_s: i64, ttl_first: f32, ttl_peak: f32) -> Alert {
         ticks_unevaluated: 0,
         flags: 0,
         ground_either: 0,
+        later_ds: 0,
         area_shown: 0,
     }
 }

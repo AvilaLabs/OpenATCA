@@ -831,18 +831,18 @@ fn a_track_not_eligible_for_three_miles_raises_a_three_mile_pair_to_five_and_nev
 
 // Derivation: the default volume covers every place the listed ones do not take, so a default
 // below 5 NM is guarded everywhere, and a listed volume below 5 NM where it is.
-// Derivation: the minima differ when a volume in use has another vertical minimum than the default;
-// a volume past the count in use is none of the preset's.
+// Derivation: the horizontal and the vertical minima each differ when a volume in use has another than
+// the default volume; a volume past the count in use is none of the preset's.
 // REQ: OA-CA-008
 #[test]
-fn the_vertical_minima_differ_only_when_a_volume_in_use_has_another() {
+fn the_minima_differ_only_when_a_volume_in_use_has_another() {
     let mut c = cfg();
     c.default_volume = vol(9260.0, 1000.0);
     c.volumes[0] = vol(5556.0, 1000.0);
     c.volumes[1] = vol(9260.0, 2000.0);
-    for (in_use, differ) in [(0, false), (1, false), (2, true)] {
+    for (in_use, differ) in [(0, (false, false)), (1, (true, false)), (2, (true, true))] {
         c.n_volumes = in_use;
-        assert_eq!(vertical_minima_differ(&c), differ, "{in_use}");
+        assert_eq!(minima_differ(&c), differ, "{in_use}");
     }
 }
 
@@ -1006,15 +1006,14 @@ fn a_pair_with_one_aircraft_in_a_five_mile_volume_is_judged_at_five_though_its_m
     assert!(!in_conflict(&c, abreast(FOUR_NM_M, level)));
 }
 
-// Derivation: aircraft 2 comes down from 10,300 to 9,700 ft at 600 ft/min, 10 ft each cycle of
-// 1 s, past the ceiling of 10,000; aircraft 1 stays at 9,500, so the pair is inside 1,000 ft all
-// through. The minimum is that of the place now: 5 NM until aircraft 2 is at the ceiling, and 3 NM
-// from there. The climb back is the reverse.
+// Derivation: aircraft 2 goes from 10,300 to 9,700 ft at 600 ft/min, 10 ft each cycle of 1 s, within
+// 1,000 ft of aircraft 1 at 9,500 all through: 5 NM until it is at the ceiling of 10,000, and 3 NM from there.
+// Climbing back it is over the ceiling within 30 s, in the look-ahead from the first cycle: 5 NM throughout.
 // REQ: OA-CA-008, OA-CA-070
 #[test]
 fn a_descent_through_the_ceiling_is_held_at_five_until_the_aircraft_is_in_the_area() {
     let c = three_mile_band(-1000, 10_000);
-    for rate in [-600.0f32, 600.0] {
+    for (rate, expected) in [(-600.0f32, [31, 30]), (600.0, [0, 61])] {
         let mut r = rig_with(&c);
         let mut cycles = [0, 0];
         for t in 0..=60 {
@@ -1028,10 +1027,11 @@ fn a_descent_through_the_ceiling_is_held_at_five_until_the_aircraft_is_in_the_ar
             rows[1].vrate_fpm = rate;
             let out = step(&mut r, t, &rows);
             assert_eq!(out.stats.evaluated, 1, "{alt}");
-            assert_eq!(out.stats.in_conflict, u64::from(alt > 10_000.0), "{alt}");
-            cycles[usize::from(alt > 10_000.0)] += 1;
+            let five = alt > 10_000.0 || rate > 0.0;
+            assert_eq!(out.stats.in_conflict, u64::from(five), "{alt}");
+            cycles[usize::from(five)] += 1;
         }
-        assert_eq!(cycles, [31, 30]);
+        assert_eq!(cycles, expected);
     }
 }
 
@@ -1124,25 +1124,25 @@ fn the_vertical_minimum_of_a_place_only_one_aircraft_is_in_holds_for_the_pair() 
     }
 }
 
-// Derivation: aircraft 2 climbs away from aircraft 1, level at 39,500 ft, at 600 ft/min, 10 ft a
-// cycle, from 40,700 to 41,300 ft: 1,200 to 1,800 ft apart and never less again. At 1,000 ft that
-// is no conflict; above FL 410 it is one, from the first cycle over the level.
-// REQ: OA-CA-008
+// Derivation: aircraft 2 climbs away from aircraft 1, level at 39,500 ft, at 10 ft every 10 s from 40,700
+// to 41,300 ft: clear of 1,000 ft, not of 2,000. The 120 s look-ahead has the band, from 41,001 ft in whole
+// feet, in it from over 40,880 ft: a loss at its very end is none.
+// REQ: OA-CA-008, OA-CA-070
 #[test]
-fn a_climb_away_through_fl_410_is_judged_at_two_thousand_feet_from_the_level_and_not_before() {
+fn a_climb_away_through_fl_410_is_judged_at_two_thousand_feet_a_look_ahead_before_the_level() {
     let c = fl_410();
     let mut r = rig_with(&c);
     let mut cycles = [0, 0];
     for t in 0..=60 {
         let alt = 40_700.0 + 10.0 * t as f32;
         let mut rows = abreast(FOUR_NM_M, [39_500.0, alt]);
-        rows[1].vrate_fpm = 600.0;
-        let out = step(&mut r, t, &rows);
+        rows[1].vrate_fpm = 60.0;
+        let out = step(&mut r, 10 * t, &rows);
         assert_eq!(out.stats.evaluated + out.stats.pairs_skipped_vertical, 1);
-        assert_eq!(out.stats.in_conflict, u64::from(alt > 41_000.0), "{alt}");
-        cycles[usize::from(alt > 41_000.0)] += 1;
+        assert_eq!(out.stats.in_conflict, u64::from(alt > 40_880.0), "{alt}");
+        cycles[usize::from(alt > 40_880.0)] += 1;
     }
-    assert_eq!(cycles, [31, 30]);
+    assert_eq!(cycles, [19, 42]);
 }
 
 // Derivation: aircraft 1 is where a 5 NM volume from 18,000 ft up is named, aircraft 2 and the

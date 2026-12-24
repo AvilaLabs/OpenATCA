@@ -2726,13 +2726,13 @@ mod tests {
             ticks_unevaluated: 0,
             flags: 0,
             ground_either: 0,
+            later_ds: 0,
             area_shown: 0,
         }
     }
 
-    // The mark is on both aircraft of the suppressed pair's own alert, in either address order,
-    // only from the control's start up to and not including its end; never for another pair that
-    // shares an aircraft or a start time, nor for a later alert of the same pair.
+    // The mark is on both aircraft of the suppressed pair's own alert, in either address order, only from the control's
+    // start up to and not including its end; never for another pair that shares an aircraft or a start time, nor for a later alert of the same pair.
     // REQ: OA-CA-061
     #[test]
     fn the_ci_mark_is_for_the_suppressed_pairs_own_alert_while_the_control_is_in_force() {

@@ -209,9 +209,8 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
   the larger horizontal and the larger vertical minimum among the volumes whose area holds the position AND the default
   volume apply, so an unknown altitude never gets a smaller minimum than any known altitude at that place. An aircraft
   whose altitude is unknown is looked up so at its own position, and the midpoint is when either is. An area is a
-  latitude and longitude box or an `oa-safety` polygon. The volumes are chosen once per evaluation, from the positions
-  and altitudes now, not from where the pair is predicted to meet, and hold for the whole look-ahead: a pair that climbs
-  or descends out of a band during the look-ahead keeps the minima it started with, and the next cycle looks again.
+  latitude and longitude box or an `oa-safety` polygon. The minima of the positions and altitudes now hold for the
+  whole look-ahead, and where the pair will be at larger ones, those hold there too (OA-CA-070).
   - **Source.** FAA JO 7110.65BB para 5-5-4 allows 3 miles within the facility's 3 NM separation area, so both aircraft
     have to be in it. A pair at 10,300 and 9,500 ft over an area up to 10,000 ft has its midpoint in the area and one
     aircraft out of it: 5 NM.
@@ -232,8 +231,8 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     starts is the facility's. We recommend 41,300 ft. The cost is that an aircraft truly between 41,001 and 41,299 ft is judged at
     1,000 ft. A session with no preset has no 2,000 ft at any altitude, in conflict alert or in the probe.
   - **Climbing and descending aircraft.** Each cycle uses the aircraft's altitude of that cycle: one climbing through the
-    level is given 2,000 ft from the cycle it is in the upper volume, and one descending keeps it until it has left. It
-    is not given 2,000 ft ahead of the level.
+    level is given 2,000 ft from the cycle it is in the upper volume, and one descending keeps it until it has left. A
+    loss predicted above the level is judged at 2,000 ft before that (OA-CA-070).
   - **Measured.** `regional-nuisance`, before and after the vertical minimum followed both aircraft, on the hour of public ADS-B of
     OA-REG-084 with the synthetic preset and a 2,000 ft volume above FL 410. Volume from 41,001 ft: 127,112 alerts before
     and 127,155 after, none lost or later, 179 a median of 1 s earlier. Of the 43 added, 7 are of two level aircraft (under
@@ -256,7 +255,7 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     `the_scan_finds_a_pair_that_only_one_aircrafts_own_minimum_holds`,
     `a_pair_with_one_aircraft_above_fl_410_is_judged_at_two_thousand_feet`,
     `the_vertical_minimum_of_a_place_only_one_aircraft_is_in_holds_for_the_pair`,
-    `a_climb_away_through_fl_410_is_judged_at_two_thousand_feet_from_the_level_and_not_before`; against the oracle,
+    `a_climb_away_through_fl_410_is_judged_at_two_thousand_feet_a_look_ahead_before_the_level`; against the oracle,
     `the_minimum_of_a_pair_equals_the_oracles_over_overlapping_volumes_and_bands` (`crates/oa-ca/src/cycle_equiv.rs`).
 - **OA-CA-009** The candidate grid finds every pair inside its radius (look-ahead times the closing speed
   bound, plus the largest horizontal minimum and both 95 % radii), the same pairs for any grid cell size and
@@ -425,6 +424,9 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     in any one cycle coasting does not make an inhibit hold a pair it would not hold with less of the allowance. A pair one inhibit holds now
     whose losses none holds all of, where one holds at least one of them or the loss is now, counts as one an area has hidden and let go, from its
     first cycle in conflict: the 60 s below run before an area hides it.
+  - **A pair that will be where more separation applies.** A pair can be lost sooner by the minima of the place it will be at than by those of
+    where it is now (OA-CA-070). The same inhibit must then hold the pair at the start of both losses, for each of the losses with less of the
+    coast allowance too, so it hides no pair it would show by the minima of now.
   - **What this costs.** On the hour of the measurement below, against a rule that asks for the loss of the whole allowance alone:
     - Alerts stay shown inside an area. Every cycle in conflict in which no area holds every loss begins the 60 s again, so a pair that
       coasts again and again near an area's edge has no limit. Without radar 22,127 s of alert are added (0.4 %) in 2,159 stretches: median
@@ -582,9 +584,8 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
 - **OA-CA-070** A pair is judged at a horizontal minimum below 5 NM only when both tracks are eligible for it. The
   minimum of a pair is that of OA-CA-008, the largest at either track's own position and altitude and at the midpoint, raised
   to 5 NM when it is below 5 NM and either track is not eligible; it is never lowered, and a minimum of 5 NM or more is not
-  touched. It is taken where the two tracks are at the cycle's time, by the tracker's positions and altitudes, and not where
-  they are predicted to meet: two tracks inside a 3 NM area that will meet outside it are judged at 3 NM until one of them
-  has left. This holds for every volume of a configuration from a
+  touched. It is taken where the two tracks are at the cycle's time, by the tracker's positions and altitudes, and where they
+  will be in the look-ahead (below). This holds for every volume of a configuration from a
   preset, the default included, whatever the value: 3 NM, 4 NM or less. The built-in development settings of a session
   with no preset are exempt: their 1,300 m minimum is not an FAA minimum, and it is neither raised nor marked. The
   candidate scan radius is at least 5 NM whenever this rule applies to any minimum; under the development settings it is
@@ -664,19 +665,63 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     conflict probe's horizontal minimum (9,260 m at every place, OA-REG-073); the nuisance measurement of `scale_nuisance`, which counts 3 NM
     volumes without eligibility. The 60 NM limit of an MSSR is OA-CA-089, ADS-B OA-CA-090, track-based mode OA-CA-091, the scan
     gap OA-CA-092, WAM OA-CA-093 and the tag OA-DSP-181. Each of the others is a hole to revisit after 0.1.0.
-  - **Not done: the minimum of the place a loss is predicted at.** Two eligible aircraft in a 3 NM area that will be under 5 NM
-    apart outside it are alerted when one has left, not before. Measured on the public hour of OA-REG-084 with the synthetic
-    preset's 30 areas and both ADS-B declarations given: 127,155 alerts at 5 NM for every pair and 127,035 at 3 NM where it is allowed;
-    519 begin later than at 5 NM and 132 are not raised. Of the 519, 3 begin when the pair is already in loss, all with one aircraft climbing
-    or descending (1 near, 2 nuisance), and at 5 NM they began 18, 37 and 48 s sooner. *Design.* Predict with the widest minima first and stop
-    if that finds nothing, so most pairs cost what they do now; else walk the look-ahead in steps of 5 s, take the largest minima at
-    both ends of each step for the three places of OA-CA-008 moved along the prediction, and solve each step at them. The
-    scan radius and the vertical skip already use the widest minima. Still to settle: the altitude band of an aircraft whose rate is unknown
-    (the range of rates makes it the largest minimum of all bands, so 5 NM for most); an area crossed inside a step; the work
-    of up to 25 lookups of three places for each pair in conflict, against the evaluation budget; and JO 7110.65BB para 5-5-4d4,
-    which allows "3 miles increasing to 5 miles or greater" from terminal to en route control on diverging courses or behind a
-    faster aircraft, pairs this rule would alert. It needs its own
-    oracle.
+  - **The minimum of the place of the loss.** A pair not in loss now is also judged by the minima of where it will be: it is lost at
+    the first time in the look-ahead at which it is under the larger of the minima of where it is now and those of OA-CA-008 at the three
+    places then, each aircraft moved along its velocity and by its climb rate, horizontal and vertical each by itself. So an alert never begins
+    later than by the minima of now, and none is lost. The alert holds the minima its loss is by. A pair in loss now is judged as before.
+    - *How it is found* (`crates/oa-ca/src/ahead.rs`). First by the widest minima the preset has; most pairs have no loss by those and are done.
+      Else the time of that loss is walked in parts, each by the largest minima of any place in it (`stretch.rs`, which the
+      conflict probe uses too, OA-REG-073), so an area crossed inside a part is seen. That only says where a loss can be: over the edge
+      where two areas touch, a part is in neither and has the default minima, though every place on the path is in one of them. So a loss is one by the
+      minima of the places at a time, looked up as a cycle does when the pair is there. A part that can have a loss is judged at the start of it, which is
+      exact, and is halved when there is none there, down to a tenth of a second, which is judged at both ends. After 64 parts what is left is
+      looked at every half second.
+      A loss is then at most a tenth of a second early, or half a second. A loss that begins and ends inside such a tenth, or half second, is not
+      seen ahead: an area, or a gap between two, narrower than about 25 m, or 130 m, at 500 kt. It is seen, as by the minima of now, when the pair is there.
+    - *The ceiling.* The work of a cycle for later places is counted: for every place looked up, 32 units and one for each box and each corner
+      of a polygon among the volumes the way of the pair comes to. Once 33,554,432 units are spent (`ahead::WORK_MAX`) no further pair is looked
+      ahead for; one begun is finished. The pairs come in the order of OA-CA-010, the soonest that can be in loss first, so the order of the
+      reports changes nothing. A pair past the ceiling is judged by the minima of now, whole, as if there were no others, and
+      if it could have been lost by larger ones it is counted (`not_looked_ahead`), which makes the net degraded as a pair not evaluated does.
+      An open alert of such a pair is kept and marked as one not evaluated, and no area inhibit that did not hide it hides it in that cycle, so it does not drop for the ceiling.
+    - *Unknown climb rate.* The aircraft can be at any altitude its range of rates reaches (OA-CA-064), so the largest minimum over that range
+      counts, but only of altitudes at which the two can be in loss: under the widest vertical minimum apart. With an unknown altitude, every band.
+    - *Descents.* No aircraft is taken below sea level, or below where it is now if that is lower: one landing in an area does not leave it by its
+      floor. An area that is to hold down to the ground therefore has to start well below zero. Altitudes are barometric: at 1040 hPa an aircraft at sea level reads
+      about 720 ft below zero, and one below the area's floor has the default minima. -2,000 ft leaves room for that and for a field below sea level.
+    - *Area inhibits* are as in OA-CA-035: an area hides the pair only if it holds the place of this loss, and also that of the loss by the minima of now.
+    - *Limits.* For a pair on either side of the antimeridian, and for one above about 84 degrees of latitude, a part's largest minima say
+      little, so nearly the whole look-ahead is looked at every half second. Eligibility is that of now: a track predicted past its radar's 40 or 60 NM keeps the minimum of its volume. The look-ahead is flown
+      straight. JO 7110.65BB para 5-5-4d4 allows "3 miles increasing to 5 miles or greater" from terminal to en route control on
+      diverging courses or behind a faster aircraft: such a pair is alerted.
+    - *Once the pair is lost by the minima of now.* An alert that a later place began sooner must not be worse to have than none (`crates/oa-ca/src/standing.rs`).
+      **Suppression:** a pair suppression (OA-CA-061) made while the minima of now alone would not have shown the pair's alert, or would no longer have, 3 s after its last
+      cycle in conflict by them (OA-CA-076), hides it only until the first cycle in which it is lost by those. The alert ends then, into the log, and a new one begins, which that suppression
+      does not cover: it is shown and sounds, and the suppression ends as ALERT CLOSED. One made while the minima of now show the pair hides as it always did.
+      **Full table:** where a pair lost by the minima of now finds the open table full and no held alert in it, it takes the place of an alert that is there for a
+      later place only, the farthest from its loss, also one kept through a cycle because a row was left out. That one is finished into the log and counted in `open_evicted`, and in `open_dropped`, which degrades the net.
+    - *Overload.* Past the ceiling an open alert is kept for as long as larger minima could still make a loss, which is wider than a loss, so under a long overload it
+      can stay up longer than by the minima of now alone.
+    - *Measured* on a recorded public hour of 127,028 alerts under a preset of 31 volumes (3 NM areas, 2,000 ft above FL 410; look-ahead 120 s):
+      61 alerts begin earlier, by 6 s in the median, 18 are new, none is later and none is gone. All 18 new ones are nuisance by the recorded
+      reports (the pair did not lose its minima), and those are 46.82 % of all alerts, where they were 46.81 %. In the busiest minute of that hour, drawn, conflict alert takes 5 % longer
+      (16.4 ms where it took 15.6 ms) and the whole step no longer beyond its spread.
+    - *Measured, the work.* On 10,000 synthetic aircraft for 600 s under the same preset a cycle walks 55 pairs in the median and 101 at most, one of them
+      into steps, and spends 12,915 units in the median, 37,353 at the 99th percentile and 46,380 at most; conflict alert takes 25.1 ms in the median
+      and 30.1 ms at the 99th percentile there, a quarter of the step with the rule as without.
+      The recorded hour has less: 31 pairs in the median and 57 at most, none into steps, and 7,776, 19,152 and 28,899 units.
+      The ceiling is 723 times the most of the 10,000. A pair flown along the edge that 32 polygons of 32 corners share takes 3.6 ms and 1.3 million units, and
+      the dearest unit of seven such scenes 5.5 ns, so the ceiling is under 0.19 s of a cycle; the last pair begun can add three walks, 11 ms.
+    - *Tests.* `a_suppression_made_for_a_later_place_ends_when_the_pair_is_lost_by_the_minima_of_now`,
+      `a_suppression_outlives_a_gap_of_the_minima_of_now_as_long_as_the_display_does`, `a_pair_lost_by_the_minima_of_now_takes_the_place_of_one_that_is_not`
+      (`crates/oa-ca/src/standing_tests.rs`); `an_alert_suppressed_a_look_ahead_before_is_shown_and_sounds_when_it_would_without_later_places` (`meeting_place.rs`);
+      `an_alert_is_kept_through_a_cycle_that_has_no_work_left_to_look_ahead_for_it`,
+      `the_work_goes_to_the_pair_that_can_be_lost_soonest_whatever_the_order_of_the_rows`,
+      `an_area_does_not_hide_a_shown_alert_for_want_of_a_look_ahead` (`crates/oa-ca/src/ahead_work_tests.rs`); `a_pair_that_goes_from_one_area_into_the_next_that_touches_it_is_not_lost`,
+      `a_pair_that_flies_along_a_slanted_edge_inside_its_area_is_not_lost`, `a_pair_that_crosses_an_area_is_lost_where_a_dense_walk_loses_it`, `the_time_to_loss_is_when_the_first_of_the_pair_is_out_of_the_area`,
+      `a_descent_to_land_does_not_leave_the_area_and_a_climb_does` (`crates/oa-ca/src/ahead_oracle.rs`);
+      `a_pair_that_will_be_under_five_miles_outside_its_three_mile_area_is_alerted_a_look_ahead_before`,
+      `a_pair_that_will_climb_into_two_thousand_feet_is_alerted_before_it_is_there` (`tools/oa-regional-session/src/surveillance/tests/separation_tests/meeting_place.rs`).
 - **OA-CA-089** The range inside which a track may be separated by 3 NM from its radar is 60 NM for a radar that the site
   table names MSSR and 40 NM for every other radar, including one whose kind the table does not state or does not know. The
   limit is strict, as for 40 NM: a track at exactly 60 NM from an MSSR is not eligible. It changes the range test of OA-CA-070
@@ -1324,10 +1369,12 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     a suppression is audited once). There, after every alert in conflict this cycle and every alert the cycle keeps
     alive for a shortfall is known, it takes the place of the held alert with the oldest last cycle in conflict (the
     first of equals), which is finished into the log as if its hold had run out and is counted in `open_evicted`
-    (and in `closed`), not in `open_dropped`; so an alert in conflict, or kept alive, is never the one evicted. When
+    (and in `closed`), not in `open_dropped`; so an alert in conflict, or kept alive, is never the one evicted,
+    but for one that is there for a later place only (OA-CA-070). When
     every held alert is under the 3 s display hold, the oldest held one is still the one evicted: it leaves the
     scope early, and its suppression ends then. The new pair is dropped and counted in `open_dropped`, as before,
-    only when every alert in the table is in conflict now or kept alive.
+    only when every alert in the table is in conflict now or kept alive, and for a pair lost by the minima of now only when each
+    of those is too (OA-CA-070).
   - **Counts.** The raw frame's count of withheld alerts counts every open alert, the held ones included, so it can
     exceed what a shown frame listed; an over-count is the safe direction. The onset ledger of the measurement and the
     other readers of the open table are unchanged and count the held alerts.

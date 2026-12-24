@@ -87,6 +87,7 @@ fn alert(n: u8) -> Alert {
         ticks_unevaluated: 1 + u32::from(n),
         flags: 7 + u16::from(n),
         ground_either: 1,
+        later_ds: 10 + n,
         area_shown: 9 + u32::from(n),
     }
 }
@@ -307,6 +308,7 @@ fn every_field_of_an_open_alert_is_in_the_state_digest() {
             ticks_unevaluated,
             flags,
             ground_either,
+            later_ds,
             area_shown
         ]
     );
@@ -340,6 +342,7 @@ fn every_field_of_a_closed_alert_is_in_the_state_digest() {
             ticks_unevaluated,
             flags,
             ground_either,
+            later_ds,
             area_shown
         ]
     );

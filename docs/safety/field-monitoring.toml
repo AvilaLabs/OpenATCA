@@ -63,7 +63,7 @@ id = "HZ-ARCHIVE-001"
 id = "HZ-CA-001"
   [[hazard.indicator]]
   means = "Conflict alert work left undone or inputs lost: the net reads degraded."
-  names = ["out_of_order", "rows_over_capacity", "tracks_unscanned", "candidates_dropped", "not_evaluated", "eval_failed", "suppressions_dropped", "rows_bad"]
+  names = ["out_of_order", "rows_over_capacity", "tracks_unscanned", "candidates_dropped", "not_evaluated", "not_looked_ahead", "eval_failed", "suppressions_dropped", "rows_bad"]
   kind = "field"
   file = "crates/oa-ca/src/types.rs"
   target = "Any shortfall in a cycle degrades the net and is published as degraded; the alarm is the published state."

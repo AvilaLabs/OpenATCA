@@ -352,8 +352,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     prediction and is listed as not probed, never as clear. One the tracker has a rate for is predicted by that one rate,
     however uncertain, where conflict alert tests a range of rates or goes by the horizontal alone. The probe takes no
     account of an altitude that has aged. Conflict alert adds 100 ft to the vertical minimum for each coasting or uncertain
-    track (`COAST_V_ALLOWANCE_FT`), the probe nothing. A pair that leaves a volume during the look-ahead is judged by the
-    minima of where it then is, where conflict alert keeps those of now for its 120 s.
+    track (`COAST_V_ALLOWANCE_FT`), the probe nothing. A pair that leaves a volume with a larger minimum during the
+    look-ahead is judged by the minima of where it then is, where conflict alert keeps those of now as the least for its 120 s.
   - **Limits: the budget (open item `CA-PROBE-BUDGET-WIDER-MINIMUM`).** A pair that needs the larger minimum takes work from
     pairs further apart. The order is by present horizontal separation alone, so closing speed and time to loss play no
     part, and the first pair that does not fit leaves every later one out. Each is counted as not evaluated.
@@ -2714,7 +2714,11 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     area inhibit of conflict alert was accepted in the log. For the probe's of number 2 (OA-REG-073): when a volume of the
     preset, the default included, has a vertical minimum over 1,000 ft. The probe's list is in no digest of the evidence, only the banner's count of
     pairs not evaluated is, in the picture, so such a replay can match and list other conflicts, and the notice says so.
-    A session with no preset has one minimum and admits no inhibit (OA-CA-060), so its replay says nothing of either. For
+    For the conflict-alert rules of number 7: when two volumes of the preset have different minima, horizontal or vertical (OA-CA-070), and,
+    in a line of its own, when an area inhibit of conflict alert was accepted in the log, since which alerts of coasting tracks it hides
+    changed (OA-CA-035). That second rule was in the program before the number, so a log that names 4 to 6 can be of a run that had it
+    and gets the line needlessly.
+    A session with no preset has one minimum and admits no inhibit (OA-CA-060), so its replay says nothing of any of these. For
     the gap rule of number 3 (OA-REG-035): when two cutoffs in turn of the log are over 60 s apart. For the display reports
     of number 4 (OA-DIF-053): when the log holds a report of more than 672 items. For the `SUA` line of the strip of number 5
     (OA-DSP-202): when a frame of the session held a special use airspace alert. For the lists of number 6 (OA-DSP-203): when

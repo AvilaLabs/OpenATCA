@@ -918,6 +918,8 @@ struct Tally {
     pairs: [u64; 2],
     split: [u64; 2],
     clear: [u64; 2],
+    /// Frames that would be clear but for the place the pair will be at, where it has 5 NM.
+    ahead: u64,
     /// Frames in which the 3 NM ring was checked against the model.
     rings: [u64; 2],
 }
@@ -937,6 +939,10 @@ impl Tally {
                 self.pairs[mode] += 1;
                 self.split[mode] += u64::from(split);
                 (!conflict).then_some("no conflict alert where the model says 5 NM")
+            }
+            Due::Ahead => {
+                self.ahead += 1;
+                (!conflict).then_some("no conflict alert where the pair will have 5 NM")
             }
             Due::Clear => {
                 self.clear[mode] += 1;
@@ -1087,7 +1093,9 @@ enum Due {
     /// In conflict: one of the two has to have 5 NM. `split` when both are eligible and the point
     /// midway has less, so that one aircraft's own place alone says so.
     Alert { split: bool },
-    /// Not in conflict: both are eligible and in a volume below 4 NM, the point midway too.
+    /// In conflict: clear where the pair is, but it will be out of the area, where it has 5 NM.
+    Ahead,
+    /// Not in conflict: both are eligible and in a volume below 4 NM, the point midway too, and stay so.
     Clear,
     /// The model does not say.
     Unsaid,
@@ -1120,10 +1128,18 @@ fn pair_due(
             .iter()
             .all(|&seg| named_reason(c, second, disturbed_at, seg).is_none());
     let sure = pair.iter().map(|f| f.r95_m).sum::<f64>() < 600.0;
-    if quiet && sure && eligible == [true; 2] && widest.max(minimum_between(c, now)) <= 5556 {
-        Due::Clear
+    let at = |now| {
+        let places = [own_minimum(c, 0, now), own_minimum(c, 3, now)];
+        places[0].max(places[1]).max(minimum_between(c, now))
+    };
+    if !(quiet && sure && eligible == [true; 2] && at(now) <= 5556) {
+        return Due::Unsaid;
+    }
+    // The aircraft fly east all the time: an edge is under 30 s of flight from the start or over 400 s.
+    if (1..=30).any(|s| at(now + s * SECOND_NS) >= 9260) {
+        Due::Ahead
     } else {
-        Due::Unsaid
+        Due::Clear
     }
 }
 
@@ -1384,7 +1400,7 @@ fn verdicts_disagree(s: &Surveillance, crowded: bool) -> Option<String> {
 
 // Derivation: the model is the requirement text of OA-CA-070, OA-CA-090 and OA-CA-092 read over a
 // list of every report sent, and counts all the tracker could have applied. Whether a pair may have
-// 3 NM is asked of each aircraft at its own position and altitude (OA-CA-008).
+// 3 NM is asked of each aircraft at its own position and altitude (OA-CA-008), now and where it will be.
 // REQ: OA-CA-008, OA-CA-070, OA-CA-090, OA-CA-092
 #[test]
 fn the_engine_never_gives_less_than_five_miles_where_the_reference_model_says_five() {
@@ -1398,6 +1414,7 @@ fn the_engine_never_gives_less_than_five_miles_where_the_reference_model_says_fi
         tally.failed.len(),
         tally.failed.join("\n")
     );
+    assert!(tally.ahead > 0, "no pair was about to leave its area");
     // Both sources give less than 5 NM in both modes, so the property is not held by saying 5 NM
     // always; conflict alert was checked in both too.
     for mode in 0..2 {

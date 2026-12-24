@@ -8,19 +8,20 @@ use oa_safety::inhibit::{
 };
 use oa_safety::net::{state_report, Area, NetId, NetReport, Reason, StateTable};
 
+use crate::ahead::{allowance_of, tall_band, widest_in_reach, Loss, Pair};
 use crate::area_hide::{all_loss_places, area_hides, Motion};
 use crate::grid::{exact_radius, grid_build, grid_scan, MAX_LAT_DEG};
 use crate::solve::{
     aged_vertical_span, horizontal_miss, horizontal_span, predict, predict_bounded,
     rate_range_bound, unknown_rate_range, vertical_span, Prediction, Vertical,
 };
+use crate::standing::{defer, later_after, second_pass, suppressed_too_soon, LostBy};
 use crate::state::{alert_push, AltRec, CaState, Cand};
 use crate::types::{
     Alert, AlertLog, AltLost, CaConfig, CaTrack, CycleStats, EventLog, AF_ALT_UNKNOWN, AF_COAST,
     AF_GROUND_CLOSED, AF_IDENTITY_UNCONFIRMED, AF_ONE_GROUND, AF_RADAR_ONLY, AF_RATE_UNKNOWN,
-    AF_SUPPRESSED, AF_UNCERTAIN, COAST_V_ALLOWANCE_FT, F_COAST, F_IDENTITY_UNCONFIRMED,
-    F_R95_CLAMPED, F_RADAR_ONLY, F_SEP_INELIGIBLE, F_UNCERTAIN, F_UNSCANNED, MAX_ABS_ALT_FT,
-    MAX_ABS_VRATE_FPM, ON_GROUND,
+    AF_SUPPRESSED, AF_UNCERTAIN, F_COAST, F_IDENTITY_UNCONFIRMED, F_R95_CLAMPED, F_RADAR_ONLY,
+    F_SEP_INELIGIBLE, F_UNCERTAIN, F_UNSCANNED, MAX_ABS_ALT_FT, MAX_ABS_VRATE_FPM, ON_GROUND,
 };
 use crate::volume::{pair_minima_over, Place};
 
@@ -95,6 +96,10 @@ fn add(t: &mut CycleStats, s: &CycleStats) {
     add_count(&mut t.evaluated, s.evaluated, &mut overflowed);
     add_count(&mut t.not_evaluated, s.not_evaluated, &mut overflowed);
     add_count(&mut t.eval_failed, s.eval_failed, &mut overflowed);
+    add_count(&mut t.ahead_pairs, s.ahead_pairs, &mut overflowed);
+    add_count(&mut t.ahead_stepped, s.ahead_stepped, &mut overflowed);
+    add_count(&mut t.ahead_work, s.ahead_work, &mut overflowed);
+    add_count(&mut t.not_looked_ahead, s.not_looked_ahead, &mut overflowed);
     add_count(&mut t.ground_excluded, s.ground_excluded, &mut overflowed);
     add_count(&mut t.beyond_reach, s.beyond_reach, &mut overflowed);
     add_count(
@@ -269,7 +274,7 @@ fn ground_reported(observed_tracks: &[CaTrack], address: u32) -> bool {
 /// the one of the tests before the hold of 120 s. Avila Labs' own value.
 pub const ABSENT_TRACK_HOLD_NS: i64 = 5_000_000_000;
 
-fn pair_key(a: u32, b: u32) -> u64 {
+pub(crate) fn pair_key(a: u32, b: u32) -> u64 {
     u64::from(a) << 32 | u64::from(b)
 }
 
@@ -302,6 +307,17 @@ fn pair_volume_minima(
         [place_of(a), place_of(b)],
         ineligible,
     )
+}
+
+/// The widest minima of a pair anywhere (`widest_minima`): an ineligible track lifts the horizontal
+/// one to 5 NM.
+fn widest_of_pair(st: &CaState, either_ineligible: bool) -> (f64, f64) {
+    let h_m = if either_ineligible {
+        st.h_max_m
+    } else {
+        st.h_eligible_m
+    };
+    (h_m, st.v_max_ft)
 }
 
 /// Midpoint of two longitudes, degrees, across the antimeridian.
@@ -341,7 +357,7 @@ fn track_flags(o: &CaTrack) -> u16 {
 }
 
 /// The alert of a pair first seen in conflict at `t_ns`.
-fn new_alert(addr_a: u32, addr_b: u32, t_ns: i64, p: &Prediction) -> Alert {
+pub(crate) fn new_alert(addr_a: u32, addr_b: u32, t_ns: i64, p: &Prediction) -> Alert {
     Alert {
         addr_a,
         addr_b,
@@ -364,6 +380,7 @@ fn new_alert(addr_a: u32, addr_b: u32, t_ns: i64, p: &Prediction) -> Alert {
         ticks_unevaluated: 0,
         flags: 0,
         ground_either: 0,
+        later_ds: 0,
         area_shown: 0,
     }
 }
@@ -384,6 +401,7 @@ pub(crate) struct Seen {
     pub(crate) ground_either: bool,
     /// What [`Alert::area_shown`] is after this cycle.
     pub(crate) area_shown: u32,
+    pub(crate) by: LostBy,
 }
 
 /// A separation, metres, within which every point of the chart of a frame is inside its domain
@@ -449,6 +467,21 @@ pub(crate) fn track_ranges(
     (own(tracks.0), own(tracks.1))
 }
 
+/// The vertical separation and rates of a pair of known altitudes when a rate is unknown or an
+/// altitude is aged ([`rate_range_bound`]).
+pub(crate) fn vertical_bound(
+    st: &CaState,
+    tracks: (&CaTrack, &CaTrack),
+) -> Option<(f64, (f64, f64), f64)> {
+    rate_range_bound(
+        (tracks.0.alt_ft, tracks.1.alt_ft),
+        (tracks.0.vrate_fpm, tracks.1.vrate_fpm),
+        (tracks.0.alt_age_ds, tracks.1.alt_age_ds),
+        track_ranges(st.cfg.vrate_bound_fpm, tracks),
+        track_drift(tracks),
+    )
+}
+
 pub(crate) fn predict_pair(
     st: &CaState,
     tracks: (&CaTrack, &CaTrack),
@@ -458,13 +491,7 @@ pub(crate) fn predict_pair(
 ) -> Option<Prediction> {
     let ((x, y), (vx, vy)) = rel;
     let (h_eff, v_eff) = limits;
-    let bound = rate_range_bound(
-        (tracks.0.alt_ft, tracks.1.alt_ft),
-        (tracks.0.vrate_fpm, tracks.1.vrate_fpm),
-        (tracks.0.alt_age_ds, tracks.1.alt_age_ds),
-        track_ranges(st.cfg.vrate_bound_fpm, tracks),
-        track_drift(tracks),
-    );
+    let bound = vertical_bound(st, tracks);
     match (vert, bound) {
         (None, Some(vertical)) => {
             let hs = horizontal_span(x, y, vx, vy, h_eff, st.look_ahead_s)?;
@@ -478,26 +505,6 @@ pub(crate) fn predict_pair(
         }
         _ => predict(x, y, vx, vy, h_eff, vert, st.look_ahead_s),
     }
-}
-
-/// The predictions of [`predict_pair`] with the vertical limit `v_min`, and with what one coasting or
-/// uncertain track adds to it, each only where `v_eff` has more.
-fn predict_with_less(
-    st: &CaState,
-    tracks: (&CaTrack, &CaTrack),
-    rel: ((f64, f64), (f64, f64)),
-    (h_eff, v_eff, v_min): (f64, f64, f64),
-    vert: Option<Vertical>,
-) -> [Option<Prediction>; 2] {
-    [v_min, v_min + COAST_V_ALLOWANCE_FT].map(|limit| {
-        let vert = vert.map(|v| Vertical {
-            v_eff_ft: limit,
-            ..v
-        });
-        (v_eff > limit)
-            .then(|| predict_pair(st, tracks, rel, (h_eff, limit), vert.as_ref()))
-            .flatten()
-    })
 }
 
 /// Whether the pair has no vertical interval of loss, so no conflict whatever the horizontal motion
@@ -516,29 +523,23 @@ fn vertically_clear(
         return false;
     }
     if let Some(z) = vert {
-        return vertical_span(z.dz_ft, z.dvz_fps, z.v_eff_ft, st.look_ahead_s).is_none();
+        return vertical_span(z.dz_ft, z.dvz_fps, v_eff, st.look_ahead_s).is_none();
     }
     if !(tracks.0.vrate_fpm.is_finite() && tracks.1.vrate_fpm.is_finite()) {
         return false;
     }
-    let aged = rate_range_bound(
-        (tracks.0.alt_ft, tracks.1.alt_ft),
-        (tracks.0.vrate_fpm, tracks.1.vrate_fpm),
-        (tracks.0.alt_age_ds, tracks.1.alt_age_ds),
-        track_ranges(st.cfg.vrate_bound_fpm, tracks),
-        track_drift(tracks),
-    );
+    let aged = vertical_bound(st, tracks);
     aged.is_some_and(|(dz, (lo, hi), moved)| {
         aged_vertical_span(dz, lo, hi, moved, v_eff, st.look_ahead_s).is_none()
     })
 }
 
 /// Exact geometry of one candidate pair, and the alert it opens or extends. False if the pair
-/// could not be evaluated (a projection failed).
+/// could not be evaluated (a projection failed). `tall` is [`tall_band`] of the configuration.
 fn evaluate(
     st: &mut CaState,
-    i: usize,
-    j: usize,
+    (i, j): (usize, usize),
+    tall: (f64, f64),
     t_ns: i64,
     stats: &mut CycleStats,
     inhibits: &mut Option<&mut InhibitTable>,
@@ -578,21 +579,17 @@ fn evaluate(
     let mid_alt = (f64::from(oi.alt_ft) + f64::from(oj.alt_ft)) / 2.0;
     let lat_e7 = oa_ieee::round((oi.lat_deg + oj.lat_deg) / 2.0 * 1.0e7) as i32;
     let lon_e7 = oa_ieee::round(mid_lon(oi.lon_deg, oj.lon_deg) * 1.0e7) as i32;
-    let (h_min, v_min) = pair_volume_minima(&st.cfg, &oi, &oj, lat_e7, lon_e7);
-    let h_eff = h_min + f64::from(oi.r95_m) + f64::from(oj.r95_m);
-    let mut v_eff = v_min;
-    for o in [&oi, &oj] {
-        if o.flags & F_COAST != 0 || o.flags & F_UNCERTAIN != 0 {
-            v_eff += COAST_V_ALLOWANCE_FT;
-        }
-    }
+    let present = pair_volume_minima(&st.cfg, &oi, &oj, lat_e7, lon_e7);
+    let allowance = allowance_of([&oi, &oj]);
+    let widest = widest_of_pair(st, (oi.flags | oj.flags) & F_SEP_INELIGIBLE != 0);
+    let widest = widest_in_reach(st, (&oi, &oj), present.1, tall, widest);
     let mut flags = track_flags(&oi) | track_flags(&oj);
     let rate_known = oi.vrate_fpm.is_finite() && oj.vrate_fpm.is_finite();
     let vert =
         (alt_known && rate_known && !aged_known(&oi) && !aged_known(&oj)).then(|| Vertical {
             dz_ft: f64::from(oj.alt_ft) - f64::from(oi.alt_ft),
             dvz_fps: (f64::from(oj.vrate_fpm) - f64::from(oi.vrate_fpm)) / 60.0,
-            v_eff_ft: v_eff,
+            v_eff_ft: widest.1 + allowance.1,
         });
     // A pair whose vertical loss interval is empty has no conflict whatever the horizontal motion
     // is: `predict` is `conflict_span` then more, `conflict_span` is `combine_spans` of the
@@ -603,7 +600,12 @@ fn evaluate(
     // outside the chart, which a separation within `CHART_HOLDS_M` rules out, so the skip is
     // taken only then: a pair the original would have failed is still failed. Nothing between
     // here and `predict` writes to `stats` when the vertical part is known.
-    if vertically_clear(st, (&oi, &oj), vert.as_ref(), (h_now, v_eff)) {
+    if vertically_clear(
+        st,
+        (&oi, &oj),
+        vert.as_ref(),
+        (h_now, widest.1 + allowance.1),
+    ) {
         return true;
     }
     // The velocity of track `i` at its own frame's origin is a function of the track alone: the
@@ -651,16 +653,23 @@ fn evaluate(
             stats.alt_unknown_pairs += 1;
         }
     }
-    let bounded = rate_range_bound(
-        (oi.alt_ft, oj.alt_ft),
-        (oi.vrate_fpm, oj.vrate_fpm),
-        (oi.alt_age_ds, oj.alt_age_ds),
-        track_ranges(st.cfg.vrate_bound_fpm, (&oi, &oj)),
-        track_drift((&oi, &oj)),
-    )
-    .is_some();
-    let rel = ((x, y), (vjx - vix, vjy - viy));
-    let Some(p) = predict_pair(st, (&oi, &oj), rel, (h_eff, v_eff), vert.as_ref()) else {
+    let bounded = vertical_bound(st, (&oi, &oj)).is_some();
+    let motion = Motion {
+        frame: fi,
+        second: (x, y),
+        velocities: ((vix, viy), (vjx, vjy)),
+        vrate_bound_fpm: st.cfg.vrate_bound_fpm,
+    };
+    let pair = Pair {
+        st,
+        tracks: [&oi, &oj],
+        motion: &motion,
+        vert: vert.as_ref(),
+        allowance,
+    };
+    let (loss, widest, unlooked) = pair.loss_in_budget(present, widest, stats);
+    let Some(loss) = loss else {
+        unlooked.then(|| keep_for_later_place(st, oi.addr, oj.addr, t_ns));
         return true;
     };
     stats.in_conflict += 1;
@@ -675,11 +684,11 @@ fn evaluate(
     }
     let mut seen = Seen {
         t_ns,
-        p,
+        p: loss.p,
         h_now_m: h_now,
-        h_eff_m: h_eff,
+        h_eff_m: loss.minima.0 + allowance.0,
         v_eff_ft: if vert.is_some() || bounded {
-            v_eff
+            loss.minima.1 + allowance.1
         } else {
             f64::NAN
         },
@@ -689,21 +698,14 @@ fn evaluate(
         flags,
         ground_either: oi.ground == ON_GROUND || oj.ground == ON_GROUND,
         area_shown: 0,
+        by: LostBy::of(&loss, present),
     };
     if let Some(table) = inhibits.as_deref_mut() {
-        let motion = Motion {
-            frame: fi,
-            second: (x, y),
-            velocities: ((vix, viy), (vjx, vjy)),
-            vrate_bound_fpm: st.cfg.vrate_bound_fpm,
-            lesser: predict_with_less(st, (&oi, &oj), rel, (h_eff, v_eff, v_min), vert),
-        };
         if control_suppressed(
-            st,
             table,
-            [&oi, &oj],
+            &pair,
+            (loss, present, widest, unlooked),
             &mut seen,
-            &motion,
             stats,
             CONTROL_LOOKUP_WORK_MAX,
         ) {
@@ -717,18 +719,18 @@ fn evaluate(
     true
 }
 
-/// True if the facility's controls hide the alert of the pair `[oi, oj]` seen as `seen`, in which
-/// the alert's `area_shown` after this cycle is left; the
+/// True if the facility's controls hide the alert of the pair seen as `seen`, for its `loss` by the minima
+/// `present` and `widest` of [`Pair::loss`], and `unlooked` when a later place was left out. In `seen` the alert's `area_shown` after this cycle is left; the
 /// lookups' refusals (a `control_work_budget` under the lookup's worst case, which the cycle never gives), and dropped records are counted in `stats`.
 fn control_suppressed(
-    st: &CaState,
     table: &mut InhibitTable,
-    [oi, oj]: [&CaTrack; 2],
+    pair: &Pair<'_>,
+    (loss, present, widest, unlooked): (Loss, (f64, f64), (f64, f64), bool),
     seen: &mut Seen,
-    motion: &Motion,
     stats: &mut CycleStats,
     control_work_budget: u32,
 ) -> bool {
+    let (st, [oi, oj]) = (pair.st, pair.tracks);
     let key = pair_key(oi.addr, oj.addr);
     // `open` is kept sorted by pair key (see `record`), so the alert of the pair is found by search:
     // a scan of every open alert for every pair in conflict was quadratic in a frame of conflicts.
@@ -737,6 +739,13 @@ fn control_suppressed(
         .binary_search_by_key(&key, |a| pair_key(a.addr_a, a.addr_b))
         .ok()
         .and_then(|at| st.open.get(at));
+    // Lost by the minima of now, and suppressed while those would not have shown it: as if it had no alert.
+    let existing = existing.filter(|a| {
+        if seen.by == LostBy::Now && suppressed_too_soon(table, a, st.before_ns, seen.t_ns) {
+            seen.by = LostBy::NowAnew;
+        }
+        seen.by != LostBy::NowAnew
+    });
     let alert_start_ns = existing.map_or(seen.t_ns, |a| a.start_ns);
     let overflow_before = oa_safety::inhibit::suppressed_overflow(table);
     // Known only when both altitudes are.
@@ -762,7 +771,8 @@ fn control_suppressed(
     let mut area = inhibit_pair_holders(table, &candidate, &[]);
     let mut partly = false;
     if area.count > 0 {
-        let (places, n) = all_loss_places(motion, [oi, oj], &seen.p);
+        let [none, one] = pair.lesser_losses(present, widest, stats);
+        let (places, n) = all_loss_places(pair.motion, [oi, oj], [Some(loss), none, one]);
         let places = places.get(..n).unwrap_or(&places);
         area = inhibit_pair_holders(table, &candidate, places.as_flattened());
         // An area over the pair now holds a loss that is now.
@@ -771,6 +781,11 @@ fn control_suppressed(
                 || places
                     .iter()
                     .any(|six| inhibit_pair_holders(table, &candidate, six).count > 0));
+    }
+    // A later place, not looked at, may be what the alert is shown for: no area hides it for want of that.
+    if unlooked && existing.is_some_and(|a| a.flags & AF_SUPPRESSED == 0) {
+        partly |= area.count > 0;
+        area.count = 0;
     }
     let area_shown = existing.map_or(0, |a| a.area_shown);
     let (mut controlled, area_shown) = area_hides(area_shown, area.count > 0, partly, seen.t_ns);
@@ -801,55 +816,6 @@ pub(crate) struct Deferred {
     pub(crate) seen: Seen,
 }
 
-/// The pairs that found the open table full in the first pass, now that every alert in conflict
-/// this cycle, and every alert the cycle keeps alive, is known: each takes the place of the held
-/// alert with the oldest last conflict, which is finished into the log as if its hold had run out
-/// (counted in `open_evicted`), or is dropped and counted when there is none. When every held
-/// alert is under the 3 s display hold the oldest is still the one evicted: it leaves the scope
-/// early (OA-CA-076).
-fn second_pass(st: &mut CaState, stats: &mut CycleStats, alerts: &mut AlertLog) {
-    let mut k = 0;
-    while let Some(d) = st.deferred.get(k).copied() {
-        k += 1;
-        let key = pair_key(d.addr_a, d.addr_b);
-        let search =
-            |open: &[Alert]| open.binary_search_by_key(&key, |a| pair_key(a.addr_a, a.addr_b));
-        let Err(mut p) = search(&st.open) else {
-            continue;
-        };
-        if st.open.len() >= st.cfg.max_open {
-            let Some(oldest) = oldest_held(&st.open, d.seen.t_ns) else {
-                stats.open_dropped += 1;
-                continue;
-            };
-            let evicted = st.open.remove(oldest);
-            if !alert_push(alerts, &evicted) {
-                stats.alerts_dropped += 1;
-            }
-            stats.closed += 1;
-            stats.open_evicted += 1;
-            p = search(&st.open).unwrap_or_else(|at| at);
-        }
-        st.open
-            .insert(p, new_alert(d.addr_a, d.addr_b, d.seen.t_ns, &d.seen.p));
-        stats.opened += 1;
-        extend_alert(st, p, &d.seen);
-    }
-    st.deferred.clear();
-}
-
-/// The index of the alert in the table that is only held (its last conflict before `t_ns`) with
-/// the oldest last conflict; the first of equals, so the choice is the same on every run.
-fn oldest_held(open: &[Alert], t_ns: i64) -> Option<usize> {
-    let mut best: Option<(usize, i64)> = None;
-    for (k, a) in open.iter().enumerate() {
-        if a.end_ns < t_ns && best.is_none_or(|(_, e)| a.end_ns < e) {
-            best = Some((k, a.end_ns));
-        }
-    }
-    best.map(|(k, _)| k)
-}
-
 /// Opens the alert of a pair in conflict or extends the one open. A pair entering conflict while
 /// the table is full waits for the second pass of the cycle ([`second_pass`]); it is dropped and
 /// counted here only when the room it waits in is itself full (OA-CA-076).
@@ -859,18 +825,16 @@ fn record(st: &mut CaState, oi: &CaTrack, oj: &CaTrack, s: &Seen, stats: &mut Cy
         .open
         .binary_search_by_key(&key, |a| pair_key(a.addr_a, a.addr_b))
     {
-        Ok(at) => extend_alert(st, at, s),
-        Err(p) => {
-            if st.open.len() >= st.cfg.max_open {
-                if st.deferred.len() < st.cfg.max_open {
-                    st.deferred.push(Deferred {
-                        addr_a: oi.addr,
-                        addr_b: oj.addr,
-                        seen: *s,
-                    });
-                } else {
-                    stats.open_dropped += 1;
-                }
+        Ok(at) if s.by != LostBy::NowAnew => extend_alert(st, at, s),
+        found => {
+            let p = found.unwrap_or_else(|p| p);
+            if found.is_ok() || st.open.len() >= st.cfg.max_open {
+                let d = Deferred {
+                    addr_a: oi.addr,
+                    addr_b: oj.addr,
+                    seen: *s,
+                };
+                defer(st, d, stats);
                 return;
             }
             st.open.insert(p, new_alert(oi.addr, oj.addr, s.t_ns, &s.p));
@@ -881,10 +845,11 @@ fn record(st: &mut CaState, oi: &CaTrack, oj: &CaTrack, s: &Seen, stats: &mut Cy
 }
 
 /// Takes one cycle in conflict into the open alert at `at`.
-fn extend_alert(st: &mut CaState, at: usize, s: &Seen) {
+pub(crate) fn extend_alert(st: &mut CaState, at: usize, s: &Seen) {
     let Some(a) = st.open.get_mut(at) else {
         return;
     };
+    a.later_ds = later_after(a, s.by, s.t_ns);
     a.end_ns = s.t_ns;
     a.ticks_conflict = a.ticks_conflict.saturating_add(1);
     if s.p.now {
@@ -932,6 +897,19 @@ fn keep_alive(st: &mut CaState, a: u32, b: u32, t_ns: i64) {
     }
 }
 
+/// [`keep_alive`] for a pair not in conflict by the minima of now, a later place of which was not looked at.
+fn keep_for_later_place(st: &mut CaState, a: u32, b: u32, t_ns: i64) {
+    if let Ok(p) = st
+        .open
+        .binary_search_by_key(&pair_key(a, b), |x| pair_key(x.addr_a, x.addr_b))
+    {
+        if let Some(o) = st.open.get_mut(p) {
+            o.later_ds = later_after(o, LostBy::Later, t_ns);
+        }
+    }
+    keep_alive(st, a, b, t_ns);
+}
+
 /// Raises the loss of a known altitude (M5 rule 4), once per loss: a track whose previous cycle
 /// had an altitude and whose row now has none. The memory is replaced by this cycle's rows, so
 /// the event is raised again only after the altitude has come back and gone again.
@@ -977,6 +955,7 @@ fn sat32(x: u64) -> u32 {
 fn shortfalls(s: &CycleStats) -> (u64, u64) {
     let work = s
         .not_evaluated
+        .saturating_add(s.not_looked_ahead)
         .saturating_add(s.tracks_unscanned)
         .saturating_add(s.rows_over_capacity)
         .saturating_add(s.open_dropped)
@@ -1142,7 +1121,7 @@ fn ca_cycle_body(
         };
     }
     st.started = true;
-    st.last_ns = t_ns;
+    st.before_ns = core::mem::replace(&mut st.last_ns, t_ns);
     stats.cycles = 1;
     stats.rows_lost_upstream = core::mem::take(&mut st.lost_input);
     stats.count_overflow = core::mem::take(&mut st.lost_input_overflow);
@@ -1165,14 +1144,15 @@ fn ca_cycle_body(
     advance_rotation(st, &stats);
     let n_eval = st.cands.len().min(st.cfg.eval_budget);
     sort_for_evaluation(st, n_eval);
+    let tall = tall_band(&st.cfg);
     for k in 0..n_eval {
         let Some(c) = st.cands.get(k).copied() else {
             break;
         };
         if evaluate(
             st,
-            c.i as usize,
-            c.j as usize,
+            (c.i as usize, c.j as usize),
+            tall,
             t_ns,
             &mut stats,
             &mut inhibits,
@@ -1285,12 +1265,7 @@ fn time_to_reach(st: &CaState, c: &Cand) -> f64 {
             .get(k)
             .is_some_and(|o| o.flags & F_SEP_INELIGIBLE != 0)
     };
-    // The widest limit of this pair: an ineligible track lifts it to 5 NM (`widest_minima`).
-    let limit = if ineligible(i) || ineligible(j) {
-        st.h_max_m
-    } else {
-        st.h_eligible_m
-    };
+    let (limit, _) = widest_of_pair(st, ineligible(i) || ineligible(j));
     let wide = limit + radius(i) + radius(j);
     let gap = oa_ieee::sqrt(c.d2 as f64) - wide;
     let closing = speed(i) + speed(j);
@@ -1493,9 +1468,11 @@ mod lifetime_stats_tests {
 #[allow(clippy::unwrap_used)]
 mod control_tests {
     use super::{control_suppressed, Seen};
+    use crate::ahead::{Loss, Pair};
     use crate::area_hide::Motion;
     use crate::ca_new;
     use crate::solve::Prediction;
+    use crate::standing::LostBy;
     use crate::types::{Area, CaConfig, CaTrack, CycleStats, Volume, AIRBORNE, MAX_VOLUMES};
     use oa_safety::inhibit::{inhibits_new, CONTROL_LOOKUP_WORK_MAX};
 
@@ -1549,6 +1526,7 @@ mod control_tests {
             flags: 0,
             ground_either: false,
             area_shown: 0,
+            by: LostBy::Now,
         }
     }
 
@@ -1583,7 +1561,19 @@ mod control_tests {
             second: (0.0, 0.0),
             velocities: ((0.0, 0.0), (0.0, 0.0)),
             vrate_bound_fpm: 8_000.0,
-            lesser: [None, None],
+        };
+        let pair = Pair {
+            st: &st,
+            tracks: [&a, &b],
+            motion: &motion,
+            vert: None,
+            allowance: (0.0, 0.0),
+        };
+        let minima = (5_000.0, 300.0);
+        let loss = Loss {
+            p: seen().p,
+            minima,
+            present_loss_s: None,
         };
         let mut stats = CycleStats {
             control_lookup_refused: 5,
@@ -1596,11 +1586,10 @@ mod control_tests {
             (u32::MAX, 7),
         ] {
             let controlled = control_suppressed(
-                &st,
                 &mut table,
-                [&a, &b],
+                &pair,
+                (loss, minima, minima, false),
                 &mut seen(),
-                &motion,
                 &mut stats,
                 budget,
             );
@@ -1681,14 +1670,15 @@ mod stage_timing_tests {
                 sort_for_evaluation(&mut st, n_eval);
                 let t4 = Instant::now();
                 let mut inhibits = None;
+                let tall = tall_band(&st.cfg);
                 for k in 0..n_eval {
                     let Some(cand) = st.cands.get(k).copied() else {
                         break;
                     };
                     evaluate(
                         &mut st,
-                        cand.i as usize,
-                        cand.j as usize,
+                        (cand.i as usize, cand.j as usize),
+                        tall,
                         t_ns,
                         &mut stats,
                         &mut inhibits,

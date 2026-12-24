@@ -30,8 +30,8 @@ in the crate; the tests use made-up values.
 3. **Minima.** A volume gives the minima of a place, with a required default volume for a place
    outside every listed one. A pair has three: where each aircraft is, by its own position and
    altitude, and the midpoint at the mean altitude. Its horizontal minimum is the largest of the three, and
-   so, by itself, is its vertical one (OA-CA-008). They are the places now, not where the pair will
-   meet. A poor track widens them: both 95 % radii are added to the
+   so, by itself, is its vertical one (OA-CA-008). Where the pair will be at places with larger ones,
+   it is judged by those there (OA-CA-070, `ahead`). A poor track widens them: both 95 % radii are added to the
    horizontal minimum, and `COAST_V_ALLOWANCE_FT` to the vertical for each coasting or uncertain
    track. A pair with an altitude unknown on either track is tested horizontally only and
    carries `AF_ALT_UNKNOWN`.

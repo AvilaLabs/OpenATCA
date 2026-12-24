@@ -56,6 +56,12 @@ pub struct Counters {
     pub ca_candidates: u64,
     pub ca_candidates_dropped: u64,
     pub ca_not_evaluated: u64,
+    /// The pairs looked ahead for at later places, the walks of them that went on in steps, their work, and
+    /// the pairs left out once that was done.
+    pub ca_ahead_pairs: u64,
+    pub ca_ahead_stepped: u64,
+    pub ca_ahead_work: u64,
+    pub ca_not_looked_ahead: u64,
     pub ca_grid_work: u64,
     pub ca_work_short: u64,
     pub ca_input_short: u64,
@@ -229,6 +235,10 @@ pub fn counters_of(frame: &RegionalFrame, previous_rows: &mut u64) -> Counters {
         ca_candidates: ca.candidates,
         ca_candidates_dropped: ca.candidates_dropped,
         ca_not_evaluated: ca.not_evaluated,
+        ca_ahead_pairs: ca.ahead_pairs,
+        ca_ahead_stepped: ca.ahead_stepped,
+        ca_ahead_work: ca.ahead_work,
+        ca_not_looked_ahead: ca.not_looked_ahead,
         ca_grid_work: ca.grid_work,
         ca_work_short: s.ca_work_short,
         ca_input_short: s.ca_input_short,
@@ -808,7 +818,7 @@ pub fn report_body(result: &RunResult) -> String {
         "displayed on the scope",
         four(spread(result, |f| u64::from(f.displayed))),
     );
-    let picks: [CounterRow; 25] = [
+    let picks: [CounterRow; 29] = [
         ("tracker capacity_refused", true, |c| {
             c.tracker_capacity_refused
         }),
@@ -829,6 +839,10 @@ pub fn report_body(result: &RunResult) -> String {
         ("CA pairs evaluated / frame", false, |c| evaluated_of(c)),
         ("CA candidates_dropped", true, |c| c.ca_candidates_dropped),
         ("CA not_evaluated", true, |c| c.ca_not_evaluated),
+        ("CA pairs ahead / frame", false, |c| c.ca_ahead_pairs),
+        ("CA ahead stepped / frame", false, |c| c.ca_ahead_stepped),
+        ("CA ahead work / frame", false, |c| c.ca_ahead_work),
+        ("CA not_looked_ahead", true, |c| c.ca_not_looked_ahead),
         ("CA grid_work / frame", false, |c| c.ca_grid_work),
         ("CA work_short", true, |c| c.ca_work_short),
         ("CA input_short", true, |c| c.ca_input_short),

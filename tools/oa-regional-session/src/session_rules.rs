@@ -16,7 +16,11 @@
 //! | 4 | a display report is taken whatever its length up to the 1,024 items it can hold, and says what it left out; one of more than 672 was refused unless the engine had made one as long itself (OA-DIF-053) |
 //! | 5 | the strip names the aircraft with a special use airspace alert, which it did not (OA-DSP-202) |
 //! | 6 | with a position known, the lists have its alerts first within each grade and a full one says how many of them it leaves off; the lists were the same for every position (OA-DSP-203) |
+//! | 7 | conflict alert: a pair is also lost by the minima of the place it will be at (OA-CA-070), where it was by those of where it is; and an area inhibit hides a pair with a coasting track only when it also holds the loss predicted with less of the coast allowance (OA-CA-035), where that with all of it was enough |
 //! | 8 | the strip tells of a hold with no EFC or altitude entered from 5 minutes before its fix, which it did not (OA-FLT-087) |
+//!
+//! The coast rule was in the program before its number: a log that names 4 to 6 can be of a run that had
+//! it, and its replay then says a change that is none.
 
 use crate::input_log::{Applied, Evidence, LogInput, Outcome};
 use crate::input_log_codec::{CodecError, Dec, Enc};
@@ -30,6 +34,9 @@ pub(crate) const KIND: u8 = 57;
 
 /// The rules of this build.
 pub const PRESENT: u16 = HOLD_NEAR_FIX;
+
+/// The first rules with the minima of the place ahead and the coast rule of an area inhibit.
+pub(crate) const MEETING: u16 = 7;
 
 /// The first rules whose strip has the `SUA` line.
 pub(crate) const SUA_LINE: u16 = 5;
@@ -46,7 +53,8 @@ pub(crate) const HOLD_NEAR_FIX: u16 = 8;
 pub(crate) struct SessionRules {
     /// 0 until the log names one.
     pub(crate) named: u16,
-    /// A conflict-alert area inhibit was made: the rules before 1 hid other alerts under it.
+    /// A conflict-alert area inhibit was made: the rules before 1 hid other alerts under it, and those
+    /// before 7 other alerts of coasting tracks.
     pub(crate) area_inhibit: bool,
     /// Two cutoffs in turn were over 60 s apart: the rules before 3 refused the later one.
     pub(crate) long_gap: bool,
@@ -104,7 +112,7 @@ pub(crate) fn set_session_separation(
 
 /// What a replay says first when its log was run under earlier rules that can have judged this
 /// session otherwise, one text for each change; none when they are the present ones or cannot have.
-pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>; 7] {
+pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>; 9] {
     let rules = crate::runtime::regional_rules(runtime);
     let gap = (rules.named < 3 && rules.long_gap).then_some(GAP_RULE_CHANGED);
     let long = runtime.display_report_counts().long > 0;
@@ -115,9 +123,10 @@ pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>;
     let told = crate::runtime::regional_hold_told(runtime);
     let hold = (rules.named < HOLD_NEAR_FIX && told).then_some(HOLD_NEAR_FIX_ADDED);
     let Some(config) = crate::runtime::regional_ca_config_in_use(runtime) else {
-        return [None, None, gap, report, sua, own, hold];
+        return [None, None, gap, report, sua, own, None, None, hold];
     };
-    let alert = rules.area_inhibit || oa_ca::vertical_minima_differ(config);
+    let (horizontal, vertical) = oa_ca::minima_differ(config);
+    let alert = rules.area_inhibit || vertical;
     let probe = ProbeMinima::of(config).widest_ft() > PROBE_VERTICAL_FT;
     [
         (rules.named < 1 && alert).then_some(CONFLICT_RULE_CHANGED),
@@ -126,6 +135,8 @@ pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>;
         report,
         sua,
         own,
+        (rules.named < MEETING && (horizontal || vertical)).then_some(MEETING_RULE_CHANGED),
+        (rules.named < MEETING && rules.area_inhibit).then_some(COAST_RULE_CHANGED),
         hold,
     ]
 }
@@ -165,6 +176,17 @@ pub(crate) const OWN_FIRST_CHANGED: &str = "ALERT LIST RULE CHANGED: the log is 
 were the same for every position, and its session had a position with alerts of its own. The replay \
 lists those first within each grade (OA-DSP-203). Its frames and picture differ from the run's; its \
 alerts do not.";
+
+pub(crate) const MEETING_RULE_CHANGED: &str = "CONFLICT ALERT RULE CHANGED: the log names no \
+rules, or rules before 7, so its run judged a pair for its whole look-ahead by the minima of where \
+its aircraft were. It is replayed under rules 7: by the larger minima of where they will be, too \
+(OA-CA-070). The replay may have alerts the run did not, and alerts that begin sooner.";
+
+pub(crate) const COAST_RULE_CHANGED: &str = "AREA INHIBIT RULE CHANGED: the log names no rules, or \
+rules before 7, and holds an area inhibit of conflict alert. Its run may have hidden a pair with a \
+coasting track for the loss predicted with the whole coast allowance alone. It is replayed under rules \
+7: the inhibit must also hold the loss predicted with less of it (OA-CA-035). The replay may show \
+alerts the run hid, and hide some for the first time later or show them again.";
 
 pub(crate) const HOLD_NEAR_FIX_ADDED: &str = "STRIP RULE CHANGED: the log is of rules under which the \
 strip did not tell of a hold with no EFC or altitude entered as its aircraft neared the fix, and its \

@@ -96,6 +96,8 @@ pub struct CaState {
     pub(crate) alt_prev: Vec<AltRec>,
     pub(crate) alt_next: Vec<AltRec>,
     pub(crate) last_ns: i64,
+    /// The time of the cycle before the last.
+    pub(crate) before_ns: i64,
     pub(crate) started: bool,
     pub(crate) totals: CycleStats,
     /// Rows lost before reaching the next cycle, told by the caller.
@@ -109,6 +111,8 @@ pub struct CaState {
     pub(crate) scan_from: u32,
     /// The most grid work one track's search spent in the last cycle (`TRACK_WORK_CAP` limits it).
     pub(crate) track_work_max: u64,
+    /// [`crate::ahead::WORK_MAX`]; less in a test.
+    pub(crate) ahead_work_max: u64,
     /// The pairs that entered conflict while the open table was full, with what their evaluation saw,
     /// for the end of the cycle (`second_pass`); empty between cycles.
     pub(crate) deferred: Vec<crate::cycle::Deferred>,
@@ -146,6 +150,7 @@ pub fn ca_checkpoint(state: &CaState) -> Option<CaState> {
         alt_prev: checkpoint_vec(&state.alt_prev, state.cfg.max_tracks)?,
         alt_next: checkpoint_vec(&state.alt_next, state.cfg.max_tracks)?,
         last_ns: state.last_ns,
+        before_ns: state.before_ns,
         started: state.started,
         totals: state.totals,
         lost_input: state.lost_input,
@@ -153,6 +158,7 @@ pub fn ca_checkpoint(state: &CaState) -> Option<CaState> {
         rot: state.rot,
         scan_from: state.scan_from,
         track_work_max: state.track_work_max,
+        ahead_work_max: state.ahead_work_max,
         deferred: checkpoint_vec(&state.deferred, state.cfg.max_open)?,
         untracked: checkpoint_vec(&state.untracked, state.cfg.max_tracks)?,
     })
@@ -382,6 +388,7 @@ pub fn ca_new(cfg: &CaConfig) -> Result<CaState, &'static str> {
         alt_prev: table(cfg.max_tracks)?,
         alt_next: table(cfg.max_tracks)?,
         last_ns: i64::MIN,
+        before_ns: i64::MIN,
         started: false,
         totals: CycleStats::default(),
         lost_input: 0,
@@ -389,6 +396,7 @@ pub fn ca_new(cfg: &CaConfig) -> Result<CaState, &'static str> {
         rot: 0,
         scan_from: 0,
         track_work_max: 0,
+        ahead_work_max: crate::ahead::WORK_MAX,
         // Reserved here so a shortfall shows at start, but not lent to the start-time touch: its pages
         // are written only in a cycle that finds the open table full.
         deferred: table::<crate::cycle::Deferred>(cfg.max_open)?,
@@ -498,6 +506,13 @@ pub fn ca_set_untracked(st: &mut CaState, addresses: &[u32]) -> usize {
 /// ended is read unsorted: end it before the cycle. Never allocates.
 pub fn ca_untracked_begin(st: &mut CaState) {
     st.untracked.clear();
+}
+
+/// Judges every pair by the minima of where it is only, from the next cycle on, so that a test can hold the
+/// minima of a later place (OA-CA-070) against what there would be without them.
+#[doc(hidden)]
+pub fn ca_judge_by_now_only(st: &mut CaState) {
+    st.ahead_work_max = 0;
 }
 
 /// Names `address` untracked for the next cycle. False when the table has no room (as many as

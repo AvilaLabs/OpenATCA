@@ -51,6 +51,7 @@ compile_error!("core supports native64 and audited wasm32-unknown-unknown only")
 
 extern crate alloc;
 
+mod ahead;
 mod area_hide;
 mod cycle;
 pub mod grade;
@@ -62,7 +63,9 @@ mod probe_bound;
 pub mod probe_minima;
 mod rename;
 pub mod solve;
+mod standing;
 mod state;
+mod stretch;
 mod types;
 mod volume;
 
@@ -74,9 +77,10 @@ pub use preset::{ca_preset_apply, ca_preset_parse, CaPreset, PresetError, CA_PRE
 pub use rename::{ca_rename_key, CaRenamed};
 pub use state::{
     alert_log_clear, alert_log_new, ca_buffers, ca_check, ca_checkpoint, ca_clamped,
-    ca_last_max_track_work, ca_new, ca_note_lost_input, ca_open, ca_open_len, ca_set_untracked,
-    ca_tables_mut, ca_totals, ca_untracked_begin, ca_untracked_end, ca_untracked_push,
-    event_log_clear, event_log_new, AltRec, CaBuffers, CaState, CaTables, Cand, R95_CAP_M,
+    ca_judge_by_now_only, ca_last_max_track_work, ca_new, ca_note_lost_input, ca_open, ca_open_len,
+    ca_set_untracked, ca_tables_mut, ca_totals, ca_untracked_begin, ca_untracked_end,
+    ca_untracked_push, event_log_clear, event_log_new, AltRec, CaBuffers, CaState, CaTables, Cand,
+    R95_CAP_M,
 };
 pub use types::{
     Alert, AlertLog, AltLost, Area, CaConfig, CaTrack, CycleStats, EventLog, Volume,
@@ -89,10 +93,14 @@ pub use types::{
     TRACKER_RANGE_STEP_FPM,
 };
 pub use volume::{
-    has_reduced_minimum, in_reduced_position, in_three_nm_area, pair_minima, pair_minima_over,
-    vertical_minima_differ, volume_maxima, volume_minima, widest_minima, Place,
+    has_reduced_minimum, in_reduced_position, in_three_nm_area, minima_differ, pair_minima,
+    pair_minima_over, volume_maxima, volume_minima, widest_minima, Place,
 };
 
+#[cfg(test)]
+mod ahead_oracle;
+#[cfg(test)]
+mod ahead_work_tests;
 #[cfg(test)]
 mod cycle_equiv;
 #[cfg(test)]
@@ -101,3 +109,5 @@ mod cycle_oracle;
 mod cycle_overflow_tests;
 #[cfg(test)]
 mod probe_minima_tests;
+#[cfg(test)]
+mod standing_tests;

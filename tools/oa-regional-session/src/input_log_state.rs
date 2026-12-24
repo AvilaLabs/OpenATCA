@@ -169,6 +169,7 @@ fn alert(w: &mut DigestWriter, value: &Alert) {
         ticks_unevaluated,
         flags,
         ground_either,
+        later_ds,
         area_shown,
     } = value;
     w.u32(*addr_a);
@@ -192,8 +193,10 @@ fn alert(w: &mut DigestWriter, value: &Alert) {
     w.u32(*ticks_unevaluated);
     w.u16(*flags);
     w.u8(*ground_either);
-    // Only where an area inhibit has hidden the alert: every other digest is what it was before the
-    // field was.
+    // Only where they are not 0: every other digest is what it was before the fields were.
+    if *later_ds != 0 {
+        w.u8(*later_ds);
+    }
     if *area_shown != 0 {
         w.u32(*area_shown);
     }

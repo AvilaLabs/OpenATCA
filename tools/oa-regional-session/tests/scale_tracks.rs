@@ -214,7 +214,8 @@ fn the_same_seed_gives_the_same_frames_and_a_load_past_capacity_is_counted() {
 /// SHA-256 of every frame's track count, event count and capacity counters of a run, in debug
 /// text (exact for every field); the timing fields of a sample are not in it, nor is the value of
 /// the conflict-alert grid work counter, the one count the scan changed (it no longer pays for
-/// cells with no aircraft).
+/// cells with no aircraft). The counts of the look-ahead by later places are left out where all are zero, as
+/// they are with one minimum everywhere.
 fn counted_digest(result: &RunResult) -> String {
     let mut digest = oa_sha256::Sha256::new();
     for f in &result.frames {
@@ -227,6 +228,9 @@ fn counted_digest(result: &RunResult) -> String {
             let to = from + text[from..].find(|c: char| !c.is_ascii_digit()).unwrap();
             text.replace_range(i..to, "gw: X");
         }
+        let no_ahead =
+            "ca_ahead_pairs: 0, ca_ahead_stepped: 0, ca_ahead_work: 0, ca_not_looked_ahead: 0, ";
+        let text = text.replace(no_ahead, "");
         digest.update(text.as_bytes()).unwrap();
     }
     oa_sha256::to_hex(&digest.finalize())

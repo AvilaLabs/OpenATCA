@@ -9,6 +9,8 @@ use oa_display::core::safety::FeedState;
 use oa_display::core::traffic::{TrafficBlockDetail, TrafficBlockPolicy, TrafficGround, MARK_ISR};
 use oa_track::source_contract::ReportKind;
 
+mod meeting_place;
+
 /// A preset with one 3 NM volume over the synthetic area (40 to 42 N, 88 to 86 W, to 60,000 ft).
 fn preset_bytes() -> Vec<u8> {
     b"OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-2000,60000,1300,300\nmax_alert_suppression_ns=none\nallow_military_group_suppression=false\nvolume=box,400000000,420000000,-880000000,-860000000,-2000,60000,5556,1000\n".to_vec()
