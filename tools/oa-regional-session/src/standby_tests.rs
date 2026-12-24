@@ -116,9 +116,23 @@ fn standing_by(
     std::sync::mpsc::Sender<ReceiptBatch>,
     std::thread::JoinHandle<Ended>,
 ) {
+    standing_by_within(dir, log, ordered, None)
+}
+
+/// As [`standing_by`], with at most `limits` records and bytes in each file of its log.
+fn standing_by_within(
+    dir: &Path,
+    log: &Path,
+    ordered: bool,
+    limits: Option<(u64, u64)>,
+) -> (
+    std::sync::mpsc::Sender<ReceiptBatch>,
+    std::thread::JoinHandle<Ended>,
+) {
     let (log, own_dir) = (log.to_owned(), dir.join("standby"));
     let (heard, feed) = std::sync::mpsc::channel();
     let standby = std::thread::spawn(move || {
+        crate::input_log_file::set_thread_limits(limits);
         let mut frames = Vec::new();
         let closed = AtomicBool::new(false);
         let own = Own {
@@ -217,13 +231,72 @@ fn a_standby_that_joins_late_ends_with_the_log_of_the_live_session() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// Derivation: a file of the live log takes 16 records and the log goes on at half, so with its two rules
+// and 20 cutoffs it is in three files, which begin at the first, seventh and fifteenth cutoff. The standby, there from the start or from the tenth
+// cutoff, goes on with it to the end: each of its files is the live one's, byte for byte, and so is the
+// evidence of each. The second time the first new file could not be made: the live log stays in its
+// file for a while, which the strip says, and the standby reads on there and holds the same records.
+// REQ: OA-REG-076, OA-REG-137
+#[test]
+fn a_standby_goes_on_with_the_live_log_from_file_to_file() {
+    for (joins, refused) in [(1, false), (10, false), (1, true)] {
+        let (dir, _) = written(&format!("standby-files-{joins}-{refused}"));
+        crate::input_log_file::set_thread_limits(Some((16, 1 << 32)));
+        let mut live = Live::new(&dir);
+        crate::input_log_file::set_thread_limits(None);
+        // "Log behind" is a record of the disk's speed, and would fill the files sooner.
+        live.log.set_pacing(crate::durable_sync::Pacing::Unpaced);
+        live.log.set_behind_after_for_test(u64::MAX);
+        live.log.go_on_in_new_files();
+        let first = numbered(&live.path, 1);
+        let unnamed = format!("{}.new-{}", first.display(), std::process::id());
+        if refused {
+            // The try is made and has failed before the next cutoff.
+            live.log.sync_beside_step();
+            std::fs::create_dir(&unnamed).unwrap();
+        }
+        let mut standby = None;
+        for second in 1..=20 {
+            if second == joins {
+                standby = Some(started(&dir, &live.path));
+            }
+            live.step(second);
+            if refused && second == 7 {
+                assert!(!first.exists());
+                std::fs::remove_dir(&unnamed).unwrap();
+            }
+        }
+        let summary = live.log.finish();
+        assert_eq!((&summary.stop, summary.unlogged), (&None, 0));
+        let followed = standby.unwrap().join().unwrap().unwrap();
+        assert!(followed.in_step(), "{}", followed.text());
+        assert_eq!((followed.records, followed.cutoffs), (summary.records, 20));
+        let own = dir.join("standby").join(LOG_FILE);
+        let count = |log: &Path| (0..).take_while(|n| numbered(log, *n).exists()).count();
+        assert_eq!(count(&live.path), 3);
+        if refused {
+            // The standby could make the file the live engine could not.
+            assert_eq!(count(&own), count(&live.path) + 1);
+        } else {
+            assert_eq!(count(&own), count(&live.path));
+            for number in (0..).take(count(&own)) {
+                let (own, live) = (numbered(&own, number), numbered(&live.path, number));
+                assert_eq!(bytes_of(&own).unwrap(), bytes_of(&live).unwrap());
+                let live = bytes_of(evidence_path(&live)).unwrap();
+                assert_eq!(bytes_of(evidence_path(&own)).unwrap(), live);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 // Derivation: the live log may hold 4 records, the two at its start and two cutoffs, and its session
 // makes five. The standby ends at the fourth record and says it is out of step while the session goes
 // on. A stopped log that ends in part of a record, as on a full disk, is held to the record before.
 // REQ: OA-REG-137, OA-REG-078
 #[test]
 fn a_standby_of_a_log_that_stopped_says_it_is_out_of_step() {
-    let (dir, whole) = written("standby-stopped");
+    let (dir, whole) = written("standby-log-stopped");
     crate::input_log_file::set_thread_limits(Some((4, 1 << 32)));
     let mut live = Live::new(&dir);
     crate::input_log_file::set_thread_limits(None);
@@ -309,6 +382,36 @@ fn one_standby_succeeds_an_engine_that_is_gone_and_a_second_is_refused() {
     }
     let refused = begun_again(&live.path);
     assert!(refused.contains("successor file"), "{refused}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: the live log is in its second file from the seventh cutoff, and its engine dies after the
+// tenth. The lock and the successor are beside the first file: the standby finds the lock free at the
+// end of the second, holds all ten cutoffs in the same two files, and is named beside the first.
+// REQ: OA-REG-137, OA-REG-138
+#[test]
+fn a_standby_succeeds_an_engine_that_is_gone_in_the_second_file_of_its_log() {
+    let (dir, _) = written("standby-gone-files");
+    crate::input_log_file::set_thread_limits(Some((16, 1 << 32)));
+    let mut live = Live::new(&dir);
+    crate::input_log_file::set_thread_limits(None);
+    live.log.sync_beside_step();
+    live.log.go_on_in_new_files();
+    let (heard, standby) = standing_by(&dir, &live.path, false);
+    (1..=10).for_each(|second| live.step(second));
+    drop(live.log);
+    drop(heard);
+    let followed = standby.join().unwrap().0.unwrap();
+    assert_eq!((followed.cutoffs, followed.took_over), (10, Some(0)));
+    assert!(followed.engine_gone && followed.in_step());
+    let own = dir.join("standby").join(LOG_FILE);
+    for number in [0, 1] {
+        let own = bytes_of(numbered(&own, number)).unwrap();
+        // Behind them its own log has the step of the frame number.
+        assert!(own.starts_with(&bytes_of(numbered(&live.path, number)).unwrap()));
+    }
+    assert!(!numbered(&live.path, 2).exists());
+    assert!(successor_path(&live.path).exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -409,6 +512,73 @@ fn a_standby_goes_on_from_an_engine_that_died_with_the_pictures_of_an_uninterrup
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// Derivation: a file takes 16 records and a log goes on at half. The live log, with two rules, is in its
+// third file from the fifteenth cutoff, and its engine dies after the seventeenth. The standby takes over
+// with 18 to 22. Its own third file has the live one's three cutoffs, the step of the frame number and the
+// notice of the absence, so it is half full by the twentieth at the latest and the log goes on in a fourth,
+// which the live log never had. The session is then closed and handed to a second standby in the same way,
+// which reads the four files and makes 23 and 24. Each picture is the one of a session nobody interrupted,
+// and the last log holds all 24 cutoffs.
+// REQ: OA-REG-076, OA-REG-138, OA-REG-139
+#[test]
+fn a_takeover_in_the_third_file_of_the_log_goes_on_in_a_fourth_and_so_does_the_next() {
+    let (dir, _) = written("standby-takeover-files");
+    let (whole, second_dir) = (dir.join("whole"), dir.join("second"));
+    std::fs::create_dir(&whole).unwrap();
+    std::fs::create_dir(&second_dir).unwrap();
+    let mut uninterrupted = Live::new(&whole);
+    let limits = Some((16, 1 << 32));
+    crate::input_log_file::set_thread_limits(limits);
+    let mut live = Live::new(&dir);
+    crate::input_log_file::set_thread_limits(None);
+    live.log.sync_beside_step();
+    live.log.go_on_in_new_files();
+    let (heard, standby) = standing_by_within(&dir, &live.path, false, limits);
+    for second in 1..=17 {
+        heard.send(fed(&live.load, second)).unwrap();
+        live.step(second);
+        uninterrupted.step(second);
+    }
+    drop(live.log);
+    for second in 18..=22 {
+        heard.send(fed(&live.load, second)).unwrap();
+    }
+    drop(heard);
+    let mut due = |seconds: std::ops::RangeInclusive<u32>| -> Vec<_> {
+        seconds.map(|s| uninterrupted.shown(s).picture).collect()
+    };
+    let pictures =
+        |frames: &[Shown]| -> Vec<_> { frames.iter().map(|shown| shown.picture.clone()).collect() };
+    let (ended, frames) = standby.join().unwrap();
+    let ended = ended.unwrap();
+    assert_eq!((ended.cutoffs, ended.took_over), (17, Some(5)), "{ended:?}");
+    assert!(ended.engine_gone && ended.in_step() && !ended.feed_lost);
+    assert_eq!(pictures(&frames), due(18..=22));
+    let own = dir.join("standby").join(LOG_FILE);
+    for number in [0, 1, 2] {
+        let live = bytes_of(numbered(&live.path, number)).unwrap();
+        assert!(bytes_of(numbered(&own, number)).unwrap().starts_with(&live));
+    }
+    assert!(!numbered(&live.path, 3).exists() && numbered(&own, 3).exists());
+    assert!(successor_path(&live.path).exists());
+
+    let (heard, standby) = standing_by_within(&second_dir, &own, true, limits);
+    for second in 23..=24 {
+        heard.send(fed(&live.load, second)).unwrap();
+    }
+    drop(heard);
+    let (ended, frames) = standby.join().unwrap();
+    let ended = ended.unwrap();
+    assert_eq!((ended.cutoffs, ended.took_over), (22, Some(2)), "{ended:?}");
+    assert_eq!(pictures(&frames), due(23..=24));
+    assert!(successor_path(&own).exists());
+    let last = second_dir.join("standby").join(LOG_FILE);
+    let again = follow(runtime(LoadVariant::Conus), &last, &dir.join("again")).unwrap();
+    assert!(again.in_step());
+    assert_eq!(again.cutoffs, 24);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // Derivation: a session that its program closes is over, and a standby with the next cutoff in hand does
 // not make it. When the switch was ordered it does. When the live log had stopped, the order is refused
 // with the reason: the session went on after the log, and the standby has none of that.
@@ -446,6 +616,33 @@ fn a_closed_session_goes_on_only_when_the_switch_was_ordered_and_a_stopped_one_n
         assert_eq!(refused, stopped, "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+// Derivation: the live log ends at cutoff 2 and is closed for a switch. The feed had given 23 cutoffs by
+// then, of which a standby holds the newest 20, so it goes on at 4 without cutoff 3: its first frame says so.
+// REQ: OA-REG-142
+#[test]
+fn a_standby_that_goes_on_without_a_cutoff_of_its_feed_says_so_in_its_first_frame() {
+    let (dir, _) = written("standby-lacking");
+    let mut live = Live::new(&dir);
+    let (heard, standby) = standing_by(&dir, &live.path, true);
+    for second in 1..=2 {
+        live.step(second);
+    }
+    for second in 1..=23 {
+        heard.send(fed(&live.load, second)).unwrap();
+    }
+    // The standby takes what its feed gave at each look at the log, some milliseconds apart.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    live.log.finish();
+    drop(heard);
+    let (ended, frames) = standby.join().unwrap();
+    let ended = ended.unwrap();
+    assert!(ended.feed_lost && ended.took_over == Some(5), "{ended:?}");
+    assert_eq!(frames[0].picture.0, fed(&live.load, 4).receipt_ns);
+    let said = "UPDATES MISSED AT THE ENGINE CHANGE - REPORT TO TECHNICIAN";
+    assert!(frames[0].statuses.contains(said), "{}", frames[0].statuses);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// What a standby holds that has the live log to second 2 when its feed gives 23 cutoffs.

@@ -10,7 +10,7 @@ use crate::input_log::{
     defers_digest, replay_stream, Applied, Durable, Evidence, InputSide, LogFault, LogInput,
     LogStop, SessionLog,
 };
-use crate::input_log_set::{EvidenceFiles, LogFiles, LogSource};
+use crate::input_log_set::{has_later_file, EvidenceFiles, LogFiles, LogSource};
 use crate::log_stop::{stop_path, StopFile, StopNote, STOP_FILE};
 use crate::runtime::{
     regional_defer_digests, regional_held_digests, regional_take_held_digests, RegionalRuntime,
@@ -71,7 +71,7 @@ pub(crate) fn create_new(path: &Path) -> Result<File, String> {
 /// Where a log's bytes go: one file, or the rolling window of compressed chunks.
 // A7.2: cold enum, size guard waived; one per run.
 enum LogFile {
-    Plain(File, PathBuf),
+    Plain(PlainFile),
     Rolling(Box<Rolling>),
 }
 
@@ -79,7 +79,7 @@ impl LogFile {
     /// The path its file operations are named under, for the test stall points.
     fn scope(&self) -> &Path {
         match self {
-            LogFile::Plain(_, path) => path,
+            LogFile::Plain(plain) => &plain.log,
             LogFile::Rolling(rolling) => &rolling.config.dir,
         }
     }
@@ -88,17 +88,14 @@ impl LogFile {
 impl Write for LogFile {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         match self {
-            LogFile::Plain(file, path) => {
-                crate::step_io::stall_point(path, "input-log-write");
-                file.write(buf)
-            }
+            LogFile::Plain(plain) => plain.write(buf),
             LogFile::Rolling(rolling) => rolling.write(buf),
         }
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
         match self {
-            LogFile::Plain(file, _) => file.flush(),
+            LogFile::Plain(plain) => plain.file.flush(),
             LogFile::Rolling(rolling) => rolling.flush(),
         }
     }
@@ -107,14 +104,14 @@ impl Write for LogFile {
 impl Durable for LogFile {
     fn make_durable(&mut self) -> std::io::Result<()> {
         match self {
-            LogFile::Plain(file, _) => file.make_durable(),
+            LogFile::Plain(plain) => plain.file.make_durable(),
             LogFile::Rolling(rolling) => rolling.make_durable(),
         }
     }
 
     fn prepare_sync(&mut self) -> std::io::Result<SyncJob> {
         match self {
-            LogFile::Plain(file, _) => file.prepare_sync(),
+            LogFile::Plain(plain) => plain.file.prepare_sync(),
             LogFile::Rolling(rolling) => rolling.prepare_sync(),
         }
     }
@@ -319,13 +316,15 @@ struct EvidenceOut {
     file: Arc<Mutex<BufWriter<EvidenceSink>>>,
     /// The path its file operations are named under, for the test stall points.
     scope: PathBuf,
+    /// The first file of the log it goes with, when it can go on in a next file with it.
+    log: Option<PathBuf>,
     /// The bytes of the writer's buffer and of the compressor, which never change: read once.
     buffer: u64,
     compressor: u64,
 }
 
 impl EvidenceOut {
-    fn new(sink: EvidenceSink) -> Self {
+    fn new(sink: EvidenceSink, log: Option<PathBuf>) -> Self {
         let compressor = match &sink {
             EvidenceSink::Rolling(rolling) => rolling.gz.reserved_bytes() as u64,
             EvidenceSink::Plain(..) => 0,
@@ -337,6 +336,7 @@ impl EvidenceOut {
         let file = BufWriter::new(sink);
         Self {
             scope,
+            log,
             buffer: file.capacity() as u64,
             compressor,
             file: Arc::new(Mutex::new(file)),
@@ -602,6 +602,8 @@ pub struct LogSummary {
     /// The files whose call at the close had not returned when the close ended (see
     /// [`FileLog::finish_within`]): what they were to hold is not there.
     pub unanswered: Vec<&'static str>,
+    /// Why the log could not go on in a new file at the last try, when it could not.
+    pub next_file_fault: Option<String>,
 }
 
 impl LogSummary {
@@ -616,6 +618,9 @@ impl LogSummary {
                 "; CLOSE INCOMPLETE: {} DID NOT ANSWER",
                 self.unanswered.join(", ")
             ));
+        }
+        if let Some(why) = &self.next_file_fault {
+            base.push_str(&format!("; NEXT FILE NOT STARTED: {why}"));
         }
         match &self.stop {
             None => base,
@@ -632,6 +637,7 @@ impl LogSummary {
 pub struct FileLog {
     session: SessionLog<Sink>,
     evidence: EvidenceOut,
+    files: Files,
     /// The evidence line for a stop is written once, when the stop is first seen.
     stop_written: bool,
     /// The stop as it was when it was first seen, and the file beside the log that states it.
@@ -703,13 +709,20 @@ impl FileLog {
     /// be created refuses the run before it starts; once it runs, nothing the log does stops it.
     pub fn create(path: &Path, adaptation: [u8; 32]) -> Result<Self, String> {
         crate::log_stop::refuse_stale(&stop_path(path))?;
+        let later = has_later_file(path, 0).map_err(|e| format!("{}: {e}", path.display()))?;
+        if later {
+            return Err(format!(
+                "there are later files of an earlier log at {}: move them away first",
+                path.display()
+            ));
+        }
         let held = crate::log_lock::hold(path)?;
         let log = create_new(path)?;
         crate::host_faults::note_panic_path(crate::host_faults::panic_path(path));
         let evidence = create_new(&evidence_path(path))?;
         let (max_records, max_bytes) = limits();
         let mut log = Self::with_sink(
-            LogFile::Plain(log, path.to_path_buf()),
+            LogFile::Plain(PlainFile::new(log, path, adaptation)),
             EvidenceSink::Plain(evidence, evidence_path(path)),
             adaptation,
             (max_records, max_bytes),
@@ -760,9 +773,15 @@ impl FileLog {
         // The sync runs behind the step (OA-REG-078). With no thread to run it on, the log keeps
         // the sync beside the step, which waits for it.
         let _ = session.group_commit();
+        let (mut made, mut log) = (Arc::default(), None);
+        if let LogFile::Plain(plain) = &mut *lock(&session.sink().file) {
+            plain.clock = session.call_clock();
+            (made, log) = (Arc::clone(&plain.made), Some(plain.log.clone()));
+        }
         Ok(Self {
             session,
-            evidence: EvidenceOut::new(evidence),
+            evidence: EvidenceOut::new(evidence, log),
+            files: Files::new(made),
             stop_written: false,
             note: None,
             stop_file: StopFile::new(stop_path),
@@ -1030,7 +1049,9 @@ impl FileLog {
         allow_deferral: bool,
     ) -> Applied {
         let began = self.session.begin_input();
+        self.learn_next(runtime, input);
         let applied = self.apply_input(runtime, input, allow_deferral);
+        self.go_on_if_due(runtime, input);
         self.session.end_input(began);
         applied
     }
@@ -1329,6 +1350,8 @@ impl FileLog {
         // Every handed-over sync is finished before the run is called done; a sync that failed
         // closes the log here, where it stands.
         self.note_close();
+        let half = limit.checked_div(2).unwrap_or(limit);
+        self.close_in_file(deadline.checked_sub(half).unwrap_or(deadline));
         let durable = self.session.drain_writer();
         // A frame still held has no digest to give; its line says so.
         let mut lines = Vec::with_capacity(self.pending_len);
@@ -1465,8 +1488,10 @@ impl FileLog {
             .as_ref()
             .and_then(|_| self.stop_file.wait_until(deadline).err());
         let stop = self.session.stop().cloned();
+        let next_file_fault = self.next_file_fault();
         let log = self.session.into_log();
         LogSummary {
+            next_file_fault,
             durable,
             records: log.records(),
             syncs: log.syncs(),
@@ -1579,6 +1604,9 @@ pub const DURABLE_FILE: &str = "durable.txt";
 
 /// The start of the manifest line that names the session's input log and holds its hash.
 pub const INPUT_LOG_MARK: &str = "input_log\t";
+/// The start of the line after it for a log that went on in later files: how many, and the length and
+/// hash of the last. The chain holds those between.
+pub const LATER_FILES_MARK: &str = "input_log_later_files\t";
 
 /// The durable line's file beside a plain log.
 pub fn durable_path(log: &Path) -> PathBuf {
@@ -1587,14 +1615,14 @@ pub fn durable_path(log: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Every file the run of a log that closed leaves under the log's name.
-pub fn log_files(log: &Path) -> [PathBuf; 4] {
-    [
-        log.to_owned(),
-        evidence_path(log),
-        durable_path(log),
-        crate::log_lock::lock_path(log),
-    ]
+/// Every file the run of a log that closed leaves under the log's name, those it went on in too.
+pub fn log_files(log: &Path) -> Vec<PathBuf> {
+    let later = (1..).map(|number| crate::input_log_set::numbered(log, number));
+    let mut files = vec![durable_path(log), crate::log_lock::lock_path(log)];
+    for file in std::iter::once(log.to_owned()).chain(later.take_while(|file| file.exists())) {
+        files.extend([evidence_path(&file), file]);
+    }
+    files
 }
 
 /// The durable line: the records and cutoffs on disk, the cutoffs handed over, the
@@ -1893,6 +1921,10 @@ fn differs(record: usize, live: &str, replayed: &str) -> String {
         .unwrap_or_default();
     format!("record {record}{frame} differs\n  live:   {live}\n  replay: {replayed}")
 }
+
+#[path = "input_log_next.rs"]
+mod next;
+use next::{Files, PlainFile};
 
 #[cfg(test)]
 #[path = "input_log_file_summary_tests.rs"]

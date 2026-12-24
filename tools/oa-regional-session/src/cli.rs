@@ -2691,7 +2691,7 @@ pub(crate) fn closed_normally(log: &Path) -> bool {
         return true;
     };
     let manifest = String::from_utf8_lossy(&manifest);
-    if !manifest_is_of(&manifest, log) {
+    if !crate::input_log_identity::manifest_is_of(&manifest, log) {
         return true;
     }
     !manifest
@@ -2723,28 +2723,7 @@ pub(crate) fn close_of(log: &Path) -> crate::stopped_replay::Close {
 pub(crate) fn manifest_beside(log: &Path) -> Option<String> {
     let manifest = oa_sealed::read(log.with_file_name("manifest.tsv")).ok()?;
     let manifest = String::from_utf8_lossy(&manifest).into_owned();
-    manifest_is_of(&manifest, log).then_some(manifest)
-}
-
-/// Whether `manifest` names `log`: the file name, and the length and the hash of the ends of the
-/// bytes the log has now ([`crate::input_log_identity`]; at most 128 KiB are read). This names the
-/// log and does not check its contents.
-pub(crate) fn manifest_is_of(manifest: &str, log: &Path) -> bool {
-    let name = crate::operator::log_file_name(log);
-    let Some(rest) = manifest
-        .lines()
-        .find_map(|line| line.strip_prefix(crate::input_log_file::INPUT_LOG_MARK))
-    else {
-        return false;
-    };
-    let Some((named, identity)) = rest.split_once('\t') else {
-        return false;
-    };
-    if named != name {
-        return false;
-    }
-    // A close that was given up wrote no identity: the name is all it says.
-    identity == "-\t-" || crate::input_log_identity::log_identity(log).as_deref() == Ok(identity)
+    crate::input_log_identity::manifest_is_of(&manifest, log).then_some(manifest)
 }
 
 /// `text`, the replay of the log of a session that closed normally, followed by the list of commands
@@ -2797,6 +2776,7 @@ fn open_input_log(
 /// nobody at its picture: its wait for room is back pressure, and the log is whole.
 fn recording_log(path: &Path, adaptation: [u8; 32]) -> Result<FileLog, String> {
     let mut log = FileLog::create(path, adaptation)?;
+    log.go_on_in_new_files();
     log.set_pacing(crate::durable_sync::Pacing::Unpaced);
     Ok(log)
 }
@@ -3341,7 +3321,7 @@ fn publish_session_output(
 ) -> Result<(), String> {
     let stopped = closed.and_then(|(path, summary)| {
         let note = summary.note?;
-        manifest.push_str(&crate::operator::input_log_line(path));
+        manifest.push_str(&crate::input_log_identity::input_log_line(path));
         manifest.push_str(&crate::operator::stopped_log_lines(
             &note,
             summary.stop_file_missing.as_deref(),

@@ -24,6 +24,11 @@ const OWN: &str = "commit 0123456789abcdef0123456789abcdef01234567";
 /// A run directory of the synthetic load: 30 aircraft, 2 s of warm-up and 3 s measured are 5 logged
 /// receipt cutoffs, with the scope drawn so every frame has pixels.
 fn run_dir(name: &str) -> PathBuf {
+    run_dir_of(name, None, 5)
+}
+
+/// [`run_dir`] with a log of files of at most `most` records, `records` in all.
+fn run_dir_of(name: &str, most: Option<(u64, u64)>, records: u64) -> PathBuf {
     let dir = scratch(name);
     std::fs::create_dir_all(&dir).unwrap();
     let config = RunConfig {
@@ -38,8 +43,10 @@ fn run_dir(name: &str) -> PathBuf {
         msaw: false,
         ca_reference: false,
     };
-    let recorded = record(&config, &dir.join(RUN_LOG)).unwrap();
-    assert_eq!(recorded.records, 5);
+    crate::input_log_file::set_thread_limits(most);
+    let recorded = record(&config, &dir.join(RUN_LOG));
+    crate::input_log_file::set_thread_limits(None);
+    assert_eq!(recorded.unwrap().records, records);
     write_run_files(&dir, LoadVariant::Conus, true).unwrap();
     // The run directory's build id is the fixed one these tests accept.
     std::fs::remove_file(dir.join(FILE_BUILD)).unwrap();
@@ -64,8 +71,8 @@ fn own() -> BuildPolicy<'static> {
 fn refresh(dir: &Path) {
     let mut manifest =
         Manifest::parse(&oa_sealed::read_to_string(dir.join(FILE_MANIFEST)).unwrap()).unwrap();
-    for (name, slot) in LISTED.iter().zip(manifest.files.iter_mut()) {
-        let bytes = oa_sealed::read(dir.join(name)).unwrap();
+    for (index, slot) in manifest.files.iter_mut().enumerate() {
+        let bytes = oa_sealed::read(dir.join(listed_name(index))).unwrap();
         *slot = (sha256(&bytes), bytes.len() as u64);
     }
     std::fs::write(dir.join(FILE_MANIFEST), manifest.text()).unwrap();
@@ -408,8 +415,9 @@ fn a_manifest_that_is_not_in_the_exact_form_is_refused_by_line() {
     for (text, reason) in cases {
         assert_eq!(Manifest::parse(&text).unwrap_err(), reason);
     }
-    // A manifest over its 4096 bytes is refused before it is read.
-    std::fs::write(dir.join(FILE_MANIFEST), vec![b'a'; 4097]).unwrap();
+    // A manifest over its 4 MiB is refused before it is read.
+    let over = vec![b'a'; 4 * 1024 * 1024 + 1];
+    std::fs::write(dir.join(FILE_MANIFEST), over).unwrap();
     assert_eq!(changed(&dir), "MANIFEST: input exceeds byte limit");
     let _ = std::fs::remove_dir_all(dir.parent().unwrap());
 }
@@ -952,32 +960,86 @@ fn a_file_that_is_not_a_bundle_and_files_of_the_wrong_size_or_text_are_refused()
 }
 
 // Derivation: a reader that hashes and counts what it passes on gives, after it is drained, the
-// digest and length of the whole input and its ends of line, whatever the consumer read; an input
+// digest and length of each whole file and its ends of line, whatever the consumer read; a file
 // whose last byte is not an end of line has one line more than it has ends of line.
 // REQ: OA-REG-092
 #[test]
 fn a_tee_reports_the_digest_length_and_lines_of_the_whole_input() {
+    let dir = scratch("tee");
+    std::fs::create_dir_all(&dir).unwrap();
+    let tee = |files: &[&[u8]]| {
+        let named = files.iter().enumerate().map(|(at, bytes)| {
+            let path = dir.join(at.to_string());
+            std::fs::write(&path, bytes).unwrap();
+            path
+        });
+        Tee::open(named.collect(), true).unwrap()
+    };
     let text = b"one\ntwo\nthree".as_slice();
-    let tee = Tee::new(text);
+    let one = tee(&[text]);
     let mut first = [0u8; 5];
-    tee.clone().read_exact(&mut first).unwrap();
+    one.clone().read_exact(&mut first).unwrap();
     assert_eq!(&first, b"one\nt");
-    tee.drain("x").unwrap();
-    let seen = tee.seen();
+    one.drain("x").unwrap();
+    let seen = one.0.borrow().seen();
     assert_eq!(seen.digest, sha256(text));
     assert_eq!((seen.bytes, seen.newlines, seen.lines()), (13, 2, 3));
-    assert_eq!(tee.check("x", (sha256(text), 13)).map(|s| s.bytes), Ok(13));
+    let (ended, empty) = (b"a\nb\n".as_slice(), b"".as_slice());
+    let mut two = tee(&[ended, empty]);
+    let mut read = Vec::new();
+    two.read_to_end(&mut read).unwrap();
+    assert_eq!(read, ended);
+    two.drain("y").unwrap();
+    let listed = |last: u64| Manifest {
+        files: [(1, 0), (2, 0), (0, 4), (3, 0), (4, 0), (5, 0), (0, last)]
+            .map(|(_, bytes)| (sha256(if bytes == 4 { ended } else { empty }), bytes))
+            .to_vec(),
+        records: 0,
+        state: [0; 32],
+        pixels: [0; 32],
+    };
+    assert_eq!(two.check(EVIDENCE, &listed(0)), Ok(2));
     assert_eq!(
-        tee.check("x", (sha256(text), 12)).map(|s| s.bytes),
-        Err("x: sha256 or length differs from the MANIFEST (file altered)".to_owned())
+        two.check(EVIDENCE, &listed(1)),
+        Err(altered("input.oalog.000001.evidence"))
     );
-    let ended = Tee::new(b"a\nb\n".as_slice());
-    ended.drain("y").unwrap();
-    assert_eq!(ended.seen().lines(), 2);
-    let empty = Tee::new(b"".as_slice());
-    empty.drain("z").unwrap();
-    assert_eq!((empty.seen().bytes, empty.seen().lines()), (0, 0));
-    assert_eq!(empty.seen().digest, sha256(b""));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: a file takes 4 records and the log goes on at half, so five cutoffs are two and the
+// record that it goes on, the same again, and one: three files and 7 records. The bundle lists the
+// later two with their evidence, and verifies and replays; a byte changed in any of them, one taken
+// away and one not listed are each refused by name.
+// REQ: OA-REG-091, OA-REG-092, OA-REG-093
+#[test]
+fn a_run_whose_log_is_in_several_files_is_carried_whole() {
+    let run = run_dir_of("set", Some((4, u64::MAX)), 7);
+    let dir = run.join("bundle");
+    assert_eq!(export(&run, &dir).unwrap().records, 7);
+    assert_eq!(replay(&dir, None, own()).unwrap().records, 7);
+    let manifest = oa_sealed::read_to_string(dir.join(FILE_MANIFEST)).unwrap();
+    assert_eq!(Manifest::parse(&manifest).unwrap().text(), manifest);
+    let later = [
+        "input.oalog.000001",
+        "input.oalog.000001.evidence",
+        "input.oalog.000002",
+        "input.oalog.000002.evidence",
+    ];
+    for (line, name) in manifest.lines().skip(6).zip(later) {
+        assert!(line.ends_with(&format!("\t{name}")), "{line}");
+    }
+    for name in later {
+        let whole = oa_sealed::read(dir.join(name)).unwrap();
+        flip_last_byte(&dir.join(name));
+        assert_eq!(changed(&dir), altered(name));
+        assert_eq!(replay(&dir, None, own()).unwrap_err(), altered(name));
+        std::fs::remove_file(dir.join(name)).unwrap();
+        assert_eq!(changed(&dir), format!("missing file {name}"));
+        std::fs::write(dir.join(name), whole).unwrap();
+    }
+    std::fs::write(dir.join("input.oalog.000003"), b"").unwrap();
+    assert_eq!(changed(&dir), "unlisted file input.oalog.000003");
+    let _ = std::fs::remove_dir_all(&run);
 }
 
 /// The byte range of each record of a log: after the 40 byte header, each is a 13 byte head

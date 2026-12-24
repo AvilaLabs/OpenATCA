@@ -1,0 +1,344 @@
+//! The rule of the witness. It reads no clock and no file: times are since the program's start, and
+//! what is on the disk is handed in. `docs/tla/ServingLease.tla` is the model of it.
+
+use std::time::Duration;
+
+/// How long a yes binds the witness: until then it says yes to nobody else.
+pub const BINDS: Duration = Duration::from_millis(1_600);
+
+/// What the witness holds on its disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Record {
+    pub session: [u8; 16],
+    pub term: u64,
+    /// 1 or 2: the engine that serves in this term.
+    pub engine: u8,
+    /// That engine may serve without asking.
+    pub alone: bool,
+}
+
+/// What an engine asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Question {
+    pub session: [u8; 16],
+    pub number: u64,
+    pub engine: u8,
+    /// Another number at each start of the engine, never 0.
+    pub run: u64,
+    pub term: u64,
+    pub alone: bool,
+    pub enrol: bool,
+}
+
+/// The word of the supervisor on an engine's machine that this run of it has ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ended {
+    pub session: [u8; 16],
+    pub number: u64,
+    pub engine: u8,
+    pub run: u64,
+}
+
+/// Why the answer is no.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum No {
+    NotEnrolled = 1,
+    OtherSession = 2,
+    OldTerm = 3,
+    Bound = 4,
+    Alone = 5,
+    Disk = 6,
+    OtherRun = 7,
+}
+
+/// What the witness holds while it runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Witness {
+    pub record: Option<Record>,
+    pub bound_until: Duration,
+    /// The run the last yes went to.
+    pub bound_run: Option<u64>,
+}
+
+impl Witness {
+    /// The witness at its start. It no longer knows whom it said yes to, so the other engine waits.
+    pub fn new(record: Option<Record>) -> Self {
+        Self {
+            record,
+            bound_until: BINDS,
+            bound_run: None,
+        }
+    }
+
+    /// Judges a question at `now`. `Ok(Some(record))` is a yes once that record is on the disk, and
+    /// `Ok(None)` a yes at once.
+    pub fn judge(&self, asked: &Question, now: Duration) -> Result<Option<Record>, No> {
+        let written = Record {
+            session: asked.session,
+            term: asked.term,
+            engine: asked.engine,
+            alone: asked.alone,
+        };
+        let Some(held) = self.record else {
+            return match asked.enrol {
+                true => Ok(Some(written)),
+                false => Err(No::NotEnrolled),
+            };
+        };
+        if asked.session != held.session {
+            return Err(No::OtherSession);
+        }
+        if asked.engine == held.engine {
+            if asked.term < held.term {
+                return Err(No::OldTerm);
+            }
+            return Ok((written != held).then_some(written));
+        }
+        if asked.term <= held.term {
+            Err(No::OldTerm)
+        } else if held.alone {
+            Err(No::Alone)
+        } else if now < self.bound_until {
+            Err(No::Bound)
+        } else {
+            Ok(Some(written))
+        }
+    }
+
+    /// A yes went to `run` at `now`, with `written` on the disk. A no is never given to this.
+    pub fn said_yes(&mut self, written: Option<Record>, run: u64, now: Duration) {
+        self.record = written.or(self.record);
+        self.bound_until = now.saturating_add(BINDS);
+        self.bound_run = Some(run);
+    }
+
+    /// Frees the witness from its yes to the run that has ended, and from no other: a word that comes
+    /// late, after the engine was started again and had a new yes, frees nobody. The record stays.
+    pub fn ended(&mut self, word: &Ended, now: Duration) -> Result<(), No> {
+        let held = self.record.ok_or(No::NotEnrolled)?;
+        if word.session != held.session {
+            return Err(No::OtherSession);
+        }
+        if word.engine != held.engine || Some(word.run) != self.bound_run {
+            return Err(No::OtherRun);
+        }
+        self.bound_until = now;
+        self.bound_run = None;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+
+    const SESSION: [u8; 16] = [7; 16];
+
+    fn record(term: u64, engine: u8, alone: bool) -> Record {
+        Record {
+            session: SESSION,
+            term,
+            engine,
+            alone,
+        }
+    }
+
+    fn question(engine: u8, run: u64, term: u64) -> Question {
+        Question {
+            session: SESSION,
+            number: 1,
+            engine,
+            run,
+            term,
+            alone: false,
+            enrol: false,
+        }
+    }
+
+    fn ended(engine: u8, run: u64) -> Ended {
+        Ended {
+            session: SESSION,
+            number: 1,
+            engine,
+            run,
+        }
+    }
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    /// Asks as the program does: judges, and on a yes says so.
+    fn ask(witness: &mut Witness, asked: Question, now: Duration) -> Result<Option<Record>, No> {
+        let written = witness.judge(&asked, now)?;
+        witness.said_yes(written, asked.run, now);
+        Ok(written)
+    }
+
+    /// A witness that had a yes to run 7 of engine 1 in term 1 at 2 s.
+    fn bound() -> Witness {
+        let mut witness = Witness::new(Some(record(1, 1, false)));
+        assert_eq!(ask(&mut witness, question(1, 7, 1), ms(2_000)), Ok(None));
+        witness
+    }
+
+    // REQ: OA-REG-143
+    #[test]
+    fn every_line_of_the_table_answers_and_writes_as_it_says() {
+        // Derivation: the table of the requirement, a line or two for each of its rows. The record
+        // held, where there is one, is of term 5 and engine 1, and the witness is past its yes unless
+        // the row says it is bound.
+        let free = ms(10_000);
+        let held = Some(record(5, 1, false));
+        let alone = Some(record(5, 1, true));
+        let enrol = Question {
+            enrol: true,
+            alone: true,
+            ..question(1, 7, 3)
+        };
+        let other_session = Question {
+            session: [8; 16],
+            enrol: true,
+            ..question(1, 7, 9)
+        };
+        let want_alone = Question {
+            alone: true,
+            ..question(1, 7, 5)
+        };
+        let rows = [
+            (None, enrol, free, Ok(Some(record(3, 1, true)))),
+            (None, question(1, 7, 3), free, Err(No::NotEnrolled)),
+            (held, other_session, free, Err(No::OtherSession)),
+            (held, question(1, 7, 4), free, Err(No::OldTerm)),
+            (held, question(1, 7, 5), free, Ok(None)),
+            (held, want_alone, free, Ok(Some(record(5, 1, true)))),
+            (
+                alone,
+                question(1, 7, 5),
+                free,
+                Ok(Some(record(5, 1, false))),
+            ),
+            (held, question(1, 7, 6), free, Ok(Some(record(6, 1, false)))),
+            (held, question(2, 9, 4), free, Err(No::OldTerm)),
+            (held, question(2, 9, 5), free, Err(No::OldTerm)),
+            (alone, question(2, 9, 6), free, Err(No::Alone)),
+            (alone, question(2, 9, 6), ms(0), Err(No::Alone)),
+            (held, question(2, 9, 6), ms(0), Err(No::Bound)),
+            (held, question(2, 9, 6), free, Ok(Some(record(6, 2, false)))),
+        ];
+        for (row, (holds, asked, now, expected)) in rows.into_iter().enumerate() {
+            assert_eq!(Witness::new(holds).judge(&asked, now), expected, "{row}");
+        }
+    }
+
+    // REQ: OA-REG-143
+    #[test]
+    fn the_other_engine_has_its_yes_when_the_last_yes_has_run_out_and_not_before() {
+        let mut witness = bound();
+        assert_eq!(ask(&mut witness, question(1, 7, 1), ms(3_000)), Ok(None));
+        let end = ms(3_000) + BINDS;
+        let before = end - Duration::from_nanos(1);
+        assert_eq!(witness.judge(&question(2, 9, 2), before), Err(No::Bound));
+        assert_eq!(
+            witness.judge(&question(2, 9, 2), end),
+            Ok(Some(record(2, 2, false)))
+        );
+        assert_eq!(BINDS, ms(1_600));
+    }
+
+    // REQ: OA-REG-143
+    #[test]
+    fn after_a_start_only_the_engine_of_the_record_has_a_yes() {
+        let witness = Witness::new(Some(record(1, 1, false)));
+        let before = BINDS - Duration::from_nanos(1);
+        assert_eq!(witness.judge(&question(2, 9, 2), before), Err(No::Bound));
+        assert_eq!(witness.judge(&question(1, 7, 1), ms(0)), Ok(None));
+        assert!(witness.judge(&question(2, 9, 2), BINDS).is_ok());
+    }
+
+    // REQ: OA-REG-143
+    #[test]
+    fn alone_holds_until_the_engine_of_the_record_ends_it() {
+        let mut witness = bound();
+        let alone = Question {
+            alone: true,
+            ..question(1, 7, 1)
+        };
+        assert!(ask(&mut witness, alone, ms(3_000)).is_ok());
+        let much_later = Duration::from_secs(1_000_000);
+        assert_eq!(
+            witness.judge(&question(2, 9, 2), much_later),
+            Err(No::Alone)
+        );
+        assert!(ask(&mut witness, question(1, 7, 1), much_later).is_ok());
+        assert!(witness
+            .judge(&question(2, 9, 2), much_later + BINDS)
+            .is_ok());
+    }
+
+    // REQ: OA-REG-143
+    #[test]
+    fn a_no_does_not_move_the_time() {
+        let mut witness = bound();
+        let held = witness;
+        assert_eq!(
+            ask(&mut witness, question(2, 9, 2), ms(3_000)),
+            Err(No::Bound)
+        );
+        assert_eq!(witness, held);
+        assert!(ask(&mut witness, question(2, 9, 2), ms(2_000) + BINDS).is_ok());
+    }
+
+    // REQ: OA-REG-143
+    #[test]
+    fn the_word_that_the_run_of_the_last_yes_has_ended_frees_at_once() {
+        let mut witness = bound();
+        assert_eq!(witness.ended(&ended(1, 7), ms(2_100)), Ok(()));
+        assert!(ask(&mut witness, question(2, 9, 2), ms(2_100)).is_ok());
+    }
+
+    // REQ: OA-REG-143
+    #[test]
+    fn the_word_of_another_run_frees_nobody_and_ends_no_alone() {
+        let mut witness = bound();
+        assert!(ask(&mut witness, question(1, 8, 1), ms(2_100)).is_ok());
+        let held = witness;
+        assert_eq!(
+            witness.ended(&ended(1, 7), ms(2_200)),
+            Err(No::OtherRun),
+            "an earlier run"
+        );
+        assert_eq!(
+            witness.ended(&ended(2, 8), ms(2_200)),
+            Err(No::OtherRun),
+            "the other engine"
+        );
+        let other_session = Ended {
+            session: [8; 16],
+            ..ended(1, 8)
+        };
+        assert_eq!(
+            witness.ended(&other_session, ms(2_200)),
+            Err(No::OtherSession)
+        );
+        assert_eq!(witness, held);
+        assert_eq!(witness.judge(&question(2, 9, 2), ms(2_200)), Err(No::Bound));
+
+        let mut started = Witness::new(Some(record(1, 1, false)));
+        assert_eq!(started.ended(&ended(1, 7), ms(10)), Err(No::OtherRun));
+        assert_eq!(started.judge(&question(2, 9, 2), ms(10)), Err(No::Bound));
+        assert_eq!(
+            Witness::new(None).ended(&ended(1, 7), ms(10)),
+            Err(No::NotEnrolled)
+        );
+
+        let alone = Question {
+            alone: true,
+            ..question(1, 8, 1)
+        };
+        assert!(ask(&mut witness, alone, ms(2_300)).is_ok());
+        assert_eq!(witness.ended(&ended(1, 8), ms(2_400)), Ok(()));
+        assert_eq!(witness.judge(&question(2, 9, 2), ms(2_400)), Err(No::Alone));
+    }
+}

@@ -149,6 +149,27 @@ const ALLOWED: &[(&str, &str, usize, When, &str)] = &[
         "the evidence's write, made on the log writer's thread behind the step (write_behind); in the close it is the close's",
     ),
     (
+        "input_log_next.rs",
+        "write",
+        3,
+        When::Writer,
+        "the record that the log goes on, in the old file and synced, on the log writer's thread",
+    ),
+    (
+        "input_log_next.rs",
+        "make_next",
+        6,
+        When::Writer,
+        "the log's next file, made, linked to its number and its name synced, on the log writer's thread",
+    ),
+    (
+        "input_log_next.rs",
+        "evidence_goes_on",
+        1,
+        When::Writer,
+        "the sync of the old evidence file as the next is begun, on the log writer's thread",
+    ),
+    (
         "log_stop.rs",
         "write_stop",
         4,
@@ -186,7 +207,7 @@ const ALLOWED: &[(&str, &str, usize, When, &str)] = &[
     (
         "log_stop.rs",
         "in_evidence",
-        2,
+        3,
         When::Elsewhere,
         "the evidence's end is read by a replay, a bundle or a restart, not by a running session",
     ),
@@ -231,6 +252,13 @@ const ALLOWED: &[(&str, &str, usize, When, &str)] = &[
         3,
         When::Close,
         "the close reads the two ends of the input log, 64 KiB each at the most, to name it in the manifest, inside the gate",
+    ),
+    (
+        "input_log_identity.rs",
+        "later_files",
+        1,
+        When::Close,
+        "the open of each later file of the log, whose last is named the same way, inside the gate",
     ),
     (
         "input_log_identity.rs",
@@ -371,6 +399,7 @@ const CALLS: &[&str] = &[
     "read_guarded(",
     "hash_guarded(",
     "open_log(",
+    "files_of(",
     ".write_all(",
     "read_to_string(",
     "read_to_end(",
@@ -379,7 +408,7 @@ const CALLS: &[&str] = &[
     "writeln!(evidence",
 ];
 
-const FILES: [&str; 9] = [
+const FILES: [&str; 10] = [
     "operator.rs",
     "operator_terminal.rs",
     "operator_frames.rs",
@@ -387,6 +416,7 @@ const FILES: [&str; 9] = [
     "archive_writer.rs",
     "input_log_file.rs",
     "input_log_identity.rs",
+    "input_log_next.rs",
     "log_stop.rs",
     "signin.rs",
 ];

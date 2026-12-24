@@ -285,6 +285,20 @@ name = "oa-display-present"
 version = "0.0.1"
 
 [[package]]
+name = "oa-display-screen"
+version = "0.0.1"
+dependencies = [
+ "oa-display",
+ "oa-display-interface",
+ "oa-display-present",
+ "oa-display-stream",
+ "oa-reference-display",
+ "oa-regional-session",
+ "oa-sealed",
+ "oa-sha256",
+]
+
+[[package]]
 name = "oa-display-stream"
 version = "0.0.1"
 dependencies = [
@@ -766,6 +780,13 @@ dependencies = [
  "oa-math",
  "oa-sealed",
  "oa-truth",
+]
+
+[[package]]
+name = "oa-serve-witness"
+version = "0.0.1"
+dependencies = [
+ "oa-sealed",
 ]
 
 [[package]]

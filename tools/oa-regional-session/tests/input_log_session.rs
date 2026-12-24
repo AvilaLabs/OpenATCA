@@ -382,6 +382,9 @@ fn a_cli_session_whose_log_fills_publishes_every_frame_and_says_so() {
     let free = temp("fills-free");
     run_free(rows.as_bytes(), &free);
     let dir = temp("fills");
+    // The next file cannot be made: a folder has its unnamed name.
+    let unnamed = format!("input.oalog.000001.new-{}", std::process::id());
+    std::fs::create_dir(dir.join(unnamed)).unwrap();
     // Six records fit, the rules of the entry records and of the traffic and four cutoffs; the session has more.
     oa_regional_session::input_log_file::set_thread_limits(Some((6, u64::MAX)));
     let log = run_logged(rows.as_bytes(), &dir, RegionalCliProfile::Default);
@@ -438,8 +441,15 @@ fn a_cli_session_whose_log_fills_publishes_every_frame_and_says_so() {
         report.ends_with("AND FOR NOTHING AFTER IT"),
         "the last thing said is until when it vouches: {report}"
     );
-    // Frames before the stop are those of the free run, byte for byte; each later frame is the
-    // same frame (same time, same file) with the strip line drawn.
+    // The strip first says that the next file could not be started, where the evidence has the notice,
+    // and then that the log stopped. Frames before the first of the two are those of the free run,
+    // byte for byte; each later frame is the same frame (same time, same file) with a strip line drawn.
+    let told = lines
+        .iter()
+        .take_while(|line| !line.ends_with("host notice 10 1") && !line.starts_with("stopped\t"))
+        .filter(|line| line.contains("\tframe\t"))
+        .count();
+    assert!((1..=4).contains(&told), "{evidence}");
     let (live_text, free_text) = (manifest(&dir), manifest(&free));
     let frames = |text: &str| -> Vec<Vec<String>> {
         text.lines()
@@ -451,8 +461,8 @@ fn a_cli_session_whose_log_fills_publishes_every_frame_and_says_so() {
     assert_eq!(live_frames.len(), 6);
     for (index, (live, free)) in live_frames.iter().zip(&free_frames).enumerate() {
         assert_eq!(live[..4], free[..4], "frame {index}");
-        if index < 4 {
-            assert_eq!(live, free, "frame {index} is before the stop");
+        if index < told {
+            assert_eq!(live, free, "frame {index} is before the strip line");
         } else {
             assert_ne!(live[4..], free[4..], "frame {index} carries the strip line");
         }

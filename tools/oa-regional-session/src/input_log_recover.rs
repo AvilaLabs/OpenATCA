@@ -4,7 +4,8 @@
 //! the log with records the disk never took and a torn last record. Recovery reads the log
 //! without applying anything, keeps every record up to the last one whole and hash-linked to its
 //! predecessor, and says where it stopped: the records, the bytes, and how many bytes after them
-//! were cut. The original file is never changed; the whole-record prefix is written beside it.
+//! were cut. The files of the log are never changed, and one that goes on in later files is read to the
+//! end of the last.
 
 use crate::input_log::{LogFault, StreamReader};
 use crate::input_log_set::LogSource;
@@ -107,25 +108,51 @@ pub(crate) struct Carried {
     pub(crate) last_state: Option<[u8; 32]>,
     /// The receipt time of the last cutoff.
     pub(crate) last_receipt_ns: Option<i64>,
-    /// Whether the old engine last said that its picture was late, and that its host ran on battery.
+    /// Whether the old engine last said that its log could not start its next file.
+    next_file: bool,
+    /// Whether it last said that its picture was late, and that its host ran on battery.
     late: bool,
     on_battery: bool,
     /// Whether it last said that it had no supervisor, and no standby.
     no_supervisor: bool,
     no_standby: bool,
+    /// How far the console of that session was.
+    pub(crate) console: ConsoleAt,
+}
+
+/// How far a console was with its events and its entries, as its log tells it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ConsoleAt {
+    /// The last sequence given to an event of each source.
+    pub(crate) sequences: [u64; 5],
+    /// Entries made.
+    pub(crate) entries: u64,
+}
+
+impl ConsoleAt {
+    fn step(&mut self, batch: &crate::ReceiptBatch) {
+        for event in &batch.events {
+            if let Some(last) = self
+                .sequences
+                .get_mut(crate::operator::source_ix(event.source))
+            {
+                *last = event.sequence;
+            }
+        }
+    }
 }
 
 /// Applies every record `reader` has to `runtime` and writes it to `log`, counting in `carried`.
 /// `each` is told how far it is after every record. Returns the fault that ended the old log, if one
 /// did; an error is a session that cannot go on.
-pub(crate) fn apply_records<R: crate::input_log_set::LogSource>(
+pub(crate) fn apply_records<R: LogSource>(
     reader: &mut StreamReader<R>,
     log: &mut crate::input_log_file::FileLog,
     runtime: &mut crate::runtime::RegionalRuntime,
     carried: &mut Carried,
     each: &mut dyn FnMut(&Carried),
 ) -> Result<Option<LogFault>, String> {
-    use crate::host_faults::{CLASS_STANDBY, CLASS_SUPERVISOR};
+    use crate::host_faults::{CLASS_NEXT_FILE, CLASS_STANDBY, CLASS_SUPERVISOR};
     use crate::input_log::{Evidence, LogInput};
     // The old run's inputs follow the rule its log names, or the old one if it names none.
     crate::runtime::regional_set_entry_rule(runtime, crate::input_log_audit::EntryRule::Before);
@@ -148,6 +175,7 @@ pub(crate) fn apply_records<R: crate::input_log_set::LogSource>(
         {
             carried.last_stamp = Some(*stamp);
             carried.last_receipt_ns = Some(batch.receipt_ns);
+            carried.console.step(batch);
             if let Evidence::Frame { state, .. } = &applied.evidence {
                 carried.cutoffs += 1;
                 carried.last_state = Some(*state);
@@ -157,6 +185,9 @@ pub(crate) fn apply_records<R: crate::input_log_set::LogSource>(
             LogInput::HostNotice { class, value } if class == crate::host_faults::CLASS_LATE => {
                 carried.late = crate::frame_work::late_standing(value);
             }
+            LogInput::HostNotice { class, value } if class == CLASS_NEXT_FILE => {
+                carried.next_file = value != 0;
+            }
             LogInput::HostNotice { class, value } if class == CLASS_SUPERVISOR => {
                 carried.no_supervisor = value != 0;
             }
@@ -164,6 +195,7 @@ pub(crate) fn apply_records<R: crate::input_log_set::LogSource>(
                 carried.no_standby = value == 1;
             }
             LogInput::Power { on_mains, .. } => carried.on_battery = !on_mains,
+            LogInput::EntryRequest(_) => carried.console.entries += 1,
             _ => {}
         }
         if let Some(frame) = applied.frame {
@@ -180,7 +212,7 @@ pub(crate) fn begin_own_run(
     runtime: &mut crate::runtime::RegionalRuntime,
     carried: &Carried,
 ) -> Result<(), String> {
-    use crate::host_faults::{CLASS_LATE, CLASS_STANDBY, CLASS_SUPERVISOR};
+    use crate::host_faults::{CLASS_LATE, CLASS_NEXT_FILE, CLASS_STANDBY, CLASS_SUPERVISOR};
     use crate::input_log::LogInput;
     let over = |class| LogInput::HostNotice { class, value: 0 };
     // What the old engine last said of itself, of its cover and of its host's power is not said of this
@@ -188,6 +220,7 @@ pub(crate) fn begin_own_run(
     let behind = crate::runtime::regional_log_behind(runtime).is_some();
     let cleared = [
         (behind, LogInput::LogBehind { lag: 0 }),
+        (carried.next_file, over(CLASS_NEXT_FILE)),
         (carried.late, over(CLASS_LATE)),
         (carried.no_supervisor, over(CLASS_SUPERVISOR)),
         (carried.no_standby, over(CLASS_STANDBY)),
@@ -234,8 +267,8 @@ pub(crate) fn begin_own_run(
 }
 
 /// Restarts a session from the log of the run that was killed (row w5-05). The old log is recovered
-/// to its last whole, hash-linked record (the file itself is not changed), and every record of the
-/// recovered prefix is applied to `runtime` and written to `log`, a new log the caller made for the
+/// to its last whole, hash-linked record, in the last of its files (none is changed), and every record
+/// up to there is applied to `runtime` and written to `log`, a new log the caller made for the
 /// adaptation of `runtime`, as it is applied, so that the new log alone rebuilds the same session
 /// and the run goes on in it. The returned log takes the first input of the restarted run.
 ///
@@ -266,14 +299,20 @@ pub fn resume(
     }
     let recovery = recover_log_file(old)?;
     let adaptation = crate::runtime::regional_adaptation_sha256(runtime);
-    let source = crate::input_log_file::open_log(&beside(old, "recovered"))?;
+    let source = crate::input_log_file::open_log(old)?;
     let mut reader = StreamReader::new(source, &adaptation)
         .map_err(|fault| crate::input_log_file::fault_text(&fault))?;
     // Nobody is at a session that is being rebuilt: its new log waits for the disk, and is whole.
     log.begin_rebuild();
     let mut carried = Carried::default();
-    if let Some(fault) = apply_records(&mut reader, &mut log, runtime, &mut carried, &mut |_| ())? {
-        return Err(crate::input_log_file::fault_text(&fault));
+    let fault = apply_records(&mut reader, &mut log, runtime, &mut carried, &mut |_| ())?;
+    // The log ends where the recovery found its last whole record, in the same torn record if in one.
+    if carried.records != recovery.records {
+        let held = format!("the log held {} records and now", recovery.records);
+        let ends = fault.map_or_else(String::new, |fault| {
+            crate::input_log_file::fault_text(&fault)
+        });
+        return Err(format!("{held} {}; {ends}", carried.records));
     }
     begin_own_run(&mut log, runtime, &carried)?;
     log.end_rebuild();
@@ -325,25 +364,15 @@ fn panic_reason(old: &Path) -> Option<String> {
     Some(text)
 }
 
-/// Recovers the log file at `path`: the whole-record prefix is written to `<path>.recovered` and
-/// the line that states the watermark to `<path>.recovery`, both new files. The log itself is
-/// left as the crash left it.
+/// Recovers the log at `path`, in all its files, and writes the line that states the watermark to
+/// `<path>.recovery`, a new file. The log itself is left as the crash left it.
 pub fn recover_log_file(path: &Path) -> Result<LogRecovery, String> {
     let files = crate::input_log_file::open_log(path)?;
-    let bytes = |error: std::io::Error| format!("guarded input: {error}");
-    if files.has_after(0).map_err(bytes)? {
-        return Err("the log is in several files, which this restart does not read".into());
-    }
-    let total = files.total_bytes().map_err(bytes)?;
+    let total = files
+        .total_bytes()
+        .map_err(|error| format!("guarded input: {error}"))?;
     let recovery =
         recover_prefix(files, total).map_err(|fault| crate::input_log_file::fault_text(&fault))?;
-    let (file, _) =
-        oa_sealed::open_regular(path).map_err(|error| format!("guarded input: {error}"))?;
-    let mut out = crate::input_log_file::create_new(&beside(path, "recovered"))?;
-    let mut source = std::io::BufReader::with_capacity(1 << 16, file).take(recovery.whole_bytes);
-    std::io::copy(&mut source, &mut out)
-        .and_then(|_| out.sync_all())
-        .map_err(|error| format!("write the recovered log: {error}"))?;
     let mut line = crate::input_log_file::create_new(&beside(path, "recovery"))?;
     writeln!(line, "{}", recovery.line())
         .and_then(|()| line.sync_all())

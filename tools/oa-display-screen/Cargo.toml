@@ -1,0 +1,26 @@
+[package]
+name = "oa-display-screen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "The reference display on a real screen, in a process of its own that stays when the engine it shows is replaced (OA-DIF-058)"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+oa-display = { path = "../../crates/oa-display" }
+oa-display-interface = { path = "../../crates/oa-display-interface" }
+oa-display-present = { path = "../../crates/oa-display-present" }
+oa-display-stream = { path = "../../crates/oa-display-stream" }
+oa-reference-display = { path = "../../crates/oa-reference-display" }
+oa-regional-session = { path = "../oa-regional-session" }
+oa-sealed = { path = "../../crates/oa-sealed" }
+oa-sha256 = { path = "../../crates/oa-sha256" }
+
+[package.metadata.openatca]
+class = "shell"
+role = "product"

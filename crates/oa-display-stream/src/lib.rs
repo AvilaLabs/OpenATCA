@@ -19,6 +19,7 @@
 mod claim;
 mod codec;
 mod display;
+mod polled;
 mod server;
 pub mod websocket;
 
@@ -27,4 +28,5 @@ pub use codec::{
     DEFAULT_MAX_MESSAGE, HELLO_MAGIC, HELLO_VERSION,
 };
 pub use display::{serve_display, Client, FromEngine, StreamDisplay, CONNECT_EVERY};
+pub use polled::{Came, Polled};
 pub use server::{Config, DisplayStats, Incoming, IncomingKind, Server};

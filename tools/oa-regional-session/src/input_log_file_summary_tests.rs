@@ -24,6 +24,7 @@ fn the_summary_line_is_exact_with_and_without_a_stop() {
         note: None,
         stop_file_missing: None,
         unanswered: Vec::new(),
+        next_file_fault: None,
     };
     assert_eq!(
         summary.line(),

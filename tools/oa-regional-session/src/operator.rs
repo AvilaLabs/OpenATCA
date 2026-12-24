@@ -1,10 +1,14 @@
 //! Operated recorded-session console (shell, B1/B3/C6). Recorded source times remain replay
 //! cutoffs; command receipt times are the next recorded cutoff, never a live-clock assertion.
 
+#[path = "operator_begin.rs"]
+mod begin;
 #[path = "operator_neighbour.rs"]
 mod neighbour;
 #[path = "operator_refusals.rs"]
 mod refusals;
+#[path = "operator_served.rs"]
+pub mod served;
 #[path = "operator_session.rs"]
 mod session;
 #[path = "operator_terminal.rs"]
@@ -953,7 +957,7 @@ fn parse_recording_with(
     Ok(batches)
 }
 
-fn source_ix(source: SourceKind) -> usize {
+pub(crate) fn source_ix(source: SourceKind) -> usize {
     match source {
         SourceKind::Surveillance => 0,
         SourceKind::Flight => 1,
@@ -981,6 +985,16 @@ pub fn prepare_batch(
                 .into(),
         );
     }
+    batch_with(recorded, commands, next_sequence, journal)
+}
+
+/// [`prepare_batch`] of a batch the caller has held to the limit of its own session.
+fn batch_with(
+    recorded: &RecordedBatch,
+    commands: &[PendingCommand],
+    next_sequence: &mut [u64; 5],
+    journal: &mut OperatorJournal,
+) -> Result<ReceiptBatch, String> {
     if commands.len() > MAX_OPERATOR_QUEUE {
         return Err("local command queue exceeds eight; REPORT TO TECHNICIAN".into());
     }
@@ -1112,7 +1126,18 @@ pub fn selected_target(
     address: u32,
     view_sequence: u32,
 ) -> Result<SelectedTarget, String> {
-    if views.len() > crate::flight::MAX_DRIVER_FLIGHTS {
+    let most = crate::flight::MAX_DRIVER_FLIGHTS;
+    selected_among(views, address, view_sequence, most)
+}
+
+/// [`selected_target`] in a session that holds up to `most` flights.
+fn selected_among(
+    views: &[TargetView],
+    address: u32,
+    view_sequence: u32,
+    most: usize,
+) -> Result<SelectedTarget, String> {
+    if views.len() > most {
         return Err(
             "selection view exceeds the 32-flight work budget; REPORT TO TECHNICIAN".into(),
         );
@@ -1410,6 +1435,8 @@ struct SessionRunner {
     /// The audit sync the last input left to the writer, taken by the console row that shows the
     /// command (see [`Self::update_overlay`]).
     row_ticket: Option<u64>,
+    /// What the next row shown says of its entry, `ENTRY_*`: accepted unless its outcome set another.
+    row_state: u8,
     /// The commands shown as recording, oldest first: each is shown as accepted (or refused) when
     /// its audit record is on disk.
     recording: Vec<Recording>,
@@ -1454,6 +1481,8 @@ struct SessionRunner {
     ended: Option<String>,
     /// The entry being made and the run of refusals it may add to (OA-AUDIT-020).
     refused: refusals::Refused,
+    /// Set in a session that a feed steps and whose entries come from displays (OA-REG-141).
+    fed: Option<Box<served::Fed>>,
 }
 
 /// How far the journal has got with a log that stopped.
@@ -1527,6 +1556,7 @@ struct Recording {
     stamp: ClockStamp,
     /// The row to show once the record is on disk.
     final_text: String,
+    final_state: u8,
     late: bool,
 }
 
@@ -1674,11 +1704,8 @@ impl SessionRunner {
             match crate::input_log_file::recording_step(state.as_ref(), age, late) {
                 crate::input_log_file::RecordingStep::Accepted => {
                     let done = self.recording.remove(at);
-                    self.runtime.note_console_entry(
-                        done.ordinal,
-                        oa_display_interface::ENTRY_ACCEPTED,
-                        &done.final_text,
-                    );
+                    let (state, text) = (done.final_state, &done.final_text);
+                    self.runtime.note_console_entry(done.ordinal, state, text);
                     self.show_overlay(&done.final_text, done.ordinal, done.stamp)?;
                 }
                 crate::input_log_file::RecordingStep::Failed => {
@@ -1959,7 +1986,14 @@ impl SessionRunner {
                 signin: None,
             });
         }
+        self.row_state = oa_display_interface::ENTRY_RECORDING;
         format!("{text} {}", crate::commands::RECORDING_RESULT)
+    }
+
+    /// The row `line` of an entry that was refused.
+    fn refused_row(&mut self, line: String) -> String {
+        self.row_state = oa_display_interface::ENTRY_REFUSED;
+        line
     }
 
     /// What a command of a family that waits for its record came to, or the notice that a
@@ -2008,6 +2042,9 @@ impl SessionRunner {
             }
             None => ("CA_CONTROL", self.next_action, result.to_owned()),
         };
+        if result.starts_with("REFUSED: ") {
+            self.row_state = oa_display_interface::ENTRY_REFUSED;
+        }
         let stamp = clock_stamp(self.wall_start)?;
         operator_journal_push(
             &mut self.journal,
@@ -2119,6 +2156,9 @@ impl SessionRunner {
         if let Some(log) = self.log.take() {
             let left = gate.until.saturating_duration_since(Instant::now());
             let summary = log.finish_within(left.min(crate::input_log_file::FINISH_LIMIT));
+            if let Some(fed) = self.fed.as_mut() {
+                fed.closed = Some(summary.clone());
+            }
             self.close_unanswered
                 .extend(summary.unanswered.iter().copied());
             eprintln!("{}", summary.line());
@@ -2284,6 +2324,9 @@ impl SessionRunner {
     /// The claim and values of `request` checked, as the session's action or the reason it is
     /// refused.
     fn validate(&self, request: &EntryRequest) -> Result<Action, String> {
+        if let Some(reason) = self.fed.as_ref().and_then(|fed| fed.refuses) {
+            return Err(reason.to_owned());
+        }
         crate::entry_request::check_claim(request, self.actor, self.signin.is_some(), |unit| {
             crate::runtime::regional_signin_holder(&self.runtime, unit)
         })?;
@@ -2581,9 +2624,8 @@ impl SessionRunner {
             )?;
         }
         let mut batch_full_refused = 0usize;
-        let queued = if recorded.events.len().saturating_add(self.queue.len())
-            > crate::MAX_EVENTS_PER_RECEIPT
-        {
+        let most = self.batch_room();
+        let queued = if recorded.events.len().saturating_add(self.queue.len()) > most {
             let refused_commands = core::mem::take(&mut self.queue);
             batch_full_refused = refused_commands.len();
             for command in &refused_commands {
@@ -2597,7 +2639,7 @@ impl SessionRunner {
         } else {
             core::mem::take(&mut self.queue)
         };
-        let batch = prepare_batch(
+        let batch = batch_with(
             &recorded,
             &queued,
             &mut self.next_sequence,
@@ -2630,14 +2672,9 @@ impl SessionRunner {
             })?;
         }
         self.feed_weather(batch.receipt_ns)?;
-        for notice in self.host.before_cutoff(stamp).into_iter().flatten() {
-            self.strict(&LogInput::HostNotice {
-                class: notice.class,
-                value: notice.value,
-            })?;
-        }
+        self.log_notices(stamp)?;
         let began = Instant::now();
-        let stepped = self.strict(&LogInput::Step { batch, stamp })?;
+        let stepped = self.stepped(&LogInput::Step { batch, stamp }, &queued)?;
         self.exchange()?;
         let done = clock_stamp(self.wall_start)?.monotonic_ns;
         let done = (self.frame_time_ns).map_or(done, |ns| stamp.monotonic_ns + ns);
@@ -2701,8 +2738,11 @@ impl SessionRunner {
         self.clear_runtime_selection(&format!("FRAME:{}", frame.sequence))?;
         self.reserve_presentation_update()?;
         let digest = self.control(&LogInput::Console(selection_note.clone()))??;
-        // The frame is on the screen: the display reports it (OA-DIF-015, OA-DIF-016).
-        self.report_display(began)?;
+        // The frame is on the screen: the display reports it (OA-DIF-015, OA-DIF-016). The displays of
+        // a session that is served send their own.
+        if self.fed.is_none() {
+            self.report_display(began)?;
+        }
         frame.controller_selection_kind = oa_display::interaction::SelectionKind::None;
         frame.controller_selected_address = None;
         frame.controller_selection = None;
@@ -2716,9 +2756,31 @@ impl SessionRunner {
                 oa_sha256::to_hex(&digest)
             ),
         )?;
-        self.file_frame(&frame)?;
+        if self.fed.is_none() {
+            self.file_frame(&frame)?;
+        }
         self.console_redraws.advance_to(frame.sequence);
-        self.current_frame = Some(frame);
+        let before = self.current_frame.replace(frame);
+        if let Some(before) = before.filter(|_| self.fed.is_some()) {
+            crate::runtime::regional_reclaim(&mut self.runtime, before);
+        }
+        Ok(())
+    }
+
+    /// Logs what the watches on the host, and on the engine's cover in a session that a feed steps, have to
+    /// say before the cutoff of `stamp`.
+    fn log_notices(&mut self, stamp: crate::entry_audit::Stamp) -> Result<(), String> {
+        let of_cover = self
+            .fed
+            .as_mut()
+            .map(|fed| std::mem::take(&mut fed.of_cover));
+        let of_host = self.host.before_cutoff(stamp).into_iter();
+        for notice in of_host.chain(of_cover.into_iter().flatten()).flatten() {
+            self.strict(&LogInput::HostNotice {
+                class: notice.class,
+                value: notice.value,
+            })?;
+        }
         Ok(())
     }
 
@@ -2855,7 +2917,7 @@ impl SessionRunner {
                         "CA_SUPPRESS: neither aircraft of the intruder alert is a flight this position owns; coordinate with its owner",
                     );
                 }
-            } else if selected_target(&frame.controller_views, other, view_sequence).is_err() {
+            } else if self.in_view(frame, other, view_sequence).is_err() {
                 return self.refusal(ordinal, "CA_SUPPRESS: unknown flight; check the id");
             }
             (
@@ -3117,10 +3179,10 @@ impl SessionRunner {
                         sequence => format!("{text} ACCEPTED {what} AUDIT {sequence}"),
                     }
                 }
-                Err(refusal) => match names {
+                Err(refusal) => self.refused_row(match names {
                     Some(names) => format!("{text} REFUSED {names}: {}", refusal.reason),
                     None => format!("{text} REFUSED: {}", refusal.reason),
-                },
+                }),
             },
             // The command waits for its record: the row says so until the loop settles it.
             Outcome::EntryWaiting(ticket) => {
@@ -3163,12 +3225,9 @@ impl SessionRunner {
             .selected
             .ok_or("HOLD requires a selected flight; SELECT one")?;
         let view_sequence = u32::try_from(frame.sequence).map_err(|_| "view sequence overflow")?;
-        let current = selected_target(
-            &frame.controller_views,
-            selected.view.address,
-            view_sequence,
-        )
-        .map_err(|reason| format!("HOLD selection is not current: {reason}"))?;
+        let current = self
+            .in_view(frame, selected.view.address, view_sequence)
+            .map_err(|reason| format!("HOLD selection is not current: {reason}"))?;
         if current.identity != selected.identity {
             return Err(
                 "HOLD selection is not the flight now at that address; SELECT the flight again"
@@ -3221,7 +3280,7 @@ impl SessionRunner {
                     "{text} ACCEPTED V{} AUDIT {}",
                     receipt.version, receipt.audit_sequence
                 ),
-                Err(refusal) => format!("{text} REFUSED: {}", refusal.reason),
+                Err(refusal) => self.refused_row(format!("{text} REFUSED: {}", refusal.reason)),
             },
             Outcome::EntryWaiting(ticket) => self.waiting_row(ticket, ordinal, "HOLD", &text),
             _ => {
@@ -3460,7 +3519,7 @@ impl SessionRunner {
                 return self.update_overlay(&line, ordinal, stamp);
             }
             _ => {
-                let line = format!("{kind} REFUSED: unexpected evidence");
+                let line = self.refused_row(format!("{kind} REFUSED: unexpected evidence"));
                 return self.update_overlay(&line, ordinal, stamp);
             }
         };
@@ -3511,12 +3570,12 @@ impl SessionRunner {
                 }
                 line
             }
-            Err(refusal) => match not_built {
+            Err(refusal) => self.refused_row(match not_built {
                 Some(why) if refusal.reason == crate::signin::BRIEF_NOT_BUILT => {
                     format!("{kind} REFUSED: {why}")
                 }
                 _ => format!("{kind} REFUSED: {}", refusal.reason),
-            },
+            }),
         };
         operator_journal_push(
             &mut self.journal,
@@ -3659,7 +3718,7 @@ impl SessionRunner {
         let line = match applied.outcome {
             Outcome::View(outcome) => match *outcome {
                 Ok(receipt) => crate::liveview::receipt_line(unit, kind, &receipt),
-                Err(refusal) => format!("{kind} REFUSED: {}", refusal.reason),
+                Err(refusal) => self.refused_row(format!("{kind} REFUSED: {}", refusal.reason)),
             },
             // The command waits for its record: the row says so until the loop settles it.
             Outcome::EntryWaiting(ticket) => {
@@ -3667,7 +3726,7 @@ impl SessionRunner {
                 self.waiting_row(ticket, ordinal, "VIEW", &label)
             }
             _ => {
-                let line = format!("{kind} REFUSED: unexpected evidence");
+                let line = self.refused_row(format!("{kind} REFUSED: unexpected evidence"));
                 return self.update_overlay(&line, ordinal, stamp);
             }
         };
@@ -3707,7 +3766,7 @@ impl SessionRunner {
         let line = match applied.outcome {
             Outcome::Sua(outcome) => match *outcome {
                 Ok(receipt) => crate::sua::receipt_line(unit, &receipt),
-                Err(refusal) => format!("SUA REFUSED: {}", refusal.reason),
+                Err(refusal) => self.refused_row(format!("SUA REFUSED: {}", refusal.reason)),
             },
             // The command waits for its record: the row says so until the loop settles it.
             Outcome::EntryWaiting(ticket) => {
@@ -3719,7 +3778,7 @@ impl SessionRunner {
                 self.waiting_row(ticket, ordinal, "SUA", &label)
             }
             _ => {
-                let line = "SUA REFUSED: unexpected evidence".to_owned();
+                let line = self.refused_row("SUA REFUSED: unexpected evidence".to_owned());
                 return self.update_overlay(&line, ordinal, stamp);
             }
         };
@@ -3739,12 +3798,9 @@ impl SessionRunner {
         let frame = self.current_frame.as_ref().ok_or(TRACK_NO_FRAME)?;
         let selected = self.selected.ok_or(TRACK_NO_SELECTION)?;
         let view_sequence = u32::try_from(frame.sequence).map_err(|_| "view sequence overflow")?;
-        let current = selected_target(
-            &frame.controller_views,
-            selected.view.address,
-            view_sequence,
-        )
-        .map_err(|reason| format!("{TRACK_SELECTION_STALE}: {reason}"))?;
+        let current = self
+            .in_view(frame, selected.view.address, view_sequence)
+            .map_err(|reason| format!("{TRACK_SELECTION_STALE}: {reason}"))?;
         if current.identity != selected.identity {
             return Err(TRACK_SELECTION_MOVED.into());
         }
@@ -3970,7 +4026,7 @@ impl SessionRunner {
                 return self.update_overlay(&line, ordinal, stamp);
             }
             _ => {
-                let line = format!("{text} REFUSED: unexpected evidence");
+                let line = self.refused_row(format!("{text} REFUSED: unexpected evidence"));
                 return self.update_overlay(&line, ordinal, stamp);
             }
         };
@@ -3991,7 +4047,7 @@ impl SessionRunner {
                 self.show_hold_lines(&line, &lines, "SECTORCHANGE", ordinal, stamp)
             }
             Err(refusal) => {
-                let line = format!("{text} REFUSED: {}", refusal.reason);
+                let line = self.refused_row(format!("{text} REFUSED: {}", refusal.reason));
                 operator_journal_push(
                     &mut self.journal,
                     format!(
@@ -4028,6 +4084,17 @@ impl SessionRunner {
         }
     }
 
+    /// The one bound flight at `address` in `frame`, as this session's profile bounds the view.
+    fn in_view(
+        &self,
+        frame: &RegionalFrame,
+        address: u32,
+        view_sequence: u32,
+    ) -> Result<SelectedTarget, String> {
+        let most = crate::runtime::regional_profile_limits(&self.runtime).max_flights;
+        selected_among(&frame.controller_views, address, view_sequence, most)
+    }
+
     fn select(&mut self, address: u32, ordinal: u64) -> Result<(), String> {
         let Some(frame) = &self.current_frame else {
             return self.refusal(
@@ -4036,7 +4103,7 @@ impl SessionRunner {
             );
         };
         let view_sequence = u32::try_from(frame.sequence).map_err(|_| "view sequence overflow")?;
-        let selected = match selected_target(&frame.controller_views, address, view_sequence) {
+        let selected = match self.in_view(frame, address, view_sequence) {
             Ok(selected) => selected,
             Err(reason) => {
                 // An aircraft with no bound flight is selected all the same, for the entries that
@@ -4298,12 +4365,11 @@ impl SessionRunner {
             ),
         )?;
         self.queue.push(command);
-        self.update_overlay(
-            &format!("QUEUED {}: {preview}", self.queue.len()),
-            ordinal,
-            stamp,
-        )?;
-        Ok(())
+        let text = format!("QUEUED {}: {preview}", self.queue.len());
+        if self.fed.is_some() {
+            return self.show_queued(&text, ordinal, stamp);
+        }
+        self.update_overlay(&text, ordinal, stamp)
     }
 
     fn arm_take(&mut self, unit: u32, ordinal: u64, stamp: ClockStamp) -> Result<(), String> {
@@ -4482,6 +4548,9 @@ impl SessionRunner {
             } else if dispatch.result == ENTRY_MESSAGES.accepted {
                 self.note_last_entry(*command);
             }
+            if self.fed.is_some() && dispatch.pending_ticket.is_none() {
+                self.answer(command.ordinal, &dispatch.result, &text);
+            }
             self.recent_results.push((frame_ns, text));
         }
         Ok(())
@@ -4533,7 +4602,7 @@ impl SessionRunner {
     }
 
     /// [`Self::update_overlay`]; `entry` says whether the row is the result of an entry, which the
-    /// presentation frame publishes as recording or accepted (a refusal publishes its own).
+    /// presentation frame publishes by [`Self::row_state`] (a refusal publishes its own).
     fn show_row(
         &mut self,
         text: &str,
@@ -4541,13 +4610,10 @@ impl SessionRunner {
         stamp: ClockStamp,
         entry: bool,
     ) -> Result<(), String> {
+        let state = core::mem::replace(&mut self.row_state, oa_display_interface::ENTRY_ACCEPTED);
         let Some(ticket) = self.row_ticket.take() else {
             if entry {
-                self.runtime.note_console_entry(
-                    ordinal,
-                    oa_display_interface::ENTRY_ACCEPTED,
-                    text,
-                );
+                self.runtime.note_console_entry(ordinal, state, text);
             }
             return self.show_overlay(text, ordinal, stamp);
         };
@@ -4564,6 +4630,7 @@ impl SessionRunner {
             ordinal,
             stamp,
             final_text: text.to_owned(),
+            final_state: state,
             late: false,
         });
         let mark = crate::input_log_file::recording_text(ordinal);
@@ -4788,6 +4855,7 @@ pub(crate) fn start_entry_audit_at(
 /// disk takes, so a session with a person at it does not start on one.
 fn console_log(path: &Path, model_sha: [u8; 32], person: bool) -> Result<FileLog, String> {
     let mut log = FileLog::create(path, model_sha)?;
+    log.go_on_in_new_files();
     drive_log(&mut log, person)?;
     Ok(log)
 }
@@ -5020,113 +5088,23 @@ fn init_runner_with_holds(
     }
     loaded.enable(&mut runtime)?;
     crate::runtime::regional_print_start_memory(&mut runtime);
-    let mut log = input_log
-        .map(|path| console_log(path, model_sha, loaded.defer_entries))
-        .transpose()?;
+    let (log, side) = begin::log_begun(
+        &mut runtime,
+        (input_log, output),
+        model_source,
+        holds,
+        &loaded,
+    )?;
+    let mut runner = SessionRunner::over(runtime, output, (log, side), start);
+    runner.local_activation = local_activation;
+    runner.processor_report = processor_report;
+    runner.batches = batches;
+    runner.settings_sha256 = settings_sha256;
+    runner.signin = signin.map(SignInConsole::new);
+    runner.log_path = input_log.map(Path::to_path_buf);
     if loaded.training {
-        // The mode is the first record of the log, taken before any other input and before the
-        // first cutoff (OA-TRN-001, OA-REG-125).
-        match log.as_mut() {
-            Some(log) => {
-                log.apply_strict(&mut runtime, &LogInput::Training)?;
-            }
-            None => crate::runtime::regional_set_session_mode(
-                &mut runtime,
-                crate::training::SessionMode::Training,
-            )?,
-        }
+        runner.links = crate::training::LinkGuard::new(mode);
     }
-    if let Some(log) = log.as_mut() {
-        crate::input_log_audit::start(log, &mut runtime)?;
-    }
-    if loaded.defer_entries && log.is_none() {
-        // Said before the chain has a start on it: this session has none.
-        return Err(
-            "a session that settles its entries needs an input log; REPORT TO TECHNICIAN".into(),
-        );
-    }
-    let side = start_entry_audit(&mut runtime, log.as_mut(), output)?;
-    // Before the entries are deferred, so that it is on the chain, and the first record of it,
-    // before the session goes on: one that cannot record its start does not start.
-    let started = session::start_of(&runtime, model_source, holds, log.is_some(), &loaded);
-    crate::session_change::record_session_change(&mut runtime, log.as_mut(), started)
-        .map_err(|e| format!("{}: {e}", crate::session_change::START_NOT_RECORDED))?;
-    if let Some(log) = log.as_mut().filter(|_| loaded.defer_entries) {
-        // Logged by the session itself and not a setting: there is no way to start a session whose
-        // loop settles entries without it.
-        log.apply_strict(&mut runtime, &LogInput::DeferEntries)?;
-    }
-    let archive = crate::archive_writer::Archive::new(output);
-    let mut runner = SessionRunner {
-        runtime,
-        local_activation,
-        processor_report,
-        batches,
-        next_batch: 0,
-        set_aside: SetAsideRows::default(),
-        next_sequence: [0; 5],
-        next_action: 0,
-        selected: None,
-        pointed: None,
-        selected_by: None,
-        actor: None,
-        signin: signin.map(SignInConsole::new),
-        queue: Vec::with_capacity(MAX_OPERATOR_QUEUE),
-        last_entry: None,
-        neighbour_ordinals: Vec::new(),
-        recent_results: Vec::new(),
-        current_frame: None,
-        journal: {
-            let mut journal = operator_journal_new();
-            journal.spill_through(
-                &output.join(crate::operator_journal::JOURNAL_LOG_FILE),
-                archive.clone(),
-            );
-            journal
-        },
-        frames: crate::operator_frames::FrameRing::new(output).through(archive.clone()),
-        archive,
-        archive_told: [1; 4],
-        output: output.to_path_buf(),
-        settings_sha256,
-        console_redraws: crate::redraw_window::RedrawWindow::new(),
-        limits: LimitCounts::default(),
-        entry_peak: (0, 0),
-        report_buf: Vec::with_capacity(REPORT_BUFFER),
-        wall_start: start,
-        host: crate::host_faults::HostWatch::new(),
-        power: None,
-        weather: None,
-        input_loss_unresolved: false,
-        refusal_writer: None,
-        refusal_next_told: 1,
-        log,
-        row_ticket: None,
-        recording: Vec::new(),
-        waiting_entries: Vec::with_capacity(crate::entry_pending::MAX_PENDING_ENTRIES),
-        waiting_controls: Vec::with_capacity(crate::entry_pending::MAX_PENDING_ENTRIES),
-        trainer: None,
-        links: crate::training::LinkGuard::new(if loaded.training {
-            crate::training::SessionMode::Training
-        } else {
-            crate::training::SessionMode::Live
-        }),
-        log_path: input_log.map(Path::to_path_buf),
-        frame_time_ns: crate::host_faults::thread_frame_time(),
-        close_unanswered: Vec::new(),
-        close_limit: CLOSE_LIMIT,
-        stop_told: StopTold::Nothing,
-        log_stopped: None,
-        ended: None,
-        refused: refusals::Refused::default(),
-        polling: false,
-        side,
-        fill: crate::fill_monitor::FillMonitor::default(),
-        markers_omitted: 0,
-        later: Vec::new(),
-        relief_pages: [Vec::new(), Vec::new()],
-        neighbour: None,
-    };
     runner.log_files()?;
     Ok((runner, model_sha, executable_sha))
 }
@@ -5639,20 +5617,6 @@ pub(crate) fn log_file_name(path: &Path) -> String {
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
 }
 
-/// The manifest line that names the input log with its length and the hash of its two ends
-/// ([`crate::input_log_identity`]), so that the log and the manifest can be told to belong to one
-/// another; `-` for both when the log could not be read. It names the log and does not check its
-/// contents: the replay and the entry chain do that.
-pub(crate) fn input_log_line(path: &Path) -> String {
-    let identity =
-        crate::input_log_identity::log_identity(path).unwrap_or_else(|_| "-\t-".to_owned());
-    format!(
-        "{}{}\t{identity}\n",
-        crate::input_log_file::INPUT_LOG_MARK,
-        log_file_name(path)
-    )
-}
-
 fn close_output(
     runner: &mut SessionRunner,
     identity: &CloseIdentity,
@@ -5697,7 +5661,7 @@ fn close_output(
     }
     if let Some(path) = identity.log_path.as_ref() {
         gate.step("input log hash")?;
-        manifest.push_str(&input_log_line(path));
+        manifest.push_str(&crate::input_log_identity::input_log_line(path));
     }
     if let Some((note, missing)) = runner.log_stopped.as_ref() {
         manifest.push_str(&stopped_log_lines(note, missing.as_deref()));
@@ -6134,7 +6098,7 @@ pub fn run_script_session_with_files(
 /// `scope` pixels wide and high, into its centre, as the console does before every present. A
 /// scope of the display's own size is copied whole. Only the bytes outside the copied rows are
 /// cleared, so a frame of the display's own size is written once.
-pub(crate) fn centre_into_native(
+pub fn centre_into_native(
     pixels: &[u8],
     scope: (u32, u32),
     buffer: &mut [u8],
@@ -6231,7 +6195,8 @@ fn present_native(
         .map_err(|e| format!("KMS present: {e:?}"))
 }
 
-fn key_ascii(event: oa_display_present::InputEvent, shifted: bool) -> Option<char> {
+/// The character of a key press, as the console grammar has it; none for a key it does not use.
+pub fn key_ascii(event: oa_display_present::InputEvent, shifted: bool) -> Option<char> {
     if event.kind != oa_display_present::EV_KEY {
         return None;
     }
@@ -6487,6 +6452,11 @@ pub fn run_device_session(
         // The digest of a control redraw is taken after the frame is shown, as the response run
         // measures; the evidence and the journal are the same bytes either way.
         runner.defer_digests()?;
+        // This process draws its own picture, so no other engine can go on with it.
+        runner.strict(&LogInput::HostNotice {
+            class: crate::host_faults::CLASS_STANDBY,
+            value: crate::host_faults::WITHOUT_STANDBY,
+        })?;
         let result = (|| {
             while !quit {
                 if native_polls.exhausted() {

@@ -3091,6 +3091,23 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
     `tools/oa-regional-measure/tests/serving_displays.rs` (`a_display_over_a_killed_engine_says_nothing_when_a_standby_comes_and_the_age_when_none_does`),
     `tools/oa-display-kit-reference/tests/silence.rs` (`the_first_frame_of_another_engine_is_drawn_as_by_a_display_that_never_saw_the_one_before`).
 
+- **OA-DIF-058** `oa-display-screen` is the reference display on a real screen as a process of its own. It is started once, connects to
+  the engine's path, and stays on the screen when that engine is lost and another goes on (OA-DIF-057, by the connection of a program with
+  one thread, `Polled`). It draws and reports each frame on the adaptation of the snapshot it was started with, and refuses a frame of another aloud.
+  An entry typed at it is read by the console's grammar and sent with the position the engine has taken for it and the name signed in there. After
+  a break, or a frame dropped for it, an entry with no result after two frames is said to be not confirmed (`PRESENTATION_FRAME.md` section 8). It is
+  never sent again. An entry made with no engine is not sent, not held, and said not to be sent. QUIT closes the display and no session.
+  - **Limits.** Views and controller tools (range, centre, halo, range line, quick look) are not taken there yet: the view is the one the display was
+    started with. Such an entry is not sent, and the display says so on its own line (883). It has no list of who is signed in, so an entry at a
+    position another display signed in at is refused by the engine until the name is entered here. The devices themselves are tested by hand.
+  - **Source.** Ours.
+  - **Hazard.** HZ-DISPLAY-003.
+  - **Tests.** `tools/oa-display-screen/src/desk_tests.rs` (`one_display_stays_over_two_engines_and_reports_and_enters_to_each`),
+    `tools/oa-display-screen/src/entries_tests.rs` (`an_entry_claims_the_position_and_the_name_the_engine_has_taken`,
+    `an_entry_with_no_answer_after_a_break_is_said_not_to_be_confirmed_and_is_not_sent_again`,
+    `an_entry_made_with_no_engine_is_said_not_to_be_sent_and_is_not_held`,
+    `a_view_and_a_tool_are_not_sent_and_the_controller_reads_why_nothing_moves`).
+
 - **OA-DIF-059** A display that connects is given the engine's newest frame at once, with the time since the engine made it by the engine's own
   monotonic clock (`Kind::Newest`, stream version 2). It is one frame, the newest, and takes one place in that display's queue with no further copy, however
   often a display connects. The age of the picture runs from when the frame was made. A display that has shown that frame, or one made after it, takes

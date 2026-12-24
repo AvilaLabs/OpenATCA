@@ -1,0 +1,20 @@
+[package]
+name = "oa-serve-witness"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "The witness of a session served from two machines: a program on a third one that says which of the two engines may serve"
+
+[lints]
+workspace = true
+
+[dependencies]
+# The sealed-data guard for the folder and the files in it.
+oa-sealed = { path = "../../crates/oa-sealed" }
+
+[package.metadata.openatca]
+class = "shell"
+# role: a program of its own; nothing links it and no controller sees its output.
+role = "product"

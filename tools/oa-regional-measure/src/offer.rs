@@ -1,7 +1,7 @@
 //! The frames of a served session, offered to displays on the local stream (OA-DIF-056). Shell (B1, B3,
 //! B7). The step hands each frame over and goes on: what a display does is no matter of the step's.
 
-use oa_display_stream::{Config, Server};
+use oa_display_stream::{Config, Incoming, Server};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -47,16 +47,19 @@ impl Offer {
         std::thread::spawn(move || open(&path, &state));
     }
 
-    /// Hands `frame` to the displays that are connected, and to the next that connects. What they have sent
-    /// is let go: this program takes no entries, and no reports.
+    /// Hands `frame` to the displays that are connected, and to the next that connects.
     pub(crate) fn frame(&self, frame: &[u8]) {
         match &mut *lock(&self.0) {
             State::None => {}
             State::Opening(newest) => *newest = Some((frame.to_vec(), Instant::now())),
-            State::Open(server) => {
-                server.publish(frame);
-                server.take_incoming(&mut Vec::new());
-            }
+            State::Open(server) => server.publish(frame),
+        }
+    }
+
+    /// Moves what the displays have sent since the last call to `to`.
+    pub(crate) fn sent(&self, to: &mut Vec<Incoming>) {
+        if let State::Open(server) = &*lock(&self.0) {
+            server.take_incoming(to);
         }
     }
 

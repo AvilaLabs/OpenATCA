@@ -55,6 +55,8 @@ D = "crates/oa-display/src/core/"
 S = "tools/oa-regional-session/src/"
 R = "crates/oa-relief/src/core/"
 SOURCES = {
+    "tools/oa-display-screen/src/entries.rs": ("const",),
+    "tools/oa-display-screen/src/screen.rs": ("const",),
     D + "interaction.rs": ("field", "arm"),
     D + "workstation.rs": ("arm",),
     D + "console.rs": ("err",),
@@ -77,7 +79,9 @@ SOURCES = {
     "crates/oa-display-interface/src/silence.rs": ("const",),
     S + "operator.rs": ("refusal", "err", "ok_or", "notice", "limit", "bare", "const"),
     S + "operator_journal.rs": ("err", "ok_or"),
+    S + "operator_begin.rs": ("err",),
     S + "operator_neighbour.rs": ("err", "const"),
+    S + "operator_served.rs": ("err", "ok_or", "const"),
     S + "operator_session.rs": ("err", "const"),
     S + "session_change.rs": ("const",),
     S + "runtime/package_approval.rs": ("const",),

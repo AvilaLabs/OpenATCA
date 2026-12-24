@@ -90,6 +90,9 @@ fn an_entry_that_took_effect_stands_over_a_switch_and_one_that_waited_is_refused
                 oa_flight::po_open(regional_pointouts(rt)).count(),
                 crate::runtime::regional_hold_version(rt, &flight),
             ));
+            // The log takes a record at the first cutoff after it is on the chain. These come with no
+            // second between them, so the disk is given time.
+            std::thread::sleep(Duration::from_millis(100));
         },
         taken: &mut || (),
         old_chain: Some(&old_path),

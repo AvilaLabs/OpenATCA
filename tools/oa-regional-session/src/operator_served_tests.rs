@@ -1,0 +1,432 @@
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use super::super::loop_tests::long_recording;
+use super::*;
+use crate::entry_request::parse_request;
+use crate::runtime::{regional_replay_weather, regional_signin_holder};
+use crate::standby::{stand_by_console, Own, LOG_FILE};
+use oa_display_interface::{
+    encode_request, EntryResult, ENTRY_ACCEPTED, ENTRY_NOT_RECORDED, ENTRY_RECORDING, ENTRY_REFUSED,
+};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+type Sent = Rc<RefCell<Vec<FromDisplay>>>;
+
+fn runtime() -> RegionalRuntime {
+    replay_runtime(&crate::cli::ModelSource::Synthetic, None, Loaded::default()).unwrap()
+}
+
+fn new_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("oa-served-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The cutoffs of two flights that report each second, ABC101 one of position 1.
+fn cutoffs(seconds: u64) -> Vec<ReceiptBatch> {
+    let recording = parse_recording(long_recording(seconds).as_bytes()).unwrap();
+    let batch = |it: RecordedBatch| ReceiptBatch {
+        receipt_ns: it.receipt_ns,
+        source_clock_regressions: it.source_clock_regressions,
+        events: it.events.into_iter().map(|row| row.event).collect(),
+        route_text: it.route_text,
+    };
+    recording.into_iter().map(batch).collect()
+}
+
+/// The entry `line` as a display sends it: number `seq` of its own, with its claim.
+fn entry(display: u64, seq: u64, line: &str, claim: (u32, [u8; 8])) -> FromDisplay {
+    let request = parse_request(line, seq, claim.0, claim.1).unwrap();
+    let mut bytes = Vec::new();
+    encode_request(&request, &mut bytes).unwrap();
+    FromDisplay {
+        display,
+        said: Said::Request(bytes),
+    }
+}
+
+/// A session served in `dir`, and what its displays send it.
+struct Session {
+    served: Served<'static>,
+    sent: Sent,
+    feed: std::vec::IntoIter<ReceiptBatch>,
+}
+
+impl Session {
+    fn new(dir: &Path, controllers: Option<&Path>) -> Self {
+        let sent = Sent::default();
+        let from = Rc::clone(&sent);
+        let take = Box::leak(Box::new(move |to: &mut Vec<FromDisplay>| {
+            to.append(&mut from.borrow_mut());
+        }));
+        let mut runtime = runtime();
+        let model = crate::cli::ModelSource::Synthetic;
+        let console = Console::new(&mut runtime, model, controllers, take).unwrap();
+        Self {
+            served: console.begin(runtime, &dir.join(LOG_FILE)).unwrap(),
+            sent,
+            feed: cutoffs(40).into_iter(),
+        }
+    }
+
+    /// Takes `entries` and settles them, then steps one cutoff. Returns the results its frame gives.
+    fn cutoff(&mut self, entries: &[(u64, u64, &str)]) -> Vec<EntryResult> {
+        let (position, principal) = self.served.runner.console_claim();
+        for (display, seq, line) in entries {
+            // The claim a display makes is its own: it knows the position it has entered.
+            let claim = if line.starts_with("ACTOR") {
+                (0, [0; 8])
+            } else {
+                (position, principal)
+            };
+            self.sent
+                .borrow_mut()
+                .push(entry(*display, *seq, line, claim));
+            self.served.look().unwrap();
+        }
+        let until = Instant::now() + Duration::from_secs(10);
+        while !super::super::loop_tests::nothing_waits(&self.served.runner) {
+            assert!(Instant::now() < until, "the disk did not answer");
+            self.served.look().unwrap();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self.served.step(self.feed.next().unwrap(), None).unwrap();
+        let frame = self.served.runner.runtime.presentation_frame().unwrap();
+        frame.entries.clone()
+    }
+
+    fn assigned(&self) -> Option<i32> {
+        assigned(&self.served.runner.runtime)
+    }
+}
+
+/// The altitude assigned to ABC101 in the frame last made.
+fn assigned(runtime: &RegionalRuntime) -> Option<i32> {
+    let frame = runtime.presentation_frame().unwrap();
+    let mut of = frame.flights.iter().filter(|it| it.key == 0x00AB_C101);
+    of.next().map(|it| it.assigned_ft)
+}
+
+/// The last state given for the entry `seq`.
+fn state(results: &[EntryResult], seq: u64) -> Option<u8> {
+    let mut of = results.iter().filter(|it| it.entry_seq == seq);
+    of.next_back().map(|it| it.state)
+}
+
+// Derivation: display 7 enters a position, selects and assigns 15,000 ft, over three cutoffs: the flight is
+// still selected at the second. The altitude waits at the first frame after it, and is accepted and in
+// force at the next. Display 8 then
+// enters and is refused under its own number, and what display 7 selected stands. NEXT is refused to the
+// display that has the entries. When 7 is gone 8 has them, with no position and no selection: an altitude
+// of its own is refused, and 15,000 ft stands.
+// REQ: OA-REG-141
+#[test]
+fn one_display_enters_at_a_time_and_its_selection_lasts_until_another_has_the_entries() {
+    let dir = new_dir("entries");
+    let mut session = Session::new(&dir, None);
+    session.cutoff(&[]);
+    session.cutoff(&[(7, 700, "ACTOR 1")]);
+    session.cutoff(&[(7, 701, "SELECT ABC101")]);
+    assert!(session.served.runner.selected.is_some());
+    let results = session.cutoff(&[(7, 702, "ASSIGNED 15000")]);
+    assert_eq!(state(&results, 702), Some(ENTRY_RECORDING));
+    let results = session.cutoff(&[]);
+    assert_eq!(state(&results, 702), Some(ENTRY_ACCEPTED));
+    assert_eq!(session.assigned(), Some(15_000));
+
+    let results = session.cutoff(&[(8, 800, "SELECT ABC102"), (7, 703, "NEXT")]);
+    assert_eq!(state(&results, 800), Some(ENTRY_REFUSED));
+    assert_eq!(state(&results, 703), Some(ENTRY_REFUSED));
+    let selected = session.served.runner.selected.unwrap();
+    assert_eq!(selected.view.address, 0x00AB_C101);
+
+    let gone = FromDisplay {
+        display: 7,
+        said: Said::Gone,
+    };
+    session.sent.borrow_mut().push(gone);
+    session.served.look().unwrap();
+    let request = entry(8, 801, "ASSIGNED 17000", (0, [0; 8]));
+    session.sent.borrow_mut().push(request);
+    session.served.look().unwrap();
+    let results = session.cutoff(&[]);
+    assert_eq!(state(&results, 801), Some(ENTRY_REFUSED));
+    session.cutoff(&[]);
+    assert_eq!(session.assigned(), Some(15_000));
+    session.served.close().unwrap();
+    // The record of what display 8 was refused does not say that it had selected ABC101: display 7 had.
+    let chain = oa_sealed::read(dir.join(ENTRY_AUDIT_FILE)).unwrap();
+    let chain = String::from_utf8_lossy(&chain).into_owned();
+    let before = chain
+        .split("ANOTHER DISPLAY HAS THE ENTRIES")
+        .next()
+        .unwrap();
+    assert!(before.len() < chain.len());
+    let selected = before.rsplit("selected\t").next().unwrap();
+    assert!(selected.starts_with("none"), "{selected}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+// Derivation: ALPHA signs in at position 1 and assigns 15,000 ft, which takes effect. 17,000 ft is then
+// entered and queued, and the engine dies before the next cutoff. The standby has ALPHA signed in and
+// 15,000 ft, and 17,000 ft in no frame. Its display sends 17,000 ft at once and is refused, since nothing is
+// selected; it enters the position, selects and enters 19,000 ft, which is in force. The new log gives
+// the whole session again: a third engine that follows it ends with the same altitude.
+// REQ: OA-REG-141
+#[test]
+fn a_standby_takes_entries_with_the_sign_in_kept_and_an_entry_not_sent_is_in_force_nowhere() {
+    let dir = new_dir("switch");
+    let registry = dir.join("controllers");
+    fs::write(&registry, "controller ALPHA\n").unwrap();
+    let old = dir.join("old");
+    fs::create_dir(&old).unwrap();
+    let mut session = Session::new(&old, Some(&registry));
+    session.cutoff(&[]);
+    session.cutoff(&[(7, 700, "SIGNIN 1 ALPHA")]);
+    session.cutoff(&[(7, 701, "ACTOR 1")]);
+    session.cutoff(&[(7, 702, "SELECT ABC101")]);
+    session.cutoff(&[(7, 703, "ASSIGNED 15000")]);
+    session.cutoff(&[]);
+    assert_eq!(session.assigned(), Some(15_000));
+    let claim = session.served.runner.console_claim();
+    let lost = entry(7, 704, "ASSIGNED 17000", claim);
+    let Said::Request(bytes) = lost.said.clone() else {
+        unreachable!()
+    };
+    session.sent.borrow_mut().push(lost);
+    session.served.look().unwrap();
+    assert_eq!(session.served.runner.queue.len(), 1);
+    // What the disk has of an engine that dies here, with the lost entry on its log, and a free lock.
+    let until = Instant::now() + Duration::from_secs(10);
+    let has_it = |log: Vec<u8>| log.windows(bytes.len()).any(|at| at == bytes);
+    while !has_it(oa_sealed::read(old.join(LOG_FILE)).unwrap()) {
+        assert!(Instant::now() < until, "the log was not written");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let died = dir.join("died");
+    fs::create_dir(&died).unwrap();
+    for name in [LOG_FILE, ENTRY_AUDIT_FILE] {
+        // seal-allow: test copies the logs it wrote in its temp dir
+        fs::copy(old.join(name), died.join(name)).unwrap();
+    }
+    drop(crate::log_lock::hold(&died.join(LOG_FILE)).unwrap());
+
+    let entries = [
+        "ASSIGNED 17000",
+        "ACTOR 1",
+        "SELECT ABC101",
+        "ASSIGNED 19000",
+    ];
+    let taken = std::cell::Cell::new(0);
+    let mut take = |to: &mut Vec<FromDisplay>| {
+        // The disk is given time to take the records: the cutoffs do not wait for the clock here.
+        std::thread::sleep(Duration::from_millis(50));
+        let next = taken.get();
+        if let Some(line) = entries.get(next) {
+            let claim = if *line == "ACTOR 1" {
+                (0, [0; 8])
+            } else {
+                claim
+            };
+            to.push(entry(3, 900 + next as u64, line, claim));
+            taken.set(next + 1);
+        }
+    };
+    let mut rebuilt = runtime();
+    let model = crate::cli::ModelSource::Synthetic;
+    let console = Console::new(&mut rebuilt, model, Some(&registry), &mut take).unwrap();
+    let (heard, feed) = std::sync::mpsc::channel();
+    for batch in session.feed.take(20) {
+        heard.send(batch).unwrap();
+    }
+    drop(heard);
+    let mut shown = Vec::new();
+    let own = Own {
+        feed,
+        at: &mut |_| (),
+        ordered: &AtomicBool::new(false),
+        closed: &AtomicBool::new(false),
+        taken: &mut || (),
+        shown: &mut |runtime, _| {
+            let results = runtime.presentation_frame().unwrap().entries.clone();
+            let holder = regional_signin_holder(runtime, 1);
+            shown.push((assigned(runtime), holder, results));
+        },
+        old_chain: None,
+        cover: &|| None,
+    };
+    let own_dir = dir.join("standby");
+    let followed = stand_by_console(rebuilt, &died.join(LOG_FILE), &own_dir, own, console);
+    let followed = followed.unwrap();
+    assert!(followed.in_step(), "{}", followed.text());
+    assert_eq!(followed.took_over, Some(20));
+    assert_eq!((shown[0].0, shown[0].1), (Some(15_000), Some(claim.1)));
+    assert!(shown.iter().all(|(feet, ..)| *feet != Some(17_000)));
+    let results: Vec<_> = shown.iter().flat_map(|it| it.2.iter().cloned()).collect();
+    assert_eq!(state(&results, 900), Some(ENTRY_REFUSED));
+    assert_eq!(state(&results, 903), Some(ENTRY_ACCEPTED));
+    assert!(results.iter().all(|it| it.state != ENTRY_NOT_RECORDED));
+    assert_eq!(shown[19].0, Some(19_000));
+
+    let mut again = runtime();
+    let signin = load_signin(&ConsoleFiles {
+        controllers: Some(&registry),
+        ..ConsoleFiles::default()
+    });
+    crate::runtime::regional_enable_signin(&mut again, &signin.unwrap().unwrap().registry).unwrap();
+    regional_replay_weather(&mut again, None);
+    let log = own_dir.join(LOG_FILE);
+    let third = crate::standby::follow(again, &log, &dir.join("third")).unwrap();
+    assert!(third.in_step(), "{}", third.text());
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Whether DISPLAY NOT PRESENTING stands in each frame, over `cutoffs` cutoffs with no report.
+fn not_presenting(session: &mut Session, cutoffs: u64) -> Vec<bool> {
+    let mut stands = Vec::new();
+    for _ in 0..cutoffs {
+        session.cutoff(&[]);
+        let runtime = &session.served.runner.runtime;
+        stands.push(runtime.display_report_statuses_stand().0);
+    }
+    stands
+}
+
+/// Sends the report `display` makes of the frame just made, 10 ms after it.
+fn report(session: &mut Session, display: u64) {
+    let runtime = &mut session.served.runner.runtime;
+    let (bytes, _) = crate::runtime::regional_display_report(runtime, 1, 10_000_000).unwrap();
+    let said = Said::Report(bytes.to_vec());
+    let report = FromDisplay { display, said };
+    session.sent.borrow_mut().push(report);
+    session.served.look().unwrap();
+}
+
+// Derivation: the engine names a display that has reported after 4 frames without a report (OA-DIF-017), so in
+// the fifth, whether its process died or hangs with its connection up. Another display's report ends that once
+// the first is gone. While the first is connected and has the entries it does not: that display is not
+// presenting still.
+// REQ: OA-REG-141
+#[test]
+fn a_display_that_died_and_one_that_hangs_are_both_told_as_not_presenting() {
+    for died in [true, false] {
+        let dir = new_dir(if died { "died" } else { "hangs" });
+        let mut session = Session::new(&dir, None);
+        session.cutoff(&[]);
+        session.cutoff(&[(7, 700, "ACTOR 1")]);
+        for _ in 0..3 {
+            report(&mut session, 7);
+            assert_eq!(not_presenting(&mut session, 1), [false]);
+        }
+        report(&mut session, 7);
+        if died {
+            let (display, said) = (7, Said::Gone);
+            session
+                .sent
+                .borrow_mut()
+                .push(FromDisplay { display, said });
+            session.served.look().unwrap();
+        }
+        let stands = not_presenting(&mut session, 6);
+        assert_eq!(stands, [false, false, false, false, true, true]);
+        report(&mut session, 8);
+        assert_eq!(not_presenting(&mut session, 1), [!died]);
+        session.served.close().unwrap();
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+// Derivation: display 7 has the entries and hangs with its connection up. An entry of display 8 is refused
+// while 7 was heard inside 5 s, and taken when it was not. The position and the selection of 7 are not 8's, and
+// 7 is refused when it wakes. A report of 7 is a word of it as an entry is.
+// REQ: OA-REG-141
+#[test]
+fn a_display_that_hangs_with_the_entries_loses_them_to_the_next_that_enters_after_five_seconds() {
+    let dir = new_dir("silent");
+    let mut session = Session::new(&dir, None);
+    session.cutoff(&[]);
+    session.cutoff(&[(7, 700, "ACTOR 1")]);
+    session.cutoff(&[(7, 701, "SELECT ABC101")]);
+    let silent = |session: &mut Session| {
+        let long_ago = Instant::now().checked_sub(HOLDER_SILENT).unwrap();
+        session.served.entering = Some((7, long_ago));
+    };
+    let results = session.cutoff(&[(8, 800, "ACTOR 1")]);
+    assert_eq!(state(&results, 800), Some(ENTRY_REFUSED));
+    silent(&mut session);
+    report(&mut session, 7);
+    let results = session.cutoff(&[(8, 801, "ACTOR 1")]);
+    assert_eq!(state(&results, 801), Some(ENTRY_REFUSED));
+    assert!(session.served.runner.selected.is_some());
+
+    silent(&mut session);
+    let results = session.cutoff(&[(8, 802, "ACTOR 1")]);
+    assert_eq!(state(&results, 802), Some(ENTRY_ACCEPTED));
+    assert!(session.served.runner.selected.is_none());
+    let results = session.cutoff(&[(7, 702, "SELECT ABC101")]);
+    assert_eq!(state(&results, 702), Some(ENTRY_REFUSED));
+    session.served.close().unwrap();
+    let _ = fs::remove_dir_all(dir);
+}
+
+// Derivation: the feed ends just as an entry arrives. The session is over at that look, so the entry is left
+// with the displays' connection, which ends with no answer to it, and is not in the log.
+// REQ: OA-REG-141
+#[test]
+fn an_entry_that_comes_as_the_session_is_closed_is_not_taken() {
+    let dir = new_dir("closing");
+    let session = Session::new(&dir, None);
+    let (mut feed, sent) = (session.feed.take(2), Rc::clone(&session.sent));
+    let late = entry(7, 700, "ACTOR 1", (0, [0; 8]));
+    let Said::Request(bytes) = late.said.clone() else {
+        unreachable!()
+    };
+    let mut late = Some(late);
+    let mut next = |_| match feed.next() {
+        Some(batch) => Next::Cutoff(batch),
+        None => {
+            sent.borrow_mut().extend(late.take());
+            Next::Ended
+        }
+    };
+    let ended = session.served.run(&mut next, &mut |_, _| (), &|| None);
+    assert_eq!(ended.unwrap().0, 2);
+    assert_eq!(session.sent.borrow().len(), 1);
+    let log = oa_sealed::read(dir.join(LOG_FILE)).unwrap();
+    assert!(!log.windows(bytes.len()).any(|at| at == bytes));
+    let _ = fs::remove_dir_all(dir);
+}
+
+// Derivation: nobody is signed in at position 1, no area is called R-9999 and no view is 0 miles wide, so each of
+// the three is refused, after its record is on the audit chain. The display goes by the state, so none may
+// be told as accepted, not even while the record is on its way. The entry of the position is.
+// REQ: OA-REG-141
+#[test]
+fn a_refused_command_is_never_told_to_its_display_as_accepted() {
+    let dir = new_dir("refused");
+    let registry = dir.join("controllers");
+    fs::write(&registry, "controller ALPHA\n").unwrap();
+    let mut session = Session::new(&dir, Some(&registry));
+    session.cutoff(&[]);
+    let mut told = session.cutoff(&[(7, 700, "SIGNOUT 1")]);
+    told.extend(session.cutoff(&[]));
+    session.cutoff(&[(7, 701, "SIGNIN 1 ALPHA")]);
+    session.cutoff(&[(7, 702, "ACTOR 1")]);
+    for entry in [(7, 703, "RANGE 0"), (7, 704, "SUA R-9999 ACTIVE")] {
+        told.extend(session.cutoff(&[entry]));
+        told.extend(session.cutoff(&[]));
+    }
+    for seq in [700, 703, 704] {
+        let states: Vec<u8> = told
+            .iter()
+            .filter(|it| it.entry_seq == seq)
+            .map(|it| it.state)
+            .collect();
+        assert_eq!(states.last(), Some(&ENTRY_REFUSED), "{seq}: {told:?}");
+        assert!(!states.contains(&ENTRY_ACCEPTED), "{seq}: {told:?}");
+    }
+    session.served.close().unwrap();
+    let _ = fs::remove_dir_all(dir);
+}

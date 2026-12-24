@@ -101,9 +101,18 @@ pub const CLASS_SUPERVISOR: u8 = 6;
 pub const CLASS_STANDBY: u8 = 7;
 /// The value of [`CLASS_STANDBY`] at the start of a session with no standby and no supervisor by choice.
 pub const WITHOUT_STANDBY: i64 = 2;
+/// An engine that took over lacks cutoffs that its feed gave before it was in step. The value is not read.
+pub const CLASS_CUTOFFS_LACKING: u8 = 8;
+/// What an engine that took over could not carry of the old audit chain: the value is the count of records
+/// of entries that are not in force, or 0 when the chain itself could not be carried.
+pub const CLASS_CHAIN_LEFT: u8 = 9;
 
 /// What the frame number steps by at a restart beside the time of absence: the frames of twelve days.
 const NUMBER_STEP: i64 = 1 << 20;
+
+/// The log could not go on in a new file (value 1), or can again (0). Until it can, the file it is in
+/// goes on, to its limit.
+pub const CLASS_NEXT_FILE: u8 = 10;
 
 /// `StatusRecord::subject` of the restart status of kind 24.
 pub const SUBJECT_RESTARTED: u8 = 0;
@@ -115,6 +124,11 @@ pub const SUBJECT_LATE: u8 = 2;
 pub const SUBJECT_NO_SUPERVISOR: u8 = 3;
 pub const SUBJECT_NO_STANDBY: u8 = 4;
 pub const SUBJECT_WITHOUT_STANDBY: u8 = 5;
+/// What an engine that took over lacks of the one before.
+pub const SUBJECT_CUTOFFS_LACKING: u8 = 6;
+pub const SUBJECT_CHAIN_LEFT: u8 = 7;
+/// The status that the log could not go on in a new file.
+pub const SUBJECT_NEXT_FILE: u8 = 8;
 
 /// How long a restart or a clock step notice stands, in engine (sensor) time. The notice is a
 /// one-time event; sixty seconds is the gap at which the tracker has dropped every track, so a
@@ -149,7 +163,7 @@ pub const LATE_CLEAR_FRAMES: u32 = 3;
 /// frame does not overflow the record.
 pub const LATE_MAX_MS: u64 = 86_400_000;
 
-/// The ends of the three texts, in `docs/operations/messages.toml` as MSG-700 to MSG-702; the
+/// The ends of the first three texts, in `docs/operations/messages.toml` as MSG-700 to MSG-702; the
 /// words before the number are in the template of each row.
 const RESTARTED_END: &str = " S - REPORT TO TECHNICIAN";
 const CLOCK_STEP_END: &str = " S - LOG TIMES NOT RELIABLE - REPORT TO TECHNICIAN";
@@ -158,6 +172,14 @@ const LATE_END: &str = " MS - REPORT TO TECHNICIAN";
 const NO_SUPERVISOR: &str = "NO SUPERVISOR - ENGINE HANG NOT COVERED - REPORT TO TECHNICIAN";
 const NO_STANDBY: &str = "NO STANDBY - ENGINE LOSS ENDS THE PICTURE - REPORT TO TECHNICIAN";
 const STARTED_WITHOUT: &str = "SESSION STARTED WITHOUT A STANDBY";
+/// MSG-880 to MSG-882; the count comes before the last.
+const CUTOFFS_LACKING: &str = "UPDATES MISSED AT THE ENGINE CHANGE - REPORT TO TECHNICIAN";
+const CHAIN_NOT_CARRIED: &str =
+    "AUDIT RECORDS MAY BE MISSING AFTER THE ENGINE CHANGE - REPORT TO TECHNICIAN";
+const CHAIN_AHEAD: &str =
+    " AUDITED ENTRIES NOT IN FORCE AFTER THE ENGINE CHANGE - REPORT TO TECHNICIAN";
+/// MSG-841.
+const NEXT_FILE: &str = "INPUT LOG CANNOT START ITS NEXT FILE - REPORT TO TECHNICIAN";
 
 /// The step, as the words of a status: whole seconds and a tenth.
 fn seconds_text(ms: u64) -> String {
@@ -187,8 +209,20 @@ pub struct HostFaults {
     /// Whether the session was started without a standby, and the engine time of the first frame that
     /// showed it, until it has been shown.
     without: Option<Option<i64>>,
+    /// The same of the cutoffs an engine that took over lacks, and of the chain with its count.
+    lacking: Option<Option<i64>>,
+    chain_left: Option<(i64, Option<i64>)>,
     /// How far the number of a frame is past the count of the run's frames ([`CLASS_FRAME_NUMBER`]).
     number_past: u64,
+    /// The log could not go on in a new file.
+    next_file: bool,
+}
+
+impl HostNotice {
+    /// Its line in the evidence of a log.
+    pub(crate) fn evidence(self) -> String {
+        format!("host notice {} {}", self.class, self.value)
+    }
 }
 
 impl HostFaults {
@@ -206,10 +240,13 @@ impl HostFaults {
             CLASS_SUPERVISOR => self.no_supervisor = notice.value != 0,
             CLASS_STANDBY if notice.value == WITHOUT_STANDBY => self.without = Some(None),
             CLASS_STANDBY => self.no_standby = notice.value != 0,
+            CLASS_CUTOFFS_LACKING => self.lacking = Some(None),
+            CLASS_CHAIN_LEFT => self.chain_left = Some((notice.value, None)),
             CLASS_FRAME_NUMBER => {
                 let step = u64::try_from(notice.value).map_err(|_| "frame number step back")?;
                 self.number_past = self.number_past.wrapping_add(step);
             }
+            CLASS_NEXT_FILE => self.next_file = notice.value != 0,
             other => return Err(format!("host notice of unknown class {other}")),
         }
         Ok(())
@@ -222,10 +259,10 @@ impl HostFaults {
     }
 
     /// The statuses of the frame at engine time `now_ns`: the subject and the words of each that
-    /// stands. A restart, a clock step and a start without a standby stand [`NOTICE_SHOWN_NS`] from the
-    /// first frame that shows them; the others stand until they are cleared.
-    pub fn standing(&mut self, now_ns: i64) -> [Option<(u8, String)>; 6] {
-        let mut out = [const { None }; 6];
+    /// stands. A restart, a clock step, a start without a standby and what a takeover lacks stand
+    /// [`NOTICE_SHOWN_NS`] from the first frame that shows them; the others until they are cleared.
+    pub fn standing(&mut self, now_ns: i64) -> [Option<(u8, String)>; 9] {
+        let mut out = [const { None }; 9];
         if let Some((absent, at_most, from)) = self.restarted.as_mut() {
             let from = *from.get_or_insert(now_ns);
             if now_ns.saturating_sub(from) < NOTICE_SHOWN_NS {
@@ -264,12 +301,27 @@ impl HostFaults {
         if self.no_standby {
             out[4] = Some((SUBJECT_NO_STANDBY, NO_STANDBY.to_owned()));
         }
-        if let Some(from) = self.without.as_mut() {
-            if now_ns.saturating_sub(*from.get_or_insert(now_ns)) < NOTICE_SHOWN_NS {
-                out[5] = Some((SUBJECT_WITHOUT_STANDBY, STARTED_WITHOUT.to_owned()));
-            } else {
-                self.without = None;
-            }
+        let stands = |from: &mut Option<i64>| {
+            now_ns.saturating_sub(*from.get_or_insert(now_ns)) < NOTICE_SHOWN_NS
+        };
+        self.without = self.without.take_if(stands);
+        self.lacking = self.lacking.take_if(stands);
+        self.chain_left = self.chain_left.take_if(|(_, from)| stands(from));
+        if self.without.is_some() {
+            out[5] = Some((SUBJECT_WITHOUT_STANDBY, STARTED_WITHOUT.to_owned()));
+        }
+        if self.lacking.is_some() {
+            out[6] = Some((SUBJECT_CUTOFFS_LACKING, CUTOFFS_LACKING.to_owned()));
+        }
+        if let Some((ahead, _)) = self.chain_left {
+            let text = match ahead {
+                0 => CHAIN_NOT_CARRIED.to_owned(),
+                ahead => format!("{ahead}{CHAIN_AHEAD}"),
+            };
+            out[7] = Some((SUBJECT_CHAIN_LEFT, text));
+        }
+        if self.next_file {
+            out[8] = Some((SUBJECT_NEXT_FILE, NEXT_FILE.to_owned()));
         }
         out
     }
@@ -277,7 +329,12 @@ impl HostFaults {
     /// Whether any notice stands.
     pub fn any(&self) -> bool {
         let host = self.restarted.is_some() || self.clock.is_some() || self.late.is_some();
-        host || self.no_supervisor || self.no_standby || self.without.is_some()
+        let lacks = self.lacking.is_some() || self.chain_left.is_some();
+        host || lacks
+            || self.no_supervisor
+            || self.no_standby
+            || self.without.is_some()
+            || self.next_file
     }
 }
 
@@ -425,6 +482,21 @@ impl HostWatch {
             });
         }
     }
+}
+
+/// The notices of what an engine that takes over lacks of the one before: cutoffs (`lacking`), and what
+/// it found of the old audit `chain`.
+pub fn of_takeover(
+    lacking: bool,
+    chain: &crate::entry_chain_start::Carried,
+) -> [Option<HostNotice>; 2] {
+    let notice = |class, value| HostNotice { class, value };
+    let ahead = i64::try_from(chain.unknown).unwrap_or(i64::MAX);
+    let left = if chain.fault.is_some() { 0 } else { ahead };
+    [
+        lacking.then_some(notice(CLASS_CUTOFFS_LACKING, 1)),
+        (left > 0 || chain.fault.is_some()).then_some(notice(CLASS_CHAIN_LEFT, left)),
+    ]
 }
 
 /// What stands behind an engine if it is lost.

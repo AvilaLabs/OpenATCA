@@ -1,0 +1,246 @@
+//! The program that answers (shell): the socket of the folder, a thread for each connection, and one
+//! lock over the rule and the record, so that no yes goes before its record is on the disk.
+
+use crate::folder::Folder;
+use crate::rule::{No, Record, Witness};
+use crate::wire::{Answer, Request, ASKS};
+use std::fs;
+use std::io::{self, Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Connections answered at once. One more is closed.
+const CONNECTIONS: usize = 8;
+/// A connection that says nothing for this long is closed.
+const SILENT: Duration = Duration::from_secs(5);
+/// Lines that wait for whoever reads standard output. More are dropped, and how many is said.
+const LINES: usize = 1_024;
+
+/// Standard output on a thread of its own: a reader that stands still does not hold the witness up.
+struct Printer {
+    lines: SyncSender<String>,
+    dropped: u64,
+}
+
+impl Printer {
+    fn start() -> io::Result<Self> {
+        let (lines, shown) = sync_channel::<String>(LINES);
+        std::thread::Builder::new()
+            .name("lines".into())
+            .spawn(move || {
+                let mut out = io::stdout();
+                while let Ok(line) = shown.recv() {
+                    if writeln!(out, "{line}").is_err() {
+                        return;
+                    }
+                }
+            })?;
+        Ok(Self { lines, dropped: 0 })
+    }
+
+    fn say(&mut self, line: String) {
+        let line = match self.dropped {
+            0 => line,
+            n => format!("{line} {n} LINES BEFORE THIS ONE WERE NOT SHOWN."),
+        };
+        match self.lines.try_send(line) {
+            Ok(()) => self.dropped = 0,
+            Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => self.dropped += 1,
+        }
+    }
+}
+
+/// What the lock is over.
+struct State {
+    witness: Witness,
+    folder: Folder,
+    printer: Printer,
+    /// A write has failed: what is on the disk is no longer known, so nothing more is said yes to.
+    failed: bool,
+}
+
+impl State {
+    /// The answer to a request, and why the program must end if the record could not be written.
+    fn answer(&mut self, request: &Request, start: Instant) -> (Answer, Option<String>) {
+        let mut why = None;
+        let (number, result) = match request {
+            Request::Question(asked) => {
+                let now = start.elapsed();
+                let result = match self.witness.judge(asked, now) {
+                    _ if self.failed => Err(No::Disk),
+                    Err(no) => Err(no),
+                    Ok(written) => match written.map_or(Ok(()), |r| self.folder.write(&r)) {
+                        Ok(()) => {
+                            if let Some(after) = written {
+                                self.tell(&after);
+                            }
+                            // The yes binds from its sending, which is after the write.
+                            self.witness.said_yes(written, asked.run, start.elapsed());
+                            Ok(())
+                        }
+                        Err(e) => {
+                            self.failed = true;
+                            why = Some(format!("the record cannot be written: {e}"));
+                            Err(No::Disk)
+                        }
+                    },
+                };
+                (asked.number, result)
+            }
+            Request::Ended(word) => {
+                let result = match self.failed {
+                    true => Err(No::Disk),
+                    false => self.witness.ended(word, start.elapsed()),
+                };
+                (word.number, result)
+            }
+        };
+        let answer = Answer {
+            no: result.err(),
+            record: self.witness.record,
+            number,
+        };
+        (answer, why)
+    }
+
+    /// A line for each thing of the record that `after` changes.
+    fn tell(&mut self, after: &Record) {
+        let Record {
+            term,
+            engine,
+            alone,
+            ..
+        } = *after;
+        let before = self.witness.record;
+        match before {
+            None => self
+                .printer
+                .say(format!("enrolled: engine {engine} serves term {term}")),
+            Some(held) if held.term != term => self
+                .printer
+                .say(format!("term {term}: engine {engine} serves")),
+            Some(_) => {}
+        }
+        if alone != before.is_some_and(|held| held.alone) {
+            let what = if alone { "begun" } else { "ended" };
+            self.printer
+                .say(format!("ALONE {what}: engine {engine}, term {term}"));
+        }
+    }
+}
+
+struct Shared {
+    state: Mutex<State>,
+    /// Taken once the folder is held: the witness that had it before has said its last yes.
+    start: Instant,
+    /// Why the program must end.
+    lost: SyncSender<String>,
+    open: AtomicUsize,
+}
+
+/// Answers on `dir/witness.sock` until the program is ended. It returns only when it cannot go on.
+pub fn run(dir: &Path) -> Result<(), String> {
+    let (folder, record) = Folder::open(dir)?;
+    let start = Instant::now();
+    let at = |e: io::Error| format!("{}: {e}", dir.display());
+    let socket = dir.join("witness.sock");
+    match fs::remove_file(&socket) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(at(e)),
+        _ => {}
+    }
+    let listener = UnixListener::bind(&socket).map_err(at)?;
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).map_err(at)?;
+    let mut printer =
+        Printer::start().map_err(|e| format!("the thread of standard output: {e}"))?;
+    let held = match record {
+        Some(r) => format!(
+            "engine {} serves term {}{}",
+            r.engine,
+            r.term,
+            if r.alone { ", ALONE" } else { "" }
+        ),
+        None => "no record".into(),
+    };
+    printer.say(format!("witness started: {held}"));
+    let (lost, why) = sync_channel(1);
+    let shared = Arc::new(Shared {
+        state: Mutex::new(State {
+            witness: Witness::new(record),
+            folder,
+            printer,
+            failed: false,
+        }),
+        start,
+        lost,
+        open: AtomicUsize::new(0),
+    });
+    let accepting = Arc::clone(&shared);
+    std::thread::Builder::new()
+        .name("accept".into())
+        .spawn(move || accept(&listener, &accepting))
+        .map_err(|e| format!("the thread of the socket: {e}"))?;
+    let why = why.recv().map_err(|e| e.to_string())?;
+    // The last lines are written if somebody reads them.
+    std::thread::sleep(Duration::from_millis(100));
+    Err(why)
+}
+
+/// Gives each connection its thread. Only this adds to the count, so the limit holds.
+fn accept(listener: &UnixListener, shared: &Arc<Shared>) {
+    for stream in listener.incoming() {
+        let Ok(stream) = stream else {
+            // Out of descriptors, say: it is tried again and not at once.
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        };
+        if shared.open.load(Ordering::SeqCst) >= CONNECTIONS {
+            continue;
+        }
+        shared.open.fetch_add(1, Ordering::SeqCst);
+        let theirs = Arc::clone(shared);
+        let spawned = std::thread::Builder::new()
+            .name("connection".into())
+            .spawn(move || {
+                connection(&stream, &theirs);
+                theirs.open.fetch_sub(1, Ordering::SeqCst);
+            });
+        if spawned.is_err() {
+            shared.open.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Reads and answers until the other end is gone, silent or wrong. Nothing is read or sent under the lock.
+fn connection(mut stream: &UnixStream, shared: &Shared) {
+    let timed = stream
+        .set_read_timeout(Some(SILENT))
+        .and_then(|()| stream.set_write_timeout(Some(SILENT)));
+    if timed.is_err() {
+        return;
+    }
+    let mut bytes = [0; ASKS];
+    while stream.read_exact(&mut bytes).is_ok() {
+        let Some(request) = Request::decode(&bytes) else {
+            return;
+        };
+        // A thread that ended while it held the lock leaves the witness saying nothing.
+        let Ok(mut state) = shared.state.lock() else {
+            return;
+        };
+        let (answer, why) = state.answer(&request, shared.start);
+        drop(state);
+        let sent = stream.write_all(&answer.encode()).is_ok();
+        if let Some(why) = why {
+            // The channel holds the one reason there can be.
+            let _ = shared.lost.try_send(why);
+        }
+        if !sent {
+            return;
+        }
+    }
+}

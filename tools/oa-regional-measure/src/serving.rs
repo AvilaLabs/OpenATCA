@@ -14,16 +14,21 @@
 //!
 //! With `--displays SOCKET` the engine that serves offers its frames there, and its first line says where, or
 //! that it offers none. The standby opens the path of the engine it follows when the session is its own.
+//! Such a session takes the entries and reports of its displays (OA-REG-141), with the controllers of
+//! `--controllers` signed in if it is given, and has the other files of its console beside its log.
 
 use crate::offer::{where_line, Offer};
+use oa_display_stream::IncomingKind;
+use oa_regional_session::cli::ModelSource;
 use oa_regional_session::commands::read_stamp;
 use oa_regional_session::host_faults::{Cover, HostWatch};
 use oa_regional_session::input_log::{Applied, Evidence};
 use oa_regional_session::input_log_file::FileLog;
+use oa_regional_session::operator::served::{Console, FromDisplay, Said};
 use oa_regional_session::runtime::{regional_adaptation_sha256, RegionalRuntime};
 use oa_regional_session::scale_load::{LoadSpec, ScaleLoad};
 use oa_regional_session::scale_run::{centre_for, new_runtime, profile_for};
-use oa_regional_session::standby::{serve, stand_by, Own};
+use oa_regional_session::standby::{serve, stand_by, stand_by_console, Own};
 use oa_regional_session::ReceiptBatch;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -52,6 +57,11 @@ pub struct ServingArgs {
     feed_from: Option<i64>,
     /// Offer the frames to displays on this socket (OA-DIF-056).
     displays: Option<PathBuf>,
+    /// The controllers who may sign in at those displays.
+    controllers: Option<PathBuf>,
+    /// The first cutoffs of the feed come faster than one a second: how many, and the milliseconds
+    /// from one to the next.
+    feed_fast: Option<(u32, u32)>,
 }
 
 impl ServingArgs {
@@ -68,12 +78,18 @@ impl ServingArgs {
         match flag {
             "--serve" => self.serve = Some(path()?),
             "--displays" => self.displays = Some(path()?),
+            "--controllers" => self.controllers = Some(path()?),
             "--supervised" => self.supervised = true,
             "--supervise" => self.supervise = Some(path()?),
             "--standby" => self.standby = Some((path()?, path()?)),
             "--feed-from" => {
                 let second = rest.next().and_then(|text| text.parse().ok());
                 self.feed_from = Some(second.ok_or("--feed-from needs a wall second")?);
+            }
+            "--feed-fast" => {
+                let mut number = || rest.next().and_then(|text| text.parse().ok());
+                let given = number().zip(number());
+                self.feed_fast = Some(given.ok_or("--feed-fast needs MS and CUTOFFS")?);
             }
             _ => return Ok(false),
         }
@@ -82,7 +98,11 @@ impl ServingArgs {
 
     /// Runs the process asked for, if one was: `last` is the last cutoff of the feed.
     pub fn run(&self, load: LoadSpec, last: u32, render: bool) -> Option<ExitCode> {
-        let feed = || self.feed_from.map(|from| feed(load, from, last));
+        // An entry is answered by way of the engine's own picture, which one that does not draw refuses. The
+        // standby of a session with displays has them too, so both draw.
+        let render = render || self.displays.is_some();
+        let fast = self.feed_fast.unwrap_or_default();
+        let feed = || self.feed_from.map(|from| feed(load, (from, fast), last));
         let ended = if let Some(dir) = &self.supervise {
             self.supervised(dir, load, last, render)
         } else if let Some(log) = &self.serve {
@@ -101,6 +121,23 @@ impl ServingArgs {
         })
     }
 
+    /// What takes the entries of the session of `runtime`, which has had no input, from its displays;
+    /// none for a session with no displays.
+    fn console<'a>(
+        &self,
+        runtime: &mut RegionalRuntime,
+        take: &'a mut dyn FnMut(&mut Vec<FromDisplay>),
+    ) -> Result<Option<Console<'a>>, String> {
+        let controllers = self.controllers.as_deref();
+        if self.displays.is_none() {
+            let none = controllers.is_none();
+            return none
+                .then_some(None)
+                .ok_or_else(|| "--controllers needs --displays".into());
+        }
+        Console::new(runtime, ModelSource::Synthetic, controllers, take).map(Some)
+    }
+
     /// Serves a session until its feed ends or it is closed.
     fn serve_session(
         &self,
@@ -112,30 +149,31 @@ impl ServingArgs {
         let displays = self.displays.as_deref();
         let offer = Offer::start(displays)?;
         let mut runtime = new_runtime(centre_for(load.variant), profile_for(render), false)?;
-        let mut log = FileLog::create(path, regional_adaptation_sha256(&runtime))?;
-        oa_regional_session::input_log_audit::start(&mut log, &mut runtime)?;
+        let mut take = |to: &mut Vec<FromDisplay>| said(&offer, to);
+        let console = self.console(&mut runtime, &mut take)?;
         let (told, says) = (Told::listen(self.supervised), Says::new());
         says.line(where_line(displays));
-        let next = || {
-            feed.recv()
-                .ok()
-                .filter(|_| !told.close.load(Ordering::Acquire))
-        };
         // A session started by hand has no standby on purpose, and says so once.
         let cover = || self.supervised.then(|| told.cover());
         let mut shown =
             |runtime: &RegionalRuntime, applied: &Applied| says.shown(&offer, runtime, applied);
-        serve(
-            &mut runtime,
-            &mut log,
-            HostWatch::new(),
-            next,
-            &mut shown,
-            &cover,
-        );
-        // Before the log's lock, which lets the standby go on.
+        let summary = if let Some(console) = console {
+            let feed = (feed, &told.close);
+            console.serve(runtime, path, feed, &mut shown, &cover)?.1
+        } else {
+            let mut log = FileLog::create(path, regional_adaptation_sha256(&runtime))?;
+            log.go_on_in_new_files();
+            oa_regional_session::input_log_audit::start(&mut log, &mut runtime)?;
+            let closed = || told.close.load(Ordering::Acquire);
+            let next = || feed.recv().ok().filter(|_| !closed());
+            let watch = HostWatch::new();
+            serve(&mut runtime, &mut log, watch, next, &mut shown, &cover);
+            log.finish()
+        };
+        // The log's lock is free, so a standby tries for the path until this lets it go. What the displays
+        // have sent since the last look is not taken: their connection ends with no answer to it, and
+        // they say so.
         let displays = offer.end();
-        let summary = log.finish();
         says.end(format!("{displays}\n{}", summary.line()));
         Ok(ExitCode::from(u8::from(summary.stop.is_some())))
     }
@@ -151,10 +189,13 @@ impl ServingArgs {
     ) -> Result<ExitCode, String> {
         // One with no feed makes no frame.
         let displays = self.displays.as_ref().filter(|_| feed.is_some());
-        let runtime = new_runtime(centre_for(load.variant), profile_for(render), false)?;
+        let mut runtime = new_runtime(centre_for(load.variant), profile_for(render), false)?;
+        let offer = Offer::default();
+        let mut take = |to: &mut Vec<FromDisplay>| said(&offer, to);
+        // One with no feed follows the entries, so it needs the same controllers.
+        let console = self.console(&mut runtime, &mut take)?;
         let (told, says) = (Told::listen(self.supervised), Says::new());
         says.line(where_line(displays.map(PathBuf::as_path)));
-        let offer = Offer::default();
         let mut at = |applied: Option<i64>| {
             if let Some(applied) = applied {
                 let order = if told.switch.load(Ordering::Acquire) {
@@ -181,12 +222,15 @@ impl ServingArgs {
             closed: &told.close,
             taken: &mut taken,
             shown: &mut shown,
-            // This program's session takes no entries. One it follows that has a chain is said to lack it.
+            // A session that takes entries has its chain beside its log.
             old_chain: None,
             cover: &cover,
         });
-        let followed =
-            stand_by(runtime, log, own_dir, own).map_err(|why| format!("standby: {why}"))?;
+        let followed = match (own, console) {
+            (Some(own), Some(console)) => stand_by_console(runtime, log, own_dir, own, console),
+            (own, _) => stand_by(runtime, log, own_dir, own),
+        };
+        let followed = followed.map_err(|why| format!("standby: {why}"))?;
         says.end(format!("{}\n{}", offer.end(), followed.text()));
         Ok(ExitCode::from(u8::from(!followed.in_step())))
     }
@@ -210,9 +254,23 @@ impl ServingArgs {
         ] {
             options.extend([name.to_owned(), value]);
         }
-        if let Some(path) = &self.displays {
-            let path = path.to_str().ok_or("--displays needs a path in UTF-8")?;
-            options.extend(["--displays".to_owned(), path.to_owned()]);
+        for (name, path) in [
+            ("--displays", &self.displays),
+            ("--controllers", &self.controllers),
+        ] {
+            if let Some(path) = path {
+                let path = path
+                    .to_str()
+                    .ok_or(format!("{name} needs a path in UTF-8"))?;
+                options.extend([name.to_owned(), path.to_owned()]);
+            }
+        }
+        if let Some((ms, cutoffs)) = self.feed_fast {
+            options.extend([
+                "--feed-fast".to_owned(),
+                ms.to_string(),
+                cutoffs.to_string(),
+            ]);
         }
         options.push("--supervised".to_owned());
         options.extend(render.then(|| "--render".to_owned()));
@@ -221,13 +279,14 @@ impl ServingArgs {
 }
 
 /// The load as a feed that does not wait for whoever hears it: cutoff `n` comes `n` seconds after the
-/// wall second `from`. One that has passed is not given again.
-fn feed(load: LoadSpec, from: i64, last: u32) -> Receiver<ReceiptBatch> {
+/// wall second `from`, but the first ones as [`ServingArgs::feed_fast`] says. One that has passed is not
+/// given again.
+fn feed(load: LoadSpec, (from, fast): (i64, (u32, u32)), last: u32) -> Receiver<ReceiptBatch> {
     let (heard, feed) = channel();
     std::thread::spawn(move || {
         let load = ScaleLoad::new(load);
         for second in 1..=last {
-            let due_ms = from.saturating_add(i64::from(second)).saturating_mul(1_000);
+            let due_ms = from.saturating_mul(1_000).saturating_add(due(second, fast));
             let Ok(wait) = u64::try_from(due_ms.saturating_sub(read_stamp().wall_ms)) else {
                 continue;
             };
@@ -242,6 +301,29 @@ fn feed(load: LoadSpec, from: i64, last: u32) -> Receiver<ReceiptBatch> {
         }
     });
     feed
+}
+
+/// The milliseconds from the start of the feed to cutoff `second`, when the first `cutoffs` are `ms` apart.
+fn due(second: u32, (ms, cutoffs): (u32, u32)) -> i64 {
+    let fast = second.min(cutoffs);
+    i64::from(fast) * i64::from(ms) + i64::from(second - fast) * 1_000
+}
+
+/// Moves what the displays have said since the last call to `to`.
+fn said(offer: &Offer, to: &mut Vec<FromDisplay>) {
+    let mut came = Vec::new();
+    offer.sent(&mut came);
+    to.extend(came.into_iter().filter_map(|it| {
+        let said = match it.kind {
+            IncomingKind::Request => Said::Request(it.bytes),
+            IncomingKind::Report => Said::Report(it.bytes),
+            IncomingKind::Disconnected => Said::Gone,
+            // A hello and a refused frame call for nothing here; the kit alone asks of the silence.
+            IncomingKind::Connected | IncomingKind::Refused | IncomingKind::Silence => return None,
+        };
+        let display = it.display;
+        Some(FromDisplay { display, said })
+    }));
 }
 
 /// The lines this process says, written by a thread of their own. An engine goes on when whoever reads
@@ -361,6 +443,16 @@ fn second_of(ns: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Derivation: 3 cutoffs 125 ms apart are at 125, 250 and 375 ms, and the next two a second apart. With
+    // none faster cutoff n is at n seconds.
+    // REQ: OA-REG-139
+    #[test]
+    fn the_first_cutoffs_of_a_feed_come_faster_only_when_asked() {
+        let at = |fast| (1..=5).map(|n| due(n, fast)).collect::<Vec<_>>();
+        assert_eq!(at((125, 3)), [125, 250, 375, 1_375, 2_375]);
+        assert_eq!(at((0, 0)), [1_000, 2_000, 3_000, 4_000, 5_000]);
+    }
 
     // Derivation: a supervisor starts a standby, so an engine it has just started takes both to be there
     // until it is told. When the supervisor is gone the last it said of the standby stands. An engine that
