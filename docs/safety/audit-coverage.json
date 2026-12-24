@@ -783,13 +783,13 @@
       "name": "console_leaves_its_terminal",
       "class": "GAP",
       "what": "The console's virtual terminal is left (a terminal switch): the picture goes off the screen, and the commands queued, the line being typed, the selected flight and the ACTOR are cleared.",
-      "file": "tools/oa-regional-session/src/operator.rs",
-      "function": "run_device_session_with_files",
+      "file": "tools/oa-regional-session/src/operator_terminal.rs",
+      "function": "leave",
       "record": "the operator journal, VT_RELEASE and VT_REACQUIRE, and the input log for the selection; not the entry chain",
       "when": "none",
       "named": "nobody",
       "on_failure": "Does not apply: no audit record is made.",
-      "reason": "The record could name the position: the ACTOR, and with --controllers the controller signed in there, are known when the terminal is left. Who made the switch is not: it is made at the keyboard of the machine, outside the console's own grammar. The journal lines give the time and what was cleared, not the ACTOR. While the terminal is away the console takes no entry, steps no frame and settles no entry that waits for its record, and the idle limit runs on, so a console left longer than that ends. A record needs a new audit action, as for console_quit."
+      "reason": "The record could name the position: the ACTOR, and with --controllers the controller signed in there, are known when the terminal is left. Who made the switch is not: it is made at the keyboard of the machine, outside the console's own grammar. The journal lines give the time, what was cleared and how long the terminal was away, not the ACTOR. The console steps on an entered NEXT only, so it steps no frame while the terminal is away; the entries that wait for their record are settled in their time, a write that fails is told, and the time away does not count for the idle limit. A record needs a new audit action, as for console_quit."
     },
     {
       "name": "host_and_feed_facts",
@@ -1159,7 +1159,7 @@
     {
       "name": "idle_limit",
       "class": "GAP",
-      "what": "--idle, or the default when it is left out, ends a console on a display that has had no input for that long (1 to 300 seconds).",
+      "what": "--idle, or the default when it is left out, ends a console on a display that has had no input for that long (1 to 300 seconds). Only time with the terminal the console's own counts, and it starts again when the terminal comes back.",
       "file": "tools/oa-regional-session/src/operator.rs",
       "function": "parse_idle",
       "options": {

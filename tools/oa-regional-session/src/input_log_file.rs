@@ -908,6 +908,19 @@ impl FileLog {
         resolved
     }
 
+    /// Reads a failure of the writer with no input to find it, and states the stop it is.
+    pub fn look_at_writer(&mut self) {
+        self.session.take_writer_failure();
+        self.note_stop();
+    }
+
+    /// Tests: a line of the evidence that the writer cannot write.
+    #[cfg(test)]
+    pub(crate) fn fail_a_write_for_test(&mut self) {
+        let job = Box::new(|| Err(std::io::Error::other("disk gone")));
+        let _ = self.session.write_behind(job, 0);
+    }
+
     /// Tests: the lag past which the strip says the log is behind, so a run's frames do not depend
     /// on how fast the machine syncs.
     #[cfg(test)]

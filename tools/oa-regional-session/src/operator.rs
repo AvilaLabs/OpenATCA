@@ -1,6 +1,9 @@
 //! Operated recorded-session console (shell, B1/B3/C6). Recorded source times remain replay
 //! cutoffs; command receipt times are the next recorded cutoff, never a live-clock assertion.
 
+#[path = "operator_terminal.rs"]
+mod terminal;
+
 use crate::input::{
     EventKind, Identity, NormalizedEvent, OperatorCommand, SourceKind, MAX_EVENT_LINE_BYTES,
 };
@@ -1644,7 +1647,9 @@ impl SessionRunner {
             .log_path
             .as_deref()
             .map_or_else(String::new, log_file_name);
-        self.journal_event(crate::log_stop::journal_row(&name, note))?;
+        let row = crate::log_stop::journal_row(&name, note);
+        eprint!("{row}");
+        self.journal_event(row)?;
         self.stop_told = StopTold::Row(self.journal.end());
         Ok(())
     }
@@ -1881,6 +1886,7 @@ impl SessionRunner {
                 2 => "OPERATOR JOURNAL LOG NOT WRITTEN; ITS WINDOW HOLDS THE ROWS UNTIL IT IS FULL; REPORT TO TECHNICIAN".to_owned(),
                 _ => format!("PREFERENCES NOT SAVED: {reason}"),
             };
+            eprintln!("{row}");
             self.journal_event(format!("ARCHIVE\t{}\t{row}\n", self.next_action))?;
             self.refusal_row_noted(&row, self.next_action)?;
         }
@@ -1902,6 +1908,7 @@ impl SessionRunner {
         }
         self.refusal_next_told = failed.saturating_mul(2);
         let row = format!("REFUSAL NOT RECORDED; REPORT TO TECHNICIAN ({failed} SO FAR)");
+        eprintln!("{row}");
         self.journal_event(format!("REFUSAL\t{}\t{row}\n", self.next_action))?;
         self.refusal_row_noted(&row, self.next_action)
     }
@@ -6697,12 +6704,10 @@ pub fn run_device_session_with_files(
         let mut pixels = vec![0u8; bytes];
         display.start().map_err(|e| format!("KMS start: {e:?}"))?;
         // Start presents a zeroed frame. The regional view appears only after the first receipt.
-        let mut last_input = Instant::now();
+        let mut terminal = terminal::Terminal::new(start, idle_limit_seconds);
         let mut line = String::with_capacity(MAX_ACTION_BYTES);
         let mut shift = false;
         let mut quit = false;
-        let mut was_active = true;
-        let mut inactive_discarded = 0u32;
         let mut native_polls = NativePolls::default();
         let mut records_since_present = 0u32;
         // The digest of a control redraw is taken after the frame is shown, as the response run
@@ -6716,9 +6721,6 @@ pub fn run_device_session_with_files(
                             .into(),
                     );
                 }
-                if last_input.elapsed().as_secs() >= idle_limit_seconds {
-                    return Err("native console idle limit reached; start the console again".into());
-                }
                 display
                     .service_vt(first_vt_wait_ms(display.lifecycle()))
                     .map_err(|e| format!("VT service: {e:?}"))?;
@@ -6729,74 +6731,8 @@ pub fn run_device_session_with_files(
                 if !active {
                     // An inactive pass always waited on the signal fd, so it is charged as before.
                     native_polls.charge(start.elapsed().as_millis() as u64);
-                    if was_active {
-                        let discarded_commands = runner.queue.len();
-                        let pending_bytes = line.len();
-                        runner.queue.clear();
-                        runner.selected = None;
-                        runner.actor = None;
-                        line.clear();
-                        shift = false;
-                        runner.input_loss_unresolved = true;
-                        let clear_digest = if runner.current_frame.is_some() {
-                            runner.clear_selection_event("VT_RELEASE", false)?
-                        } else {
-                            None
-                        };
-                        let stamp = clock_stamp(start)?;
-                        let cutoff = runner
-                            .current_frame
-                            .as_ref()
-                            .map_or(0, |frame| frame.surveillance.time_ns);
-                        runner.journal_event(format!("VT_RELEASE\t{discarded_commands}\t{pending_bytes}\t{cutoff}\t{}\t{}\t{}\n",
-                        inactive_discarded, stamp.wall_ms, stamp.monotonic_ns))?;
-                        if let Some(digest) = clear_digest {
-                            runner.journal_event(format!(
-                                "VT_CLEAR_SELECTION\t{}\n",
-                                oa_sha256::to_hex(&digest)
-                            ))?;
-                        }
-                        was_active = false;
-                    }
-                    match evdev.read_record(25) {
-                        Ok(_) => {
-                            inactive_discarded = inactive_discarded.checked_add(1).ok_or(
-                                "inactive input discard counter overflow; REPORT TO TECHNICIAN",
-                            )?
-                        }
-                        Err(error) if is_idle_input_timeout(&error) => {}
-                        Err(error) => {
-                            return Err(format!(
-                                "evdev input while VT inactive: {error:?}; REPORT TO TECHNICIAN"
-                            ))
-                        }
-                    }
-                    continue;
                 }
-                if !was_active {
-                    let snapshot = evdev
-                        .resynchronize(1024, 1000)
-                        .map_err(|e| format!("VT reacquire input resynchronization: {e:?}"))?;
-                    line.clear();
-                    shift = false;
-                    runner.input_loss_unresolved = false;
-                    let stamp = clock_stamp(start)?;
-                    let cutoff = runner
-                        .current_frame
-                        .as_ref()
-                        .map_or(0, |frame| frame.surveillance.time_ns);
-                    runner.journal_event(format!(
-                        "VT_REACQUIRE\t{inactive_discarded}\t{}\t{}\t{}\t{}\t{}\t{}\n",
-                        snapshot.discarded_records,
-                        snapshot.relative_motion_lost,
-                        oa_sha256::to_hex(&input_snapshot_key_sha256(&snapshot)),
-                        cutoff,
-                        stamp.wall_ms,
-                        stamp.monotonic_ns
-                    ))?;
-                    inactive_discarded = 0;
-                    was_active = true;
-                    runner.notice_overlay("VT REACQUIRED; READY", runner.next_action, stamp)?;
+                if terminal.pass(&mut runner, &mut evdev, active, &mut line, &mut shift)? {
                     continue;
                 }
                 runner.service()?;
@@ -6824,9 +6760,7 @@ pub fn run_device_session_with_files(
                     .map_err(|e| format!("VT service before input dispatch: {e:?}"))?;
                 if !device_actions_enabled(display.lifecycle()) {
                     if input_poll.is_ok() {
-                        inactive_discarded = inactive_discarded.checked_add(1).ok_or(
-                            "inactive input discard counter overflow; REPORT TO TECHNICIAN",
-                        )?;
+                        terminal.count_discarded()?;
                     }
                     continue;
                 }
@@ -6910,7 +6844,7 @@ pub fn run_device_session_with_files(
                             // unattended console alive. Only usable keyboard edges refresh idle.
                             let event = record.event;
                             if usable_key_edge(event, shift) {
-                                last_input = Instant::now();
+                                terminal.last_input = Instant::now();
                             }
                             if runner.input_loss_unresolved {
                                 runner.journal_event(format!(
@@ -7404,6 +7338,10 @@ mod entry_request_runner_tests;
 #[cfg(test)]
 #[path = "operator_loop_tests.rs"]
 mod loop_tests;
+
+#[cfg(test)]
+#[path = "operator_terminal_tests.rs"]
+mod terminal_tests;
 
 #[cfg(test)]
 #[path = "operator_close_tests.rs"]

@@ -379,8 +379,9 @@ const CALLS: &[&str] = &[
     "writeln!(evidence",
 ];
 
-const FILES: [&str; 8] = [
+const FILES: [&str; 9] = [
     "operator.rs",
+    "operator_terminal.rs",
     "operator_frames.rs",
     "operator_journal.rs",
     "archive_writer.rs",

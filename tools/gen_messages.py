@@ -76,6 +76,7 @@ SOURCES = {
     "crates/oa-display-interface/src/silence.rs": ("const",),
     S + "operator.rs": ("refusal", "err", "ok_or", "notice", "limit", "bare", "const"),
     S + "operator_journal.rs": ("err", "ok_or"),
+    S + "operator_terminal.rs": ("err", "ok_or", "notice"),
     S + "display_report.rs": ("const",),
     S + "entry_audit.rs": ("const",),
     S + "entry_held.rs": ("const",),

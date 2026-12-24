@@ -2878,7 +2878,7 @@ impl<W: Write> SessionLog<W> {
     }
 
     /// Reads a sync or a write that failed on the writer thread.
-    fn take_writer_failure(&mut self) {
+    pub(crate) fn take_writer_failure(&mut self) {
         if let Some(writer) = self.writer.take() {
             self.read_failures(&writer);
             self.writer = Some(writer);

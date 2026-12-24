@@ -233,22 +233,22 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-220 | `{kind} requires an ACTOR; enter ACTOR 1 or ACTOR 2` | a sign-in, relief or sign-out is entered before ACTOR is set | enter ACTOR 1 or ACTOR 2 | `tools/oa-regional-session/src/operator.rs` |
 | MSG-221 | `INPUT RESYNCHRONIZED` | the console input was resynchronized after a loss | none: not a failure | `tools/oa-regional-session/src/operator.rs` |
 | MSG-222 | `INPUT RESYNCHRONIZED; READY` | the console input was resynchronized and is ready | none: not a failure | `tools/oa-regional-session/src/operator.rs` |
-| MSG-223 | `VT REACQUIRED; READY` | the console regained the terminal and is ready | none: not a failure | `tools/oa-regional-session/src/operator.rs` |
+| MSG-223 | `VT REACQUIRED; READY` | the console regained the terminal and is ready | none: not a failure | `tools/oa-regional-session/src/operator_terminal.rs` |
 | MSG-224 | `KMS owner must terminate after a faulted VT transition; REPORT TO TECHNICIAN` | a terminal switch faulted | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
 | MSG-225 | `QUIT before evdev resynchronization is incomplete; REPORT TO TECHNICIAN` | QUIT is entered while input is resynchronizing | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
 | MSG-226 | `QUIT with queued local commands is unresolved; enter NEXT first` | QUIT is entered with entries waiting for the next receipt | enter NEXT first | `tools/oa-regional-session/src/operator.rs` |
 | MSG-227 | `could not durably close operated session: {error}; REPORT TO TECHNICIAN` | the session files could not be closed | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
 | MSG-228 | `evdev input lost: {error:?}; REPORT TO TECHNICIAN` | the input device failed | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
-| MSG-229 | `evdev input while VT inactive: {error:?}; REPORT TO TECHNICIAN` | input arrives while the terminal is switched away | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
+| MSG-229 | `evdev input while VT inactive: {error:?}; REPORT TO TECHNICIAN` | input arrives while the terminal is switched away | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator_terminal.rs` |
 | MSG-230 | `frame report exceeds 512 KiB; REPORT TO TECHNICIAN` | a frame report is over its bound | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
 | MSG-231 | `frame row overflow; REPORT TO TECHNICIAN` | an internal counter overflows | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
-| MSG-232 | `inactive input discard counter overflow; REPORT TO TECHNICIAN` | an internal counter overflows | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
+| MSG-232 | `inactive input discard counter overflow; REPORT TO TECHNICIAN` | an internal counter overflows | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator_terminal.rs` |
 | MSG-233 | `issued adaptation on-demand verification found a mismatch; loaded model was retained and no completion marker was written; REPORT TO TECHNICIAN` | an on-demand verification of the issued adaptation does not match | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
 | MSG-234 | `issued adaptation startup disk recheck refused; loaded package retained and run not activated; REPORT TO TECHNICIAN` | the startup disk recheck of the issued adaptation refused | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
 | MSG-235 | `issued adaptation startup verification refused; no model activated; REPORT TO TECHNICIAN` | the startup verification of the issued adaptation refused | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
 | MSG-236 | `issued packages must be verified and activated as one runtime source; REPORT TO TECHNICIAN` | issued packages are given in a way that cannot be verified as one source | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
 | MSG-237 | `native buffer size overflow; REPORT TO TECHNICIAN` | an internal size overflows | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
-| MSG-238 | `native console idle limit reached; start the console again` | the idle limit ended the console session | start the console again | `tools/oa-regional-session/src/operator.rs` |
+| MSG-238 | `native console idle limit reached; start the console again` | the idle limit ended the console session | start the console again | `tools/oa-regional-session/src/operator_terminal.rs` |
 | MSG-239 | `native console polling rate exceeded its bound; start the console again` | more polls were charged in one minute than the rate bound allows | start the console again | `tools/oa-regional-session/src/operator.rs` |
 | MSG-240 | `native frame narrower than the regional frame; choose a larger display mode` | the display mode is narrower than the regional frame | choose a larger display mode | `tools/oa-regional-session/src/operator.rs` |
 | MSG-241 | `native frame shorter than the regional frame; choose a larger display mode` | the display mode is shorter than the regional frame | choose a larger display mode | `tools/oa-regional-session/src/operator.rs` |
