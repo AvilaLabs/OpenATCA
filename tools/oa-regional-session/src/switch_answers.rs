@@ -21,7 +21,7 @@ use oa_display_interface as dif;
 use std::collections::VecDeque;
 
 /// The requests kept: far more than the positions of a facility make in the window.
-const ROOM: usize = 256;
+pub(crate) const ROOM: usize = 256;
 /// The span of the log whose requests are answered again, by the receipt times of its cutoffs.
 const WINDOW_NS: i64 = 20_000_000_000;
 

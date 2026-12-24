@@ -73,7 +73,7 @@ pub(crate) use neighbours::{
 };
 pub use neighbours::{regional_neighbours, regional_set_peer_links};
 pub use package_approval::{regional_find_package_approval, regional_issued_manifest_sha256};
-pub(crate) use presentation::{ScopeIn, StandalonePresentation};
+pub(crate) use presentation::{state as presentation_state, ScopeIn, StandalonePresentation};
 use state_part::{KnownFlight, OwnershipFlight, StaleOffer};
 pub(crate) use unwaited::{
     regional_acknowledge_unrecorded, regional_append_unwaited, regional_entries_unacknowledged,
@@ -8861,7 +8861,7 @@ pub fn regional_attach_msaw(
 mod transaction_tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-    mod alert_control_tests;
+    pub(super) mod alert_control_tests;
     mod beacon_join_tests;
     mod block_overflow_tests;
     mod entry_unrecorded_tests;

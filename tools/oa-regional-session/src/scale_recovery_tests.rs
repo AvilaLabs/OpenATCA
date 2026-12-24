@@ -18,6 +18,12 @@ fn report(records: u64, answer: &str, matched: bool) -> RecoveryReport {
                 decode_ns: 900_000,
                 same: true,
             },
+            presentation: PartState {
+                bytes: 9_876,
+                encode_ns: 2_000_000,
+                decode_ns: 3_004_000,
+                same: true,
+            },
             alerts: AlertNets {
                 bytes: [1_200, 340, 5_600, 14, 24, 40, 1],
                 encode_ns: 2_000_000,
@@ -83,7 +89,7 @@ fn the_speed_and_the_times_are_exact() {
     assert_eq!(report(60, "", true).speed_milli(), Some(24_000));
 }
 
-// REQ: OA-REG-079, OA-REG-150, OA-REG-152, OA-REG-153
+// REQ: OA-REG-079, OA-REG-150, OA-REG-152, OA-REG-153, OA-REG-154
 #[test]
 fn the_report_text_carries_every_measure() {
     let ok = report(63, "replay matches live evidence: 63 records", true);
@@ -96,6 +102,8 @@ fn the_report_text_carries_every_measure() {
          replay_speed_session_s_per_wall_s\t24.000\n\
          first_frame_s\t0.210 s (record 0, runtime setup included)\n\
          tracker_state_bytes\t45678\ntracker_encode_ms\t12.345\ntracker_decode_ms\t0.900\n\
+         presentation_state_bytes\t9876\npresentation_encode_ms\t2.000\n\
+         presentation_decode_ms\t3.004\n\
          flight_state_bytes\t6789\nflight_state_ms\tencode 2.000\tdecode 40.100\n\
          conflict_alert_state_bytes\t1200\nnet_state_table_state_bytes\t340\n\
          inhibit_table_state_bytes\t5600\nended_controls_state_bytes\t14\n\
@@ -119,7 +127,7 @@ fn the_report_text_carries_every_measure() {
 
 // Derivation: the run is a match only when the replay says so and counts the records the live
 // run wrote (63); a replay that matched fewer, or says it differs, exits 1.
-// REQ: OA-REG-079, OA-REG-150, OA-REG-152, OA-REG-153
+// REQ: OA-REG-079, OA-REG-150, OA-REG-152, OA-REG-153, OA-REG-154
 #[test]
 fn a_mismatch_exits_nonzero() {
     let same = "replay matches live evidence: 63 records";
@@ -134,6 +142,10 @@ fn a_mismatch_exits_nonzero() {
     other.recorded.tracker.same = false;
     assert_eq!(other.exit_code(), 1);
     assert!(other.text().contains("\nresult\tMISMATCH\t"));
+    // The same of the presentation read back.
+    let mut other = report(63, same, true);
+    other.recorded.presentation.same = false;
+    assert_eq!(other.exit_code(), 1);
     let mut other = report(63, same, true);
     other.recorded.alerts.same = false;
     assert_eq!(other.exit_code(), 1);
@@ -265,6 +277,9 @@ fn a_logged_scale_load_replays_to_its_own_evidence_and_a_changed_line_is_found()
     // The tracker of the run was written and read back: more bytes than 30 aircraft need empty.
     assert!(report.recorded.tracker.same);
     assert!(report.recorded.tracker.bytes > 30 * 72);
+    // So was its presentation: more bytes than the header of its last frame.
+    assert!(report.recorded.presentation.same);
+    assert!(report.recorded.presentation.bytes > 128);
     assert!(report.recorded.flights.same);
     assert!(report.recorded.flights.bytes > 0);
     assert!(report.recorded.log_bytes > 5 * (13 + 64) + 40);

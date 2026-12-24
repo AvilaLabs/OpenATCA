@@ -19,6 +19,7 @@
 //! replay of the same frames writes the same events, and the book is two rooms reserved at start.
 
 use oa_display_interface as dif;
+use oa_field_codec::{CodecError, Dec, Enc};
 
 /// Most sounds the book holds without growing: the open alerts a frame is given room for.
 pub const AURAL_ROOM: usize = 512;
@@ -148,6 +149,76 @@ impl AuralBook {
     /// The sounds standing after the last update.
     pub fn sounding(&self) -> usize {
         self.old.len()
+    }
+
+    /// Appends what sounded in the last frame (OA-REG-154). `new` and `stops` are emptied by the
+    /// next [`Self::update`].
+    pub(crate) fn state_encode(&self, enc: &mut Enc) {
+        let Self {
+            old,
+            new: _,
+            stops: _,
+        } = self;
+        enc.usize(old.len());
+        for s in old {
+            let Sounding {
+                net,
+                key_a,
+                key_b,
+                key_c,
+                alert_start_ns,
+                kind,
+                grade,
+                start_ns,
+                silent,
+            } = *s;
+            enc.u8(net);
+            enc.u32(key_a);
+            enc.u32(key_b);
+            enc.u32(key_c);
+            enc.i64(alert_start_ns);
+            enc.u8(kind);
+            enc.u8(grade);
+            enc.i64(start_ns);
+            enc.u8(silent);
+        }
+    }
+
+    /// Reads what [`Self::state_encode`] wrote, at most `most` sounds.
+    pub(crate) fn state_decode(
+        &mut self,
+        most: usize,
+        dec: &mut Dec<'_>,
+    ) -> Result<(), CodecError> {
+        let len = dec.usize()?;
+        if len > most {
+            return Err(CodecError::BadValue("aural.len"));
+        }
+        self.old.clear();
+        self.old.reserve(len);
+        for _ in 0..len {
+            let sounding = Sounding {
+                net: dec.u8()?,
+                key_a: dec.u32()?,
+                key_b: dec.u32()?,
+                key_c: dec.u32()?,
+                alert_start_ns: dec.i64()?,
+                kind: dec.u8()?,
+                grade: dec.u8()?,
+                start_ns: dec.i64()?,
+                silent: dec.u8()?,
+            };
+            // `update` searches it.
+            if self
+                .old
+                .last()
+                .is_some_and(|last| last.id() > sounding.id())
+            {
+                return Err(CodecError::BadValue("aural.order"));
+            }
+            self.old.push(sounding);
+        }
+        Ok(())
     }
 
     /// The buffers, for the memory report.

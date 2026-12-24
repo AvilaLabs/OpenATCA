@@ -675,7 +675,7 @@ pub struct Surveillance {
     /// (OA-DSP-146): its nets hold their alerts, its callsigns are kept, and it holds no rows.
     unbuilt: bool,
     /// The last frame showed no tracks: withheld, or the raw picture.
-    frame_unshown: bool,
+    pub(crate) frame_unshown: bool,
     tracks_dropped_in_outage: u64,
     baro_table_full: u64,
     /// Addresses whose barometric evidence expired, over the session. It counts what leaves the

@@ -1229,6 +1229,36 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     `tools/oa-regional-session/src/emergency_marks_tests.rs`,
     `tools/oa-regional-session/src/surveillance/tests/radar_fusion_tests/altitude_tests.rs`,
     `tools/oa-regional-session/src/route_conform/bytes_tests.rs`.
+- **OA-REG-154** What the session holds of its presentation is written as bytes and read back into a session of the
+  same profile, which then makes the frames the written one makes. A state without it would begin every standing alert
+  again and sound it again.
+  - **Written.** When each alert began, what is sounding, the reports expected of the display with the ring of frames
+    sent and its counts, the entry results waiting for a frame, the answers of the engine before that are still
+    shown, the display numbers of entries in their ring, the last entry published, what the overlays were published from, the counts of reports and of cut texts, the bytes of
+    the last frame, and whether that frame showed no tracks. The frame is read back from its bytes: a redraw and a
+    display's report read it between two cutoffs (`tools/oa-regional-session/src/presentation_state.rs`,
+    `presentation_state_encode`). Every type is taken apart with no `..`.
+  - **Not written.** The build and adaptation digests and the message table, which a new presentation fills; the
+    tables of one frame, each emptied or filled before it is read; and the targets and block policies the engine
+    publishes for a frame, which each update fills before the frame is assembled.
+  - **Bounds.** The last frame, the alert starts and the sounds grow past the room first reserved for them as a
+    session gets busy, and a reader makes the same room. They are held to the largest frame the stream takes
+    (32 MiB) and to the most alerts such a frame holds (780,335), and the waiting entries to those a frame has room
+    for. What the writer takes, a reader of the same profile takes. Over a bound the writer refuses by name and
+    writes nothing, while the session still runs.
+  - **Refused** by a reader, by field name: a frame, alert starts or sounds over those bounds, a frame that does not
+    decode, rows out of their order, a ring place outside its ring, an unknown kind of ownership line, and bytes that
+    end inside a field. A refusal leaves the session's presentation as it was.
+  - **Caller.** `regional-scale-load --recovery` writes the presentation after the last cutoff, reads it back into the
+    same runtime and writes it again, and reports `presentation_state_bytes`, `presentation_encode_ms` and
+    `presentation_decode_ms`. Two encodings that differ are a mismatch and exit 1.
+  - **Limits.** Nothing is put on disk and nothing resumes from these bytes. A session over one of the bounds has no
+    state until it is under them again, and has only the replay of its log. The bytes carry no
+    version, profile or digest; the state file that holds them has to check those. What the display's draw of a frame
+    holds, from which the engine's own report is made, is not written: until the first draw after a read there is
+    none. The rest of the surveillance, the runtime and the flights are not written.
+  - **Source.** Ours.
+  - **Tests.** `tools/oa-regional-session/src/presentation_state_tests.rs`, `src/scale_recovery_tests.rs`.
 - **OA-REG-105** A session with radar fusion (OA-REG-098) checks each ADS-B position against the radar's plots of the
   same aircraft (`oa-adsb-check`, OA-TRK-425 to 428) and publishes what it found. The check describes only: it changes
   no track, report, alert or digest of the tracks, and with neither `--radar-fusion` nor a fusion attached it does not

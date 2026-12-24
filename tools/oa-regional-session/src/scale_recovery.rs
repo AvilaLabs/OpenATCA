@@ -10,6 +10,7 @@ use crate::cli::{replay_runtime_log, MsawSource};
 use crate::entry_audit::Stamp;
 use crate::input_log::LogInput;
 use crate::input_log_file::{evidence_path, open_log, FileLog};
+use crate::runtime::presentation_state::{presentation_state_decode, presentation_state_encode};
 use crate::runtime::state::encode_alert_state;
 use crate::runtime::state_part::{flight_state_decode, flight_state_encode};
 use crate::runtime::{regional_adaptation_sha256, RegionalRuntime};
@@ -47,6 +48,7 @@ pub struct Recorded {
     /// Nanoseconds spent applying the cutoffs and closing the log (batch generation excluded).
     pub live_ns: u64,
     pub tracker: TrackerState,
+    pub presentation: PartState,
     pub flights: PartState,
     pub alerts: AlertNets,
 }
@@ -93,7 +95,7 @@ pub struct TrackerState {
     /// Nanoseconds to write the state once, and to read it back.
     pub encode_ns: u64,
     pub decode_ns: u64,
-    /// The tracker read back wrote the same bytes.
+    /// What was read back wrote the same bytes.
     pub same: bool,
 }
 
@@ -111,6 +113,29 @@ fn tracker_state(tracker: &Tracker) -> Result<TrackerState, String> {
     let mut again = Enc::new();
     tracker_encode(&back, &mut again);
     Ok(TrackerState {
+        bytes: u64::try_from(written.bytes.len()).unwrap_or(u64::MAX),
+        encode_ns,
+        decode_ns,
+        same: again.bytes == written.bytes,
+    })
+}
+
+/// The same for the presentation, which is read back into the runtime that wrote it.
+fn presentation_state(runtime: &mut RegionalRuntime) -> Result<PartState, String> {
+    let refused = |name: &'static str| format!("presentation state: over its bound: {name}");
+    let before = Instant::now();
+    let mut written = Enc::new();
+    presentation_state_encode(runtime, &mut written).map_err(refused)?;
+    let encode_ns = elapsed_ns(before);
+    let before = Instant::now();
+    let mut dec = Dec::new(&written.bytes);
+    presentation_state_decode(runtime, &mut dec)
+        .and_then(|()| dec.finish())
+        .map_err(|e| format!("presentation state: {}", e.text()))?;
+    let decode_ns = elapsed_ns(before);
+    let mut again = Enc::new();
+    presentation_state_encode(runtime, &mut again).map_err(refused)?;
+    Ok(PartState {
         bytes: u64::try_from(written.bytes.len()).unwrap_or(u64::MAX),
         encode_ns,
         decode_ns,
@@ -219,6 +244,7 @@ impl RecoveryReport {
     /// came from.
     pub fn matches(&self) -> bool {
         self.recorded.tracker.same
+            && self.recorded.presentation.same
             && self.recorded.alerts.same
             && self.recorded.flights.same
             && self.child.matched
@@ -261,6 +287,8 @@ impl RecoveryReport {
              replay_speed_session_s_per_wall_s\t{}\n\
              first_frame_s\t{}\n\
              tracker_state_bytes\t{}\ntracker_encode_ms\t{}\ntracker_decode_ms\t{}\n\
+             presentation_state_bytes\t{}\npresentation_encode_ms\t{}\n\
+             presentation_decode_ms\t{}\n\
              flight_state_bytes\t{}\nflight_state_ms\tencode {}\tdecode {}\n\
              {}\
              result\t{}\t{}",
@@ -279,6 +307,9 @@ impl RecoveryReport {
             self.recorded.tracker.bytes,
             millis_text(self.recorded.tracker.encode_ns),
             millis_text(self.recorded.tracker.decode_ns),
+            self.recorded.presentation.bytes,
+            millis_text(self.recorded.presentation.encode_ns),
+            millis_text(self.recorded.presentation.decode_ns),
             self.recorded.flights.bytes,
             millis_text(self.recorded.flights.encode_ns),
             millis_text(self.recorded.flights.decode_ns),
@@ -342,6 +373,7 @@ pub fn record(config: &RunConfig, log: &Path) -> Result<Recorded, String> {
         log_bytes,
         live_ns,
         tracker: tracker_state(runtime.surveillance.trk())?,
+        presentation: presentation_state(&mut runtime)?,
         flights: flight_state(
             &runtime,
             &mut new_runtime(

@@ -16,6 +16,7 @@
 //! The buffers are reserved at the start: a frame within them allocates nothing, one of over 512
 //! alerts or sounds does (OA-REG-081). Class: shell, a child of `runtime` for its private tables.
 
+use self::state::StartBook;
 use super::{regional_signin_holder, RegionalFrame, RegionalRuntime};
 use crate::aural_events::{AuralBook, AURAL_ROOM};
 use crate::emergency_alerts;
@@ -188,44 +189,6 @@ impl MessageTable {
             }
         }
         0
-    }
-}
-
-/// Alerts of the nets that keep no start time of their own, remembered from frame to frame so
-/// that an alert's start is the engine time of the first update that published it. Two sorted
-/// tables, reserved once; the one for the frame being made is sorted when the frame is done.
-struct StartBook {
-    old: Vec<(u8, u32, u32, u32, i64)>,
-    new: Vec<(u8, u32, u32, u32, i64)>,
-}
-
-impl StartBook {
-    fn new() -> Self {
-        Self {
-            old: Vec::with_capacity(START_ROOM),
-            new: Vec::with_capacity(START_ROOM),
-        }
-    }
-
-    fn begin(&mut self) {
-        self.new.clear();
-    }
-
-    fn start(&mut self, net: u8, a: u32, b: u32, c: u32, now_ns: i64) -> i64 {
-        let at = self
-            .old
-            .binary_search_by(|e| (e.0, e.1, e.2, e.3).cmp(&(net, a, b, c)));
-        let ns = at
-            .ok()
-            .and_then(|at| self.old.get(at))
-            .map_or(now_ns, |e| e.4);
-        self.new.push((net, a, b, c, ns));
-        ns
-    }
-
-    fn finish(&mut self) {
-        self.new.sort_unstable();
-        std::mem::swap(&mut self.old, &mut self.new);
     }
 }
 
@@ -2636,6 +2599,9 @@ fn entries(p: &mut Presentation, rt: &RegionalRuntime, frame: &RegionalFrame) {
     set_text(&mut p.clipped_texts, &mut result.text, &frame.console_text);
     p.frame.entries.push(result);
 }
+
+#[path = "presentation_state.rs"]
+pub(crate) mod state;
 
 #[cfg(test)]
 #[path = "presentation_tests.rs"]

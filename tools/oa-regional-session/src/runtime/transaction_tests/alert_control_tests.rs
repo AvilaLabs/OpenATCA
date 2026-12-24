@@ -32,8 +32,8 @@ const AREA_AROUND_PAIR_01: [(i32, i32); 4] = [
     (405_000_000, -867_000_000),
 ];
 
-struct Fixture {
-    runtime: RegionalRuntime,
+pub(in crate::runtime) struct Fixture {
+    pub(in crate::runtime) runtime: RegionalRuntime,
     audit: AlertControlAudit,
     dir: std::path::PathBuf,
 }
@@ -1005,7 +1005,7 @@ fn both_data_blocks_of_a_suppressed_pair_carry_the_ci_mark_until_it_expires() {
 
 /// A fixture whose runtime keeps `f.audit`'s log as its entry chain, so the end of a suppression
 /// that nobody commanded lands on the chain the entry went on.
-fn chained() -> Fixture {
+pub(in crate::runtime) fn chained() -> Fixture {
     chained_with(PRESET)
 }
 
@@ -2424,7 +2424,7 @@ fn the_position_that_owns_either_flight_may_suppress_and_no_other() {
 
 /// One second's reports of the six aircraft, `squawks` giving the code of each aircraft that
 /// squawks one (by index), and `statuses` the ADS-B emergency status events sent with them.
-fn step_emergency(
+pub(in crate::runtime) fn step_emergency(
     runtime: &mut RegionalRuntime,
     second: i64,
     squawks: &[(u32, u16)],
@@ -2481,7 +2481,7 @@ fn emergency_alerts_of(runtime: &RegionalRuntime) -> Vec<(u32, u32, u8, u8)> {
 }
 
 /// The emergency sounds of the last frame: (kind, phase, stop reason), in the frame's order.
-fn emergency_sounds_of(runtime: &RegionalRuntime) -> Vec<(u8, u8, u8)> {
+pub(in crate::runtime) fn emergency_sounds_of(runtime: &RegionalRuntime) -> Vec<(u8, u8, u8)> {
     runtime
         .presentation_frame()
         .expect("a presentation frame")

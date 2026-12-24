@@ -10,6 +10,7 @@
 //! table is a fixed array, so taking a report allocates nothing.
 
 use oa_display_interface as dif;
+use oa_field_codec::{CodecError, Dec, Enc};
 
 /// The text of the standing status DISPLAY NOT PRESENTING (message row `MSG-564`).
 pub(crate) const DISPLAY_NOT_PRESENTING: &str = "DISPLAY NOT PRESENTING - REPORT TO TECHNICIAN";
@@ -471,6 +472,84 @@ impl ReportMonitor {
         })
     }
 
+    /// Appends the whole account: the ring in its order with its place, and the counts
+    /// (OA-REG-154).
+    pub(crate) fn state_encode(&self, enc: &mut Enc) {
+        let Self {
+            ring,
+            next,
+            frames_sent,
+            good_at,
+            armed,
+            latest,
+            latest_causes,
+            sua_alert,
+            position_alert,
+            counts,
+        } = self;
+        for sent in ring {
+            let Sent {
+                used,
+                answered,
+                digest,
+                sequence,
+                frame_no,
+                time_ns,
+                alerts,
+                statuses,
+            } = sent;
+            enc.bool(*used);
+            enc.bool(*answered);
+            enc.raw(digest);
+            enc.u64(*sequence);
+            enc.u64(*frame_no);
+            enc.i64(*time_ns);
+            enc.u64(*alerts);
+            enc.u64(*statuses);
+        }
+        enc.usize(*next);
+        enc.u64(*frames_sent);
+        enc.u64(*good_at);
+        enc.bool(*armed);
+        for n in latest {
+            enc.u32(*n);
+        }
+        enc.u32(latest_causes.0);
+        enc.u32(latest_causes.1);
+        enc.bool(*sua_alert);
+        enc.bool(*position_alert);
+        counts_encode(counts, enc);
+    }
+
+    /// Reads what [`Self::state_encode`] wrote.
+    pub(crate) fn state_decode(&mut self, dec: &mut Dec<'_>) -> Result<(), CodecError> {
+        for sent in &mut self.ring {
+            *sent = Sent {
+                used: dec.bool()?,
+                answered: dec.bool()?,
+                digest: dec.arr()?,
+                sequence: dec.u64()?,
+                frame_no: dec.u64()?,
+                time_ns: dec.i64()?,
+                alerts: dec.u64()?,
+                statuses: dec.u64()?,
+            };
+        }
+        self.next = dec.usize()?;
+        if self.next >= RING {
+            return Err(CodecError::BadValue("monitor.next"));
+        }
+        self.frames_sent = dec.u64()?;
+        self.good_at = dec.u64()?;
+        self.armed = dec.bool()?;
+        self.latest = dec.u32s()?;
+        self.latest_causes = (dec.u32()?, dec.u32()?);
+        self.sua_alert = dec.bool()?;
+        self.position_alert = dec.bool()?;
+        self.counts = counts_decode(dec)?;
+        Ok(())
+    }
+
     /// Counts a refusal, and returns it.
     pub fn refuse(&mut self, why: Refusal) -> Refusal {
         if let Some(n) = self.counts.refused.get_mut(why.slot()) {
@@ -478,4 +557,55 @@ impl ReportMonitor {
         }
         why
     }
+}
+
+fn counts_encode(counts: &ReportCounts, enc: &mut Enc) {
+    let ReportCounts {
+        taken,
+        on_time,
+        late,
+        refused,
+        not_presented,
+        left_out,
+        strip_only,
+        long,
+        alerts_by_net,
+        conflict_by_grade,
+        statuses_by_kind,
+        text_stated,
+        text_below_floor_frames,
+    } = counts;
+    for n in [taken, on_time, late, left_out, strip_only, long] {
+        enc.u64(*n);
+    }
+    for n in refused
+        .iter()
+        .chain(not_presented)
+        .chain(alerts_by_net)
+        .chain(conflict_by_grade)
+        .chain(statuses_by_kind)
+    {
+        enc.u64(*n);
+    }
+    enc.u64(*text_stated);
+    enc.u64(*text_below_floor_frames);
+}
+
+fn counts_decode(dec: &mut Dec<'_>) -> Result<ReportCounts, CodecError> {
+    let [taken, on_time, late, left_out, strip_only, long] = dec.u64s()?;
+    Ok(ReportCounts {
+        taken,
+        on_time,
+        late,
+        left_out,
+        strip_only,
+        long,
+        refused: dec.u64s()?,
+        not_presented: dec.u64s()?,
+        alerts_by_net: dec.u64s()?,
+        conflict_by_grade: dec.u64s()?,
+        statuses_by_kind: dec.u64s()?,
+        text_stated: dec.u64()?,
+        text_below_floor_frames: dec.u64()?,
+    })
 }
