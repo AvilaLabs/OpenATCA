@@ -71,7 +71,8 @@
     "OA-FLT-059",
     "OA-FLT-061",
     "OA-FLT-062",
-    "OA-FLT-085"
+    "OA-FLT-085",
+    "OA-FLT-087"
   ],
   "source_refs": [
     {
@@ -634,6 +635,51 @@
       "requirement_id": "OA-FLT-061",
       "file": "tools/oa-regional-session/src/hold_console.rs",
       "test_name": "each_fault_in_a_hold_line_is_refused_with_its_reason"
+    },
+    {
+      "requirement_id": "OA-FLT-087",
+      "file": "tools/oa-regional-session/src/hold_fix_time_tests.rs",
+      "test_name": "the_time_to_the_fix_is_along_the_route_or_not_before_the_straight_line"
+    },
+    {
+      "requirement_id": "OA-FLT-087",
+      "file": "tools/oa-regional-session/src/hold_fix_time_tests.rs",
+      "test_name": "a_fix_behind_or_off_the_route_and_a_track_with_no_speed_have_no_time"
+    },
+    {
+      "requirement_id": "OA-FLT-087",
+      "file": "tools/oa-regional-session/src/hold_fix_time_tests.rs",
+      "test_name": "an_aircraft_within_two_miles_of_the_fix_has_reached_it"
+    },
+    {
+      "requirement_id": "OA-FLT-087",
+      "file": "tools/oa-regional-session/src/hold_watch_tests.rs",
+      "test_name": "a_hold_told_of_stays_on_the_strip_when_the_estimate_goes_out_again_until_the_item_is_entered"
+    },
+    {
+      "requirement_id": "OA-FLT-087",
+      "file": "tools/oa-regional-session/src/hold_watch_tests.rs",
+      "test_name": "a_hold_entered_inside_the_five_minutes_or_with_no_time_known_is_told_of_at_once"
+    },
+    {
+      "requirement_id": "OA-FLT-087",
+      "file": "tools/oa-regional-session/src/hold_watch_tests.rs",
+      "test_name": "the_row_ends_when_the_fix_is_reached_and_a_new_fix_begins_again"
+    },
+    {
+      "requirement_id": "OA-FLT-087",
+      "file": "tools/oa-regional-session/src/hold_watch_tests.rs",
+      "test_name": "the_hold_told_of_longest_is_named_and_the_others_are_counted"
+    },
+    {
+      "requirement_id": "OA-FLT-087",
+      "file": "tools/oa-regional-session/src/runtime/hold_entries_tests.rs",
+      "test_name": "a_replay_says_the_strip_changed_only_for_a_log_of_earlier_rules_that_told_of_a_hold"
+    },
+    {
+      "requirement_id": "OA-FLT-087",
+      "file": "tools/oa-regional-session/tests/operator_holds.rs",
+      "test_name": "a_hold_with_no_efc_is_told_of_from_five_minutes_before_the_fix_until_the_efc_is_entered"
     },
     {
       "requirement_id": "OA-FLT-062",

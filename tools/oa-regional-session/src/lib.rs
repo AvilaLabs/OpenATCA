@@ -64,6 +64,8 @@ mod frame_buffer_tests;
 mod frame_text;
 pub mod frame_work;
 pub mod hold_console;
+mod hold_fix_time;
+mod hold_watch;
 pub mod holds;
 #[cfg(test)]
 mod holds_tests;

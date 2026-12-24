@@ -34,11 +34,18 @@ use std::path::Path;
 
 use crate::stage_clock::{self, Stage};
 
+mod hold_entries;
 mod host_power;
 // The presentation frame the runtime publishes with each update (row w2-73).
 #[path = "presentation.rs"]
 mod presentation;
 mod unwaited;
+use hold_entries::hold_flight_lookup;
+pub(crate) use hold_entries::regional_hold_told;
+pub use hold_entries::{
+    regional_enable_holds, regional_hold, regional_hold_list, regional_hold_stack,
+    regional_hold_version,
+};
 pub use host_power::{regional_set_node, regional_set_power};
 pub(crate) use presentation::{ScopeIn, StandalonePresentation};
 pub(crate) use unwaited::{
@@ -3954,91 +3961,6 @@ pub(crate) fn regional_alert_strip_for_test(runtime: &RegionalRuntime) -> Vec<St
         .collect()
 }
 
-/// Gives the session its table of holds on the caller's two limits. Without this every hold
-/// command is refused, and nothing is reserved. A second call is refused.
-pub fn regional_enable_holds(
-    runtime: &mut RegionalRuntime,
-    config: oa_hold::Config,
-) -> Result<(), String> {
-    if runtime.holds.is_some() {
-        return Err("hold limits are already set".into());
-    }
-    runtime.holds = Some(crate::holds::HoldSession::new(config)?);
-    Ok(())
-}
-
-/// What the flight table says of one key: the name its data block shows, or `None` when it holds
-/// no such flight.
-fn hold_flight_lookup(
-    flights: &FlightDriver,
-) -> impl Fn(&oa_flight::FlightKey) -> Option<[u8; 8]> + '_ {
-    move |key| flight::flight_ownership(flights, *key).map(|record| record.ident)
-}
-
-/// Takes one hold command on the session's own entry chain, audited before it takes effect.
-/// Refused, unaudited, when the session keeps no chain. See [`crate::holds`].
-pub fn regional_hold(
-    runtime: &mut RegionalRuntime,
-    command: &crate::holds::HoldCommand,
-) -> Result<crate::holds::HoldReceipt, crate::holds::HoldRefusal> {
-    if runtime.failed {
-        return Err(crate::holds::HoldRefusal {
-            reason: "session failed; reconstruct before a hold entry".into(),
-            audited: false,
-        });
-    }
-    let Some(mut audit) = runtime.entry_audit.take() else {
-        return Err(crate::holds::HoldRefusal {
-            reason: "no audit chain for this session".into(),
-            audited: false,
-        });
-    };
-    let clock = surveillance::surveillance_clock_ns(&runtime.surveillance);
-    let lookup = hold_flight_lookup(&runtime.flights);
-    let result = crate::holds::run(
-        &mut runtime.holds,
-        clock,
-        &lookup,
-        &mut audit,
-        command,
-        &mut runtime.entries_unrecorded,
-    );
-    runtime.entry_audit = Some(audit);
-    result
-}
-
-/// The version the flight's hold has now, 0 when it has none or the session has no table.
-pub fn regional_hold_version(runtime: &RegionalRuntime, key: &oa_flight::FlightKey) -> u64 {
-    runtime
-        .holds
-        .as_ref()
-        .map_or(0, |holds| holds.version_of(key))
-}
-
-/// The due list at `now_ns`. `Ok(None)` when the session has no table, so nothing is shown.
-pub fn regional_hold_list(
-    runtime: &RegionalRuntime,
-    now_ns: i64,
-) -> Result<Option<crate::holds::HoldList>, String> {
-    let lookup = hold_flight_lookup(&runtime.flights);
-    match runtime.holds.as_deref() {
-        None => Ok(None),
-        Some(holds) => holds.list(now_ns, &lookup).map(Some),
-    }
-}
-
-/// The holds at one fix, lowest altitude first. Refused with its reason when there is no table.
-pub fn regional_hold_stack(
-    runtime: &RegionalRuntime,
-    fix: &oa_hold::FixId,
-) -> Result<Vec<String>, String> {
-    let lookup = hold_flight_lookup(&runtime.flights);
-    match runtime.holds.as_deref() {
-        None => Err(crate::holds::NOT_CONFIGURED.to_owned()),
-        Some(holds) => holds.stack(fix, &lookup),
-    }
-}
-
 /// Gives the session its sectors from the caller's config. Without this every sector command is
 /// refused, and nothing is reserved. A second call is refused.
 pub fn regional_enable_sectors(
@@ -6567,11 +6489,6 @@ fn execute(
     surveillance::set_entry_unrecorded_notice(&mut runtime.surveillance, unrecorded);
     surveillance::set_log_on_disk_notice(&mut runtime.surveillance, runtime.log_on_disk);
     surveillance::set_log_behind_notice(&mut runtime.surveillance, runtime.log_behind);
-    // The holds notice is read once per cutoff, at the session clock of the cutoff.
-    let hold_notice = runtime.holds.as_deref().and_then(|holds| {
-        holds.cutoff_notice(batch.receipt_ns, &hold_flight_lookup(&runtime.flights))
-    });
-    surveillance::set_hold_notice(&mut runtime.surveillance, hold_notice);
     let code_notice = regional_no_code_notice(runtime);
     surveillance::set_code_notice(&mut runtime.surveillance, code_notice);
     // What counts as owned on the scope follows the sectors this console's position holds, read
@@ -7371,6 +7288,7 @@ fn execute(
             ProbeState::Degraded { shortfall } => shortfall,
         };
     }
+    hold_entries::take_hold_notice(runtime, &flights, &surveillance.tracks, batch.receipt_ns);
     // What the banner says of the probe is the engine's to state before the frame is assembled.
     set_runtime_presentation_inputs(runtime);
     work_admit(runtime, crate::frame_work::FrameWork::FrameAssembly);

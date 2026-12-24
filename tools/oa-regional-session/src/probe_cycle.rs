@@ -794,7 +794,7 @@ pub struct ProbeWorkspace {
     tally: Option<Box<ProbeTally>>,
     /// The expected update interval of the surveillance source, declared by the run
     /// (`route::max_track_age_ms` turns it into the oldest track the probe predicts from).
-    source_interval_ms: i64,
+    pub(crate) source_interval_ms: i64,
     capacity: usize,
     pair_capacity: usize,
     /// Segment solves a cycle may charge, at most what the storage was sized for.

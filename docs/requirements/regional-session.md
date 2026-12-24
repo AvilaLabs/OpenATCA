@@ -2718,7 +2718,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     the gap rule of number 3 (OA-REG-035): when two cutoffs in turn of the log are over 60 s apart. For the display reports
     of number 4 (OA-DIF-053): when the log holds a report of more than 672 items. For the `SUA` line of the strip of number 5
     (OA-DSP-202): when a frame of the session held a special use airspace alert. For the lists of number 6 (OA-DSP-203): when
-    a frame held an alert marked as the position's. Each change has a line of its own. A log
+    a frame held an alert marked as the position's. For the holds of number 8 (OA-FLT-087): when the strip told of one. Each change has a line of its own. A log
     that names no rules is of an earlier number than 3.
   - **A resumed session.** Its new log is judged as it is written, under the present rules, and names them.
   - **Source.** Ours.

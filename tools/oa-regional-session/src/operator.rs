@@ -3337,7 +3337,7 @@ impl SessionRunner {
             Ok(None) => self.refusal(ordinal, crate::holds::NOT_CONFIGURED),
             Ok(Some(list)) => {
                 let head = list.row().unwrap_or_else(|| "HOLDS 0".to_owned());
-                self.show_hold_lines(&head, &list.lines, "HOLDLIST", ordinal, stamp)
+                self.show_hold_lines(&head, &list.timed(), "HOLDLIST", ordinal, stamp)
             }
             Err(reason) => self.refusal(
                 ordinal,

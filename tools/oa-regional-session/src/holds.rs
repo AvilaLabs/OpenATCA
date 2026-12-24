@@ -15,11 +15,14 @@
 //!   and the handle table (1,024 of 80 bytes), about 160 KiB in one box. A command copies both
 //!   and nothing else. A query copies the library table (the library counts its own refusals, and
 //!   a query is not state) and allocates a list of at most 1,024 lines of 64 bytes for that one
-//!   query. Work: a command is one scan of 1,024 handles and one library call (at most 1,024
-//!   holds); a query is one sort of at most 1,024 holds and one binary search per line.
+//!   query. The watch of the time to the fix ([`crate::hold_watch`]) keeps one row of about 80
+//!   bytes a hold, reserved as holds are entered. Work: a command is one scan of 1,024 handles and
+//!   one library call (at most 1,024 holds); a query is one sort of at most 1,024 holds and one binary search per line.
 
 use crate::alert_control::{AlertControlAudit, AUDIT_NOT_RECORDED, AUDIT_QUEUED};
 use crate::entry_held::{Append, Landing, Pass, Record, Sink};
+use crate::hold_fix_time::FixTime;
+use crate::hold_watch::HoldWatch;
 use oa_audit_core::{Action, Event};
 use oa_flight::FlightKey;
 use oa_hold::{
@@ -217,6 +220,7 @@ struct HoldState {
 #[derive(Clone)]
 pub struct HoldSession {
     state: HoldState,
+    watch: HoldWatch,
 }
 
 /// How the flight table answers for one key: the name its data block shows, or `None` when the
@@ -234,6 +238,7 @@ impl HoldSession {
                 len: 0,
                 next_handle: 1,
             },
+            watch: HoldWatch::default(),
         }))
     }
 
@@ -638,9 +643,18 @@ pub struct HoldList {
     pub gone: u32,
     /// One line per hold, in the due order of the library.
     pub lines: Vec<String>,
+    /// The time to the fix of each line, for the console alone.
+    times: Vec<String>,
 }
 
 impl HoldList {
+    /// The lines as `HOLDS` shows them, each with the time to its fix.
+    pub(crate) fn timed(&self) -> Vec<String> {
+        let rows = self.lines.iter().zip(&self.times);
+        rows.map(|(line, time)| format!("{line} {time}").trim_end().to_owned())
+            .collect()
+    }
+
     /// The one row for the picture: how many holds, how many EFC passed, how many due, and how
     /// many flights are gone when any. `None` when there are no holds.
     pub fn row(&self) -> Option<String> {
@@ -702,17 +716,52 @@ fn notice_reason(reason: &str) -> String {
 
 impl HoldSession {
     /// The strip notice at the cutoff clock `now_ns`: none while there are no holds or nothing
-    /// has passed or gone; the words `HOLD LIST NOT SHOWN` and the reason when the library
-    /// refuses the list. One copy of the table and one sort of at most 1,024 holds, once per
-    /// cutoff, and nothing at all while the table is empty.
+    /// has passed or gone and [`HoldWatch::notice`] has nothing; the words `HOLD LIST NOT SHOWN` and
+    /// the reason when the library refuses the list. One copy of the table and one sort of at most
+    /// 1,024 holds, once per cutoff, and nothing at all while the table is empty.
     pub fn cutoff_notice(&self, now_ns: i64, lookup: FlightLookup<'_>) -> Option<String> {
         if self.is_empty() {
             return None;
         }
         match self.list(now_ns, lookup) {
-            Ok(list) => list.notice(),
+            Ok(list) => {
+                let name = |handle| {
+                    let flight = self.state.by_handle(handle);
+                    flight.map_or_else(|| "?".to_owned(), |h| ident_text(&h.ident))
+                };
+                let hold = |handle| self.state.table.get(handle);
+                let watch = self.watch.notice(now_ns, name, hold);
+                let parts: Vec<String> = list.notice().into_iter().chain(watch).collect();
+                (!parts.is_empty()).then(|| parts.join(" "))
+            }
             Err(reason) => Some(format!("HOLD LIST NOT SHOWN: {}", notice_reason(&reason))),
         }
+    }
+
+    /// The holds, each as its flight's GUFI, its number and its fix, in the order of the GUFI.
+    pub(crate) fn flights(&self) -> Vec<(u128, u64, FixId)> {
+        let flights = self.held();
+        let mut out: Vec<_> = flights
+            .map(|(h, hold)| (h.key.gufi, h.handle, hold.record.fix))
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// Takes the times to the fixes of a cutoff ([`HoldWatch::cutoff`]).
+    pub(crate) fn watch(&mut self, now_ns: i64, times: &[(u64, FixTime)]) {
+        let holds: Vec<_> = self.held().map(|(h, hold)| (h.handle, hold)).collect();
+        self.watch.cutoff(now_ns, &holds, times);
+    }
+
+    /// Whether the strip has told of an item not entered as an aircraft neared its fix.
+    pub(crate) const fn has_told(&self) -> bool {
+        self.watch.has_told()
+    }
+
+    fn held(&self) -> impl Iterator<Item = (&Handle, oa_hold::Hold)> {
+        let holds = self.state.live().iter();
+        holds.filter_map(|h| Some((h, self.state.table.get(h.handle)?)))
     }
 
     /// The due list at `now_ns`, once. The library refuses a clock before a hold's last change;
@@ -730,6 +779,7 @@ impl HoldSession {
             due: 0,
             gone: 0,
             lines: Vec::with_capacity(n),
+            times: Vec::with_capacity(n),
         };
         for item in due.iter().take(n) {
             let handle = self.state.by_handle(item.flight);
@@ -750,10 +800,15 @@ impl HoldSession {
                 efc_text(item.efc),
                 state_text(item.state)
             );
-            if gone {
+            // A flight that has gone has no time to its fix.
+            let time = if gone {
                 line.push_str(" FLIGHT GONE");
-            }
+                String::new()
+            } else {
+                self.watch.line(item.flight, now_ns)
+            };
             out.lines.push(line);
+            out.times.push(time);
         }
         Ok(out)
     }

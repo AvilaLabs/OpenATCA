@@ -16,6 +16,7 @@
 //! | 4 | a display report is taken whatever its length up to the 1,024 items it can hold, and says what it left out; one of more than 672 was refused unless the engine had made one as long itself (OA-DIF-053) |
 //! | 5 | the strip names the aircraft with a special use airspace alert, which it did not (OA-DSP-202) |
 //! | 6 | with a position known, the lists have its alerts first within each grade and a full one says how many of them it leaves off; the lists were the same for every position (OA-DSP-203) |
+//! | 8 | the strip tells of a hold with no EFC or altitude entered from 5 minutes before its fix, which it did not (OA-FLT-087) |
 
 use crate::input_log::{Applied, Evidence, LogInput, Outcome};
 use crate::input_log_codec::{CodecError, Dec, Enc};
@@ -28,13 +29,16 @@ use oa_ca::probe_minima::ProbeMinima;
 pub(crate) const KIND: u8 = 57;
 
 /// The rules of this build.
-pub const PRESENT: u16 = OWN_FIRST;
+pub const PRESENT: u16 = HOLD_NEAR_FIX;
 
 /// The first rules whose strip has the `SUA` line.
 pub(crate) const SUA_LINE: u16 = 5;
 
 /// The first rules whose lists have the position's alerts first.
 pub(crate) const OWN_FIRST: u16 = SUA_LINE + 1;
+
+/// The first rules whose strip tells of a hold not entered in full as its aircraft nears the fix.
+pub(crate) const HOLD_NEAR_FIX: u16 = 8;
 
 /// What a session knows of its rules: the number its log named, and what it has had that earlier rules
 /// judged otherwise.
@@ -100,7 +104,7 @@ pub(crate) fn set_session_separation(
 
 /// What a replay says first when its log was run under earlier rules that can have judged this
 /// session otherwise, one text for each change; none when they are the present ones or cannot have.
-pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>; 6] {
+pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>; 7] {
     let rules = crate::runtime::regional_rules(runtime);
     let gap = (rules.named < 3 && rules.long_gap).then_some(GAP_RULE_CHANGED);
     let long = runtime.display_report_counts().long > 0;
@@ -108,8 +112,10 @@ pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>;
     let (sua, own) = runtime.alerts_sent();
     let sua = (rules.named < SUA_LINE && sua).then_some(SUA_LINE_ADDED);
     let own = (rules.named < OWN_FIRST && own).then_some(OWN_FIRST_CHANGED);
+    let told = crate::runtime::regional_hold_told(runtime);
+    let hold = (rules.named < HOLD_NEAR_FIX && told).then_some(HOLD_NEAR_FIX_ADDED);
     let Some(config) = crate::runtime::regional_ca_config_in_use(runtime) else {
-        return [None, None, gap, report, sua, own];
+        return [None, None, gap, report, sua, own, hold];
     };
     let alert = rules.area_inhibit || oa_ca::vertical_minima_differ(config);
     let probe = ProbeMinima::of(config).widest_ft() > PROBE_VERTICAL_FT;
@@ -120,6 +126,7 @@ pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>;
         report,
         sua,
         own,
+        hold,
     ]
 }
 
@@ -158,6 +165,11 @@ pub(crate) const OWN_FIRST_CHANGED: &str = "ALERT LIST RULE CHANGED: the log is 
 were the same for every position, and its session had a position with alerts of its own. The replay \
 lists those first within each grade (OA-DSP-203). Its frames and picture differ from the run's; its \
 alerts do not.";
+
+pub(crate) const HOLD_NEAR_FIX_ADDED: &str = "STRIP RULE CHANGED: the log is of rules under which the \
+strip did not tell of a hold with no EFC or altitude entered as its aircraft neared the fix, and its \
+session had one. The replay's strip tells of it (OA-FLT-087). The replay's frames and picture differ \
+from the run's from there on.";
 
 #[cfg(test)]
 mod tests {

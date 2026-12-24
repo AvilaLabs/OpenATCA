@@ -1185,10 +1185,10 @@ frame of their feed has been fed (as the ADS-B table is).
   alert colour. The notice is read once per frame cutoff, at the cutoff's session clock, by one copy of the table and
   one sort of at most 1,024 holds, and not at all while the table is empty.
   - **When it shows.** Only when the run gave the hold limits and the table holds at least one hold and an EFC has
-    passed (the clock is at or after it), or a flight with a hold has left the flight table, or the library refused
-    the list. Otherwise there is no row. Holds that are due or ahead give none: they are in `HOLDS` only, which also
+    passed (the clock is at or after it), or a flight with a hold has left the flight table, or an aircraft nears the fix
+    of a hold with no EFC or altitude entered (OA-FLT-087), or the library refused the list. Otherwise there is no row. Holds that are due or ahead give none: they are in `HOLDS` only, which also
     shows the row `HOLDS n EFC PASSED p DUE d [FLIGHT GONE g]` on the console row.
-  - **Text.** `EFC PASSED p` and `HOLD FLIGHT GONE g`, only the parts that apply, joined by a space. A refused list is
+  - **Text.** `EFC PASSED p`, `HOLD FLIGHT GONE g` and the row of OA-FLT-087, only the parts that apply, joined by a space. A refused list is
     `HOLD LIST NOT SHOWN: ` and the reason, and the session goes on.
   - **Cut.** The row holds 119 characters shared with the other notices. **The row rule** (OA-DSP-118, OA-DSP-125, OA-DSP-126 and OA-DSP-202 share it, in one function). Whenever a raised `ALT`, `RTE`
     or `SUA` line or the holds notice is on the track-loss row, the parts stand in this order: the log lines, `ALT`, `RTE`,
@@ -1199,7 +1199,7 @@ frame of their feed has been fed (as the ADS-B table is).
     each; last, the lost alert, `ALT +n`, `RTE +n`, `SUA +n`, the holds notice, the count and the log lines in that order, cut at the
     end of the row. A row with none of the four goes through the old code unchanged.
     The holds notice stands before the other notices. A frame with no holds notice is cut as it always was.
-  - **Unchanged.** Without the limits, with no hold, or with holds none of which has passed or gone, every frame is
+  - **Unchanged.** Without the limits, with no hold, or with holds none of which has passed, gone or been told of by OA-FLT-087, every frame is
     byte for byte what it was. No row or byte reservation is added.
 - **OA-DSP-126** An aircraft whose route conformance alert is raised (OA-FLT-062) carries a solid red `RTE` on its data
   block, after `ALT`, beside `CA` and `LA` and never in place of them. It is drawn only when an alert is raised, so a
