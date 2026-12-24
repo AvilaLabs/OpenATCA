@@ -4788,6 +4788,7 @@ pub(crate) fn start_entry_audit_at(
 /// disk takes, so a session with a person at it does not start on one.
 fn console_log(path: &Path, model_sha: [u8; 32], person: bool) -> Result<FileLog, String> {
     let mut log = FileLog::create(path, model_sha)?;
+    log.go_on_in_new_files();
     drive_log(&mut log, person)?;
     Ok(log)
 }
@@ -5639,20 +5640,6 @@ pub(crate) fn log_file_name(path: &Path) -> String {
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
 }
 
-/// The manifest line that names the input log with its length and the hash of its two ends
-/// ([`crate::input_log_identity`]), so that the log and the manifest can be told to belong to one
-/// another; `-` for both when the log could not be read. It names the log and does not check its
-/// contents: the replay and the entry chain do that.
-pub(crate) fn input_log_line(path: &Path) -> String {
-    let identity =
-        crate::input_log_identity::log_identity(path).unwrap_or_else(|_| "-\t-".to_owned());
-    format!(
-        "{}{}\t{identity}\n",
-        crate::input_log_file::INPUT_LOG_MARK,
-        log_file_name(path)
-    )
-}
-
 fn close_output(
     runner: &mut SessionRunner,
     identity: &CloseIdentity,
@@ -5697,7 +5684,7 @@ fn close_output(
     }
     if let Some(path) = identity.log_path.as_ref() {
         gate.step("input log hash")?;
-        manifest.push_str(&input_log_line(path));
+        manifest.push_str(&crate::input_log_identity::input_log_line(path));
     }
     if let Some((note, missing)) = runner.log_stopped.as_ref() {
         manifest.push_str(&stopped_log_lines(note, missing.as_deref()));

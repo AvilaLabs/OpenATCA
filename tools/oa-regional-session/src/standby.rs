@@ -4,8 +4,9 @@
 //!
 //! It applies every whole record as soon as the file holds it, whether or not the disk does: what a
 //! process wrote stays with the system when the process dies. A record not yet whole is waited for,
-//! never judged. It ends when the live log does: closed, stopped, or left by an engine that is gone,
-//! which the lock beside the log tells (`log_lock`). Then, or when an operator has ordered it, a standby
+//! never judged. Where the live log goes on in a new file the standby does, and so does its own log.
+//! It ends when the live log does: closed, stopped, or left by an engine that is gone, which the lock
+//! beside the log tells (`log_lock`). Then, or when an operator has ordered it, a standby
 //! in step that has a feed of its own goes on with the session in the live engine's place (OA-REG-139).
 
 use crate::commands::read_stamp;
@@ -13,7 +14,7 @@ use crate::host_faults::{Cover, CoverWatch, HostWatch};
 use crate::input_log::{Applied, InputSide, LogInput, StreamReader};
 use crate::input_log_file::{durable_path, fault_text, FileLog, LogSummary};
 use crate::input_log_recover::{apply_records, begin_own_run, carry_chain, Carried};
-use crate::input_log_set::LogSource;
+use crate::input_log_set::{head_of, numbered, LogSource};
 use crate::log_lock::{succeed, successor_path, Watch};
 use crate::log_stop::{known, stop_path, StopNote};
 use crate::runtime::{regional_adaptation_sha256, RegionalRuntime};
@@ -21,7 +22,8 @@ use crate::spare_rebuild::{named, refuse_training, Mode};
 use crate::ReceiptBatch;
 use std::cell::Cell;
 use std::collections::VecDeque;
-use std::io::{BufReader, Read};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
@@ -163,10 +165,12 @@ pub fn serve(
     cutoffs
 }
 
-/// A log as it grows. It ends once what is beside it says that nothing more comes and every byte
-/// written before that has been read.
-struct Tail<'a, 'b, R> {
-    log: R,
+/// A log as it grows, in the file it is in. It ends once what is beside its first file says that
+/// nothing more comes and every byte written before that has been read.
+struct Tail<'a, 'b> {
+    log: PathBuf,
+    number: u32,
+    current: File,
     finished: PathBuf,
     stopped: PathBuf,
     successor: PathBuf,
@@ -176,17 +180,31 @@ struct Tail<'a, 'b, R> {
     end: &'a Cell<Option<End>>,
 }
 
-/// The follower reads the first file of a live log and no other.
-impl<R: Read> LogSource for BufReader<Tail<'_, '_, R>> {}
+impl LogSource for BufReader<Tail<'_, '_>> {
+    fn next_head(&mut self) -> std::io::Result<Option<Vec<u8>>> {
+        let tail = self.get_ref();
+        head_of(&tail.log, tail.number.saturating_add(1))
+    }
 
-impl<R: Read> Read for Tail<'_, '_, R> {
+    fn enter_next(&mut self) -> std::io::Result<()> {
+        // What a crash left behind the last whole record of the old file is no part of the next.
+        self.consume(self.buffer().len());
+        let tail = self.get_mut();
+        let next = tail.number.saturating_add(1);
+        tail.current = oa_sealed::open_regular(&numbered(&tail.log, next))?.0;
+        tail.number = next;
+        Ok(())
+    }
+}
+
+impl Read for Tail<'_, '_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         loop {
             if let Some(held) = self.held.as_mut() {
                 held.listen(self.applied.get());
             }
             let ended = self.end.get().is_some();
-            let n = self.log.read(buf)?;
+            let n = self.current.read(buf)?;
             if n > 0 || ended {
                 return Ok(n);
             }
@@ -318,7 +336,9 @@ pub fn stand_by(
         None => (None, None),
     };
     let tail = Tail {
-        log: file,
+        log: log.to_owned(),
+        number: 0,
+        current: file,
         finished: durable_path(log),
         stopped: stop_path(log),
         successor: successor_path(log),
@@ -333,6 +353,8 @@ pub fn stand_by(
     std::fs::create_dir(own_dir).map_err(|e| format!("the standby's directory: {e}"))?;
     let mut copy = FileLog::create(&own_dir.join(LOG_FILE), adaptation)?;
     *copy.side_mut() = InputSide::in_dir(own_dir);
+    // As long as it follows it goes on where the live log does, and from then on when it is due.
+    copy.go_on_in_new_files();
     copy.begin_rebuild();
     let weather = crate::weather::WeatherReplay::new(crate::weather::store_of(log));
     crate::runtime::regional_replay_weather(&mut runtime, Some(weather.clone()));

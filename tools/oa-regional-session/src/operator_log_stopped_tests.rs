@@ -721,8 +721,18 @@ fn a_sound_log_a_few_cutoffs_behind_is_not_a_stopped_one_whatever_the_time_betwe
     session.next_with_commands(4);
     let left = session.killed();
     // What the disk held then, to its last whole record.
-    let _ = crate::input_log_recover::recover_log_file(&behind).unwrap();
-    copy_of(&left.output.join("behind.oalog.recovered"), &left.log);
+    let whole = crate::input_log_recover::recover_log_file(&behind).unwrap();
+    let mut held = oa_sealed::read(left.output.join("behind.oalog")).unwrap();
+    held.truncate(usize::try_from(whole.whole_bytes).unwrap());
+    std::fs::write(&left.log, held).unwrap();
+    // The files the log went on in since were not on it.
+    for number in 1.. {
+        let later = crate::input_log_set::numbered(&left.log, number);
+        let _ = std::fs::remove_file(crate::input_log_file::evidence_path(&later));
+        if std::fs::remove_file(later).is_err() {
+            break;
+        }
+    }
     let text = left.replay(false).unwrap();
     assert!(!text.contains("STOPPED"), "{text}");
     let after = text

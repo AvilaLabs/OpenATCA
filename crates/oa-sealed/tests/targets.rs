@@ -369,7 +369,8 @@ const ALLOW: &str = "seal-allow:";
 // Offline programs (w5-09): the /proc file that says whose process this is, +1; a test's reads of the clips
 // and the chain its own run wrote, +3.
 // The backup's adapter (w5-09): the append to its own log, +1; the /proc files that say who runs it, +1.
-const ALLOW_COUNT: usize = 202;
+// Log in several files (w5-03): the link that gives a next file its number, +1.
+const ALLOW_COUNT: usize = 203;
 
 /// Text that names the real data root: a file that holds one must read through `oa_sealed`.
 /// Written in two pieces so this file does not name the root itself.

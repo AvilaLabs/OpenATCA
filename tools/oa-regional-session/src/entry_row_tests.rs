@@ -109,6 +109,17 @@ fn until(what: &str, done: impl Fn() -> bool) {
     }
 }
 
+/// Runs the rows as the pump does: a job told that the chain is busy, as by a slow sync of the other
+/// writer, is tried again until it is let in.
+fn run_until_let_in(
+    progress: &Mutex<Progress>,
+    path: &Path,
+    rows: &JobRows,
+    cancelled: &dyn Fn() -> bool,
+) {
+    while run_rows(progress, path, rows.clone(), cancelled, &|| {}) {}
+}
+
 /// Which of two writers holds the path first.
 #[derive(Clone, Copy, Debug)]
 enum First {
@@ -173,7 +184,7 @@ fn two_writers_meeting_at_a_row_write_it_once_in_either_order_and_the_chain_goes
                 let (progress, path, flag) = (&progress, &path, &primary_given_up);
                 move || {
                     let cancelled = || given_up && flag.load(Ordering::Acquire);
-                    run_rows(progress, path, job, &cancelled, &|| {})
+                    run_until_let_in(progress, path, &job, &cancelled);
                 }
             };
             let (holder, other) = match first {
@@ -188,8 +199,8 @@ fn two_writers_meeting_at_a_row_write_it_once_in_either_order_and_the_chain_goes
             until("the second writer to wait", || waiters_for(&path) >= 1);
             primary_given_up.store(true, Ordering::Release);
             go.store(true, Ordering::Release);
-            assert!(!holder.join().unwrap(), "{first:?}");
-            assert!(!other.join().unwrap(), "{first:?}");
+            holder.join().unwrap();
+            other.join().unwrap();
         });
         set_row_hook(&path, None);
         let progress = progress.lock().unwrap();
@@ -250,9 +261,8 @@ fn a_row_whose_result_a_flush_has_taken_is_not_written_again_by_a_job_that_still
         until("the first writer to hold the path", || {
             held.load(Ordering::Acquire)
         });
-        let fresh = scope.spawn(|| run_rows(&progress, &path, rows(0, 2), &|| false, &|| {}));
+        scope.spawn(|| run_until_let_in(&progress, &path, &rows(0, 2), &|| false));
         assert!(!primary.join().unwrap());
-        assert!(!fresh.join().unwrap());
     });
     set_row_hook(&path, None);
     assert_eq!(records(&path).len(), 2, "each row once");

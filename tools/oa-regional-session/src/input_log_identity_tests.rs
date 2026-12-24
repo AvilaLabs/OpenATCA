@@ -93,7 +93,7 @@ fn a_log_of_other_length_start_or_end_is_another_s_and_the_middle_is_not_checked
         "OA\n{}{name}\t{identity}\n",
         crate::input_log_file::INPUT_LOG_MARK
     );
-    assert!(crate::cli::manifest_is_of(&manifest, &path));
+    assert!(manifest_is_of(&manifest, &path));
     // One byte more in the middle: both ends are the same, and only the length tells.
     let mut longer = log.clone();
     longer.insert(150 * 1024, 0);
@@ -111,11 +111,36 @@ fn a_log_of_other_length_start_or_end_is_another_s_and_the_middle_is_not_checked
         ("other middle", middle, true),
     ] {
         std::fs::write(&path, bytes).unwrap();
-        assert_eq!(
-            crate::cli::manifest_is_of(&manifest, &path),
-            is_of,
-            "{what}"
-        );
+        assert_eq!(manifest_is_of(&manifest, &path), is_of, "{what}");
     }
     let _ = std::fs::remove_file(&path);
+}
+
+// Derivation: a log in one file has no second line. One in three names two later files and the last
+// of them by its length and ends, so a last file that is changed, or one more file, is not that log.
+// REQ: OA-REG-076
+#[test]
+fn the_manifest_names_the_last_file_a_log_went_on_in() {
+    let dir = std::env::temp_dir().join(format!("oa-log-identity-set-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let log = dir.join("run.oalog");
+    let file = |number| crate::input_log_set::numbered(&log, number);
+    std::fs::write(&log, b"first").unwrap();
+    assert_eq!(input_log_line(&log).lines().count(), 1);
+    std::fs::write(file(1), b"second").unwrap();
+    std::fs::write(file(2), b"third file").unwrap();
+    let manifest = input_log_line(&log);
+    let later = manifest.lines().nth(1).unwrap();
+    assert!(
+        later.starts_with("input_log_later_files\t2\t10\t"),
+        "{later}"
+    );
+    assert!(manifest_is_of(&manifest, &log));
+    std::fs::write(file(2), b"third filE").unwrap();
+    assert!(!manifest_is_of(&manifest, &log));
+    std::fs::write(file(2), b"third file").unwrap();
+    std::fs::write(file(3), b"x").unwrap();
+    assert!(!manifest_is_of(&manifest, &log));
+    let _ = std::fs::remove_dir_all(&dir);
 }

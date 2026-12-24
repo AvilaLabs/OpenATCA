@@ -113,6 +113,7 @@ impl ServingArgs {
         let offer = Offer::start(displays)?;
         let mut runtime = new_runtime(centre_for(load.variant), profile_for(render), false)?;
         let mut log = FileLog::create(path, regional_adaptation_sha256(&runtime))?;
+        log.go_on_in_new_files();
         oa_regional_session::input_log_audit::start(&mut log, &mut runtime)?;
         let (told, says) = (Told::listen(self.supervised), Says::new());
         says.line(where_line(displays));

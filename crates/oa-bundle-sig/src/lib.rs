@@ -162,8 +162,9 @@ impl BundleVerifier for NoVerifier {
     }
 }
 
-/// The largest `MANIFEST` a bundle may carry, bytes.
-pub const MAX_MANIFEST_BYTES: usize = 4096;
+/// The largest `MANIFEST` a bundle may carry, bytes: two lines of some 115 bytes for each file of the
+/// log, which at one in five minutes is 3 MB for 45 days.
+pub const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
 /// The name of the `MANIFEST` the request binds.
 pub const FILE_MANIFEST: &str = "MANIFEST";
 

@@ -9824,6 +9824,20 @@ technician = true
 why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
+id = "MSG-841"
+text = "INPUT LOG CANNOT START ITS NEXT FILE - REPORT TO TECHNICIAN"
+condition = "the next file of the input log could not be made at the last try; the log goes on in the file it is in, and stops when that is full (4 GiB); the text stands until a next file is made, which is tried again every five minutes of the session"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/host_faults.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
 id = "MSG-702"
 text = " MS - REPORT TO TECHNICIAN"
 template = "PICTURE LATE {ms} MS - REPORT TO TECHNICIAN"

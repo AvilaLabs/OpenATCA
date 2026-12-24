@@ -9,7 +9,7 @@
 use crate::cli::{replay_runtime_log, MsawSource};
 use crate::entry_audit::Stamp;
 use crate::input_log::LogInput;
-use crate::input_log_file::{evidence_path, FileLog};
+use crate::input_log_file::{evidence_path, open_log, FileLog};
 use crate::runtime::regional_adaptation_sha256;
 use crate::scale_load::{LoadVariant, ScaleLoad};
 use crate::scale_run::{centre_for, new_runtime, profile_for, RunConfig};
@@ -170,6 +170,7 @@ pub fn record(config: &RunConfig, log: &Path) -> Result<Recorded, String> {
     // The run's records are counted and replayed against its evidence, so they must not depend on
     // the disk's speed: the sync stays beside the step, where no "log behind" record is written.
     file.sync_beside_step();
+    file.go_on_in_new_files();
     let mut live_ns = 0u64;
     for second in 1..=config.warmup_s + config.seconds {
         let batch = load.batch(second)?;
@@ -187,7 +188,9 @@ pub fn record(config: &RunConfig, log: &Path) -> Result<Recorded, String> {
             stop.records, stop.reason
         ));
     }
-    let (_, log_bytes) = oa_sealed::open_regular(log).map_err(|e| format!("log: {e}"))?;
+    let log_bytes = open_log(log)?
+        .total_bytes()
+        .map_err(|e| format!("log: {e}"))?;
     Ok(Recorded {
         records: summary.records,
         log_bytes,
@@ -322,6 +325,7 @@ pub fn measure(
     })
 }
 
+/// The first frame of a session is in the first file of its log, which is all this reads.
 fn first_frame(log: &Path, dir: &Path, spawn: &mut dyn Spawn) -> Result<(u64, String), String> {
     let mut live = String::new();
     let (mut file, _) =

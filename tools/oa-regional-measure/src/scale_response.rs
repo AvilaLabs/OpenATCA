@@ -766,6 +766,7 @@ pub fn measure_with(
     // the flip), so its log must not depend on how fast the disk is: the sync stays beside the
     // step, where the "log behind" line cannot be raised (OA-REG-078).
     log.sync_beside_step();
+    log.go_on_in_new_files();
     oa_regional_session::input_log_audit::start(&mut log, &mut runtime)?;
     log.side_mut().entry_audit_path = Some(dir.join(AUDIT_FILE));
     log.apply_strict(

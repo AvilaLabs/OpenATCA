@@ -6,16 +6,18 @@
 //! those with its SHA-256 and length, the record count of the log, and the state and pixel
 //! digests of the last frame. The `MANIFEST`'s own SHA-256 is printed in the export receipt, so the
 //! one number the receiver is given closes what the log's chain cannot: a log cut at a record
-//! boundary is still a valid chain, but it is no longer the file the `MANIFEST` names.
+//! boundary is still a valid chain, but it is no longer the file the `MANIFEST` names. A log that went
+//! on in later files is carried with all of them, each listed with its evidence.
 //!
 //! The log is read by the input log's own reader and replayed by its own replay. Nothing here
 //! decodes a record.
 
 use crate::input_log::{replay_stream, Evidence, InputSide, LogFault, StreamReader};
 use crate::input_log_file::{
-    create_new, open_evidence, open_log, EvidenceCompare, MAX_LOG_FILE_BYTES,
+    create_new, evidence_path, open_evidence, open_log, open_one, EvidenceCompare, OneFile,
+    MAX_LOG_FILE_BYTES,
 };
-use crate::input_log_set::LogSource;
+use crate::input_log_set::{files_of, numbered, LogSource, NEXT_HEADER_BYTES};
 use crate::scale_load::LoadVariant;
 use crate::scale_run::{centre_for, profile_for, runtime_from_snapshot, synthetic_snapshot};
 use oa_sha256::{sha256, to_hex, Sha256};
@@ -30,7 +32,7 @@ pub const FILE_EVIDENCE: &str = "input.oalog.evidence";
 pub const FILE_SETTINGS: &str = "settings.txt";
 pub const FILE_BUILD: &str = "build-id.txt";
 pub const FILE_MANIFEST: &str = "MANIFEST";
-/// The files the `MANIFEST` lists, in the order it lists them.
+/// The files every `MANIFEST` lists, in the order it lists them; the later files of the log follow.
 const LISTED: [&str; 5] = [
     FILE_ADAPTATION,
     FILE_LOG,
@@ -38,16 +40,34 @@ const LISTED: [&str; 5] = [
     FILE_SETTINGS,
     FILE_BUILD,
 ];
+/// The name of the file on line `index` of the `MANIFEST`'s list: one of [`LISTED`], then the log's
+/// second file, its evidence, the third and so on.
+fn listed_name(index: usize) -> String {
+    if let Some(name) = LISTED.get(index) {
+        return (*name).to_owned();
+    }
+    let later = index.saturating_sub(LISTED.len());
+    let number = u32::try_from(later / 2 + 1).unwrap_or(u32::MAX);
+    let mut file = numbered(Path::new(FILE_LOG), number);
+    if later % 2 == 1 {
+        file = evidence_path(&file);
+    }
+    file.to_string_lossy().into_owned()
+}
+
 /// The names a run directory holds them under: the log and its evidence as the scale load writes
 /// them, the others as `write_run_files` writes them.
 pub const RUN_LOG: &str = "session.oalog";
 pub const RUN_EVIDENCE: &str = "session.oalog.evidence";
 
+/// Where [`LISTED`] has the log and its evidence.
+const LOG: usize = 1;
+const EVIDENCE: usize = 2;
+
 const MANIFEST_MAGIC: &str = "OAFACILITYBUNDLE1";
 const SETTINGS_MAGIC: &str = "OAFACILITYSETTINGS1";
 /// Largest adaptation snapshot, the bound the session itself reads a snapshot under.
 const MAX_ADAPTATION_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_MANIFEST_BYTES: u64 = 4096;
 const MAX_SETTINGS_BYTES: u64 = 4096;
 const MAX_BUILD_BYTES: u64 = 512;
 
@@ -55,7 +75,8 @@ const MAX_BUILD_BYTES: u64 = 512;
 fn limit_of(name: &str) -> u64 {
     match name {
         FILE_ADAPTATION => MAX_ADAPTATION_BYTES,
-        FILE_LOG | FILE_EVIDENCE => MAX_LOG_FILE_BYTES,
+        // The log, its evidence and the later files of both.
+        log if log.starts_with(FILE_LOG) => MAX_LOG_FILE_BYTES,
         FILE_SETTINGS => MAX_SETTINGS_BYTES,
         _ => MAX_BUILD_BYTES,
     }
@@ -109,8 +130,8 @@ impl Settings {
 // A7.2: cold struct, size guard waived; one per bundle.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
-    /// SHA-256 and length of each listed file, in [`LISTED`] order.
-    pub files: [([u8; 32], u64); 5],
+    /// SHA-256 and length of each listed file, in the order of [`listed_name`].
+    pub files: Vec<([u8; 32], u64)>,
     pub records: u64,
     pub state: [u8; 32],
     pub pixels: [u8; 32],
@@ -119,7 +140,8 @@ pub struct Manifest {
 impl Manifest {
     pub fn text(&self) -> String {
         let mut text = format!("{MANIFEST_MAGIC}\n");
-        for (name, (digest, len)) in LISTED.iter().zip(&self.files) {
+        for (index, (digest, len)) in self.files.iter().enumerate() {
+            let name = listed_name(index);
             text.push_str(&format!("file\t{}\t{len}\t{name}\n", to_hex(digest)));
         }
         text.push_str(&format!(
@@ -134,13 +156,18 @@ impl Manifest {
     /// Reads exactly what [`Manifest::text`] writes; the first line that differs is named.
     pub fn parse(text: &str) -> Result<Self, String> {
         let bad = |line: usize, why: &str| format!("{FILE_MANIFEST} line {line}: {why}");
-        let mut lines = text.split('\n');
+        let mut lines = text.split('\n').peekable();
         if lines.next() != Some(MANIFEST_MAGIC) {
             return Err(bad(1, "not a manifest of this format"));
         }
-        let mut files = [([0u8; 32], 0u64); 5];
-        for (index, (name, slot)) in LISTED.iter().zip(files.iter_mut()).enumerate() {
-            let number = index + 2;
+        let mut files = Vec::new();
+        // The later files of the log come in twos, the file and its evidence.
+        while files.len() < LISTED.len()
+            || files.len() % 2 == 0
+            || lines.peek().is_some_and(|line| line.starts_with("file\t"))
+        {
+            let name = listed_name(files.len());
+            let number = files.len() + 2;
             let line = lines
                 .next()
                 .ok_or_else(|| bad(number, "the manifest ends before this file"))?;
@@ -153,8 +180,8 @@ impl Manifest {
                 fields.next(),
             );
             match parsed {
-                (Some("file"), Some(digest), Some(len), Some(found), None) if found == *name => {
-                    *slot = (digest, len);
+                (Some("file"), Some(digest), Some(len), Some(found), None) if found == name => {
+                    files.push((digest, len));
                 }
                 (Some("file"), Some(_), Some(_), Some(found), None) => {
                     return Err(bad(number, &format!("expected file {name}, found {found}")))
@@ -167,23 +194,24 @@ impl Manifest {
                 }
             }
         }
+        let after = files.len() + 2;
         let records = lines
             .next()
             .and_then(|line| line.strip_prefix("records\t"))
             .and_then(parse_decimal)
-            .ok_or_else(|| bad(7, "expected `records<TAB>count`"))?;
+            .ok_or_else(|| bad(after, "expected `records<TAB>count`"))?;
         let state = lines
             .next()
             .and_then(|line| line.strip_prefix("state_sha256\t"))
             .and_then(parse_hex32)
-            .ok_or_else(|| bad(8, "expected `state_sha256<TAB>hex`"))?;
+            .ok_or_else(|| bad(after + 1, "expected `state_sha256<TAB>hex`"))?;
         let pixels = lines
             .next()
             .and_then(|line| line.strip_prefix("pixels_sha256\t"))
             .and_then(parse_hex32)
-            .ok_or_else(|| bad(9, "expected `pixels_sha256<TAB>hex`"))?;
+            .ok_or_else(|| bad(after + 2, "expected `pixels_sha256<TAB>hex`"))?;
         if lines.next() != Some("") || lines.next().is_some() {
-            return Err(bad(10, "nothing may follow the pixel digest"));
+            return Err(bad(after + 3, "nothing may follow the pixel digest"));
         }
         Ok(Self {
             files,
@@ -394,76 +422,145 @@ impl Seen {
     }
 }
 
-struct TeeState<R> {
-    inner: R,
+struct TeeState {
+    /// The files, in order; `done` is what the ones read to their end held.
+    paths: Vec<PathBuf>,
+    done: Vec<Seen>,
+    /// Whether a read goes on into the next file by itself, as evidence is read. A log's reader
+    /// checks the next file first and enters it.
+    joined: bool,
+    inner: OneFile,
     hash: Sha256,
     bytes: u64,
     newlines: u64,
     last: u8,
 }
 
-/// A reader that hashes and counts what it passes on, so the file a check reads is the file it
-/// hashed: one read, no second open by name. Clones share the one state.
-struct Tee<R>(Rc<RefCell<TeeState<R>>>);
+impl TeeState {
+    fn next_path(&self) -> Option<&PathBuf> {
+        self.paths.get(self.done.len() + 1)
+    }
 
-impl<R> Clone for Tee<R> {
-    fn clone(&self) -> Self {
-        Self(Rc::clone(&self.0))
+    fn seen(&self) -> Seen {
+        Seen {
+            digest: self.hash.clone().finalize(),
+            bytes: self.bytes,
+            newlines: self.newlines,
+            ends_in_newline: self.last == b'\n',
+        }
+    }
+
+    /// Reads from the file at hand, and hashes and counts what was read.
+    fn read_here(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let have = self.inner.read(buf)?;
+        if let Some(chunk) = buf.get(..have).filter(|chunk| !chunk.is_empty()) {
+            self.hash.update(chunk).map_err(std::io::Error::other)?;
+            self.bytes += chunk.len() as u64;
+            self.newlines += chunk.iter().filter(|b| **b == b'\n').count() as u64;
+            self.last = chunk.last().copied().unwrap_or(b'\n');
+        }
+        Ok(have)
+    }
+
+    /// Reads the file at hand to its end and opens the next; false when it was the last.
+    fn step(&mut self) -> std::io::Result<bool> {
+        let mut rest = vec![0u8; oa_sha256::READ_CHUNK_LEN];
+        while self.read_here(&mut rest)? > 0 {}
+        let Some(next) = self.next_path() else {
+            return Ok(false);
+        };
+        let inner = open_one(next)?;
+        let seen = self.seen();
+        self.done.push(seen);
+        self.inner = inner;
+        self.hash = Sha256::new();
+        (self.bytes, self.newlines, self.last) = (0, 0, b'\n');
+        Ok(true)
     }
 }
 
-impl<R: Read> Tee<R> {
-    fn new(inner: R) -> Self {
-        Self(Rc::new(RefCell::new(TeeState {
+/// A reader of the files of a log, or of its evidence, that hashes and counts what it passes on, so
+/// the file a check reads is the file it hashed: one read, no second open by name. Clones share the
+/// one state.
+#[derive(Clone)]
+struct Tee(Rc<RefCell<TeeState>>);
+
+impl Tee {
+    fn open(paths: Vec<PathBuf>, joined: bool) -> std::io::Result<Self> {
+        let first = paths.first().ok_or(std::io::ErrorKind::NotFound)?;
+        let inner = open_one(first)?;
+        Ok(Self(Rc::new(RefCell::new(TeeState {
+            paths,
+            done: Vec::new(),
+            joined,
             inner,
             hash: Sha256::new(),
             bytes: 0,
             newlines: 0,
             last: b'\n',
-        })))
+        }))))
     }
 
-    /// Reads what is left, so the digest covers the whole file whatever the consumer stopped at.
+    /// Reads what is left of every file, so the digests cover them whatever the consumer stopped at.
     fn drain(&self, name: &str) -> Result<(), String> {
-        std::io::copy(&mut self.clone(), &mut std::io::sink())
-            .map(|_| ())
-            .map_err(|error| format!("{name}: read failed: {error}"))
+        let mut state = self.0.borrow_mut();
+        while state
+            .step()
+            .map_err(|error| format!("{name}: read failed: {error}"))?
+        {}
+        Ok(())
     }
 
-    fn seen(&self) -> Seen {
+    /// Refuses the first file that is not the one the `MANIFEST` lists, once all have been read to
+    /// their ends, and gives the lines of all.
+    fn check(&self, first: usize, manifest: &Manifest) -> Result<u64, String> {
         let state = self.0.borrow();
-        Seen {
-            digest: state.hash.clone().finalize(),
-            bytes: state.bytes,
-            newlines: state.newlines,
-            ends_in_newline: state.last == b'\n',
+        let last = state.seen();
+        let mut lines = 0;
+        for (seen, index) in state.done.iter().chain([&last]).zip(set_indexes(first)) {
+            if manifest.files.get(index) != Some(&(seen.digest, seen.bytes)) {
+                return Err(altered(&listed_name(index)));
+            }
+            lines += seen.lines();
         }
-    }
-
-    /// Refuses a file that is not the one the `MANIFEST` lists, once it has been read to its end.
-    fn check(&self, name: &str, listed: ([u8; 32], u64)) -> Result<Seen, String> {
-        let seen = self.seen();
-        if (seen.digest, seen.bytes) != listed {
-            return Err(altered(name));
-        }
-        Ok(seen)
+        Ok(lines)
     }
 }
 
-/// A bundle holds one file of a log, so a run whose log goes on in another is refused.
-impl<R: Read> LogSource for Tee<R> {}
+/// Where the `MANIFEST` lists the files of the log, or those of its evidence, whose first is at `first`.
+fn set_indexes(first: usize) -> impl Iterator<Item = usize> {
+    std::iter::once(first).chain((LISTED.len() + first - 1..).step_by(2))
+}
 
-impl<R: Read> Read for Tee<R> {
+impl LogSource for Tee {
+    fn next_head(&mut self) -> std::io::Result<Option<Vec<u8>>> {
+        let state = self.0.borrow();
+        let Some(next) = state.next_path() else {
+            return Ok(None);
+        };
+        let mut head = Vec::with_capacity(NEXT_HEADER_BYTES);
+        let file = open_one(next)?;
+        file.take(NEXT_HEADER_BYTES as u64).read_to_end(&mut head)?;
+        Ok(Some(head))
+    }
+
+    fn enter_next(&mut self) -> std::io::Result<()> {
+        if self.0.borrow_mut().step()? {
+            return Ok(());
+        }
+        Err(std::io::ErrorKind::NotFound.into())
+    }
+}
+
+impl Read for Tee {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let mut state = self.0.borrow_mut();
-        let have = state.inner.read(buf)?;
-        if let Some(chunk) = buf.get(..have).filter(|chunk| !chunk.is_empty()) {
-            state.hash.update(chunk).map_err(std::io::Error::other)?;
-            state.bytes += chunk.len() as u64;
-            state.newlines += chunk.iter().filter(|b| **b == b'\n').count() as u64;
-            state.last = chunk.last().copied().unwrap_or(b'\n');
+        loop {
+            let have = state.read_here(buf)?;
+            if have > 0 || buf.is_empty() || !state.joined || !state.step()? {
+                return Ok(have);
+            }
         }
-        Ok(have)
     }
 }
 
@@ -483,11 +580,14 @@ fn count_mismatch(found: u64, listed: u64) -> String {
     format!("{FILE_LOG} holds {found} records, the {FILE_MANIFEST} says {listed}")
 }
 
-/// The log, opened under the sealed-path guard and its byte bound, behind a [`Tee`].
-fn open_tee(dir: &Path, name: &str) -> Result<Tee<impl Read>, String> {
-    open_log(&dir.join(name))
-        .map(Tee::new)
-        .map_err(|error| format!("{name}: {error}"))
+/// The files of the log ([`LOG`]) or of its evidence ([`EVIDENCE`]) that `manifest` lists, opened under the
+/// sealed-path guard and their byte bound, behind a [`Tee`].
+fn open_tee(dir: &Path, first: usize, manifest: &Manifest) -> Result<Tee, String> {
+    let paths = set_indexes(first)
+        .take_while(|index| *index < manifest.files.len())
+        .map(|index| dir.join(listed_name(index)))
+        .collect();
+    Tee::open(paths, first == EVIDENCE).map_err(|error| format!("{}: {error}", listed_name(first)))
 }
 
 /// Walks the chain of the log in `source` for the adaptation `adaptation` and returns its records.
@@ -564,8 +664,8 @@ impl Opened {
 }
 
 /// Reads the files of `dir` that are held in memory, each once, and refuses the first thing wrong
-/// with them, in this order: a link, a missing file, an unlisted file, a `MANIFEST` over its
-/// bound, the receipt's pin, the `MANIFEST`'s form, the adaptation, settings and build id each
+/// with them, in this order: a link, a missing file, a `MANIFEST` over its bound, the receipt's pin,
+/// the `MANIFEST`'s form, a missing later file of the log, an unlisted file, the adaptation, settings and build id each
 /// against the `MANIFEST`, the settings' form, the build id's form and the build policy.
 fn open_bundle(
     dir: &Path,
@@ -578,21 +678,9 @@ fn open_bundle(
             return Err(format!("missing file {name}"));
         }
     }
-    let mut extra: Vec<&String> = present
-        .iter()
-        .filter(|found| {
-            found.as_str() != FILE_MANIFEST
-                && !LISTED.contains(&found.as_str())
-                && !crate::bundle_signature::SIGNING_FILES.contains(&found.as_str())
-        })
-        .collect();
-    extra.sort();
-    if let Some(name) = extra.first() {
-        return Err(format!("unlisted file {name}"));
-    }
     let manifest_bytes = crate::cli::read_guarded(
         &dir.join(FILE_MANIFEST),
-        usize::try_from(MAX_MANIFEST_BYTES).map_err(|_| "byte limit width".to_owned())?,
+        crate::bundle_signature::MAX_MANIFEST_BYTES,
     )
     .map_err(|error| format!("{FILE_MANIFEST}: {error}"))?;
     let manifest_sha256 = sha256(&manifest_bytes);
@@ -607,6 +695,22 @@ fn open_bundle(
         std::str::from_utf8(&manifest_bytes)
             .map_err(|_| format!("{FILE_MANIFEST}: not UTF-8 text"))?,
     )?;
+    let listed: Vec<String> = (0..manifest.files.len()).map(listed_name).collect();
+    if let Some(name) = listed.iter().find(|name| !present.contains(name)) {
+        return Err(format!("missing file {name}"));
+    }
+    let mut extra: Vec<&String> = present
+        .iter()
+        .filter(|found| {
+            found.as_str() != FILE_MANIFEST
+                && !listed.contains(found)
+                && !crate::bundle_signature::SIGNING_FILES.contains(&found.as_str())
+        })
+        .collect();
+    extra.sort();
+    if let Some(name) = extra.first() {
+        return Err(format!("unlisted file {name}"));
+    }
     let mut held = Vec::new();
     for name in [FILE_ADAPTATION, FILE_SETTINGS, FILE_BUILD] {
         let index = LISTED.iter().position(|n| *n == name).unwrap_or(0);
@@ -662,22 +766,22 @@ pub fn verify(
     policy: BuildPolicy<'_>,
 ) -> Result<Receipt, String> {
     let opened = open_bundle(dir, pin, policy)?;
-    let log = open_tee(dir, FILE_LOG)?;
+    let log = open_tee(dir, LOG, &opened.manifest)?;
     let adaptation = opened.listed(0).0;
     let walked = count_records(log.clone(), &adaptation);
     log.drain(FILE_LOG)?;
-    log.check(FILE_LOG, opened.listed(1))?;
+    log.check(LOG, &opened.manifest)?;
     let records = walked?;
     if records != opened.manifest.records {
         return Err(count_mismatch(records, opened.manifest.records));
     }
-    let evidence = open_tee(dir, FILE_EVIDENCE)?;
+    let evidence = open_tee(dir, EVIDENCE, &opened.manifest)?;
     let scanned = scan_evidence(BufReader::new(evidence.clone()));
     evidence.drain(FILE_EVIDENCE)?;
-    let seen = evidence.check(FILE_EVIDENCE, opened.listed(2))?;
+    let lines = evidence.check(EVIDENCE, &opened.manifest)?;
     let scan = scanned?;
-    if scan.lines != records || seen.lines() != records {
-        return Err(lines_mismatch(seen.lines().max(scan.lines), records));
+    if scan.lines != records || lines != records {
+        return Err(lines_mismatch(lines.max(scan.lines), records));
     }
     for (what, found, listed) in [
         ("state", scan.state, opened.manifest.state),
@@ -820,10 +924,17 @@ fn export_into(run: &Path, out: &Path) -> Result<Receipt, String> {
         FILE_SETTINGS,
         FILE_BUILD,
     ];
-    let mut files = [([0u8; 32], 0u64); 5];
-    for ((source, name), slot) in sources.iter().zip(LISTED).zip(files.iter_mut()) {
-        let mut copy = create_new(&out.join(name))?;
-        *slot = copy_hashed(&run.join(source), limit_of(name), &mut copy)?;
+    let mut sources: Vec<PathBuf> = sources.iter().map(|name| run.join(name)).collect();
+    for later in files_of(&run_log).skip(1) {
+        let (file, ..) = later.map_err(|error| format!("{FILE_LOG}: {error}"))?;
+        let evidence = evidence_path(&file);
+        sources.extend([file, evidence]);
+    }
+    let mut files = Vec::new();
+    for (index, source) in sources.iter().enumerate() {
+        let name = listed_name(index);
+        let mut copy = create_new(&out.join(&name))?;
+        files.push(copy_hashed(source, limit_of(&name), &mut copy)?);
         copy.sync_all()
             .map_err(|error| format!("{name}: sync failed: {error}"))?;
     }
@@ -919,8 +1030,8 @@ pub fn replay(
         centre_for(opened.settings.variant),
         profile_for(opened.settings.render),
     )?;
-    let log = open_tee(dir, FILE_LOG)?;
-    let evidence = open_tee(dir, FILE_EVIDENCE)?;
+    let log = open_tee(dir, LOG, &opened.manifest)?;
+    let evidence = open_tee(dir, EVIDENCE, &opened.manifest)?;
     let mut compare = EvidenceCompare::new(BufReader::new(evidence.clone()));
     let mut last = None;
     let fault = replay_stream(
@@ -936,8 +1047,8 @@ pub fn replay(
     );
     log.drain(FILE_LOG)?;
     evidence.drain(FILE_EVIDENCE)?;
-    log.check(FILE_LOG, opened.listed(1))?;
-    let seen = evidence.check(FILE_EVIDENCE, opened.listed(2))?;
+    log.check(LOG, &opened.manifest)?;
+    let lines = evidence.check(EVIDENCE, &opened.manifest)?;
     let compared = compare.finish();
     // A fault ends the replay early, which leaves live lines unmatched; that is its consequence and not
     // a difference, so the fault is reported in its place.
@@ -952,8 +1063,8 @@ pub fn replay(
     if records != opened.manifest.records {
         return Err(count_mismatch(records, opened.manifest.records));
     }
-    if seen.lines() != records {
-        return Err(lines_mismatch(seen.lines(), records));
+    if lines != records {
+        return Err(lines_mismatch(lines, records));
     }
     let (record, state, pixels) = last.ok_or_else(|| "the replay published no frame".to_owned())?;
     for (what, replayed, listed) in [

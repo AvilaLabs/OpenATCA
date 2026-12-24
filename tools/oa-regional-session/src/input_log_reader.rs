@@ -172,7 +172,7 @@ impl<R: LogSource> StreamReader<R> {
         let here = (self.next_sequence, self.tail);
         self.going_on = match self.next_header() {
             Ok(Some(header)) if (header.sequence, header.previous) == here => {
-                self.enter(self.file.saturating_add(1))?;
+                self.enter()?;
                 false
             }
             _ => true,
@@ -186,22 +186,16 @@ impl<R: LogSource> StreamReader<R> {
     fn past_the_end(&mut self) -> Result<Past, LogFault> {
         let (at, next) = (self.next_sequence, self.file.saturating_add(1));
         let Some(header) = self.next_header()? else {
-            let files = self.source.files();
-            let later = files.map_or(Ok(false), |files| files.has_after(next));
-            if later.map_err(|error| fault(at, format!("log read failed: {error}")))? {
-                let why = format!("{FILES_REFUSED}file {next} is not there and a later one is");
-                return Err(fault(at, why));
-            }
             return Ok(Past::Nothing);
         };
         let place = (header.sequence, header.previous);
         if place == (at, self.tail) {
-            self.enter(next)?;
+            self.enter()?;
             return Ok(Past::Entered);
         }
         let lost = goes_on_digest(at, &self.tail);
         if place == (at.saturating_add(1), lost) {
-            self.enter(next)?;
+            self.enter()?;
             (self.next_sequence, self.tail) = place;
             return Ok(Past::Lost(at, LogInput::GoesOn));
         }
@@ -215,10 +209,13 @@ impl<R: LogSource> StreamReader<R> {
     /// The header of the next file, checked against this log; `None` when there is no such file.
     fn next_header(&mut self) -> Result<Option<NextHeader>, LogFault> {
         let (at, next) = (self.next_sequence, self.file.saturating_add(1));
-        let head = match self.source.files().map(|files| files.head_of(next)) {
-            None | Some(Ok(None)) => return Ok(None),
-            Some(Ok(Some(head))) => head,
-            Some(Err(error)) => return Err(fault(at, format!("log read failed: {error}"))),
+        let head = match self.source.next_head() {
+            Ok(None) => return Ok(None),
+            Ok(Some(head)) => head,
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                return Err(fault(at, format!("{FILES_REFUSED}{error}")))
+            }
+            Err(error) => return Err(fault(at, format!("log read failed: {error}"))),
         };
         match NextHeader::parse(&head, &self.adaptation) {
             Some(header) if (header.file, header.training) == (next, self.training) => {
@@ -231,14 +228,14 @@ impl<R: LogSource> StreamReader<R> {
         }
     }
 
-    fn enter(&mut self, file: u32) -> Result<(), LogFault> {
+    /// Goes to the next file, whose header has been checked.
+    fn enter(&mut self) -> Result<(), LogFault> {
         let at = self.next_sequence;
-        let entered = self
-            .source
-            .files()
-            .map_or(Ok(()), |files| files.enter(file));
-        entered.map_err(|error| fault(at, format!("log read failed: {error}")))?;
-        self.file = file;
+        let mut head = [0u8; NEXT_HEADER_BYTES];
+        let entered = self.source.enter_next();
+        let read = entered.and_then(|()| fill(&mut self.source, &mut head));
+        read.map_err(|error| fault(at, format!("log read failed: {error}")))?;
+        self.file = self.file.saturating_add(1);
         self.consumed = self.consumed.saturating_add(NEXT_HEADER_BYTES as u64);
         Ok(())
     }

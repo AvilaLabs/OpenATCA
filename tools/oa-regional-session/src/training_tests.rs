@@ -1263,7 +1263,7 @@ fn the_log_of_a_training_run_is_not_resumed_as_a_live_run_and_nothing_is_written
         "{refused}"
     );
     assert_eq!(regional_session_mode(&runtime), SessionMode::Live);
-    assert!(!dir.join("old.oalog.recovered").exists());
+    assert!(!dir.join("old.oalog.recovery").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

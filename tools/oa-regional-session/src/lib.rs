@@ -99,6 +99,8 @@ pub mod input_log_reader;
 pub mod input_log_recover;
 #[cfg(test)]
 mod input_log_recover_tests;
+#[cfg(test)]
+mod input_log_resume_tests;
 pub mod input_log_set;
 mod input_log_state;
 #[cfg(test)]

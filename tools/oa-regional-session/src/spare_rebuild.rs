@@ -15,7 +15,7 @@
 use crate::input_log::{replay_stream, Evidence, InputSide, LogFault, StreamReader};
 use crate::input_log_file::{create_new, fault_text, STOP_MARK, UNLOGGED_MARK};
 use crate::input_log_recover::recover_prefix;
-use crate::input_log_set::{LogFiles, LogSource};
+use crate::input_log_set::LogSource;
 use crate::runtime::{
     regional_adaptation_sha256, regional_terrain_volumes_sha256, RegionalRuntime,
 };
@@ -134,8 +134,12 @@ struct Stoppable<'a, R> {
 }
 
 impl<R: LogSource> LogSource for Stoppable<'_, R> {
-    fn files(&mut self) -> Option<&mut LogFiles> {
-        self.inner.files()
+    fn next_head(&mut self) -> std::io::Result<Option<Vec<u8>>> {
+        self.inner.next_head()
+    }
+
+    fn enter_next(&mut self) -> std::io::Result<()> {
+        self.inner.enter_next()
     }
 }
 

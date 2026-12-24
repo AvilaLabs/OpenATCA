@@ -960,6 +960,8 @@ pub struct InputLogWriter<W: Write> {
     sink: W,
     next_sequence: u64,
     tail: [u8; 32],
+    /// The records and bytes in the file being written: the limits are each file's.
+    file_records: u64,
     bytes: u64,
     max_records: u64,
     max_bytes: u64,
@@ -989,6 +991,7 @@ impl<W: Write> InputLogWriter<W> {
             sink,
             next_sequence: 0,
             tail: oa_sha256::sha256(&head),
+            file_records: 0,
             bytes: HEADER_BYTES as u64,
             max_records,
             max_bytes,
@@ -1026,8 +1029,7 @@ impl<W: Write> InputLogWriter<W> {
             }
         };
         let size = (RECORD_FRAME_BYTES + body.len()) as u64;
-        if self.next_sequence >= self.max_records
-            || self.bytes.saturating_add(size) > self.max_bytes
+        if self.file_records >= self.max_records || self.bytes.saturating_add(size) > self.max_bytes
         {
             self.closed = true;
             return Err(LogWriteError::Full);
@@ -1043,6 +1045,7 @@ impl<W: Write> InputLogWriter<W> {
         }
         let sequence = self.next_sequence;
         self.next_sequence += 1;
+        self.file_records += 1;
         self.bytes = self.bytes.saturating_add(size);
         self.tail = digest;
         Ok(sequence)
@@ -1115,16 +1118,6 @@ impl<W: Write> InputLogWriter<W> {
 
     pub fn records(&self) -> u64 {
         self.next_sequence
-    }
-
-    /// `(records, record limit, bytes, byte limit)`, for the fill monitor.
-    pub fn fill(&self) -> (u64, u64, u64, u64) {
-        (
-            self.next_sequence,
-            self.max_records,
-            self.bytes,
-            self.max_bytes,
-        )
     }
 
     pub fn failures(&self) -> u64 {
@@ -1556,16 +1549,12 @@ pub fn apply_with(
                 "log caught up".into()
             }))
         }
-        LogInput::HostNotice { class, value } => done_evidence(
-            crate::runtime::regional_set_host_notice(
-                runtime,
-                crate::host_faults::HostNotice {
-                    class: *class,
-                    value: *value,
-                },
-            )
-            .map(|()| format!("host notice {class} {value}")),
-        ),
+        LogInput::HostNotice { class, value } => {
+            let (class, value) = (*class, *value);
+            let notice = crate::host_faults::HostNotice { class, value };
+            let set = crate::runtime::regional_set_host_notice(runtime, notice);
+            done_evidence(set.map(|()| notice.evidence()))
+        }
         LogInput::Power { .. } | LogInput::Training | LogInput::Node => apply_host(runtime, input),
         LogInput::GoesOn => crate::input_log_set::apply(),
         LogInput::EnableMsaw { cutoff_ms } => enable_msaw(runtime, side, *cutoff_ms),
@@ -3122,6 +3111,9 @@ fn is_setup_record(input: &LogInput) -> bool {
             | LogInput::Audit(crate::input_log_audit::AuditInput::EntryRule)
     )
 }
+
+#[path = "input_log_part.rs"]
+mod part;
 
 #[path = "entry_pump.rs"]
 pub(crate) mod entry_pump;

@@ -65,8 +65,8 @@ fn a_log_that_finished_recovers_whole() {
 // it. Recovery keeps the records before it (the count of the clean log less one), cuts the 17
 // bytes' worth of torn record (its whole length less 17 is what the file still holds of it), names
 // the truncation, and ends at the chain digest after the last whole record, which is the digest
-// of the clean log's chain one record earlier. The recovered file holds exactly the whole bytes
-// and recovers again with nothing cut; the recovery line states the watermark.
+// of the clean log's chain one record earlier. The whole bytes are the clean log's
+// and recover again with nothing cut; the recovery line states the watermark.
 // REQ: OA-REG-078
 #[test]
 fn a_kill_mid_write_recovers_to_the_last_whole_record_and_states_the_watermark() {
@@ -90,10 +90,8 @@ fn a_kill_mid_write_recovers_to_the_last_whole_record_and_states_the_watermark()
         "{:?}",
         recovery.fault
     );
-    let recovered = read(&dir.join("run.log.recovered"));
-    assert_eq!(recovered.len() as u64, recovery.whole_bytes);
-    assert_eq!(recovered[..], clean[..recovered.len()]);
-    let again = recover_prefix(&recovered[..], recovered.len() as u64).unwrap();
+    let whole = &clean[..recovery.whole_bytes as usize];
+    let again = recover_prefix(whole, recovery.whole_bytes).unwrap();
     assert_eq!((again.records, again.cut_bytes), (recovery.records, 0));
     assert_eq!(again.tail, recovery.tail);
     let line = String::from_utf8(read(&dir.join("run.log.recovery"))).unwrap();
@@ -167,7 +165,7 @@ fn a_whole_record_of_a_kind_not_known_refuses_the_log_and_is_not_cut() {
         .map(|_| ())
         .unwrap_err();
     assert!(refused.contains("kind 200"), "{refused}");
-    assert!(!dir.join("later.oalog.recovered").exists());
+    assert!(!dir.join("later.oalog.recovery").exists());
 
     let torn = recover_prefix(&bytes[..bytes.len() - 1], bytes.len() as u64 - 1).unwrap();
     assert_eq!(torn.records, clean.records);

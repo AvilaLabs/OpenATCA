@@ -11,9 +11,11 @@
 //! the file, whether the session is a training session, the sequence of its first record and the digest
 //! of the record before that one.
 
-use crate::input_log::{done_evidence, framed_record, Applied, LogInput};
+use crate::input_log::{done_evidence, framed_record, Applied, LogInput, RECORD_FRAME_BYTES};
 use crate::input_log_codec::{CodecError, Dec, Enc};
 use crate::input_log_file::{evidence_path, open_one, OneFile};
+use crate::training::TRAINING_RECORD_KIND;
+use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
@@ -67,6 +69,24 @@ pub(crate) fn goes_on_digest(sequence: u64, previous: &[u8; 32]) -> [u8; 32] {
     framed_record(sequence, kind, &body.bytes, previous).1
 }
 
+/// Where the next file goes on, when `record` is the whole record that the log goes on: the sequence
+/// after its own, and its digest.
+pub(crate) fn goes_on_record(record: &[u8]) -> Option<(u64, [u8; 32])> {
+    let sequence = u64::from_le_bytes(record.get(..8)?.try_into().ok()?);
+    let (signed, digest) = record.split_at_checked(record.len().checked_sub(32)?)?;
+    let previous = signed
+        .get(signed.len().checked_sub(32)?..)?
+        .try_into()
+        .ok()?;
+    let digest: [u8; 32] = digest.try_into().ok()?;
+    (goes_on_digest(sequence, previous) == digest).then_some((sequence.saturating_add(1), digest))
+}
+
+/// Whether `record` is the first record of the log of a training session.
+pub(crate) fn is_training_record(record: &[u8]) -> bool {
+    record.len() == RECORD_FRAME_BYTES && record.get(8) == Some(&TRAINING_RECORD_KIND)
+}
+
 /// What the header of a file after the first says beside the format and the adaptation.
 // A7.2: cold struct, size guard waived; one per file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +100,17 @@ pub(crate) struct NextHeader {
 }
 
 impl NextHeader {
+    pub(crate) fn bytes(&self, adaptation: &[u8; 32]) -> Vec<u8> {
+        let mut enc = Enc::new();
+        enc.raw(NEXT_MAGIC);
+        enc.raw(adaptation);
+        enc.u32(self.file);
+        enc.bool(self.training);
+        enc.u64(self.sequence);
+        enc.raw(&self.previous);
+        enc.bytes
+    }
+
     /// `None` for bytes that are not the whole header of a file after the first of a log for
     /// `adaptation`.
     pub(crate) fn parse(head: &[u8], adaptation: &[u8; 32]) -> Option<Self> {
@@ -95,21 +126,28 @@ impl NextHeader {
     }
 }
 
-/// Where a reader gets the bytes of a log.
+/// Where a reader gets the bytes of a log: one file, unless the source says that there is a next.
 pub trait LogSource: Read {
-    /// The files of the log; `None` for one that is not in files, or whose reader takes only one.
-    fn files(&mut self) -> Option<&mut LogFiles> {
-        None
+    /// The first bytes of the file after the one being read, at most a header's; `None` when there is
+    /// no such file. An error of kind `InvalidData` is a file missing before a later one.
+    fn next_head(&mut self) -> io::Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+
+    /// Goes on reading at the start of that file, its header.
+    fn enter_next(&mut self) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
     }
 }
 
 impl LogSource for &[u8] {}
 
 /// The files of the log at one path, read from the first on. A file ends the read; the reader of the
-/// log checks the next one against where it is and goes to it with [`Self::enter`].
+/// log checks the next one against where it is and then goes to it.
 // A7.2: cold struct, size guard waived; one per reader of a log.
 pub struct LogFiles {
     log: PathBuf,
+    number: u32,
     current: OneFile,
 }
 
@@ -117,59 +155,15 @@ impl LogFiles {
     pub(crate) fn open(log: &Path) -> io::Result<Self> {
         Ok(Self {
             log: log.to_owned(),
+            number: 0,
             current: open_one(log)?,
         })
     }
 
-    /// The first bytes of file `number`, at most a header's; `None` when there is no such file.
-    pub(crate) fn head_of(&self, number: u32) -> io::Result<Option<Vec<u8>>> {
-        let Some(file) = there(open_one(&numbered(&self.log, number)))? else {
-            return Ok(None);
-        };
-        let mut head = Vec::with_capacity(NEXT_HEADER_BYTES);
-        file.take(NEXT_HEADER_BYTES as u64).read_to_end(&mut head)?;
-        Ok(Some(head))
-    }
-
-    /// Goes on reading at the first record of file `number`.
-    pub(crate) fn enter(&mut self, number: u32) -> io::Result<()> {
-        self.current = open_one(&numbered(&self.log, number))?;
-        self.current.read_exact(&mut [0u8; NEXT_HEADER_BYTES])
-    }
-
-    /// Whether the folder has a file of the log with a number above `number`.
-    pub(crate) fn has_after(&self, number: u32) -> io::Result<bool> {
-        let folder = self.log.parent().filter(|p| !p.as_os_str().is_empty());
-        let folder = folder.unwrap_or_else(|| Path::new("."));
-        let first = self.log.file_name().unwrap_or_default().to_string_lossy();
-        // seal-allow: names beside a log the guard opened; opens nothing
-        for entry in std::fs::read_dir(folder)? {
-            let name = entry?.file_name();
-            let digits = name.to_str().and_then(|name| {
-                let digits = name.strip_prefix(&*first)?.strip_prefix('.')?;
-                (digits.len() >= 6).then_some(digits)
-            });
-            if digits
-                .and_then(|d| d.parse().ok())
-                .is_some_and(|n: u32| n > number)
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    /// The bytes of every file of the log, in turn, until a number is not there.
+    /// The bytes of every file of the log.
     pub(crate) fn total_bytes(&self) -> io::Result<u64> {
-        let mut total = 0u64;
-        for number in 0.. {
-            let path = numbered(&self.log, number);
-            let Some((_, bytes)) = there(oa_sealed::open_regular(&path))? else {
-                break;
-            };
-            total = total.saturating_add(bytes);
-        }
-        Ok(total)
+        let sizes = files_of(&self.log).map(|file| file.map(|(_, _, bytes)| bytes));
+        sizes.sum()
     }
 }
 
@@ -180,9 +174,62 @@ impl Read for LogFiles {
 }
 
 impl LogSource for LogFiles {
-    fn files(&mut self) -> Option<&mut LogFiles> {
-        Some(self)
+    fn next_head(&mut self) -> io::Result<Option<Vec<u8>>> {
+        head_of(&self.log, self.number.saturating_add(1))
     }
+
+    fn enter_next(&mut self) -> io::Result<()> {
+        let next = self.number.saturating_add(1);
+        self.current = open_one(&numbered(&self.log, next))?;
+        self.number = next;
+        Ok(())
+    }
+}
+
+/// The first bytes of file `number` of the log at `log`, as [`LogSource::next_head`] gives them.
+pub(crate) fn head_of(log: &Path, number: u32) -> io::Result<Option<Vec<u8>>> {
+    let Some(file) = there(open_one(&numbered(log, number)))? else {
+        if has_later_file(log, number)? {
+            let why = format!("file {number} is not there and a later one is");
+            return Err(io::Error::new(io::ErrorKind::InvalidData, why));
+        }
+        return Ok(None);
+    };
+    let mut head = Vec::with_capacity(NEXT_HEADER_BYTES);
+    file.take(NEXT_HEADER_BYTES as u64).read_to_end(&mut head)?;
+    Ok(Some(head))
+}
+
+/// Every file of the log at `log`, open, with its name and its length, until a number is not there.
+pub(crate) fn files_of(log: &Path) -> impl Iterator<Item = io::Result<(PathBuf, File, u64)>> + '_ {
+    (0..).map_while(move |number| {
+        let path = numbered(log, number);
+        let opened = there(oa_sealed::open_regular(&path)).transpose()?;
+        Some(opened.map(|(file, bytes)| (path, file, bytes)))
+    })
+}
+
+/// Whether the folder of `log` has a file of it with a number above `number`.
+pub(crate) fn has_later_file(log: &Path, number: u32) -> io::Result<bool> {
+    oa_sealed::refuse(log).map_err(io::Error::other)?;
+    let folder = log.parent().filter(|p| !p.as_os_str().is_empty());
+    let folder = folder.unwrap_or_else(|| Path::new("."));
+    let first = log.file_name().unwrap_or_default().to_string_lossy();
+    // seal-allow: names beside a log; opens nothing
+    for entry in std::fs::read_dir(folder)? {
+        let name = entry?.file_name();
+        let digits = name.to_str().and_then(|name| {
+            let digits = name.strip_prefix(&*first)?.strip_prefix('.')?;
+            (digits.len() >= 6).then_some(digits)
+        });
+        if digits
+            .and_then(|d| d.parse().ok())
+            .is_some_and(|n: u32| n > number)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// `None` for a file that is not there.

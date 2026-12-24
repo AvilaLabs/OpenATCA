@@ -67,7 +67,8 @@ state digest, how late it was, its address-space size, a digest of the picture a
 ## The status the display is told
 
 One new kind, 24 (`STATUS_HOST_FAULT`), required, with the technician as its next step
-(`PRESENTATION_FRAME.md`, OA-DIF-042). Its subject says which: 0 restart, 1 clock step, 2 late.
+(`PRESENTATION_FRAME.md`, OA-DIF-042). Its subject says which: 0 restart, 1 clock step, 2 late, 3 the input
+log's next file.
 
 | Subject | Text | Message |
 |---|---|---|
@@ -75,6 +76,7 @@ One new kind, 24 (`STATUS_HOST_FAULT`), required, with the technician as its nex
 | 0, from a log that had stopped | `ENGINE RESTARTED - PICTURE ABSENT UP TO {s.t} S - REPORT TO TECHNICIAN` | 700 |
 | 1 | `HOST CLOCK STEPPED FORWARD\|BACK {s.t} S - LOG TIMES NOT RELIABLE - REPORT TO TECHNICIAN` | 701 |
 | 2 | `PICTURE LATE {ms} MS - REPORT TO TECHNICIAN` | 702 |
+| 3 | `INPUT LOG CANNOT START ITS NEXT FILE - REPORT TO TECHNICIAN` | 841 |
 | (start) | `START REFUSED: CANNOT RESERVE {n} BYTES FOR {t} TRACKS, ONLY {g} WERE GIVEN ({limit}) - REPORT TO TECHNICIAN` | 703 |
 
 Each is made by the shell, which alone holds both clocks, and written to the input log as a `HostNotice`
@@ -82,7 +84,8 @@ record (tag 44: a class and a signed value) before the cutoff whose frame first 
 applies the record like any other, so a replay of the log gives the same status at the same frame, as it
 does for the `INPUT LOG BEHIND` line. Restart and clock notices stand for 60 s of engine time
 (`NOTICE_SHOWN_NS`: the longest receipt gap the session accepts, so a controller who looked away for a
-whole gap still sees it). The late notice stands until three frames in a row are on time. A status that
+whole gap still sees it). The late notice stands until three frames in a row are on time, and that of the input
+log until the log is in a new file. A status that
 draws a banner line changes the drawn pixels, hence the state digest of the frame, while it stands, and the
 digest converges again when it lapses; the picture itself (tracks, flags, open alerts) is never changed by it,
 and the drills compare both.
@@ -101,8 +104,8 @@ required item left unshown.
   exists and resumes from it: the stamp of the log's last cutoff against the host wall clock gives the time
   the picture was absent. (The wall clock is used because the monotonic clock is process-relative and cannot
   span a restart; an absence that comes out negative is a clock step, not an absence.)
-- **Contains.** `resume` recovers the old log to its last whole, hash-linked record (the file is not changed,
-  the prefix goes to `<log>.recovered`), applies every record to a new runtime and writes it to a new log, so
+- **Contains.** `resume` recovers the old log to its last whole, hash-linked record in the last of its
+  files (none is changed), applies every record up to there to a new runtime and writes it to a new log, so
   the new log alone rebuilds the same session and the run goes on in it. No append-resume format was added.
   After the kill the log holds the cutoffs the disk took, which is the ones before the group commit's lag
   (OA-REG-078); the restart goes on at the cutoff after them. The state digest at the last logged cutoff is

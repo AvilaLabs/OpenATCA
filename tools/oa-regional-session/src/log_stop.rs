@@ -418,8 +418,10 @@ fn in_journal(journal: &Path, log: &str) -> Option<StopNote> {
 
 /// What the marks at the end of the evidence of `log` say.
 fn in_evidence(log: &Path) -> Option<StopNote> {
-    let path = crate::input_log_file::evidence_path(log);
-    let (mut file, length) = oa_sealed::open_regular(&path).ok()?;
+    // They are in the evidence of the last file the log went on in.
+    let last = crate::input_log_set::files_of(log).last()?.ok()?.0;
+    let last = crate::input_log_file::evidence_path(&last);
+    let (mut file, length) = oa_sealed::open_regular(&last).ok()?;
     file.seek(SeekFrom::Start(length.saturating_sub(EVIDENCE_END)))
         .ok()?;
     let mut bytes = Vec::new();

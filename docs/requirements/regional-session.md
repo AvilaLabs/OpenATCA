@@ -469,9 +469,24 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     not what the file before it gives, a file missing before a later one, and a later file given alone are refused by
     name. A log whose last file is not there is refused as one cut short is. After a crash the next file may be there
     without the record that names it, or may go on from the last whole record of a torn file: both are read on. A log in
-    one file is read as before. The facility bundle and the restart (`resume`) take a log in one file and refuse any other.
+    one file is read as before. The restart (`resume`) reads every file, to the last whole record.
+  - **Writing them.** A log that goes on in new files does so behind a cutoff, once a file has held 300 s of the session
+    (`FILE_EVERY_NS`) or half of the records or bytes it may hold, whichever is first. The thread that writes the log
+    makes the file: under a name of its own with its whole header, synced, then linked to its number, then the folder
+    synced, then the record in the old file, synced. The step waits for none of it. The limits of OA-REG-078 (2^24 records and
+    2^32 bytes) are those of one file, so the length of a session is not limited by them.
+  - **A next file that cannot be made.** The old file goes on, and from the next cutoff the strip says `INPUT LOG CANNOT START
+    ITS NEXT FILE - REPORT TO TECHNICIAN` (kind 24, subject 6, message 841), by a `HostNotice` of class 8 in the log, so that
+    a replay says it at the same frame. It is said at the first failed try, hours before the file is full, and until a try succeeds.
+    The file is tried again after another 300 s, or at half of what is left. A session that closes right after a failed try
+    writes the notice as its last record, so the log it leaves is whole to a replay. The folder has to be on a file system with hard links.
+  - **Two engines.** The link fails where the number is taken, so one engine alone goes on from a log. The log of another
+    stops there and names the file, and the record that it goes on is not written. A new log is refused where there are later
+    files of an earlier one with its name.
+  - **Deleting them.** The engine deletes no file of a log. How long they are kept is the operator's policy: at the load of the
+    whole NAS 45 days are about 560 GB (145 kB a second).
   - **Tests.** `a_log_in_three_files_replays_as_the_same_log_in_one`, `files_that_do_not_go_together_are_refused_by_name`,
-    `what_a_crash_leaves_between_two_files_is_read_on` (`input_log_set_tests.rs`).
+    `what_a_crash_leaves_between_two_files_is_read_on` (`input_log_set_tests.rs`), and `input_log_next_tests.rs`.
 - **OA-REG-077** A session rebuilt from its input log alone gives the live session's evidence lines, frame
   state, pixels and alerts, and the audit records where an audit is configured. The state digest covers every
   listed field, and the pixel digest is the one of the drawn frame. A log is replayed under the rule for entry
@@ -978,6 +993,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     process wrote stays with the system when the process dies, and a loss of power takes both. A record not yet whole is waited for. It looks for more every
     2 ms (`TAIL_POLL`).
   - **Its own log** is written behind the step as a live one is, and waits for the disk when it is behind it. That is not recorded (OA-REG-109, The old records): it holds the live log's records and no other.
+  - **From file to file.** Where the live log goes on in a new file (OA-REG-076) the standby goes on in it, and so does its own log. If the live engine could not make the file it stays in
+    the old one and the standby reads on there; its own log may then have a file more, and the same records. The end marks are looked for beside the first file.
   - **How it ends.** With the live log: closed by its session, exit 0. A log that stopped (OA-REG-078) ends it with `OUT OF STEP`, since the session goes on
     without a log, and exit 1. So do a stop of its own log and a weather file it could not have. Left by an engine that is gone (OA-REG-138): it reads what is
     left, a last record cut off by the death set aside, and says so. A record that does not verify is refused by its number, and a
@@ -987,8 +1004,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     the evidence files, which then differ. Its log names weather files that are in the live log's store and not in its own. A log that rolls into chunks is not read.
   - **Source.** Ours.
   - **Tests.** `src/standby_tests.rs`.
-- **OA-REG-138** One engine to a log. A program that writes an input log in one file holds a lock on `<log>.lock`, made before the log, for
-  as long as it has the log (`log_lock::hold`). The system frees the lock when the process is gone, however it ended, and keeps it while the process only
+- **OA-REG-138** One engine to a log. A program that writes an input log that does not roll holds a lock on `<log>.lock`, made before the log, for
+  as long as it has the log (`log_lock::hold`), in whichever of its files (OA-REG-076) the log is. The system frees the lock when the process is gone, however it ended, and keeps it while the process only
   hangs. A log whose lock is held is begun by no other program.
   - **The standby** (OA-REG-137) tries the lock whenever it is at the end of the live log. A free lock and a log its session did not close mean the engine is gone.
     A standby that is in step to the end and has a feed of its own (OA-REG-139) makes `<log>.successor`, which names its own log. The name is made once: a second standby is refused, at the same time
@@ -1020,6 +1037,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Entries.** One that took effect stands. One that waited for its record when the engine went is refused once, `the session restarted before the entry was recorded`,
     as after a restart (OA-REG-116). The standby writes the entry chain of the session again beside its own log, and takes over the records the old chain holds and the old log does not
     (`Own::old_chain`), so a record is on both chains or on neither.
+  - **A log in several files** (OA-REG-076). The standby takes over in whichever file the live log is in, and its own log then goes on in files of its own. The next
+    standby reads them all. The lock, the successor and the end marks stay beside the first.
   - **What the standby says.** The last cutoff it has from the live log: when it has a new one, and at each cutoff its own feed gives, so its silence means that it hangs itself, whatever the live engine does.
   - **Limits.** A live engine that hangs keeps its lock, and only a supervisor ends it (OA-REG-140). Power and weather watches and the console are not carried by this
     program, which steps the synthetic feed alone. A display finds the standby at the same path (OA-DIF-056) when it connects again (OA-DIF-057). The time from the last frame to the first new one is held under 5 s by the test, for a
@@ -1473,8 +1492,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   `adaptation.snapshot` (the adaptation package the log was written for), `input.oalog` (the input log of OA-REG-076),
   `input.oalog.evidence` (the evidence lines the live run wrote beside it), `settings.txt` (the session settings),
   `build-id.txt` (the build id of the program that wrote the log, one line `commit <40 hex digits>`, with the suffix ` (tracked files modified)` when `oa-build-info` gives it) and
-  `MANIFEST`. The `MANIFEST` is text of nine lines: its format name, one `file` line for each of the five files above
-  with the file's SHA-256 and length in bytes, the record count of the log, and the state digest and the pixel digest of
+  `MANIFEST`. A log that went on in later files is carried with all of them (`input.oalog.000001` and
+  `input.oalog.000001.evidence`, then `.000002`). The `MANIFEST` is text of at most 4 MiB: its format name, one `file` line for each of the five files above
+  and then for each later file and its evidence, with the file's SHA-256 and length in bytes, the record count of the log, and the state digest and the pixel digest of
   the last published frame. The run directory holds the log and evidence as `session.oalog` and
   `session.oalog.evidence` and the other three files under their bundle names; `regional-scale-load --recovery DIR
   --keep` leaves such a directory for the synthetic load, with `--render` so the frames have pixels. Export copies each
@@ -2193,7 +2213,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     `operator_track_control.rs` (`an_area_file_gates_acquisition_and_is_part_of_the_replay`).
 
 - **OA-REG-109** When the engine is restarted from its input log, the display is told the time the picture was
-  absent. The restart resumes by recovering the old log to its last whole record, applying that prefix to a new session
+  absent. The restart resumes by recovering the old log to its last whole record, in the last of its files, applying every record up to there to a new session
   and writing it to a new log (`resume`), so the restarted engine reaches the state digest of an uninterrupted run at
   the last logged cutoff. The shell then writes a `HostNotice` record (tag 44, class 1, the milliseconds absent on the
   host wall clock, measured from the stamp of the last logged cutoff) before the first new cutoff; the frame carries a

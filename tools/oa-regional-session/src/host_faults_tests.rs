@@ -256,6 +256,28 @@ fn the_notices_are_the_words_of_their_messages_and_stand_as_long_as_they_should(
         .starts_with("HOST CLOCK STEPPED FORWARD 2.5 S"));
 }
 
+// Derivation: value 1 raises the status and it does not lapse with time; value 0 clears it.
+// REQ: OA-REG-076
+#[test]
+fn a_next_file_that_could_not_be_made_stands_until_one_is() {
+    let mut held = HostFaults::default();
+    let notice = |value| HostNotice {
+        class: CLASS_NEXT_FILE,
+        value,
+    };
+    held.apply(notice(1)).unwrap();
+    for now in [0, NOTICE_SHOWN_NS * 100] {
+        let (subject, text) = held.standing(now)[6].clone().unwrap();
+        assert_eq!(subject, SUBJECT_NEXT_FILE);
+        assert_eq!(
+            text,
+            "INPUT LOG CANNOT START ITS NEXT FILE - REPORT TO TECHNICIAN"
+        );
+    }
+    held.apply(notice(0)).unwrap();
+    assert!(!held.any());
+}
+
 // REQ: OA-REG-109
 #[test]
 fn a_class_this_version_does_not_know_is_refused_by_name() {

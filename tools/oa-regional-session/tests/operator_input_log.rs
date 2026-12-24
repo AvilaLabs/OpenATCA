@@ -172,6 +172,13 @@ fn a_console_whose_log_fills_publishes_every_frame_and_says_so() {
     fs::write(&script, text).unwrap();
     let free = console_run(&input, &script, None);
     let log = temp_path("fill-log");
+    // The next file cannot be made: a folder has its unnamed name.
+    let unnamed = PathBuf::from(format!(
+        "{}.000001.new-{}",
+        log.display(),
+        std::process::id()
+    ));
+    fs::create_dir(&unnamed).unwrap();
     // Room for a handful of records: the two rules, the chain start, the start of the session, a step
     // or two, then the bound.
     oa_regional_session::input_log_file::set_thread_limits(Some((9, u64::MAX)));
@@ -224,4 +231,5 @@ fn a_console_whose_log_fills_publishes_every_frame_and_says_so() {
     }
     let _ = fs::remove_dir_all(&logged);
     let _ = fs::remove_dir_all(&free);
+    let _ = fs::remove_dir_all(&unnamed);
 }
