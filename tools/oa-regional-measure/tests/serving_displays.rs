@@ -100,11 +100,22 @@ fn a_display_hears_the_engine_that_serves_and_then_the_standby_at_the_same_path(
     );
     let args = ["--standby", &log, &own, "--displays", &path];
     let mut standby = Engine::start(&args, &SMALL, &from, LAST);
-    // In step: its own log has caught the live one up.
+    // In step: its own log has caught the live one up. Looked at in the quiet between two cutoffs, since as a
+    // frame arrives the live log may just have grown, every time.
     let length = |path: &str| std::fs::metadata(path).map_or(0, |found| found.len());
     let copy = format!("{own}/session.oalog");
-    while length(&copy) < length(&log) {
-        last = number(&mut display);
+    loop {
+        sleep(Duration::from_millis(400));
+        let lengths = (length(&copy), length(&log));
+        if lengths.0 >= lengths.1 {
+            break;
+        }
+        let frame = next_frame(&mut display);
+        assert!(
+            frame.is_some(),
+            "the standby's log never had all of the live one's: {lengths:?}"
+        );
+        last = number_of(&frame.unwrap()).0;
     }
     last = last.max(number(&mut display));
     live.child.kill().unwrap();
