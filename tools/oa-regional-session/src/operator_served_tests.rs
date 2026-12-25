@@ -241,9 +241,10 @@ fn a_standby_takes_entries_with_the_sign_in_kept_and_an_entry_not_sent_is_in_for
         if next == entries.len() + 1 {
             wait_on_chain(&chain, "SetAssignedAltitude(19000)");
         }
-        // It is in force once the record is synced too, which a slow disk takes longer over.
+        // It is in force once the record is synced too, which a slow disk takes longer over. The looks left
+        // wait longer than `RECORDING_LATE_AFTER`, so one that never comes in force ends as late.
         if next > entries.len() + 1 && !in_force.get() {
-            std::thread::sleep(Duration::from_millis(500));
+            std::thread::sleep(Duration::from_secs(2));
         }
         if let Some(line) = entries.get(next) {
             let claim = if *line == "ACTOR 1" {
