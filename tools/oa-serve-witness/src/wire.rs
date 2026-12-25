@@ -1,25 +1,52 @@
-//! The bytes between an engine or a supervisor and the witness: 48 to it and 40 back, numbers little
-//! endian.
+//! The bytes between an engine or a supervisor and a voter: 24 from the voter when it accepts, then 64 to
+//! it and 40 back. Numbers little endian.
 //!
+//! - The ticket: `OAWT`, the version 1, three zero bytes, the voter's start, the count of the connection.
 //! - A question: `OAWQ`, the version 1, the flags (bit 0 `alone`, bit 1 `enrol`), the engine, a zero
-//!   byte, the session, the number, the run, the term.
+//!   byte, the session, the number, the run, the term, the ticket's start and count.
 //! - The word that a run has ended: the same with `OAWE`, no flag and no term.
-//! - The answer to both: `OAWA`, the version 1, 0 for yes or the number of the no, the record's engine
-//!   and `alone`, its session, the question's number, its term. Without a record those are zero.
+//! - The answer to both: `OAWA`, the version 1, 0 for yes or the number of the no, the record's engine,
+//!   a byte of bits (bit 0 `alone`, bit 1 `whole`), its session, the question's number, its term. Without
+//!   a record those are zero.
 
-use crate::rule::{Ended, No, Question, Record};
+use crate::rule::{Ended, No, Question, Record, Ticket};
 
+/// The bytes of the ticket.
+pub const GREETS: usize = 24;
 /// The bytes to the witness.
-pub const ASKS: usize = 48;
+pub const ASKS: usize = 64;
 /// The bytes back.
 pub const ANSWERS: usize = 40;
 
+const TICKET: [u8; 4] = *b"OAWT";
 const QUESTION: [u8; 4] = *b"OAWQ";
 const ENDED: [u8; 4] = *b"OAWE";
 const ANSWER: [u8; 4] = *b"OAWA";
 const VERSION: u8 = 1;
 const ALONE: u8 = 1;
 const ENROL: u8 = 2;
+const WHOLE: u8 = 2;
+
+impl Ticket {
+    pub fn encode(&self) -> [u8; GREETS] {
+        pack(&[
+            &TICKET,
+            &[VERSION, 0, 0, 0],
+            &self.start.to_le_bytes(),
+            &self.count.to_le_bytes(),
+        ])
+    }
+
+    /// `None` for bytes that are not exactly a ticket.
+    pub fn decode(bytes: &[u8; GREETS]) -> Option<Self> {
+        let mut rest = bytes.as_slice();
+        let magic: [u8; 4] = take(&mut rest)?;
+        let version: [u8; 4] = take(&mut rest)?;
+        let start = u64::from_le_bytes(take(&mut rest)?);
+        let count = u64::from_le_bytes(take(&mut rest)?);
+        (magic == TICKET && version == [VERSION, 0, 0, 0]).then_some(Self { start, count })
+    }
+}
 
 /// What comes to the witness.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,10 +61,12 @@ pub struct Answer {
     pub no: Option<No>,
     pub record: Option<Record>,
     pub number: u64,
+    /// The one that answers is an engine and has the whole log. The witness never says it.
+    pub whole: bool,
 }
 
 impl Request {
-    pub fn encode(&self) -> [u8; ASKS] {
+    pub fn encode(&self, ticket: Ticket) -> [u8; ASKS] {
         let (magic, flags, engine, session, number, run, term) = match self {
             Self::Question(q) => {
                 let flags = u8::from(q.alone) * ALONE + u8::from(q.enrol) * ENROL;
@@ -54,11 +83,13 @@ impl Request {
             &number.to_le_bytes(),
             &run.to_le_bytes(),
             &term.to_le_bytes(),
+            &ticket.start.to_le_bytes(),
+            &ticket.count.to_le_bytes(),
         ])
     }
 
     /// `None` for bytes that are not exactly a question or a word.
-    pub fn decode(bytes: &[u8; ASKS]) -> Option<Self> {
+    pub fn decode(bytes: &[u8; ASKS]) -> Option<(Self, Ticket)> {
         let mut rest = bytes.as_slice();
         let magic: [u8; 4] = take(&mut rest)?;
         let [version, flags, engine, zero] = take(&mut rest)?;
@@ -66,10 +97,14 @@ impl Request {
         let number = u64::from_le_bytes(take(&mut rest)?);
         let run = u64::from_le_bytes(take(&mut rest)?);
         let term = u64::from_le_bytes(take(&mut rest)?);
+        let ticket = Ticket {
+            start: u64::from_le_bytes(take(&mut rest)?),
+            count: u64::from_le_bytes(take(&mut rest)?),
+        };
         if version != VERSION || !matches!(engine, 1 | 2) || zero != 0 || run == 0 {
             return None;
         }
-        match magic {
+        let request = match magic {
             QUESTION if flags & !(ALONE | ENROL) == 0 && term != 0 => {
                 Some(Self::Question(Question {
                     session,
@@ -88,7 +123,8 @@ impl Request {
                 run,
             })),
             _ => None,
-        }
+        };
+        request.map(|request| (request, ticket))
     }
 }
 
@@ -99,9 +135,10 @@ impl Answer {
             None => (0, 0, [0; 16], 0),
         };
         let no = self.no.map_or(0, |no| no as u8);
+        let bits = alone * ALONE + u8::from(self.whole) * WHOLE;
         pack(&[
             &ANSWER,
-            &[VERSION, no, engine, alone],
+            &[VERSION, no, engine, bits],
             &session,
             &self.number.to_le_bytes(),
             &term.to_le_bytes(),
@@ -112,7 +149,7 @@ impl Answer {
     pub fn decode(bytes: &[u8; ANSWERS]) -> Option<Self> {
         let mut rest = bytes.as_slice();
         let magic: [u8; 4] = take(&mut rest)?;
-        let [version, code, engine, alone] = take(&mut rest)?;
+        let [version, code, engine, bits] = take(&mut rest)?;
         let session = take(&mut rest)?;
         let number = u64::from_le_bytes(take(&mut rest)?);
         let term = u64::from_le_bytes(take(&mut rest)?);
@@ -130,17 +167,22 @@ impl Answer {
             7 => Some(No::OtherRun),
             _ => return None,
         };
-        let record = match (engine, alone) {
-            (0, 0) if session == [0; 16] && term == 0 => None,
-            (1 | 2, 0 | 1) => Some(Record {
+        let record = match engine {
+            0 if bits == 0 && session == [0; 16] && term == 0 => None,
+            1 | 2 if bits & !(ALONE | WHOLE) == 0 => Some(Record {
                 session,
                 term,
                 engine,
-                alone: alone == 1,
+                alone: bits & ALONE != 0,
             }),
             _ => return None,
         };
-        Some(Self { no, record, number })
+        Some(Self {
+            no,
+            record,
+            number,
+            whole: bits & WHOLE != 0,
+        })
     }
 }
 
@@ -165,6 +207,11 @@ mod tests {
     use super::*;
 
     const SESSION: [u8; 16] = [7; 16];
+
+    const TICKET: Ticket = Ticket {
+        start: 0x0708,
+        count: 0x090a,
+    };
 
     fn question() -> Request {
         Request::Question(Question {
@@ -206,7 +253,10 @@ mod tests {
             enrol: true,
         });
         for request in [question(), enrol, ended()] {
-            assert_eq!(Request::decode(&request.encode()), Some(request));
+            assert_eq!(
+                Request::decode(&request.encode(TICKET)),
+                Some((request, TICKET))
+            );
         }
         let record = Record {
             session: SESSION,
@@ -226,29 +276,46 @@ mod tests {
         ];
         for (code, no) in (0..).zip(noes) {
             for record in [None, Some(record)] {
-                let answer = Answer {
-                    no,
-                    record,
-                    number: 9,
-                };
-                assert_eq!(answer.encode()[5], code);
-                assert_eq!(Answer::decode(&answer.encode()), Some(answer));
+                // Only one that has a record says that it has the whole log.
+                for whole in [false, record.is_some()] {
+                    let answer = Answer {
+                        no,
+                        record,
+                        number: 9,
+                        whole,
+                    };
+                    assert_eq!(answer.encode()[5], code);
+                    assert_eq!(Answer::decode(&answer.encode()), Some(answer));
+                }
             }
         }
+        assert_eq!(super::Ticket::decode(&TICKET.encode()), Some(TICKET));
+        let ticket = TICKET.encode();
+        assert_eq!(ticket[..8], *b"OAWT\x01\x00\x00\x00");
+        assert_eq!(
+            (ticket[8..10].to_vec(), ticket[16..18].to_vec()),
+            (vec![8, 7], vec![10, 9])
+        );
         // The places of the fields, which another program reads by.
-        let bytes = question().encode();
+        let bytes = question().encode(TICKET);
         assert_eq!(bytes[..8], *b"OAWQ\x01\x01\x02\x00");
         assert_eq!(bytes[8..24], SESSION);
         assert_eq!(bytes[24..26], [2, 1]);
         assert_eq!(bytes[32..34], [4, 3]);
         assert_eq!(bytes[40..42], [6, 5]);
+        assert_eq!(bytes[48..50], [8, 7]);
+        assert_eq!(bytes[56..58], [10, 9]);
     }
 
     // REQ: OA-REG-143
     #[test]
     fn each_wrong_byte_is_refused() {
-        let q = question().encode();
-        let e = ended().encode();
+        let q = question().encode(TICKET);
+        let e = ended().encode(TICKET);
+        let ticket = TICKET.encode();
+        for (at, new) in [(0, b'X'), (4, 2), (5, 1), (6, 1), (7, 1)] {
+            assert_eq!(Ticket::decode(&with(ticket, at, &[new])), None, "{at}");
+        }
         let wrong_requests = [
             ("magic", with(q, 0, b"X")),
             ("magic of an answer", with(q, 3, b"A")),
@@ -276,12 +343,14 @@ mod tests {
                 alone: false,
             }),
             number: 9,
+            whole: false,
         }
         .encode();
         let none = Answer {
             no: Some(No::NotEnrolled),
             record: None,
             number: 9,
+            whole: false,
         }
         .encode();
         let wrong_answers = [
@@ -289,7 +358,7 @@ mod tests {
             ("version", with(held, 4, &[2])),
             ("no 8", with(held, 5, &[8])),
             ("engine 3", with(held, 6, &[3])),
-            ("alone 2", with(held, 7, &[2])),
+            ("bit 2", with(held, 7, &[4])),
             ("alone without a record", with(none, 7, &[1])),
             ("session without a record", with(none, 8, &[1])),
             ("term without a record", with(none, 32, &[1])),

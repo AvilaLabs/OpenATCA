@@ -39,6 +39,37 @@ pub struct Ended {
     pub run: u64,
 }
 
+/// What a voter says first on each connection it accepts. Each question and word on it carries it back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ticket {
+    /// Another number at each start of the voter's program.
+    pub start: u64,
+    /// Of the connection. It only goes up while that program runs.
+    pub count: u64,
+}
+
+/// For each engine, the connection of the newest of its questions that was judged. A question that was
+/// given up came on an older connection than the ones after it, so once one of those is judged it never
+/// is. Held in memory: after a start `Ticket::start` refuses all that came before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Newest {
+    counts: [u64; 2],
+}
+
+impl Newest {
+    /// Whether a question of `engine` that carries `carried`, on the connection that was given `given`,
+    /// may be judged; if it may, it counts as judged.
+    pub fn takes(&mut self, engine: u8, carried: Ticket, given: Ticket) -> bool {
+        let [first, second] = &mut self.counts;
+        let newest = if engine == 1 { first } else { second };
+        if carried != given || given.count < *newest {
+            return false;
+        }
+        *newest = given.count;
+        true
+    }
+}
+
 /// Why the answer is no.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum No {
@@ -73,6 +104,11 @@ impl Witness {
     /// Judges a question at `now`. `Ok(Some(record))` is a yes once that record is on the disk, and
     /// `Ok(None)` a yes at once.
     pub fn judge(&self, asked: &Question, now: Duration) -> Result<Option<Record>, No> {
+        self.judge_bound(asked, now < self.bound_until)
+    }
+
+    /// The table, with whether the last yes still binds. An engine says that in its own way (`seat`).
+    pub(crate) fn judge_bound(&self, asked: &Question, bound: bool) -> Result<Option<Record>, No> {
         let written = Record {
             session: asked.session,
             term: asked.term,
@@ -98,7 +134,7 @@ impl Witness {
             Err(No::OldTerm)
         } else if held.alone {
             Err(No::Alone)
-        } else if now < self.bound_until {
+        } else if bound {
             Err(No::Bound)
         } else {
             Ok(Some(written))
@@ -275,6 +311,24 @@ mod tests {
         assert!(witness
             .judge(&question(2, 9, 2), much_later + BINDS)
             .is_ok());
+    }
+
+    // REQ: OA-REG-143
+    #[test]
+    fn a_question_of_an_older_connection_or_another_ticket_is_not_judged() {
+        let ticket = |count| Ticket { start: 3, count };
+        let mut newest = Newest::default();
+        assert!(newest.takes(1, ticket(5), ticket(5)));
+        assert!(newest.takes(1, ticket(5), ticket(5)), "the same connection");
+        assert!(newest.takes(2, ticket(2), ticket(2)), "each engine its own");
+        assert!(!newest.takes(1, ticket(4), ticket(4)), "older");
+        assert!(
+            !newest.takes(1, ticket(5), ticket(6)),
+            "of another connection"
+        );
+        let earlier = Ticket { start: 2, count: 6 };
+        assert!(!newest.takes(1, earlier, ticket(6)), "of an earlier start");
+        assert!(newest.takes(1, ticket(6), ticket(6)));
     }
 
     // REQ: OA-REG-143

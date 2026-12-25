@@ -1156,13 +1156,62 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     run it names: a late word, after the engine was started again and had a new yes, frees nobody. The record stays, so ALONE still holds.
   - **A lost record** means a witness that says no to all until the engine that serves enrols it. **An old record** is never put back, since two engines
     could then serve. A record that cannot be read refuses the start.
-  - **The bytes** are 48 to the witness and 40 back, on `witness.sock` in the folder, at most 8 connections, each closed when it is silent for 5 s or says
-    something that is no question.
+  - **A ticket.** On each connection it accepts, the witness first sends its start, another number each time the program starts, and the count of the
+    connection, which only goes up. A question or word carries both back. One that carries another, or a question of an engine on an older connection
+    than one of that engine already judged, closes the connection without an answer. An engine connects again only after it has given up the
+    connection before, and asks nothing before it has its ticket. So a question that was given up is never judged after a newer one, whatever order
+    the bytes are read in; without this a late question can undo ALONE, and two serve (found in the model).
+  - **The bytes** are 24 from the witness, then 64 to it and 40 back, on `witness.sock` in the folder, at most 8 connections, each closed when it is
+    silent for 5 s or says something that is no question.
   - **Limits.** No engine asks it yet. Whoever can open the socket can speak for an engine. It opens no network port; bytes between machines are for the
     gateway of row w5-08.
-  - **Model.** `docs/tla/ServingLease.tla` (`tools/check_node_model.sh`).
+  - **Model.** `docs/tla/ServingLease.tla` (`tools/check_node_model.sh`). What was searched is under OA-REG-144.
   - **Source.** Ours.
   - **Tests.** `tools/oa-serve-witness/src/rule.rs`, `src/wire.rs`, `src/folder.rs`, `tests/program.rs`.
+- **OA-REG-144** Who of the two engines of a session served from two machines may serve its displays (`tools/oa-serve-witness`, `src/seat.rs`, the
+  rule; no program runs it yet). Each engine keeps the record of OA-REG-143 and asks the other engine and the witness, one question on its way to each.
+  - **It serves** while its record names it and either says ALONE or a yes is under 1.5 s old, counted from when it asked.
+  - **It says yes** to the other engine by the table of OA-REG-143, except that an engine its record names refuses only while it serves. A yes ends its
+    own lease. A question under its own engine number is refused.
+  - **The engine that serves** asks the higher of its own term and the one in the other's answer, or one above that when the answer named another
+    holder. It asks to be ALONE when its
+    record says so, when the other voter has not answered for 1 s, or while it enrols an engine. It enrols only while it serves.
+  - **The standby** asks when it is ready, unbound and its record does not say ALONE, for one above the highest term it knows. It is not ready while
+    its log lacks anything the engine that serves has confirmed, a wiped log above all. When a switch to it was
+    ordered it asks the engine that serves although bound to it, and that one says no until it serves no more.
+  - **It takes a yes** as `Back` in the model: a takeover only within 1.5 s of the asking and while unbound, or by the yes of the engine that served.
+  - **A session begins** with an engine started to serve with no record. It makes a session number, asks the witness alone, with enrol, term 1 and
+    ALONE, asks again with the same number until it is answered, writes the record of its yes and serves. The other engine is enrolled by its next
+    questions. Any no ends the program with the reason. A standby never begins: with no record it only answers.
+  - **ALONE ends** only while it has a lease, both others answered in the last 1 s, and the other engine names it and has the whole log.
+  - **An ordered switch** writes the next term with the other's name. Not while either engine's record says ALONE, or unless the other answered in the
+    last 1 s, names this one and has the whole log.
+  - **Limits.** What the other engine said of its log may be 1 s old, which holds only while both engines read one disk. Whoever can open a socket can
+    speak for an engine. An engine that ends between the witness's write of a new session and its own leaves the witness with a session nobody has:
+    the next beginning is refused, and the witness's folder has to be emptied by hand. A witness's folder that is emptied while the other engine
+    serves ALONE lets a second session begin. A restart from a log (OA-REG-109) runs no seat: it asks neither the witness nor the other engine
+    before it serves, and the lock and the successor name that hold it back are of one machine's folder. So a restart on the machine of the
+    engine that is gone and a standby that has taken over from a copy of its log (OA-REG-151) can both serve.
+  - **Model.** `docs/tla/ServingLease.tla` (`tools/check_node_model.sh`): two engines, the witness, the three links and the three records, in
+    whole ticks. The bounds below are counts of ticks, terms, faults and entries, not seconds.
+    - **Searched to the end, with no state where two engines serve.** A fault is one link cut, a machine cut off, a machine that stops and
+      keeps its record, one that loses its record, or an engine's process that ends; links are mended and what stopped is started again at any time.
+      - Any two faults: a yes serves 2 ticks and binds 3, terms to 4, no entry, one clock at a time may lose a tick.
+      - Any two faults: a yes serves 1 tick and binds 1, terms to 3, one entry, clocks alike. Here also no state where the engine that serves
+        lacks a confirmed entry.
+      - One fault, any message may wait any time: a yes serves 1 tick and binds 1, terms to 2, no entry, clocks alike.
+      - One fault, messages prompt and no question given up for waiting: a yes serves 2 ticks and binds 3, terms to 4, one entry, a clock
+        may lose a tick, once from a record of term 1 and once from no record. Also no confirmed entry lacking, and from a record of term 1
+        never more than 3 ticks with nobody serving.
+    - **How two faults were searched.** In fifteen parts for each of the two, one for each pair of the five kinds, a kind with itself too.
+    - **What narrows these searches.** In all but the search with any delay whatever can be done is done before the clock goes on, and an engine asks only
+      what would be answered yes when it asks. A question may be given up at any time and come ticks later, but none is given up while another
+      may still come, with any delay too; cuts and ends may leave several. An ordered switch is only in the search with any delay.
+    - **Not searched.** Three faults, or two with any delay; longer leases, more terms or entries; a beginning with two faults or a question
+      given up; a pause between the look at the clock and the sending of a frame; an old copy of a record put back; a second session; a wrong
+      engine; an order that goes past the rule. The model is of the rule, not of the code.
+  - **Source.** Ours.
+  - **Tests.** `tools/oa-serve-witness/src/seat.rs`, `tests/seat_world.rs`.
 - **OA-REG-146** While the flight table or its key ledger is full and a flight has been refused for want of room in the
   last 10 minutes, the strip says `FLIGHT TABLE FULL <n> FLIGHTS NOT TAKEN - NO FLIGHT DATA FOR THEM - REPORT TO TECHNICIAN`,
   a capacity status (subject 4). `<n>` is the number of different flight keys refused in those 10 minutes, up to 1,024;

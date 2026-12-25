@@ -1,8 +1,9 @@
 //! The program that answers (shell): the socket of the folder, a thread for each connection, and one
-//! lock over the rule and the record, so that no yes goes before its record is on the disk.
+//! lock over the rule and the record, so that no yes goes before its record is on the disk. The threads
+//! take the lock in no order, so what is asked on an older connection is refused once a newer one was judged.
 
 use crate::folder::Folder;
-use crate::rule::{No, Record, Witness};
+use crate::rule::{Newest, No, Record, Ticket, Witness};
 use crate::wire::{Answer, Request, ASKS};
 use std::fs;
 use std::io::{self, Read, Write};
@@ -62,9 +63,25 @@ struct State {
     printer: Printer,
     /// A write has failed: what is on the disk is no longer known, so nothing more is said yes to.
     failed: bool,
+    /// The ticket of the last connection.
+    ticket: Ticket,
+    newest: Newest,
 }
 
 impl State {
+    fn next_ticket(&mut self) -> Ticket {
+        self.ticket.count += 1;
+        self.ticket
+    }
+
+    /// Whether what came on the connection of `given` is judged at all.
+    fn admits(&mut self, request: &Request, carried: Ticket, given: Ticket) -> bool {
+        match request {
+            Request::Question(asked) => self.newest.takes(asked.engine, carried, given),
+            Request::Ended(_) => carried == given,
+        }
+    }
+
     /// The answer to a request, and why the program must end if the record could not be written.
     fn answer(&mut self, request: &Request, start: Instant) -> (Answer, Option<String>) {
         let mut why = None;
@@ -104,6 +121,7 @@ impl State {
             no: result.err(),
             record: self.witness.record,
             number,
+            whole: false,
         };
         (answer, why)
     }
@@ -174,6 +192,11 @@ pub fn run(dir: &Path) -> Result<(), String> {
             folder,
             printer,
             failed: false,
+            ticket: Ticket {
+                start: random().map_err(|e| format!("/dev/urandom: {e}"))?,
+                count: 0,
+            },
+            newest: Newest::default(),
         }),
         start,
         lost,
@@ -190,6 +213,13 @@ pub fn run(dir: &Path) -> Result<(), String> {
     Err(why)
 }
 
+/// 8 bytes of `/dev/urandom`.
+pub fn random() -> io::Result<u64> {
+    let mut bytes = [0; 8];
+    oa_sealed::open(Path::new("/dev/urandom"))?.read_exact(&mut bytes)?;
+    Ok(u64::from_le_bytes(bytes))
+}
+
 /// Gives each connection its thread. Only this adds to the count, so the limit holds.
 fn accept(listener: &UnixListener, shared: &Arc<Shared>) {
     for stream in listener.incoming() {
@@ -201,12 +231,16 @@ fn accept(listener: &UnixListener, shared: &Arc<Shared>) {
         if shared.open.load(Ordering::SeqCst) >= CONNECTIONS {
             continue;
         }
+        // Given here, in the order of accepting: a later connection has a higher count.
+        let Ok(given) = shared.state.lock().map(|mut state| state.next_ticket()) else {
+            continue;
+        };
         shared.open.fetch_add(1, Ordering::SeqCst);
         let theirs = Arc::clone(shared);
         let spawned = std::thread::Builder::new()
             .name("connection".into())
             .spawn(move || {
-                connection(&stream, &theirs);
+                connection(&stream, &theirs, given);
                 theirs.open.fetch_sub(1, Ordering::SeqCst);
             });
         if spawned.is_err() {
@@ -216,22 +250,30 @@ fn accept(listener: &UnixListener, shared: &Arc<Shared>) {
 }
 
 /// Reads and answers until the other end is gone, silent or wrong. Nothing is read or sent under the lock.
-fn connection(mut stream: &UnixStream, shared: &Shared) {
+fn connection(mut stream: &UnixStream, shared: &Shared, given: Ticket) {
     let timed = stream
         .set_read_timeout(Some(SILENT))
         .and_then(|()| stream.set_write_timeout(Some(SILENT)));
     if timed.is_err() {
         return;
     }
+    // The voter speaks first: what is asked on this connection says so.
+    if stream.write_all(&given.encode()).is_err() {
+        return;
+    }
     let mut bytes = [0; ASKS];
     while stream.read_exact(&mut bytes).is_ok() {
-        let Some(request) = Request::decode(&bytes) else {
+        let Some((request, carried)) = Request::decode(&bytes) else {
             return;
         };
         // A thread that ended while it held the lock leaves the witness saying nothing.
         let Ok(mut state) = shared.state.lock() else {
             return;
         };
+        // One that was given up may be read after a newer one; it gets no answer.
+        if !state.admits(&request, carried, given) {
+            return;
+        }
         let (answer, why) = state.answer(&request, shared.start);
         drop(state);
         let sent = stream.write_all(&answer.encode()).is_ok();

@@ -2,11 +2,23 @@ name: node model
 # The TLA+ models of the node's record (docs/tla, OA-NOD-024 and OA-NOD-032) and ServingLease, of who serves from two
 # machines (OA-REG-143): each must pass, each weakened variant must
 # fail, and each thing a model must be able to reach must be reached. About three minutes.
-# Runs when a model or its script changes, and by hand.
+# Runs when a model or its script changes, and by hand. By hand with `full`, the three large searches of
+# ServingLease run too, after a change of that model: the two with two faults in fifteen parts each, one job a part
+# with up to five hours and a half, and a check at small bounds that the parts are the whole. No more than fifteen
+# of those jobs run at once, which leaves runners for the other workflows.
 on:
   push:
     paths: ['docs/tla/**', 'tools/check_node_model.sh', '.github/workflows/node-model.yml']
   workflow_dispatch:
+    inputs:
+      full:
+        description: The large searches of ServingLease too
+        type: boolean
+        default: false
+      parts:
+        description: Of the large ones only the check that the parts are the whole
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -28,4 +40,39 @@ jobs:
           set -euo pipefail
           export JAVA="$JAVA_HOME_21_X64/bin/java" TLA2TOOLS="$RUNNER_TEMP/tla2tools.jar"
           bash tools/check_node_model.sh | tee "$RUNNER_TEMP/model.out"
+          { echo '```'; cat "$RUNNER_TEMP/model.out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+  large:
+    if: ${{ inputs.full || inputs.parts }}
+    strategy:
+      fail-fast: false
+      max-parallel: 15
+      matrix:
+        # GitHub takes no empty list, so the check alone stands in the lists of the searches.
+        search: ${{ fromJSON(inputs.full && '["ServingLease_TwoFaults", "ServingLease_TwoFaultsEntry"]' || '["parts"]') }}
+        pair: ${{ fromJSON(inputs.full && '["link+link", "link+cut", "link+stop", "link+lose", "link+end", "cut+cut",
+          "cut+stop", "cut+lose", "cut+end", "stop+stop", "stop+lose", "stop+end", "lose+lose", "lose+end", "end+end"]' || '["all"]') }}
+        include: ${{ fromJSON(inputs.full && '[{"search":"ServingLease_AnyDelay"},{"search":"parts"}]' || '[]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: TLA+ tools
+        # Release 1.7.4 and not 1.8.0: the file of 1.8.0 is a pre-release that is replaced while its name stays.
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/tla2tools.jar" \
+            https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+          sha256sum "$RUNNER_TEMP/tla2tools.jar"
+          echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $RUNNER_TEMP/tla2tools.jar" | sha256sum -c -
+      - name: Search
+        env:
+          SEARCH: ${{ matrix.search }}
+          PAIR: ${{ matrix.pair }}
+          TLC_WORKERS: auto
+          TLC_HEAP: 11g
+          TLC_LIMIT: 5h
+        run: |
+          set -euo pipefail
+          export JAVA="$JAVA_HOME_21_X64/bin/java" TLA2TOOLS="$RUNNER_TEMP/tla2tools.jar"
+          bash tools/check_node_model.sh "$SEARCH" ${PAIR:+"$PAIR"} | tee "$RUNNER_TEMP/model.out"
           { echo '```'; cat "$RUNNER_TEMP/model.out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

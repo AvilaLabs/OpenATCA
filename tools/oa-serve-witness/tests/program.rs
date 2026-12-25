@@ -1,8 +1,8 @@
 //! The program as it is run: real processes, asked over their socket, killed and started again.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use oa_serve_witness::rule::{No, Question};
-use oa_serve_witness::wire::{Answer, Request, ANSWERS};
+use oa_serve_witness::rule::{No, Question, Ticket};
+use oa_serve_witness::wire::{Answer, Request, ANSWERS, GREETS};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -50,6 +50,25 @@ fn witness(dir: &Path) -> Running {
     Running(command.stdout(Stdio::null()).spawn().unwrap())
 }
 
+/// A connection and the ticket the witness gave it.
+struct Line {
+    stream: UnixStream,
+    ticket: Ticket,
+}
+
+fn line(dir: &Path) -> Line {
+    let stream = connect(dir);
+    let ticket = greeted(&stream).expect("no ticket");
+    Line { stream, ticket }
+}
+
+/// The ticket of a new connection, none when it was closed instead.
+fn greeted(mut stream: &UnixStream) -> Option<Ticket> {
+    let mut bytes = [0; GREETS];
+    stream.read_exact(&mut bytes).ok()?;
+    Ticket::decode(&bytes)
+}
+
 /// A connection to the witness of `dir`, waited for.
 fn connect(dir: &Path) -> UnixStream {
     let start = Instant::now();
@@ -65,7 +84,8 @@ fn connect(dir: &Path) -> UnixStream {
     }
 }
 
-fn ask(mut stream: &UnixStream, engine: u8, term: u64, enrol: bool) -> Answer {
+fn ask(line: &Line, engine: u8, term: u64, enrol: bool) -> Answer {
+    let mut stream = &line.stream;
     let question = Request::Question(Question {
         session: [7; 16],
         number: term,
@@ -75,7 +95,7 @@ fn ask(mut stream: &UnixStream, engine: u8, term: u64, enrol: bool) -> Answer {
         alone: false,
         enrol,
     });
-    stream.write_all(&question.encode()).unwrap();
+    stream.write_all(&question.encode(line.ticket)).unwrap();
     let mut bytes = [0; ANSWERS];
     stream.read_exact(&mut bytes).unwrap();
     let answer = Answer::decode(&bytes).unwrap();
@@ -84,10 +104,10 @@ fn ask(mut stream: &UnixStream, engine: u8, term: u64, enrol: bool) -> Answer {
 }
 
 /// Asks until the witness is no longer bound, and gives that answer.
-fn ask_until_free(stream: &UnixStream, engine: u8, term: u64) -> Answer {
+fn ask_until_free(line: &Line, engine: u8, term: u64) -> Answer {
     let start = Instant::now();
     loop {
-        let answer = ask(stream, engine, term, false);
+        let answer = ask(line, engine, term, false);
         if answer.no != Some(No::Bound) {
             return answer;
         }
@@ -109,14 +129,14 @@ fn still_open(mut stream: &UnixStream) -> bool {
 fn a_witness_that_is_killed_keeps_its_record_and_says_no_to_the_other_for_a_while() {
     let dir = Fresh::new("killed");
     let first = witness(&dir.0);
-    let stream = connect(&dir.0);
+    let stream = line(&dir.0);
     assert_eq!(ask(&stream, 1, 1, false).no, Some(No::NotEnrolled));
     assert_eq!(ask(&stream, 1, 1, true).no, None);
     assert_eq!(ask(&stream, 1, 1, false).no, None);
     drop(first);
     let started = Instant::now();
     let _again = witness(&dir.0);
-    let stream = connect(&dir.0);
+    let stream = line(&dir.0);
     assert_eq!(ask(&stream, 2, 2, false).no, Some(No::Bound));
     assert_eq!(ask_until_free(&stream, 2, 2).no, None);
     assert!(started.elapsed() >= Duration::from_millis(1_500));
@@ -128,7 +148,7 @@ fn a_witness_that_is_killed_keeps_its_record_and_says_no_to_the_other_for_a_whil
 fn no_yes_goes_out_when_the_record_cannot_be_written() {
     let dir = Fresh::new("disk");
     let mut running = witness(&dir.0);
-    let stream = connect(&dir.0);
+    let stream = line(&dir.0);
     assert_eq!(ask(&stream, 1, 1, true).no, None);
     std::fs::create_dir(dir.0.join("record.part")).unwrap();
     let answer = ask_until_free(&stream, 2, 2);
@@ -153,12 +173,12 @@ fn no_yes_goes_out_when_the_record_cannot_be_written() {
 fn a_second_program_on_the_folder_is_refused_and_the_first_still_answers() {
     let dir = Fresh::new("twice");
     let _first = witness(&dir.0);
-    assert_eq!(ask(&connect(&dir.0), 1, 1, true).no, None);
+    assert_eq!(ask(&line(&dir.0), 1, 1, true).no, None);
     let second = program("run", &dir.0).output().unwrap();
     assert_eq!(second.status.code(), Some(1));
     let why = String::from_utf8_lossy(&second.stderr);
     assert!(why.contains("another program"), "{why}");
-    assert_eq!(ask(&connect(&dir.0), 1, 1, false).no, None);
+    assert_eq!(ask(&line(&dir.0), 1, 1, false).no, None);
 }
 
 // REQ: OA-REG-143
@@ -171,14 +191,15 @@ fn a_connection_that_stops_or_says_nonsense_does_not_hold_up_another() {
         let mut stalled = connect(&dir.0);
         stalled.write_all(&[0; 10]).unwrap();
         let mut wrong = connect(&dir.0);
-        wrong.write_all(&[0x55; 48]).unwrap();
-        let third = connect(&dir.0);
+        assert!(greeted(&wrong).is_some());
+        wrong.write_all(&[0x55; 64]).unwrap();
+        let third = line(&dir.0);
         assert_eq!(ask(&third, 1, 1, true).no, None);
         assert_eq!(ask(&third, 1, 1, false).no, None);
         assert!(matches!(wrong.read(&mut [0]), Ok(0)), "nonsense is kept");
         // The third was answered while the first was still waited on. On a slow machine the first
         // may have run out of its 5 s by now, and then it is tried again.
-        if still_open(&stalled) {
+        if greeted(&stalled).is_some() && still_open(&stalled) {
             break;
         }
         assert!(
@@ -199,7 +220,7 @@ fn a_ninth_connection_is_closed_at_once() {
         // Each is answered, so each has its thread.
         let answered = eight.iter().all(answers);
         let mut ninth = connect(&dir.0);
-        let closed = !answers(&ninth) && ninth.read(&mut [0]).unwrap_or(0) == 0;
+        let closed = greeted(&ninth).is_none() && ninth.read(&mut [0]).unwrap_or(0) == 0;
         if answered && closed && eight.iter().all(still_open) {
             break;
         }
@@ -210,6 +231,9 @@ fn a_ninth_connection_is_closed_at_once() {
 
 /// Whether a question on this connection is answered; false when it was closed instead.
 fn answers(mut stream: &UnixStream) -> bool {
+    let Some(ticket) = greeted(stream) else {
+        return false;
+    };
     let question = Request::Question(Question {
         session: [7; 16],
         number: 1,
@@ -219,5 +243,41 @@ fn answers(mut stream: &UnixStream) -> bool {
         alone: false,
         enrol: true,
     });
-    stream.write_all(&question.encode()).is_ok() && stream.read_exact(&mut [0; ANSWERS]).is_ok()
+    stream.write_all(&question.encode(ticket)).is_ok()
+        && stream.read_exact(&mut [0; ANSWERS]).is_ok()
+}
+
+// REQ: OA-REG-143
+#[test]
+fn a_question_on_an_older_connection_than_one_judged_is_not_answered() {
+    let dir = Fresh::new("late");
+    let _running = witness(&dir.0);
+    let older = line(&dir.0);
+    let newer = line(&dir.0);
+    assert!(newer.ticket.count > older.ticket.count);
+    assert_eq!(ask(&newer, 1, 2, true).no, None);
+    // It would be a yes, and would change the record.
+    let asked = Request::Question(Question {
+        session: [7; 16],
+        number: 9,
+        engine: 1,
+        run: 7,
+        term: 3,
+        alone: false,
+        enrol: false,
+    });
+    let mut stream = &older.stream;
+    stream.write_all(&asked.encode(older.ticket)).unwrap();
+    assert!(matches!(stream.read(&mut [0; ANSWERS]), Ok(0)), "answered");
+    // One that carries the ticket of another connection is not answered either.
+    let third = line(&dir.0);
+    let mut stream = &third.stream;
+    stream.write_all(&asked.encode(newer.ticket)).unwrap();
+    assert!(matches!(stream.read(&mut [0; ANSWERS]), Ok(0)), "answered");
+    let held = ask(&newer, 1, 2, false);
+    assert_eq!(
+        held.record.map(|r| r.term),
+        Some(2),
+        "a late one was judged"
+    );
 }
