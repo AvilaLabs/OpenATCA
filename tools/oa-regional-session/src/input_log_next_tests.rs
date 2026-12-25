@@ -12,6 +12,7 @@ use crate::runtime::{regional_adaptation_sha256, RegionalRuntime};
 use crate::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
 use crate::scale_run::{centre_for, new_runtime, profile_for};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 pub(super) fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("oa-log-next-{name}-{}", std::process::id()));
@@ -343,6 +344,59 @@ fn a_log_closed_with_a_file_due_ends_in_the_old_one() {
     let summary = run.log.finish();
     assert_eq!((summary.records, &summary.stop), (2, &None));
     assert!(!next.exists());
+    replays_whole(&run.path, &summary);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Waits until the writer has done every job it was given so far.
+fn drained(run: &mut Run) {
+    let (done, wait) = std::sync::mpsc::channel();
+    let job = Box::new(move || done.send(()).map_err(std::io::Error::other));
+    run.log.session.write_behind(job, 0).unwrap();
+    wait.recv_timeout(Duration::from_secs(30)).unwrap();
+}
+
+// Derivation: the writer is held behind the record that the log goes on and before the job that moves
+// the evidence, for that record's own line wants the evidence file, which the test holds. The cutoff
+// of second 302 then takes what came of the file. The job still finds it: the line of that cutoff,
+// record 3, is the first of the evidence of file 1, and the state of file 1 is written. With one place
+// for both, the job finds nothing and file 1 has no evidence.
+// REQ: OA-REG-076, OA-REG-156
+#[test]
+fn a_cutoff_that_takes_what_came_of_a_file_leaves_it_to_the_evidence_job() {
+    let dir = scratch("made-race");
+    let mut run = Run::new(&dir, 1 << 20);
+    run.log.go_on_at_frame_out();
+    run.log.set_behind_after_for_test(u64::MAX);
+    run.step(1);
+    run.step(301);
+    drained(&mut run);
+    let evidence = std::sync::Arc::clone(&run.log.evidence.file);
+    let held = evidence.lock().unwrap();
+    run.log.frame_out(&mut run.runtime);
+    let until = Instant::now() + Duration::from_secs(30);
+    while run.log.files.made.session.lock().unwrap().is_none() {
+        assert!(Instant::now() < until, "the next file");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    run.step(302);
+    assert!(!run.log.files.asked, "the cutoff took it");
+    drop(held);
+    drained(&mut run);
+    while !run.log.states_for_test().0 {
+        assert!(Instant::now() < until, "the state");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let next = run.file(1);
+    let state = super::state_path(&run.path, 1);
+    let summary = run.log.finish();
+    let lines = oa_sealed::read(evidence_path(&next)).unwrap();
+    assert!(
+        lines.starts_with(b"3\t"),
+        "{}",
+        String::from_utf8_lossy(&lines)
+    );
+    assert!(state.exists());
     replays_whole(&run.path, &summary);
     let _ = std::fs::remove_dir_all(&dir);
 }

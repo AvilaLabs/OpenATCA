@@ -34,6 +34,16 @@ pub(super) enum Made {
     Not(String),
 }
 
+/// What the writer leaves of the last file asked for, in a place for each that reads it, so that
+/// neither can empty the other's.
+#[derive(Default)]
+pub(super) struct Left {
+    /// For the session, which takes it at a later cutoff.
+    session: Mutex<Option<Made>>,
+    /// For the evidence job behind the record: the number of the file, if it was made.
+    job: Mutex<Option<u32>>,
+}
+
 /// Why a next file was not made.
 #[derive(Debug)]
 pub(crate) enum NotMade {
@@ -54,7 +64,7 @@ pub(super) struct PlainFile {
     number: u32,
     /// Times each call of the making of a file apart, when a writer thread makes it.
     pub(super) clock: Option<CallClock>,
-    pub(super) made: Arc<Mutex<Option<Made>>>,
+    pub(super) made: Arc<Left>,
 }
 
 impl PlainFile {
@@ -109,7 +119,11 @@ impl PlainFile {
                 )))
             }
         };
-        *lock(&self.made) = Some(made);
+        *lock(&self.made.job) = match made {
+            Made::WentOn(number) => Some(number),
+            Made::Not(_) => None,
+        };
+        *lock(&self.made.session) = Some(made);
         Ok(record.len())
     }
 }
@@ -169,7 +183,7 @@ pub(super) struct Files {
     /// A file is due and waits for the frame: the records and bytes in the old one when it fell due.
     due: Option<(u64, u64)>,
     /// Where the writer leaves what came of a file.
-    made: Arc<Mutex<Option<Made>>>,
+    made: Arc<Left>,
     /// A record that the log goes on was written and what came of it is not known.
     asked: bool,
     /// The session's time of the first second in the file, or since the last try.
@@ -187,7 +201,7 @@ pub(super) struct Files {
 }
 
 impl Files {
-    pub(super) fn new(made: Arc<Mutex<Option<Made>>>) -> Self {
+    pub(super) fn new(made: Arc<Left>) -> Self {
         Self {
             made,
             ..Self::default()
@@ -226,7 +240,7 @@ impl FileLog {
 
     /// Why the log could not go on in a new file at the last try; `None` when it could.
     pub(super) fn next_file_fault(&self) -> Option<String> {
-        match &*lock(&self.files.made) {
+        match &*lock(&self.files.made.session) {
             Some(Made::Not(why)) => Some(why.clone()),
             Some(Made::WentOn(_)) => None,
             None => self.files.failing.clone(),
@@ -263,7 +277,7 @@ impl FileLog {
 
     /// Takes what the writer has left of the file last asked for: whether it could not be made.
     fn take_made(&mut self) -> Option<bool> {
-        let made = lock(&self.files.made).take()?;
+        let made = lock(&self.files.made.session).take()?;
         self.files.asked = false;
         self.files.failing = match made {
             Made::WentOn(number) => {
@@ -386,10 +400,10 @@ impl FileLog {
         let log = self.evidence.log.clone();
         let abandoned = self.session.writer_abandoned();
         let job = Box::new(move || {
-            let (number, next) = match (&*lock(&made), log) {
-                (Some(Made::WentOn(number)), Some(log)) => (*number, numbered(&log, *number)),
-                _ => return Ok(()),
+            let (Some(number), Some(log)) = (lock(&made.job).take(), log) else {
+                return Ok(());
             };
+            let next = numbered(&log, number);
             if let Some(state) = state.take() {
                 state.hand_over(number);
             }
