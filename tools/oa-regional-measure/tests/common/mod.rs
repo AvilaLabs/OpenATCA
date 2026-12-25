@@ -7,6 +7,8 @@
     clippy::panic
 )]
 
+pub mod switches;
+
 use std::io::{BufRead, BufReader, Lines, Write};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -92,6 +94,10 @@ pub struct Session {
     pub engines: Vec<String>,
     /// The wall second its feed counts from.
     pub from: i64,
+    /// What it has said that is no frame and no place of a standby, and the last of those from each engine:
+    /// told when a session ends that a test still waits on.
+    said: Vec<String>,
+    last: std::collections::BTreeMap<String, String>,
 }
 
 impl Drop for Session {
@@ -116,19 +122,38 @@ pub fn signal(name: &str, process: &str) -> bool {
 impl Session {
     /// Starts a supervised session in `dir`, with what `more` asks of its supervisor.
     pub fn start(dir: &std::path::Path, more: &[&str], load: &[&str], last: &str) -> Self {
+        Self::start_from(dir, more, load, now(), last)
+    }
+
+    /// As [`Session::start`], with the feed counted from the wall second `from`.
+    pub fn start_from(
+        dir: &std::path::Path,
+        more: &[&str],
+        load: &[&str],
+        from: String,
+        last: &str,
+    ) -> Self {
         let mut args = vec!["--supervise", dir.to_str().unwrap()];
         args.extend(more);
-        let from = now();
         Self {
             supervisor: Engine::start(&args, load, &from, last),
             engines: Vec::new(),
             from: from.parse().unwrap(),
+            said: Vec::new(),
+            last: std::collections::BTreeMap::new(),
         }
     }
 
     /// Keeps the process of an engine the supervisor names.
     pub fn note(&mut self, line: &str) {
         let cells: Vec<&str> = line.split('\t').collect();
+        match cells[..] {
+            [from, word @ ("frame" | "follows"), ..] => {
+                let of = format!("{from} {word}");
+                self.last.insert(of, line.to_owned());
+            }
+            _ => self.said.push(line.to_owned()),
+        }
         if let ["engine", _, "serves" | "stands by", process] = cells[..] {
             if !self.engines.iter().any(|known| known == process) {
                 self.engines.push(process.to_owned());
@@ -138,17 +163,14 @@ impl Session {
 
     /// Reads on until a line of which `found` gives something.
     pub fn until<T>(&mut self, mut found: impl FnMut(&[&str]) -> Option<T>) -> T {
-        let mut said = Vec::new();
         loop {
-            let line = self.supervisor.lines.next();
-            // What it said other than its frames tells why it ended.
-            let line = line.unwrap_or_else(|| panic!("the session goes on: {said:#?}"));
+            let Some(line) = self.supervisor.lines.next() else {
+                let (said, last) = (&self.said, &self.last);
+                panic!("the session goes on: {said:#?} {last:#?}");
+            };
             let line = line.unwrap();
             self.note(&line);
             let cells: Vec<&str> = line.split('\t').collect();
-            if !matches!(cells[..], [_, "frame" | "follows", ..]) {
-                said.push(line.clone());
-            }
             if let Some(found) = found(&cells) {
                 return found;
             }

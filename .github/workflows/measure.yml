@@ -93,7 +93,7 @@ on:
         required: false
         default: 'false'
       view_ranges:
-        description: 'Run the drawn busiest minute of the real recorded hour at each view, "view:range" (conus or chicago, whole NM), comma separated, and give each one stage table and its declutter counters. Example: chicago:1,chicago:150,chicago:1000,conus:1000. The word alerts instead writes the tables of every alert the hour raises, on the development settings and on two presets (rows w4-21, w2-54)'
+        description: 'Run the drawn busiest minute of the real recorded hour at each view, "view:range" (conus or chicago, whole NM), comma separated, and give each one stage table and its declutter counters. Example: chicago:1,chicago:150,chicago:1000,conus:1000. The word alerts instead writes the tables of every alert the hour raises, on the development settings and on two presets (rows w4-21, w2-54). The word switch-drill instead runs the drill of 100 switches between two engines on the hour, and the time with no standby at 5, 15 and 60 minutes of session (row w5-04; the workflow is at its limit of 25 inputs, so it has none of its own)'
         required: false
         default: ''
       mci_real_hour:
@@ -112,7 +112,7 @@ permissions:
   contents: read
 jobs:
   scale-memory:
-    if: ${{ inputs.before_after == '' && !inputs.libc_compare && !inputs.nuisance && !inputs.alloc_whole && !inputs.response_limit && !inputs.coverage && !inputs.mci_real_hour && !inputs.tracking_card && !inputs.tag_audit && !inputs.pictures && inputs.view_ranges != 'alerts' }}
+    if: ${{ inputs.before_after == '' && !inputs.libc_compare && !inputs.nuisance && !inputs.alloc_whole && !inputs.response_limit && !inputs.coverage && !inputs.mci_real_hour && !inputs.tracking_card && !inputs.tag_audit && !inputs.pictures && inputs.view_ranges != 'alerts' && inputs.view_ranges != 'switch-drill' }}
     strategy:
       fail-fast: false
       matrix:
@@ -529,6 +529,57 @@ jobs:
           done
           exit "$status"
 
+  # Row w5-04: the switch drill on the real recorded hour.
+  switch-drill:
+    if: ${{ inputs.view_ranges == 'switch-drill' }}
+    # The hundred switches in five parts, and the time with no standby, each on a machine of its own.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ['0', '1', '2', '3', '4', aged]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Cache Rust dependencies and build outputs
+        # actions/cache v6.1.0, pinned to its verified upstream commit.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
+      - name: Fetch the real recorded hour
+        id: real-hour
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/real_hour.py fetch "$RUNNER_TEMP/real-hour" > "$RUNNER_TEMP/real-hour.path"
+          echo "clip=$(cat "$RUNNER_TEMP/real-hour.path")" >> "$GITHUB_OUTPUT"
+      - name: Drill switches between two engines on the real recorded hour
+        env:
+          OA_DRILL_CLIP: ${{ steps.real-hour.outputs.clip }}
+          PART: ${{ matrix.part }}
+        run: |
+          set -euo pipefail
+          only=a_hundred_switches_on_a_recorded_hour
+          if [ "$PART" = aged ]; then only=the_time_with_no_standby_grows_with_the_session; else export OA_DRILL_PART="$PART"; fi
+          # Said as it goes, so that a run ended by its time limit has what it measured.
+          cargo +1.89.0 test --release --locked -p oa-regional-measure --test serving_drill -- --ignored --nocapture --test-threads=1 --exact "$only" \
+            2>&1 | tee "$RUNNER_TEMP/drill.txt"
+      - name: The figures
+        if: always()
+        run: |
+          { echo '```'; grep -E '^(cores|switch|session|WRONG|UNHEARD|sounds|cutoffs|hang,|kill,|order,|abort,|test )' "$RUNNER_TEMP/drill.txt" | head -400; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
   # Row w2-43: the real recorded adsb.lol hour next to the synthetic worst case, on the head commit only.
   real-hour:
     if: ${{ inputs.real_hour }}
@@ -815,7 +866,7 @@ jobs:
   # next to the view it starts at, on the drawn busiest minute of the real recorded hour. Each view
   # gives its stage table with the declutter counters, wall time and peak memory.
   view-ranges:
-    if: ${{ inputs.view_ranges != '' && inputs.view_ranges != 'alerts' }}
+    if: ${{ inputs.view_ranges != '' && inputs.view_ranges != 'alerts' && inputs.view_ranges != 'switch-drill' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:

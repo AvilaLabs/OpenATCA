@@ -4,49 +4,12 @@
 
 mod common;
 
+use common::switches::{connect, enter};
 use common::{now, Engine, SMALL};
 use oa_display_interface as dif;
-use oa_display_stream::{Client, FromEngine};
-use oa_regional_session::entry_request::parse_request;
 use std::path::Path;
-use std::time::{Duration, Instant};
 
 const LAST: &str = "60";
-const LIMIT: Duration = Duration::from_secs(30);
-
-fn connect(path: &Path) -> Client {
-    let begun = Instant::now();
-    loop {
-        if let Ok(client) = Client::connect(path, 1) {
-            return client;
-        }
-        assert!(begun.elapsed() < LIMIT);
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-/// Makes the entry `line` as number `seq` with the claim given, and returns its final state and words.
-fn enter(client: &mut Client, seq: u64, line: &str, claim: (u32, [u8; 8])) -> (u8, String) {
-    let mut bytes = Vec::new();
-    let request = parse_request(line, seq, claim.0, claim.1).unwrap();
-    dif::encode_request(&request, &mut bytes).unwrap();
-    client.send_request(&bytes).unwrap();
-    let begun = Instant::now();
-    while begun.elapsed() < LIMIT {
-        let Some(FromEngine::Frame { frame, .. } | FromEngine::Newest { frame, .. }) =
-            client.receive().unwrap()
-        else {
-            panic!("{line}: the engine is gone");
-        };
-        let frame = dif::decode(&frame).unwrap().0;
-        let waits = [dif::ENTRY_RECORDING, dif::ENTRY_RECORDING_LATE];
-        let of = |it: &&dif::EntryResult| it.entry_seq == seq && !waits.contains(&it.state);
-        if let Some(result) = frame.entries.iter().find(of) {
-            return (result.state, result.text.as_str().to_owned());
-        }
-    }
-    panic!("{line}: no answer");
-}
 
 // Derivation: ALPHA signs in at the engine that is killed. SIGNOUT is taken only from a position someone is
 // signed in at, so the standby that takes it still had ALPHA there, and refuses the second one.

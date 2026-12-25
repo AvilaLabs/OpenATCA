@@ -2,5 +2,5 @@
   "id": "OA-REG-139",
   "function": "traffic_and_safety_status_display",
   "hazard_id": "HZ-DISPLAY-004",
-  "rationale": "A standby that goes on out of step, leaves a cutoff out, or repeats a frame number shows a picture that is not the live one and does not say so."
+  "rationale": "A standby that goes on out of step, leaves a cutoff out, repeats a frame number, or gives a picture older than one already shown, shows a picture that is not the live one and does not say so. Limit: a sound that began and was no longer due among the cutoffs not shown is not played. Its alert is in the first frame shown if it is still open, and the log holds it in any case. A sound still due at the newest cutoff is in that frame, with its first time."
 }

@@ -51,8 +51,12 @@ impl Live {
     }
 
     fn shown(&mut self, second: u32) -> Shown {
+        self.given(second, fed(&self.load, second))
+    }
+
+    fn given(&mut self, second: u32, batch: ReceiptBatch) -> Shown {
         let input = LogInput::Step {
-            batch: fed(&self.load, second),
+            batch,
             stamp: second_stamp(second),
         };
         let applied = self.log.apply(&mut self.runtime, &input);
@@ -83,6 +87,7 @@ struct Shown {
     number: u64,
     picture: (i64, String),
     statuses: String,
+    sounds: Vec<oa_display_interface::AuralEvent>,
 }
 
 impl Shown {
@@ -100,6 +105,7 @@ impl Shown {
                 ),
             ),
             statuses: statuses.collect::<Vec<_>>().join("|"),
+            sounds: frame.aural.clone(),
         }
     }
 }
@@ -119,7 +125,21 @@ fn standing_by(
     standing_by_within(dir, log, ordered, None)
 }
 
-/// As [`standing_by`], with at most `limits` records and bytes in each file of its log.
+/// As [`standing_by`], where each look at the time since it took over finds `look` more of it gone.
+fn standing_by_at(
+    dir: &Path,
+    log: &Path,
+    ordered: bool,
+    look: std::time::Duration,
+) -> (
+    std::sync::mpsc::Sender<ReceiptBatch>,
+    std::thread::JoinHandle<Ended>,
+) {
+    spawned(dir, log, ordered, None, look)
+}
+
+/// As [`standing_by`], with at most `limits` records and bytes in each file of its log. Every cutoff it
+/// steps is shown, as when a second has passed.
 fn standing_by_within(
     dir: &Path,
     log: &Path,
@@ -129,10 +149,24 @@ fn standing_by_within(
     std::sync::mpsc::Sender<ReceiptBatch>,
     std::thread::JoinHandle<Ended>,
 ) {
+    spawned(dir, log, ordered, limits, LONGEST_SILENT)
+}
+
+fn spawned(
+    dir: &Path,
+    log: &Path,
+    ordered: bool,
+    limits: Option<(u64, u64)>,
+    look: std::time::Duration,
+) -> (
+    std::sync::mpsc::Sender<ReceiptBatch>,
+    std::thread::JoinHandle<Ended>,
+) {
     let (log, own_dir) = (log.to_owned(), dir.join("standby"));
     let (heard, feed) = std::sync::mpsc::channel();
     let standby = std::thread::spawn(move || {
         crate::input_log_file::set_thread_limits(limits);
+        test_clock::each_look_takes(look);
         let mut frames = Vec::new();
         let closed = AtomicBool::new(false);
         let own = Own {
@@ -643,6 +677,123 @@ fn a_standby_that_goes_on_without_a_cutoff_of_its_feed_says_so_in_its_first_fram
     let said = "UPDATES MISSED AT THE ENGINE CHANGE - REPORT TO TECHNICIAN";
     assert!(frames[0].statuses.contains(said), "{}", frames[0].statuses);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A standby of a live log of 2 cutoffs whose feed has given 1 to `heard` when its engine dies, with each
+/// look at the time since it took over `look` further on. Returns the cutoffs whose frames it showed,
+/// each with the picture of a session nobody interrupted, and those of its log.
+fn taken_over(name: &str, heard: u32, look: std::time::Duration) -> (Vec<u32>, u64) {
+    let (shown, due, logged) = taken_over_fed(name, heard, look, fed);
+    let shown = shown.iter().map(|shown| {
+        let at = due.iter().position(|due| due.picture == shown.picture);
+        u32::try_from(at.unwrap()).unwrap() + 1
+    });
+    (shown.collect(), logged)
+}
+
+/// As [`taken_over`], with `give` the feed. Returns the frames it showed, those of the session nobody
+/// interrupted, one for each cutoff, and the cutoffs of its log.
+fn taken_over_fed(
+    name: &str,
+    heard: u32,
+    look: std::time::Duration,
+    give: fn(&ScaleLoad, u32) -> ReceiptBatch,
+) -> (Vec<Shown>, Vec<Shown>, u64) {
+    let (dir, _) = written(name);
+    let whole = dir.join("whole");
+    std::fs::create_dir(&whole).unwrap();
+    let mut uninterrupted = Live::new(&whole);
+    let due: Vec<_> = (1..=heard)
+        .map(|second| uninterrupted.given(second, give(&uninterrupted.load, second)))
+        .collect();
+    let mut live = Live::new(&dir);
+    let (feed, standby) = standing_by_at(&dir, &live.path, false, look);
+    for second in 1..=heard {
+        feed.send(give(&live.load, second)).unwrap();
+    }
+    (1..=2).for_each(|second| {
+        live.given(second, give(&live.load, second));
+    });
+    drop(live.log);
+    drop(feed);
+    let (ended, frames) = standby.join().unwrap();
+    let ended = ended.unwrap();
+    assert_eq!(ended.took_over, Some(u64::from(heard) - 2), "{ended:?}");
+    let own = dir.join("standby").join(LOG_FILE);
+    let again = follow(runtime(LoadVariant::Conus), &own, &dir.join("again")).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    (frames, due, again.cutoffs)
+}
+
+/// As [`fed`], where one aircraft states a general emergency from the fourth second on.
+fn fed_an_emergency(load: &ScaleLoad, second: u32) -> ReceiptBatch {
+    let mut batch = fed(load, second);
+    if second == 4 {
+        let (at, sequence) = (batch.receipt_ns, (u64::from(second) + 1) << 20);
+        // One that reports every second, so its track is confirmed by then.
+        let heard = |second| {
+            let events = load.batch(second).unwrap().events.into_iter();
+            events
+                .map(|event| event.identity.aircraft_address)
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        let (one, two, three) = (heard(1), heard(2), heard(3));
+        let often = one.iter().find(|a| two.contains(a) && three.contains(a));
+        let line = format!(
+            "v1\t{at}\t{at}\t{sequence}\tSURVEILLANCE\t{:032x}\t{:06X}\tZAU1\tEMERGENCY\t1",
+            0,
+            often.unwrap()
+        );
+        let row = crate::input::parse_event_line_into(&line, &mut batch.route_text);
+        batch.events.push(row.unwrap());
+    }
+    batch
+}
+
+// Derivation: the live log ends at cutoff 2 and the feed has given 6. An emergency stated at cutoff 4,
+// which is kept back, starts its sound there; at 6 it is still stated. The one frame shown, that of 6,
+// has the sound going on, with the time of cutoff 4: a display that was not given the start has it.
+// REQ: OA-REG-139
+#[test]
+fn a_sound_that_began_in_a_cutoff_kept_back_is_in_the_first_frame_shown_with_its_first_time() {
+    use oa_display_interface::{AURAL_CONTINUING, AURAL_START};
+    let name = "standby-sound";
+    let (shown, due, logged) = taken_over_fed(name, 6, std::time::Duration::ZERO, fed_an_emergency);
+    let phases = |frame: &Shown| frame.sounds.iter().map(|e| e.phase).collect::<Vec<_>>();
+    assert_eq!(phases(&due[2]), Vec::<u8>::new());
+    assert_eq!(phases(&due[3]), [AURAL_START]);
+    assert_eq!((shown.len(), logged), (1, 6));
+    assert_eq!(shown[0].picture, due[5].picture);
+    assert_eq!(phases(&shown[0]), [AURAL_CONTINUING]);
+    assert_eq!(shown[0].sounds[0].start_ns, due[3].sounds[0].start_ns);
+}
+
+// Derivation: the live log ends at cutoff 2 and the feed has given 6, so the standby steps and logs 3 to
+// 6. The engine that died can have shown any of them, so the first frame to go out is that of 6, the
+// newest held: without the rule it is that of 3, older than what a display may have had. No time passes.
+// REQ: OA-REG-139
+#[test]
+fn a_standby_behind_its_feed_logs_every_cutoff_and_shows_the_newest_first() {
+    let (shown, logged) = taken_over("standby-newest", 6, std::time::Duration::ZERO);
+    assert_eq!((shown, logged), (vec![6], 6));
+}
+
+// Derivation: as above with 0.4 s for each cutoff judged. At 3 and 4 less than a second has passed, at 5
+// it is 1.2 s: that frame goes out though 6 is held, and so does every one after it.
+// REQ: OA-REG-139
+#[test]
+fn a_standby_slow_to_catch_up_shows_a_frame_once_a_second_has_passed() {
+    let look = std::time::Duration::from_millis(400);
+    let (shown, logged) = taken_over("standby-slow", 6, look);
+    assert_eq!((shown, logged), (vec![5, 6], 6));
+}
+
+// Derivation: the live log has all the feed had given but the next cutoff, 3, which is the first shown.
+// REQ: OA-REG-139
+#[test]
+fn a_standby_in_step_shows_the_next_cutoff_first() {
+    let (shown, logged) = taken_over("standby-in-step", 3, std::time::Duration::ZERO);
+    assert_eq!((shown, logged), (vec![3], 3));
 }
 
 /// What a standby holds that has the live log to second 2 when its feed gives 23 cutoffs.

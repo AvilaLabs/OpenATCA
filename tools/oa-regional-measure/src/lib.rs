@@ -34,6 +34,7 @@ pub mod scale_tracking_causes;
 #[cfg(test)]
 mod scale_tracking_causes_tests;
 pub mod serving;
+pub mod serving_feed;
 pub mod supervisor;
 pub mod update_summary;
 pub mod whole_nas;

@@ -815,8 +815,8 @@ fn a_standby_waits_through_a_cut_link_and_a_dead_keeper_and_takes_over_from_a_de
     let fed = load(30);
     let at = Arc::new(AtomicI64::new(0));
     let (log, own_dir, theirs) = (dir.at("copy").join(LOG), dir.at("standby"), Arc::clone(&at));
+    let last = fed.batch(18).unwrap().receipt_ns;
     let standby = std::thread::spawn(move || {
-        let mut shown = 0;
         let closed = AtomicBool::new(false);
         let own = Own {
             feed,
@@ -825,9 +825,9 @@ fn a_standby_waits_through_a_cut_link_and_a_dead_keeper_and_takes_over_from_a_de
             closed: &closed,
             taken: &mut || (),
             shown: &mut |_, applied| {
-                assert!(applied.frame.is_some());
-                shown += 1;
-                closed.store(shown == 5, Ordering::Release);
+                // The cutoffs before the newest held are stepped and not shown (OA-REG-139).
+                let frame = applied.frame.as_ref().unwrap();
+                closed.store(frame.surveillance.time_ns == last, Ordering::Release);
             },
             old_chain: None,
             cover: &|| Some(Cover::FULL),
@@ -865,7 +865,7 @@ fn a_standby_waits_through_a_cut_link_and_a_dead_keeper_and_takes_over_from_a_de
         "{}",
         followed.text()
     );
-    assert_eq!((followed.cutoffs, followed.took_over), (12, Some(5)));
+    assert_eq!((followed.cutoffs, followed.took_over), (12, Some(6)));
 }
 
 /// The age of each byte of the log when it came to the copy: from the looks at both, at which a length

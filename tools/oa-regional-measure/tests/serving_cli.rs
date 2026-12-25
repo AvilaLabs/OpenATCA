@@ -5,12 +5,12 @@
 mod common;
 
 use common::{now, Engine, Frame, Session, SMALL};
+use oa_regional_measure::serving::served_runtime;
 use oa_regional_session::host_faults::CLASS_SUPERVISOR;
 use oa_regional_session::input_log::{LogInput, StreamReader};
 use oa_regional_session::input_log_file::open_log;
 use oa_regional_session::runtime::regional_adaptation_sha256;
 use oa_regional_session::scale_load::LoadVariant;
-use oa_regional_session::scale_run::{centre_for, new_runtime, profile_for};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -48,16 +48,40 @@ fn in_step(name: &str) -> (PathBuf, Engine, Engine, Frame) {
     (dir, live, standby, last)
 }
 
-/// Whether a standby may begin at `first` when the last frame of the engine before it was `last`. An engine
-/// shows a frame and does not wait for its record, so one killed in between leaves that cutoff to be made
-/// again.
-fn follows_on(first: i64, last: i64, killed: bool) -> bool {
-    first == last + 1 || (killed && first == last)
+/// The receipt second of each cutoff the log at `path` holds.
+fn steps(path: &Path) -> Vec<i64> {
+    let adaptation = adaptation();
+    let mut records = StreamReader::new(open_log(path).unwrap(), &adaptation).unwrap();
+    let mut steps = Vec::new();
+    // A record the engine is writing now, or was when it died, ends the reading.
+    while let Ok(Some((_, input))) = records.next_record() {
+        if let LogInput::Step { batch, .. } = input {
+            steps.push(batch.receipt_ns / 1_000_000_000);
+        }
+    }
+    steps
 }
 
-/// The frames of the standby to its end follow `last` with no cutoff left out, the first under a new number
-/// and inside the limit.
-fn assert_goes_on(mut standby: Engine, last: Frame, killed: bool) {
+/// The adaptation of the session these tests serve, as its log names it.
+fn adaptation() -> [u8; 32] {
+    let runtime = served_runtime(LoadVariant::Conus, false).unwrap();
+    regional_adaptation_sha256(&runtime)
+}
+
+/// The log at `path` leaves no cutoff out, and ends at `last` or later.
+fn assert_no_cutoff_left_out(path: &Path, last: i64) {
+    let steps = steps(path);
+    assert!(
+        steps.windows(2).all(|pair| pair[1] == pair[0] + 1),
+        "{steps:?}"
+    );
+    assert!(steps.last() >= Some(&last), "{steps:?}");
+}
+
+/// The frames of the standby, whose log is `log`, to its end: none is older than `last`, the newest the
+/// engine before showed, and they follow each other with none left out or shown twice, the first under
+/// a new number and inside the limit. Its log leaves no cutoff out.
+fn assert_goes_on(mut standby: Engine, last: Frame, log: &Path) {
     let mut said = Vec::new();
     let mut frames = Vec::new();
     while let Some(frame) = standby.frame(&mut said) {
@@ -72,15 +96,17 @@ fn assert_goes_on(mut standby: Engine, last: Frame, killed: bool) {
     println!("gap\t{gap} ms\ttaken\t{} ms", taken - last.made_ms);
     assert!(gap < GAP_LIMIT_MS, "{gap} ms");
     assert!(frames[0].number > last.number + (1 << 20));
-    let first = frames[0].second;
-    assert!(follows_on(first, last.second, killed), "{first} {last:?}");
-    for (frame, due) in frames.iter().zip(first..) {
+    // The last one shown comes again when the log did not have it (OA-REG-139).
+    assert!(frames[0].second >= last.second, "{:?} {last:?}", frames[0]);
+    for (frame, due) in frames.iter().zip(frames[0].second..) {
         assert_eq!(frame.second, due);
     }
+    assert_no_cutoff_left_out(log, frames[frames.len() - 1].second);
 }
 
 // Derivation: the session is killed right after a frame, with the standby in step. The feed goes on, so
-// the next cutoff is due within a second, and the standby makes every frame from the one after the last.
+// the next cutoff is due within a second. The standby makes every cutoff, and its frames go on from the
+// newest it holds: the last one shown again when the kill came before its record, and never an older one.
 // REQ: OA-REG-139
 #[test]
 fn a_killed_session_is_taken_over_by_its_standby_with_no_cutoff_left_out() {
@@ -90,7 +116,7 @@ fn a_killed_session_is_taken_over_by_its_standby_with_no_cutoff_left_out() {
     while let Some(frame) = live.frame(&mut Vec::new()) {
         last = frame;
     }
-    assert_goes_on(standby, last, true);
+    assert_goes_on(standby, last, &dir.join("own").join("session.oalog"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -106,7 +132,7 @@ fn an_ordered_switch_closes_the_session_and_the_standby_goes_on() {
         last = frame;
     }
     assert_eq!(live.child.wait().unwrap().code(), Some(0));
-    assert_goes_on(standby, last, false);
+    assert_goes_on(standby, last, &dir.join("own").join("session.oalog"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -140,10 +166,7 @@ fn a_supervised_session_goes_on_by_its_standby_past_a_hang_a_kill_an_order_and_t
         let gap = first.1 - last.1;
         println!("gap\t{gap} ms");
         assert!(gap < GAP_LIMIT_MS, "engine {number}: {gap} ms");
-        assert!(
-            follows_on(first.0, last.0, true),
-            "{number}: {first:?} {last:?}"
-        );
+        assert!(first.0 >= last.0, "engine {number}: {first:?} {last:?}");
     }
     session.until(|cells| (cells[0] == "3" && cells[1] == "follows").then_some(()));
     // Read before the order: the second engine may be closed before it makes another.
@@ -164,15 +187,16 @@ fn a_supervised_session_goes_on_by_its_standby_past_a_hang_a_kill_an_order_and_t
         }
         _ => None,
     });
-    assert_eq!(first.0, last.0 + 1);
+    assert!(first.0 >= last.0, "{first:?} {last:?}");
     assert!(first.1 - last.1 < GAP_LIMIT_MS);
+    // The third engine's log holds the session from its start, through all three switches.
+    assert_no_cutoff_left_out(&dir.join("3").join("session.oalog"), first.0);
 
     session.supervisor.child.kill().unwrap();
     session.supervisor.child.wait().unwrap();
     let log = dir.join("3").join("session.oalog");
     // It goes on, and tells its display that nothing would end it if it hung.
-    let runtime = new_runtime(centre_for(LoadVariant::Conus), profile_for(false), false).unwrap();
-    let adaptation = regional_adaptation_sha256(&runtime);
+    let adaptation = adaptation();
     let begun = Instant::now();
     while !says_no_supervisor(&log, &adaptation) {
         assert!(begun.elapsed() < Duration::from_secs(20), "it stopped");

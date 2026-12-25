@@ -228,10 +228,23 @@ fn a_standby_takes_entries_with_the_sign_in_kept_and_an_entry_not_sent_is_in_for
         "ASSIGNED 19000",
     ];
     let taken = std::cell::Cell::new(0);
+    let in_force = std::cell::Cell::new(false);
+    let own_dir = dir.join("standby");
+    let chain = own_dir.join(ENTRY_AUDIT_FILE);
     let mut take = |to: &mut Vec<FromDisplay>| {
         // The disk is given time to take the records: the cutoffs do not wait for the clock here.
         std::thread::sleep(Duration::from_millis(50));
         let next = taken.get();
+        taken.set(next + 1);
+        // The last entry is in force at the cutoff after it was given, where its record is made. At the
+        // second look from then the writer has the record, and no cutoff goes on until it is on the chain.
+        if next == entries.len() + 1 {
+            wait_on_chain(&chain, "SetAssignedAltitude(19000)");
+        }
+        // It is in force once the record is synced too, which a slow disk takes longer over.
+        if next > entries.len() + 1 && !in_force.get() {
+            std::thread::sleep(Duration::from_millis(500));
+        }
         if let Some(line) = entries.get(next) {
             let claim = if *line == "ACTOR 1" {
                 (0, [0; 8])
@@ -239,7 +252,6 @@ fn a_standby_takes_entries_with_the_sign_in_kept_and_an_entry_not_sent_is_in_for
                 claim
             };
             to.push(entry(3, 900 + next as u64, line, claim));
-            taken.set(next + 1);
         }
     };
     let mut rebuilt = runtime();
@@ -251,6 +263,8 @@ fn a_standby_takes_entries_with_the_sign_in_kept_and_an_entry_not_sent_is_in_for
     }
     drop(heard);
     let mut shown = Vec::new();
+    // All twenty are held, and what each frame shows is read: as when a second has passed.
+    crate::standby::test_clock::each_look_takes(Duration::from_secs(1));
     let own = Own {
         feed,
         at: &mut |_| (),
@@ -260,12 +274,12 @@ fn a_standby_takes_entries_with_the_sign_in_kept_and_an_entry_not_sent_is_in_for
         shown: &mut |runtime, _| {
             let results = runtime.presentation_frame().unwrap().entries.clone();
             let holder = regional_signin_holder(runtime, 1);
+            in_force.set(assigned(runtime) == Some(19_000));
             shown.push((assigned(runtime), holder, results));
         },
         old_chain: None,
         cover: &|| None,
     };
-    let own_dir = dir.join("standby");
     let followed = stand_by_console(rebuilt, &died.join(LOG_FILE), &own_dir, own, console);
     let followed = followed.unwrap();
     assert!(followed.in_step(), "{}", followed.text());
@@ -289,6 +303,16 @@ fn a_standby_takes_entries_with_the_sign_in_kept_and_an_entry_not_sent_is_in_for
     let third = crate::standby::follow(again, &log, &dir.join("third")).unwrap();
     assert!(third.in_step(), "{}", third.text());
     let _ = fs::remove_dir_all(dir);
+}
+
+/// Waits until the entry audit chain at `chain` holds a record that says `what`.
+fn wait_on_chain(chain: &Path, what: &str) {
+    let until = Instant::now() + Duration::from_secs(10);
+    let holds = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).contains(what);
+    while !oa_sealed::read(chain).is_ok_and(holds) {
+        assert!(Instant::now() < until, "{what} is not on the chain");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// Whether DISPLAY NOT PRESENTING stands in each frame, over `cutoffs` cutoffs with no report.
@@ -630,7 +654,8 @@ fn taken_over(
     died: &Path,
     feed: &mut std::vec::IntoIter<ReceiptBatch>,
 ) -> Vec<Vec<EntryResult>> {
-    let mut take = |_: &mut Vec<FromDisplay>| std::thread::sleep(Duration::from_millis(20));
+    // Ten cutoffs behind one sync stop a log: a slow disk has time for one.
+    let mut take = |_: &mut Vec<FromDisplay>| std::thread::sleep(Duration::from_millis(150));
     let mut rebuilt = adapted();
     let model = crate::cli::ModelSource::Synthetic;
     let console = Console::new(&mut rebuilt, model, None, &mut take).unwrap();
@@ -640,6 +665,8 @@ fn taken_over(
     }
     drop(heard);
     let mut shown = Vec::new();
+    // All are held, and what each frame shows is read: as when a second has passed.
+    crate::standby::test_clock::each_look_takes(Duration::from_secs(1));
     let own = Own {
         feed: from_feed,
         at: &mut |_| (),

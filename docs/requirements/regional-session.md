@@ -1031,6 +1031,16 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     A cutoff in the log is not stepped again, whether or not its frame was seen. A live engine does not wait for the record of a cutoff before it shows
     the frame, so one killed in between leaves that cutoff to be stepped again: a display then has it twice, under two numbers, and never not at all. When the feed gave more than it holds before the log had them, as while a late
     standby catches up, it goes on and its report says that the session lacks some.
+  - **What it shows first.** Both engines hear the same feed, so the one before cannot have shown a cutoff newer than the newest the feed has given. The standby steps and logs every
+    cutoff it holds, in order, but shows none while it holds a newer one (`Own::shown`): its first frame is of the newest cutoff held, and every later one goes out. So a display is given no
+    picture older than one it has had, though the log lacked cutoffs that were shown, as on a slow disk (OA-REG-078). The newest cutoff the lost engine showed can come again, under a
+    higher number; it is the same picture and does no harm. Limit: a sound that began and was no longer due among the
+    cutoffs not shown is not played. Its alert is in the first frame shown if it is still open, and the log holds it in any case. A sound still due at the newest cutoff is in that frame, with its
+    first time. Limit: when 1 s has passed since `taken` and nothing has gone out (`LONGEST_SILENT`), the next frame goes out though a newer
+    cutoff is held, as a long silence is worse than a short step back; a display can then be given a picture older than one it has had. That is a standby about 6 cutoffs behind at
+    10,000 aircraft. Limit: a feed that reaches the standby later than it reached the lost engine is not covered.
+  - **The program's session.** Conflict alert is on the switch drill's preset, in every engine alike. `--feed-clip FILE S` makes a recorded ADS-B clip the feed from its second S, with a
+    flight's plan and handoffs, in place of the synthetic load. Limit: an engine reads the clip up to S before it hears it, so one started close to a cutoff it needs can miss it.
   - **The time it takes.** From the last frame of the old engine to the first of the new one at a display, the limit is 5 s. An engine that aborts is the slowest of those that are gone, 3.4 s when each part is at its slowest:
     1.2 s to the free lock while the system writes the core dump (measured, OA-REG-138), up to 1.0 s to the next cutoff, 0.8 s for the two writes that make the standby the one that serves (reasoned, twice
     0.4 s, over the slowest 0.32 s wait for a disk measured), 0.16 s for the first frame (the slowest measured on an hour of the whole NAS, drawn) and 0.2 s for a display to connect again (reasoned). A killed one
@@ -1053,7 +1063,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     program, which steps the synthetic feed alone. A display finds the standby at the same path (OA-DIF-056) when it connects again (OA-DIF-057). The time from the last frame to the first new one is held under 5 s by the test, for a
     small session on one machine.
   - **Source.** Ours.
-  - **Tests.** `src/standby_tests.rs`, `src/standby_entry_tests.rs`, `src/operator_served_tests.rs`, `src/presentation_tests.rs`, `tools/oa-regional-measure/tests/serving_cli.rs`.
+  - **Tests.** `src/standby_tests.rs`, `src/standby_entry_tests.rs`, `src/operator_served_tests.rs`, `src/presentation_tests.rs`, `tools/oa-regional-measure/tests/serving_cli.rs`,
+    `tools/oa-regional-measure/tests/serving_drill.rs`.
 - **OA-REG-140** A supervisor keeps a session served by two engines on one machine: `regional-scale-load --supervise DIR --feed-from UNIX_S` starts one that serves and one that
   stands by (OA-REG-139), and after each switch a new one that stands by for the next. Each engine has its log in a folder of its own, `DIR/<number>`,
   and all offer their frames at the one path of `--displays` (OA-DIF-056).

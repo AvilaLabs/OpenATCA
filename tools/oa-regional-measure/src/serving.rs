@@ -1,7 +1,8 @@
 //! A session served as it happens, and the standby that takes it over (OA-REG-139). Shell (B1, B3, B7).
 //!
-//! Two processes on one machine hear the same feed: the synthetic load, one cutoff a second of the wall
-//! clock. `--serve LOG` steps it and logs it. `--standby LOG DIR` follows that log, and with
+//! Two processes on one machine hear the same feed: the synthetic load, or with `--feed-clip FILE S` a
+//! recorded clip from its second S ([`crate::serving_feed`]), one cutoff a second of the wall clock, on
+//! the conflict alert preset of the switch drill. `--serve LOG` steps it and logs it. `--standby LOG DIR` follows that log, and with
 //! `--feed-from` hears the feed as well and goes on when the first process is gone.
 //!
 //! Each says one line for a frame it has made, with the wall clock when it was made: `frame`, its number,
@@ -18,6 +19,7 @@
 //! `--controllers` signed in if it is given, and has the other files of its console beside its log.
 
 use crate::offer::{where_line, Offer};
+use crate::serving_feed::{cutoffs, Hearer, Source};
 use oa_display_stream::IncomingKind;
 use oa_regional_session::cli::ModelSource;
 use oa_regional_session::commands::read_stamp;
@@ -26,8 +28,8 @@ use oa_regional_session::input_log::{Applied, Evidence};
 use oa_regional_session::input_log_file::FileLog;
 use oa_regional_session::operator::served::{Console, FromDisplay, Said};
 use oa_regional_session::runtime::{regional_adaptation_sha256, RegionalRuntime};
-use oa_regional_session::scale_load::{LoadSpec, ScaleLoad};
-use oa_regional_session::scale_run::{centre_for, new_runtime, profile_for};
+use oa_regional_session::scale_load::{LoadSpec, LoadVariant};
+use oa_regional_session::scale_run::{centre_for, new_runtime_with_ca_preset, profile_for};
 use oa_regional_session::standby::{serve, stand_by, stand_by_console, Own};
 use oa_regional_session::ReceiptBatch;
 use std::io::Write;
@@ -37,6 +39,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, SyncSender};
 use std::sync::Arc;
 use std::time::Duration;
+
+/// The conflict alert preset of a served session: that of the switch drill's engines, one box over the
+/// whole world.
+const PRESET: &[u8] = b"OACA-PRESET-1\nfacility=ZAU\ndefault=box,-900000000,900000000,-1800000000,1800000000,-2000,60000,9260,1000\nmax_alert_suppression_ns=60000000000\nallow_military_group_suppression=true\ninhibit_max_duration_ns=120000000000\ninhibit_max_start_ahead_ns=0\ninhibit_max_extent_e7=50000000\n";
+
+/// The runtime of a served session, which has had no input. A standby's must be built as its live
+/// session's was, or it refuses the log.
+pub fn served_runtime(variant: LoadVariant, render: bool) -> Result<RegionalRuntime, String> {
+    let (view, profile) = (centre_for(variant), profile_for(render));
+    new_runtime_with_ca_preset(view, profile, false, PRESET)
+}
 
 /// What a supervisor says to the engine that serves: whether a standby in step is there.
 pub(crate) const STANDBY: &str = "standby";
@@ -62,6 +75,8 @@ pub struct ServingArgs {
     /// The first cutoffs of the feed come faster than one a second: how many, and the milliseconds
     /// from one to the next.
     feed_fast: Option<(u32, u32)>,
+    /// A recorded clip is the feed, from this second of it, in place of the synthetic load.
+    feed_clip: Option<(PathBuf, u32)>,
 }
 
 impl ServingArgs {
@@ -91,6 +106,11 @@ impl ServingArgs {
                 let given = number().zip(number());
                 self.feed_fast = Some(given.ok_or("--feed-fast needs MS and CUTOFFS")?);
             }
+            "--feed-clip" => {
+                let file = rest.next().map(PathBuf::from);
+                let given = file.zip(rest.next().and_then(|text| text.parse().ok()));
+                self.feed_clip = Some(given.ok_or("--feed-clip needs FILE and FROM_S")?);
+            }
             _ => return Ok(false),
         }
         Ok(true)
@@ -102,7 +122,17 @@ impl ServingArgs {
         // standby of a session with displays has them too, so both draw.
         let render = render || self.displays.is_some();
         let fast = self.feed_fast.unwrap_or_default();
-        let feed = || self.feed_from.map(|from| feed(load, (from, fast), last));
+        let source = match &self.feed_clip {
+            Some((path, from_s)) => Source::Clip {
+                path: path.clone(),
+                from_s: *from_s,
+            },
+            None => Source::Load(load),
+        };
+        let feed = || {
+            let from = self.feed_from;
+            from.map(|from| feed(source.clone(), (from, fast), last))
+        };
         let ended = if let Some(dir) = &self.supervise {
             self.supervised(dir, load, last, render)
         } else if let Some(log) = &self.serve {
@@ -148,7 +178,7 @@ impl ServingArgs {
     ) -> Result<ExitCode, String> {
         let displays = self.displays.as_deref();
         let offer = Offer::start(displays)?;
-        let mut runtime = new_runtime(centre_for(load.variant), profile_for(render), false)?;
+        let mut runtime = served_runtime(load.variant, render)?;
         let mut take = |to: &mut Vec<FromDisplay>| said(&offer, to);
         let console = self.console(&mut runtime, &mut take)?;
         let (told, says) = (Told::listen(self.supervised), Says::new());
@@ -189,7 +219,7 @@ impl ServingArgs {
     ) -> Result<ExitCode, String> {
         // One with no feed makes no frame.
         let displays = self.displays.as_ref().filter(|_| feed.is_some());
-        let mut runtime = new_runtime(centre_for(load.variant), profile_for(render), false)?;
+        let mut runtime = served_runtime(load.variant, render)?;
         let offer = Offer::default();
         let mut take = |to: &mut Vec<FromDisplay>| said(&offer, to);
         // One with no feed follows the entries, so it needs the same controllers.
@@ -254,16 +284,21 @@ impl ServingArgs {
         ] {
             options.extend([name.to_owned(), value]);
         }
+        let text = |name: &str, path: &Path| {
+            let path = path.to_str().map(str::to_owned);
+            path.ok_or_else(|| format!("{name} needs a path in UTF-8"))
+        };
         for (name, path) in [
             ("--displays", &self.displays),
             ("--controllers", &self.controllers),
         ] {
             if let Some(path) = path {
-                let path = path
-                    .to_str()
-                    .ok_or(format!("{name} needs a path in UTF-8"))?;
-                options.extend([name.to_owned(), path.to_owned()]);
+                options.extend([name.to_owned(), text(name, path)?]);
             }
+        }
+        if let Some((path, from_s)) = &self.feed_clip {
+            let name = "--feed-clip";
+            options.extend([name.to_owned(), text(name, path)?, from_s.to_string()]);
         }
         if let Some((ms, cutoffs)) = self.feed_fast {
             options.extend([
@@ -278,26 +313,26 @@ impl ServingArgs {
     }
 }
 
-/// The load as a feed that does not wait for whoever hears it: cutoff `n` comes `n` seconds after the
+/// The source as a feed that does not wait for whoever hears it: cutoff `n` comes `n` seconds after the
 /// wall second `from`, but the first ones as [`ServingArgs::feed_fast`] says. One that has passed is not
 /// given again.
-fn feed(load: LoadSpec, (from, fast): (i64, (u32, u32)), last: u32) -> Receiver<ReceiptBatch> {
+fn feed(source: Source, (from, fast): (i64, (u32, u32)), last: u32) -> Receiver<ReceiptBatch> {
     let (heard, feed) = channel();
     std::thread::spawn(move || {
-        let load = ScaleLoad::new(load);
-        for second in 1..=last {
-            let due_ms = from.saturating_mul(1_000).saturating_add(due(second, fast));
-            let Ok(wait) = u64::try_from(due_ms.saturating_sub(read_stamp().wall_ms)) else {
-                continue;
-            };
-            std::thread::sleep(Duration::from_millis(wait));
-            // A load that cannot give its cutoff ends the feed, as a feed that is lost does.
-            let Ok(batch) = load.batch(second) else {
-                return;
-            };
-            if heard.send(batch).is_err() {
-                return;
-            }
+        let mut wanted = |n: u32| {
+            let due_ms = from.saturating_mul(1_000).saturating_add(due(n, fast));
+            let wait = u64::try_from(due_ms.saturating_sub(read_stamp().wall_ms));
+            wait.map(|wait| std::thread::sleep(Duration::from_millis(wait)))
+                .is_ok()
+        };
+        let mut take = |batch: ReceiptBatch| heard.send(batch).is_ok();
+        let hearer = Hearer {
+            wanted: &mut wanted,
+            take: &mut take,
+        };
+        // A source that cannot give its cutoffs ends the feed, as a feed that is lost does.
+        if let Err(why) = cutoffs(&source, last, hearer) {
+            eprintln!("regional-scale-load: feed: {why}");
         }
     });
     feed

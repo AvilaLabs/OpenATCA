@@ -30,7 +30,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long the standby sleeps at the end of the live log before it looks for more. A cutoff comes
 /// each second, so this adds little to how far the standby is behind and costs little when idle.
@@ -40,6 +40,10 @@ const TAIL_POLL: Duration = Duration::from_millis(2);
 /// its engine is lost. The log is up to 10 s behind the picture on a slow disk (`durable_sync`), an
 /// engine that hangs is given up after 2.5 s, and a switch takes less than 5.
 const HELD_CUTOFFS: usize = 20;
+
+/// How long after a takeover nothing may be shown while newer cutoffs than the one just stepped are
+/// held: past it a longer silence is worse than a picture a little older than the last one shown.
+const LONGEST_SILENT: Duration = Duration::from_secs(1);
 
 /// The standby's own log, in its directory.
 pub const LOG_FILE: &str = "session.oalog";
@@ -100,6 +104,15 @@ impl Held<'_> {
         }
     }
 
+    /// Takes what the feed has by now, giving none up, and says whether a cutoff is held behind the one
+    /// last given out. For a session that has gone on.
+    fn newer_held(&mut self) -> bool {
+        while let Ok(batch) = self.feed.try_recv() {
+            self.cutoffs.push_back(batch);
+        }
+        !self.cutoffs.is_empty()
+    }
+
     /// The next cutoff after `last`, waited for; none when the feed has ended.
     fn next_after(&mut self, last: Option<i64>) -> Option<ReceiptBatch> {
         loop {
@@ -129,6 +142,30 @@ impl Held<'_> {
     }
 }
 
+/// Which of the cutoffs stepped after a takeover are shown (OA-REG-139). Both engines hear the same
+/// feed, so the one before cannot have shown a cutoff newer than the newest the feed has given: while
+/// a newer one is held, a frame may be of an older picture than a display has had, and is kept back.
+struct Newest {
+    taken: Instant,
+    /// A frame has gone out: every later one does.
+    out: bool,
+}
+
+impl Newest {
+    fn shows(&mut self, newer_held: bool) -> bool {
+        self.out = self.out || !newer_held || since(self.taken) >= LONGEST_SILENT;
+        self.out
+    }
+}
+
+#[cfg(not(test))]
+fn since(taken: Instant) -> Duration {
+    taken.elapsed()
+}
+
+#[cfg(test)]
+use test_clock::since;
+
 /// What a feed has for a session that looks at it between entries.
 // A7.2: cold enum, size guard waived; one per look.
 pub(crate) enum Next {
@@ -152,6 +189,8 @@ pub struct Own<'a> {
     /// Called once the session is this standby's, which no other can then take, and before anything else is
     /// done: up to a second before the first frame. What displays connect to is opened here.
     pub taken: &'a mut dyn FnMut(),
+    /// Given each frame it makes once it serves, but not those of cutoffs it steps to catch up with its
+    /// feed ([`LONGEST_SILENT`]).
     pub shown: &'a mut dyn FnMut(&RegionalRuntime, &Applied),
     /// The entry audit chain of the live engine, for one that has a chain: a record it holds and its log
     /// does not is carried to the standby's own.
@@ -517,6 +556,16 @@ fn stand_by_for(
             // Only here: one with no feed that took the name would keep it from one that has a feed.
             succeed(log, &own_log)?;
             taken();
+            let mut newest = Newest {
+                taken: Instant::now(),
+                out: false,
+            };
+            let newer = Cell::new(false);
+            let mut shown = |runtime: &RegionalRuntime, applied: &Applied| {
+                if newest.shows(newer.get()) {
+                    shown(runtime, applied);
+                }
+            };
             let beside = log.with_file_name(ENTRY_AUDIT_FILE);
             let old_chain = old_chain.or(console.is_some().then_some(beside.as_path()));
             let last = carried.last_receipt_ns;
@@ -529,13 +578,21 @@ fn stand_by_for(
                     let served = console.go_on(runtime, copy, own_dir, carried.console)?;
                     let mut next = |wait| match held.next_within(last, wait) {
                         _ if closed() => Next::Ended,
+                        Next::Cutoff(batch) => {
+                            newer.set(held.newer_held());
+                            Next::Cutoff(batch)
+                        }
                         next => next,
                     };
-                    served.watched_by(watch).run(&mut next, shown, cover)?
+                    served.watched_by(watch).run(&mut next, &mut shown, cover)?
                 }
                 None => {
-                    let next = || held.next_after(last).filter(|_| !closed());
-                    let cutoffs = serve(&mut runtime, &mut copy, watch, next, shown, cover);
+                    let next = || {
+                        let batch = held.next_after(last).filter(|_| !closed());
+                        newer.set(held.newer_held());
+                        batch
+                    };
+                    let cutoffs = serve(&mut runtime, &mut copy, watch, next, &mut shown, cover);
                     (cutoffs, copy.finish())
                 }
             };
@@ -562,6 +619,31 @@ fn stand_by_for(
 /// Follows the live log as [`stand_by`] does, with no feed of its own to go on with.
 pub fn follow(runtime: RegionalRuntime, log: &Path, own_dir: &Path) -> Result<Followed, String> {
     stand_by(runtime, log, own_dir, None)
+}
+
+/// Tests: the time since a takeover set by hand, on the thread that sets it.
+#[cfg(test)]
+pub(crate) mod test_clock {
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
+
+    thread_local! {
+        static STEP: Cell<Option<Duration>> = const { Cell::new(None) };
+        static PASSED: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+    }
+
+    /// From now on each look at the time finds `step` more of it gone, whatever the clock says.
+    pub(crate) fn each_look_takes(step: Duration) {
+        STEP.set(Some(step));
+    }
+
+    pub(super) fn since(taken: Instant) -> Duration {
+        let Some(step) = STEP.get() else {
+            return taken.elapsed();
+        };
+        PASSED.set(PASSED.get() + step);
+        PASSED.get()
+    }
 }
 
 #[cfg(test)]

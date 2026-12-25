@@ -78,6 +78,8 @@ fn an_entry_that_took_effect_stands_over_a_switch_and_one_that_waited_is_refused
         }
     }
     drop(heard);
+    // All three are held, and what each frame shows is read: as when a second has passed.
+    crate::standby::test_clock::each_look_takes(Duration::from_secs(1));
     let mut seen = Vec::new();
     let own = Own {
         feed,
