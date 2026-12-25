@@ -344,29 +344,29 @@ pub enum Answer {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Pending {
-    message: Message,
-    deadline_ms: i64,
-    tries: u8,
+pub(crate) struct Pending {
+    pub(crate) message: Message,
+    pub(crate) deadline_ms: i64,
+    pub(crate) tries: u8,
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Inbound {
+pub(crate) struct Inbound {
     /// The request itself: a repeat is the same message, not only the same number.
-    request: Message,
+    pub(crate) request: Message,
     /// What was answered, once it was.
-    answer: Option<Message>,
+    pub(crate) answer: Option<Message>,
     /// Order of arrival, the oldest answered one is the one to forget.
-    seq: u64,
+    pub(crate) seq: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Probe {
+pub(crate) struct Probe {
     /// The number of the first probe of this run: an answer to it or to anything sent since shows
     /// that the neighbour hears us.
-    first: u16,
-    sent_ms: i64,
-    misses: u8,
+    pub(crate) first: u16,
+    pub(crate) sent_ms: i64,
+    pub(crate) misses: u8,
 }
 
 /// What a generation heard from the neighbour says of it.
@@ -382,28 +382,28 @@ enum Heard {
 /// The link to one neighbour.
 #[derive(Clone, Debug)]
 pub struct Link {
-    cfg: LinkConfig,
-    state: LinkState,
-    next_number: u16,
-    last_heard_ms: i64,
+    pub(crate) cfg: LinkConfig,
+    pub(crate) state: LinkState,
+    pub(crate) next_number: u16,
+    pub(crate) last_heard_ms: i64,
     /// When the neighbour last showed that it heard us.
-    last_proof_ms: i64,
+    pub(crate) last_proof_ms: i64,
     /// The number of the last message heard from the neighbour, sent back in our probes.
-    heard: Option<u16>,
+    pub(crate) heard: Option<u16>,
     /// How often this side's link has been lost or closed.
-    losses: u32,
+    pub(crate) losses: u32,
     /// The neighbour's generation, as last heard.
-    peer_generation: Option<Generation>,
+    pub(crate) peer_generation: Option<Generation>,
     /// The neighbour's generation when it last sent what only an open link sends.
-    peer_up: Option<Generation>,
-    old_starts: [u32; OLD_STARTS],
-    open_sent_ms: i64,
-    open_tries: u8,
-    open_number: u16,
-    probe: Option<Probe>,
-    pending: [Option<Pending>; PENDING_CAP],
-    inbound: [Option<Inbound>; INBOUND_CAP],
-    arrivals: u64,
+    pub(crate) peer_up: Option<Generation>,
+    pub(crate) old_starts: [u32; OLD_STARTS],
+    pub(crate) open_sent_ms: i64,
+    pub(crate) open_tries: u8,
+    pub(crate) open_number: u16,
+    pub(crate) probe: Option<Probe>,
+    pub(crate) pending: [Option<Pending>; PENDING_CAP],
+    pub(crate) inbound: [Option<Inbound>; INBOUND_CAP],
+    pub(crate) arrivals: u64,
     pub counters: LinkCounters,
 }
 

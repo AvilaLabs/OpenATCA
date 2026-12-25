@@ -17,7 +17,9 @@
 //! mnemonics, the wire form and every field marked UNSOURCED are ours, and the real definitions
 //! are a hole (row x-08). Nothing here has met an ERAM or a STARS.
 //!
-//! No function allocates, none panics, and the same calls at the same times give the same
+//! A link is written as bytes and read back for a session's saved state.
+//!
+//! No function allocates but the writing of that state, none panics, and the same calls at the same times give the same
 //! results.
 
 // The width of `usize` is fixed by construction: no 32-bit build of the core (B10).
@@ -30,6 +32,7 @@ pub mod link;
 pub mod message;
 pub mod notice;
 pub mod sim;
+mod state;
 pub mod wire;
 
 pub use holding::{agree, STATE_EVERY_MS, TELL_AFTER_MS, TELL_AGAIN_MS};

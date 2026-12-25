@@ -6,6 +6,10 @@ license.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 
+[dependencies]
+# The fields a saved state is written with.
+oa-field-codec = { path = "../oa-field-codec" }
+
 [lints]
 workspace = true
 

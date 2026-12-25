@@ -265,6 +265,9 @@ version = "0.0.1"
 [[package]]
 name = "oa-ifc"
 version = "0.0.1"
+dependencies = [
+ "oa-field-codec",
+]
 
 [[package]]
 name = "oa-json"
