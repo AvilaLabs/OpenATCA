@@ -6,7 +6,7 @@ use crate::alert_control::{
     AlertControlKind, EndAudit, EndReason, EndedControl, EndedControls, PairEnd,
 };
 use oa_field_codec::{CodecError, Dec, Enc};
-use oa_safety::inhibit::{
+use oa_safety::inhibit::table::{
     emergency_ack_ended_decode, emergency_ack_ended_encode, track_ended_decode, track_ended_encode,
 };
 

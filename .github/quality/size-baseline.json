@@ -24,7 +24,7 @@
     "crates/oa-iwxxm/src/decode.rs": 2774,
     "crates/oa-migration-switch/src/lib.rs": 2826,
     "crates/oa-msaw/tests/msaw.rs": 4158,
-    "crates/oa-net-state/src/inhibit.rs": 2839,
+    "crates/oa-net-state/src/inhibit.rs": 2836,
     "crates/oa-notam/src/decode.rs": 2123,
     "crates/oa-reference-display/src/declutter.rs": 3303,
     "crates/oa-replay/tests/tfms_fns.rs": 2202,
@@ -88,5 +88,5 @@
     "tools/oa-trace/tests/classcheck.rs": 4918,
     "validation/oa-cov-check/tests/calibration.rs": 2091
   },
-  "rust_lines": 1022328
+  "rust_lines": 1022325
 }
