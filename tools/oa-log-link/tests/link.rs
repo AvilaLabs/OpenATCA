@@ -264,6 +264,8 @@ struct Live {
     chain: std::fs::File,
     second: u32,
     weather: u32,
+    /// A file of the log takes few records.
+    small: bool,
 }
 
 impl Live {
@@ -288,6 +290,7 @@ impl Live {
             chain,
             second: 0,
             weather: 0,
+            small: records.is_some(),
         }
     }
 
@@ -302,6 +305,11 @@ impl Live {
         let batch = self.load.batch(second).unwrap();
         let input = LogInput::Step { batch, stamp };
         assert!(self.log.apply(&mut self.runtime, &input).frame.is_some());
+        // A small file is full before a slow disk has the next one made, unless the disk keeps up.
+        wait_for("the disk", || {
+            let (records, on_disk) = self.log.records_on_disk();
+            !self.small || records.saturating_sub(on_disk) < 4
+        });
     }
 
     /// A new weather file in the store beside the log, under the digest of its bytes.
@@ -816,8 +824,9 @@ fn a_standby_waits_through_a_cut_link_and_a_dead_keeper_and_takes_over_from_a_de
     let at = Arc::new(AtomicI64::new(0));
     let (log, own_dir, theirs) = (dir.at("copy").join(LOG), dir.at("standby"), Arc::clone(&at));
     let last = fed.batch(18).unwrap().receipt_ns;
+    let last_shown = Arc::new(AtomicBool::new(false));
+    let closed = Arc::clone(&last_shown);
     let standby = std::thread::spawn(move || {
-        let closed = AtomicBool::new(false);
         let own = Own {
             feed,
             at: &mut |applied| theirs.store(applied.unwrap_or(0), Ordering::Release),
@@ -858,6 +867,11 @@ fn a_standby_waits_through_a_cut_link_and_a_dead_keeper_and_takes_over_from_a_de
         heard.send(fed.batch(second).unwrap()).unwrap();
     }
     relay.set_down(false);
+    wait_for("the last cutoff's frame", || {
+        last_shown.load(Ordering::Acquire)
+    });
+    // The standby waits for the cutoff after it, until its feed ends.
+    drop(heard);
     wait_for("the takeover", || standby.is_finished());
     let followed = standby.join().unwrap().unwrap();
     assert!(
