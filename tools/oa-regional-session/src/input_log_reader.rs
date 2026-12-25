@@ -131,6 +131,38 @@ impl<R: LogSource> StreamReader<R> {
         })
     }
 
+    /// A reader that begins with a later file of a log for `adaptation`: `source` is at the start of
+    /// the file `header` is of, and its records go on from the place that header names (OA-REG-156).
+    pub(crate) fn from_file(
+        mut source: R,
+        adaptation: &[u8; 32],
+        header: &NextHeader,
+    ) -> Result<Self, LogFault> {
+        let at = header.sequence;
+        let mut head = [0u8; NEXT_HEADER_BYTES];
+        let have = fill(&mut source, &mut head)
+            .map_err(|error| fault(at, format!("log read failed: {error}")))?;
+        let found = head
+            .get(..have)
+            .and_then(|head| NextHeader::parse(head, adaptation));
+        if found != Some(*header) {
+            let why = format!("{FILES_REFUSED}the header of file {} changed", header.file);
+            return Err(fault(at, why));
+        }
+        Ok(Self {
+            source,
+            adaptation: *adaptation,
+            buffer: vec![0u8; RECORD_FRAME_BYTES + MAX_RECORD_BODY_BYTES],
+            next_sequence: at,
+            tail: header.previous,
+            consumed: NEXT_HEADER_BYTES as u64,
+            stepped: true,
+            file: header.file,
+            training: header.training,
+            going_on: false,
+        })
+    }
+
     /// Bytes of the headers and the whole, verified records read so far.
     pub fn consumed_bytes(&self) -> u64 {
         self.consumed
@@ -200,8 +232,10 @@ impl<R: LogSource> StreamReader<R> {
             return Ok(Past::Lost(at, LogInput::GoesOn));
         }
         let why = format!(
-            "{FILES_REFUSED}file {next} goes on at record {}, and file {} ends before record {at}",
-            header.sequence, self.file
+            "{FILES_REFUSED}file {next} goes on at record {}, and file {} ends before record {at}{}",
+            header.sequence,
+            self.file,
+            self.source.elsewhere()
         );
         Err(fault(at, why))
     }
@@ -213,7 +247,8 @@ impl<R: LogSource> StreamReader<R> {
             Ok(None) => return Ok(None),
             Ok(Some(head)) => head,
             Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-                return Err(fault(at, format!("{FILES_REFUSED}{error}")))
+                let elsewhere = self.source.elsewhere();
+                return Err(fault(at, format!("{FILES_REFUSED}{error}{elsewhere}")));
             }
             Err(error) => return Err(fault(at, format!("log read failed: {error}"))),
         };
@@ -222,7 +257,10 @@ impl<R: LogSource> StreamReader<R> {
                 Ok(Some(header))
             }
             _ => {
-                let why = format!("{FILES_REFUSED}the header of file {next} is not of this log");
+                let elsewhere = self.source.elsewhere();
+                let why = format!(
+                    "{FILES_REFUSED}the header of file {next} is not of this log{elsewhere}"
+                );
                 Err(fault(at, why))
             }
         }

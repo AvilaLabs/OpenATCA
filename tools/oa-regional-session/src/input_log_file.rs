@@ -10,7 +10,9 @@ use crate::input_log::{
     defers_digest, replay_stream, Applied, Durable, Evidence, InputSide, LogFault, LogInput,
     LogStop, SessionLog,
 };
-use crate::input_log_set::{has_later_file, EvidenceFiles, LogFiles, LogSource};
+use crate::input_log_set::{
+    before_path, has_later_file, numbered, EvidenceFiles, FileSet, LogFiles, LogSource,
+};
 use crate::log_stop::{stop_path, StopFile, StopNote, STOP_FILE};
 use crate::runtime::{
     regional_defer_digests, regional_held_digests, regional_take_held_digests, RegionalRuntime,
@@ -712,7 +714,7 @@ impl FileLog {
     pub fn create(path: &Path, adaptation: [u8; 32]) -> Result<Self, String> {
         crate::log_stop::refuse_stale(&stop_path(path))?;
         let later = has_later_file(path, 0).map_err(|e| format!("{}: {e}", path.display()))?;
-        if later {
+        if later || crate::input_log_set::before_path(path).exists() {
             return Err(format!(
                 "there are later files of an earlier log at {}: move them away first",
                 path.display()
@@ -770,8 +772,17 @@ impl FileLog {
         (max_records, max_bytes): (u64, u64),
         (durable_path, stop_path): (PathBuf, PathBuf),
     ) -> Result<Self, String> {
-        let mut session = SessionLog::durable(adaptation, Sink::new(sink), max_records, max_bytes)
+        let session = SessionLog::durable(adaptation, Sink::new(sink), max_records, max_bytes)
             .map_err(|error| error.text())?;
+        Ok(Self::over(session, evidence, (durable_path, stop_path)))
+    }
+
+    /// The log of `session`, whose sink has its header, with its evidence and the files beside.
+    fn over(
+        mut session: SessionLog<Sink>,
+        evidence: EvidenceSink,
+        (durable_path, stop_path): (PathBuf, PathBuf),
+    ) -> Self {
         // The sync runs behind the step (OA-REG-078). With no thread to run it on, the log keeps
         // the sync beside the step, which waits for it.
         let _ = session.group_commit();
@@ -780,7 +791,7 @@ impl FileLog {
             plain.clock = session.call_clock();
             (made, log) = (Arc::clone(&plain.made), Some(plain.log.clone()));
         }
-        Ok(Self {
+        Self {
             session,
             evidence: EvidenceOut::new(evidence, log),
             files: Files::new(made),
@@ -799,7 +810,7 @@ impl FileLog {
             keep_settled: false,
             settled: Vec::new(),
             held: None,
-        })
+        }
     }
 
     /// The two fill samples of the log, records then bytes. Inputs applied without a record count
@@ -851,6 +862,7 @@ impl FileLog {
     /// The rebuild has ended (see [`SessionLog::end_rebuild`]).
     pub(crate) fn end_rebuild(&mut self) {
         self.session.end_rebuild();
+        self.say_skipped();
         self.note_stop();
     }
 
@@ -1631,19 +1643,21 @@ pub fn durable_path(log: &Path) -> PathBuf {
 }
 
 /// Every file the run of a log that closed leaves under the log's name, those it went on in too and
-/// the states they begin with.
+/// the states they begin with. The files a list names in other folders are those folders' own.
 pub fn log_files(log: &Path) -> Vec<PathBuf> {
-    let later = (1..).map(|number| crate::input_log_set::numbered(log, number));
+    let from = FileSet::of(log).map_or(0, |files| files.own_from());
+    let numbers = || (from.max(1)..).take_while(|n| numbered(log, *n).exists());
     let mut files = vec![durable_path(log), crate::log_lock::lock_path(log)];
-    for file in std::iter::once(log.to_owned()).chain(later.take_while(|file| file.exists())) {
+    files.extend(Some(before_path(log)).filter(|list| list.exists()));
+    for file in (from == 0)
+        .then(|| log.to_owned())
+        .into_iter()
+        .chain(numbers().map(|n| numbered(log, n)))
+    {
         files.extend([evidence_path(&file), file]);
     }
     // A later file has a state or none, whatever the ones before it have.
-    let held = (1..).take_while(|number| crate::input_log_set::numbered(log, *number).exists());
-    files.extend(
-        held.map(|number| state_path(log, number))
-            .filter(|p| p.exists()),
-    );
+    files.extend(numbers().map(|n| state_path(log, n)).filter(|p| p.exists()));
     files
 }
 

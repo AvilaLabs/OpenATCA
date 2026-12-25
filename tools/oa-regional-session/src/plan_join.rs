@@ -225,6 +225,11 @@ impl PlanJoin {
         &self.rows
     }
 
+    /// The rows as a session state gives them, for a join that has made no frame.
+    pub(crate) fn rows_mut(&mut self) -> &mut Vec<TrackJoin> {
+        &mut self.rows
+    }
+
     /// The join row of a track of the newest frame.
     pub fn row(&self, key: u32) -> Option<TrackJoin> {
         let at = self.rows.binary_search_by_key(&key, |row| row.key).ok()?;

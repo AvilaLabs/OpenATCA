@@ -653,7 +653,8 @@ fn the_time_with_no_standby_grows_with_the_session() {
     let (dir, _) = scratch("aged");
     let (clip, _) = drill_clip(&dir);
     let ages: &[u32] = match std::env::var_os("OA_DRILL_CLIP") {
-        Some(_) => &[300, 900, 3_600],
+        // The kill comes 3 s later: behind a new file the first time, then 10 s before one.
+        Some(_) => &[300, 1_187, 3_287],
         None => &[60],
     };
     for &age in ages {

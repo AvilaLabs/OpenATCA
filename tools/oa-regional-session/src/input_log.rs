@@ -2186,26 +2186,8 @@ impl<W: Write> SessionLog<W> {
         max_records: u64,
         max_bytes: u64,
     ) -> Result<Self, LogWriteError> {
-        Ok(Self {
-            log: InputLogWriter::new(sink, adaptation, max_records, max_bytes)?,
-            side: InputSide::none(),
-            durable: None,
-            prepare: None,
-            take_write: None,
-            set_queued: None,
-            writer: None,
-            drained: None,
-            behind_shown: None,
-            audit_ticket: None,
-            notice_applied: Vec::new(),
-            pump: None,
-            wake: Arc::new(crate::loop_wake::LoopWake::new()),
-            last_cutoff: None,
-            rebuilding: None,
-            stop: None,
-            unlogged: 0,
-            other: None,
-        })
+        let log = InputLogWriter::new(sink, adaptation, max_records, max_bytes)?;
+        Ok(Self::over(log))
     }
 
     /// The live session's form: logs `input` while the log works, then applies it, whatever the

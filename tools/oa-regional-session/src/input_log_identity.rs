@@ -38,7 +38,8 @@ pub fn identity_of<F: Read + Seek>(file: &mut F) -> io::Result<String> {
 
 /// The identity of the log at `path`; the one function the close and `closed_normally` use.
 pub fn log_identity(path: &Path) -> Result<String, String> {
-    let (mut file, _) = oa_sealed::open_regular(path).map_err(|e| e.to_string())?;
+    let files = crate::input_log_set::FileSet::of(path).map_err(|e| e.to_string())?;
+    let (mut file, _) = oa_sealed::open_regular(&files.file(0)).map_err(|e| e.to_string())?;
     identity_of(&mut file).map_err(|e| e.to_string())
 }
 

@@ -373,6 +373,11 @@ Copy that directory with the log after an incident, or the pictures of its first
 always marked. A training session
 refuses the option, because real weather over simulated traffic would be read as real.
 
+A log is one file or several (`LOG`, `LOG.000001` and so on), each with its `.evidence` beside it. The log of an engine that
+took over from a state has only its own files; `LOG.before` names the folders that have the ones before. Those folders are
+part of the record: keep them as long as the log is kept, and copy them with it. A replay that cannot find one says which
+files are missing and where they were.
+
 A session can be a training session (`docs/design/TRAINING.md`). `--training SCENARIO` in place of
 `--input` starts one: the traffic is simulated from the scenario file (`examples/training-scenario.tsv`),
 every frame says TRAINING on the scope, and `HEADING n`, `SPEED n` and `RESUME` are told to the simulated

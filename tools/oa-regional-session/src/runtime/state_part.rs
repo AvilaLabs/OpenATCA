@@ -151,8 +151,8 @@ pub(crate) fn flight_state_encode(
         entry_audit: _,
         // The presentation's part (OA-REG-154).
         presentation: _,
-        // The next cutoff's `regional_step` empties or fills these before it reads them. Before
-        // that cutoff a tag entry and an emergency mark see no join in `frame_buffers`.
+        // The next cutoff's `regional_step` empties or fills these before it reads them. What an
+        // entry reads of them until then is the state file's part ([`super::read_frame`]).
         frame_buffers: _,
         cutoff_events: _,
         spare_frame: _,

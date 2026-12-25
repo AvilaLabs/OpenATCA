@@ -470,6 +470,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     name. A log whose last file is not there is refused as one cut short is. After a crash the next file may be there
     without the record that names it, or may go on from the last whole record of a torn file: both are read on. A log in
     one file is read as before. The restart (`resume`) reads every file, to the last whole record.
+  - **From a later file.** A standby that begins from a state (OA-REG-137) reads from that state's file on, checking its header against it. Its
+    own log has no file before that one: `<log>.before` says which log has them (OA-REG-156, An earlier part), and every reader asks it for the
+    path of a file by its number.
   - **Writing them.** A log that goes on in new files does so behind a cutoff, once a file has held 300 s of the session
     (`FILE_EVERY_NS`) or half of the records or bytes it may hold, whichever is first. The thread that writes the log
     makes the file: under a name of its own with its whole header, synced, then linked to its number, then the folder
@@ -996,6 +999,14 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     process wrote stays with the system when the process dies, and a loss of power takes both. A record not yet whole is waited for. It looks for more every
     2 ms (`TAIL_POLL`).
   - **Its own log** is written behind the step as a live one is, and waits for the disk when it is behind it. That is not recorded (OA-REG-109, The old records): it holds the live log's records and no other.
+  - **From a state.** `standby::stand_by_from_state`, which `--standby` calls, begins at the newest file whose state (OA-REG-156) verifies and whose
+    place is that file's header: the same file number, first sequence and digest of the record before it, so that a state left by another log of
+    the same name is refused. It makes a new runtime, reads the state into it and follows from that file's first record. Its log is still the
+    whole log: it writes its own files from that one on, and lists the files before them (OA-REG-156, An earlier part), which stay where they
+    are. Its audit chains are copied as far as the state has them, their tails checked against it. A state that cannot be taken, for any reason,
+    costs the runtime it was read into: it is said (`refused`, the file number and why, also a state ahead of the log), then the state before it
+    is tried, then the log's first record. A session with no state (radar, weather, a runway pairing, neighbours, a NAM peer) follows from the
+    start and says so once. It says where it began: `from`, the file and the records it did not apply.
   - **From file to file.** Where the live log goes on in a new file (OA-REG-076) the standby goes on in it, and so does its own log. If the live engine could not make the file it stays in
     the old one and the standby reads on there; its own log may then have a file more, and the same records. The end marks are looked for beside the first file.
   - **How it ends.** With the live log: closed by its session, exit 0. A log that stopped (OA-REG-078) ends it with `OUT OF STEP`, since the session goes on
@@ -1006,7 +1017,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     digest holds the drawing. This program builds the synthetic scale session: a log whose session was given terrain data is followed without it, and nothing says so but
     the evidence files, which then differ. Its log names weather files that are in the live log's store and not in its own. A log that rolls into chunks is not read.
   - **Source.** Ours.
-  - **Tests.** `src/standby_tests.rs`.
+  - **Tests.** `src/standby_tests.rs`, `src/standby_state_tests.rs`.
 - **OA-REG-138** One engine to a log. A program that writes an input log that does not roll holds a lock on `<log>.lock`, made before the log, for
   as long as it has the log (`log_lock::hold`), in whichever of its files (OA-REG-076) the log is. The system frees the lock when the process is gone, however it ended, and keeps it while the process only
   hangs. A log whose lock is held is begun by no other program. A copy of a log is the exception to what a free lock says (OA-REG-151).
@@ -1022,6 +1033,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 - **OA-REG-139** The standby goes on with the session when the live engine is gone, on one machine. `regional-scale-load --standby LOG DIR
   --feed-from UNIX_S` hears the same feed as the live engine, `--serve LOG --feed-from UNIX_S`, and from its first cutoff on it makes the frames the live
   engine would have made: tracks, flags, open alerts and lists equal those of an uninterrupted session at every cutoff (`standby::stand_by`).
+  - **From a state.** A standby that began from one (OA-REG-137) goes on as one that followed from the start: the same frames, evidence and log.
   - **When.** The engine is gone (OA-REG-138), or an operator has ordered the switch (`switch` on the standby's input) and then closed the live session (`close` on
     its input). One function decides it (`goes_on`). A session that is closed with no order is over. The session a standby went on with is closed the
     same way. A standby that is not in step never goes on: when the live
@@ -1386,7 +1398,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Kept as the log is written.** What the live log keeps of its session, and the setup records, are taken from
     each record as it is written, by the same rule a rebuild reads them with. The setup records are kept up to 1 MiB.
   - **Parts.** Each with its name and length: the tracker (OA-REG-150), the rest of the surveillance (OA-REG-155), the
-    alert nets (OA-REG-153), the flights and controller entries (OA-REG-152) and the presentation (OA-REG-154). The
+    alert nets (OA-REG-153), the flights and controller entries (OA-REG-152), the presentation (OA-REG-154) and what
+    an entry reads of the last frame. The
     SHA-256 of all before ends the state. What the writer takes, a reader of the same profile takes.
   - **Refused** by the reader, by name: torn, altered, another version, rules number, adaptation, package or mode, a
     position the log does not have, a setup record the run refuses, and a part by its name and field. The digest is
@@ -1408,21 +1421,42 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     written has none, and is counted. Nothing of a state goes into the log. A write that fails leaves no file of it, is
     counted and said on the error stream, and the next file has its own. A file that could not be made, and one begun
     at once for want of a frame, has no state.
+  - **A standby that follows** writes states too, in its own folder, since it may be the engine that serves: at the record that the followed
+    log goes on, the state of the file that begins there. It takes none while a state is still being written, or while what came of its file
+    before is not yet known, so that no state has another file's number; those skipped while it catches up are counted and said once, when it
+    ends. It costs a follower one state each 300 s of the session, encoded between two records, and the disk that holds it.
   - **An old state.** When the newest is older than two file intervals (600 s of the session), a host notice of class
     11 in the log puts `SESSION STATE n MIN OLD - A RESTART WILL BE SLOW - REPORT TO TECHNICIAN` (kind 24, subject 10,
     message 885) on the strip, again as the minutes change, and takes it off when there is a newer one.
   - **A session no state holds** (radar, weather, a runway pairing, neighbours) is asked at its first frame, says once
     on the error stream that it writes none, with the part's name, and shows no line of an old state.
+  - **An earlier part.** A log that begins from a state in file N has, beside its own files, `<log>.before`: for each run of files it did not
+    write, the first and last number, the path of that log, and the digest of the record behind its last file, which the header of the file
+    after it holds too. It is written whole and synced (temporary name, sync, rename, folder sync) before the standby follows. The rows of the
+    list of the log it was taken from are carried over, so no list is read through another. One function (`input_log_set::FileSet`) gives the
+    path of a file, its evidence and its state by number, and every reader of a log goes through it: a replay, a restart, the evidence, the
+    bundle, the standby's tail and its choice of a state. Writing stays in the log's own folder, and the list of a log's own files
+    (`log_files`) has none of another folder's. A file found through the list must chain as any other: another log at that path is refused,
+    by the path. A reader that needs a file that is not there stops with `files 0 to 6 of this log are at PATH, which is not there`. A standby
+    with a state in the own folder needs none of them: the state it began from is copied there by the state's thread once it serves, and until
+    then is read where the list says. Nothing is linked: the sealed guard refuses a file with two names (OA-SEAL-002). The lock, stop,
+    successor and durable names stay beside the log's own first name, which may have no file.
+  - **The folder of the engine before is part of the record** for as long as the record is kept: without it the log cannot be replayed from
+    its start.
+  - **Open, two machines.** The log link (OA-REG-151) copies a log's own files. Whether it also carries a `.before` and what it names is not
+    decided, and nothing is built for it.
   - **Kept.** The engine deletes no state and no log file, so a day of a session stays on its disk whole. At the
     synthetic load a day is 288 states of 17 MB at 7,000 aircraft and 24 MB at 10,000 (5 GB and 7 GB), beside a log
     of about 29 GB and 41 GB.
-  - **Limits.** Nothing resumes from these bytes yet. A session with radar, neighbours, a
-    NAM peer, weather or a runway pairing is refused by name. The joins
-    of the last frame are not written: until the first cutoff after a read a tag entry and an emergency mark see none,
-    so a session that goes on from a state takes no controller entry before that cutoff. Nothing enforces this yet.
+  - **The last frame.** Which plans each track was joined to, and the flight each track carried, are a part too: a
+    tag entry and an emergency mark made before the first cutoff after a read are answered and recorded as in a
+    session that never stopped.
+  - **Limits.** A standby resumes from these bytes (OA-REG-137); a restart does not yet. A session with radar,
+    neighbours, a NAM peer, weather or a runway pairing is refused by name.
   - **Source.** Ours.
   - **Tests.** `tools/oa-regional-session/src/session_state_tests.rs`, `src/session_state_proof_tests.rs`,
-    `src/scale_state_tests.rs`.
+    `src/scale_state_tests.rs`, `src/standby_state_tests.rs`,
+    `src/runtime/transaction_tests/emergency_session_tests.rs`.
 - **OA-REG-157** An engine that serves with a standby on another machine shows nothing as accepted that the standby would not have after a
   takeover. Whoever hears the other machine gives the session three things (`OtherCopy`, from `SessionLog::other_copy`): the records of the log
   the other has received, those it has on its disk, each counted from the first, and whether the engine serves alone. Numbers only rise.
@@ -2625,6 +2659,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   is given as the most it can have been absent, `PICTURE ABSENT UP TO {s.t} S`, or as `UNKNOWN S` when the wall clock was
   stepped back as well. A build from before class 4 refuses the record by name. When the new log stops while the session is rebuilt it is told that too
   (`Resumed::new_log_stop`).
+  - **From its start.** A restart still applies the whole log: only a standby begins from a state (OA-REG-137).
   - **What does not stand.** What the old run said of itself and of its host (the log behind, a late frame, the host on
     battery) is cleared by a record at the end of the rebuild when it stood at the end of the log, since the new engine's
     own watches begin with nothing raised. They raise it again when it is so of the new engine.

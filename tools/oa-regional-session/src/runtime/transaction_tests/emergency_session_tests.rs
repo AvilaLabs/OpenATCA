@@ -859,3 +859,77 @@ mod adversary;
 
 #[path = "emergency_deferred_tests.rs"]
 mod deferred_entries;
+
+/// A new session that has read the state of `f`.
+fn read_from_a_state(f: &Fixture) -> Fixture {
+    use crate::runtime::state::session::{decode, encode, Beside, Position};
+    let bytes = encode(&f.runtime, &Beside::default(), Position::default()).expect("a state");
+    let mut new = session();
+    let mut side = crate::input_log::InputSide::none();
+    decode(&bytes, &mut new.runtime, &mut side, &|_| true).expect("read");
+    new
+}
+
+// Derivation: a mark of an aircraft with a flight and one by a flight's name, entered in a session
+// that has read a state and made no frame. The record of the entry names the flight as in the session
+// that went on, so the two chains are the same, and after the next frame so are the marks.
+// REQ: OA-REG-156, OA-CA-097
+#[test]
+fn an_emergency_mark_before_the_first_cutoff_after_a_state_is_as_any_other() {
+    let flight = AlertControlRequest::EmergencyFlight {
+        callsign: named(DAL.1),
+        plan: [0; 12],
+    };
+    let entered = |f: &mut Fixture, request: &AlertControlRequest, name: &str| {
+        let mut audit = AlertControlAudit {
+            audit_log: f.audit.audit_log.with_extension(name),
+            checkpoint: oa_audit_core::genesis(),
+            registry: oa_audit_core::parse_principal_registry(UNITS_REGISTRY).unwrap(),
+        };
+        let entry = command(51, 6, request.clone());
+        regional_alert_control(&mut f.runtime, &mut audit, &entry).expect("accepted");
+        sky(f, 7, &BOTH, &[], &BOTH_LIVE, &[]);
+        let marks = surveillance::surveillance_emergency_marks(&f.runtime.surveillance);
+        let rows = marks.rows().iter().map(|row| format!("{row:?}"));
+        (audit.checkpoint, rows.collect::<Vec<_>>())
+    };
+    for (at, request) in [mark_track(0x00ac_0002), flight].iter().enumerate() {
+        let mut went_on = marked_flight();
+        let mut read = read_from_a_state(&went_on);
+        let expected = entered(&mut went_on, request, &format!("a{at}"));
+        let found = entered(&mut read, request, &format!("b{at}"));
+        assert_eq!(found, expected, "{request:?}");
+    }
+}
+
+// Derivation: the flight of the aircraft 2 is tagged onto the aircraft 0 before the first cutoff of a
+// session that has read a state. The session that went on refuses it, the flight being tracked
+// elsewhere, and so does this one, by the joins the state holds.
+// REQ: OA-REG-156, OA-REG-154
+#[test]
+fn a_tag_entry_before_the_first_cutoff_after_a_state_is_as_any_other() {
+    let entered = |f: &mut Fixture| {
+        let command = crate::track_control::TrackCommand {
+            principal: 1,
+            time_ns: 6 * S,
+            op: crate::track_control::TrackOp::Tag {
+                callsign: named(DAL.1),
+                key: 0x00ac_0000,
+            },
+            address: 0x00ac_0000,
+            gufi: DAL.0,
+        };
+        crate::runtime::regional_track_entry(&mut f.runtime, &command)
+            .map(drop)
+            .map_err(|refusal| refusal.reason)
+    };
+    let mut went_on = marked_flight();
+    let mut read = read_from_a_state(&went_on);
+    // The chain as far as the state, as a standby has it.
+    // seal-allow: the test copies its own temp chain
+    std::fs::copy(&went_on.audit.audit_log, &read.audit.audit_log).expect("the chain");
+    let expected = entered(&mut went_on);
+    let elsewhere = |reason: &String| reason.starts_with(crate::track_control::TAG_ELSEWHERE);
+    assert!(expected.as_ref().is_err_and(elsewhere), "{expected:?}");
+    assert_eq!(entered(&mut read), expected);
+}

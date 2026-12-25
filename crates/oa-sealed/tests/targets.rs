@@ -375,8 +375,8 @@ const ALLOW: &str = "seal-allow:";
 // The log over a link (w5-04): the listing of a session's folder and of its copy, +1; a file of the copy opened
 // to write at its end, +1.
 // The state beside a log's file (OA-REG-156): the link that gives it its name, +1; its tests' listing of
-// their temp folder, +1.
-const ALLOW_COUNT: usize = 210;
+// their temp folder, +1; a test's copy of its own chain, +1.
+const ALLOW_COUNT: usize = 211;
 
 /// Text that names the real data root: a file that holds one must read through `oa_sealed`.
 /// Written in two pieces so this file does not name the root itself.

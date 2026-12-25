@@ -3,6 +3,7 @@
 use super::*;
 use crate::input_log::LogInput;
 use crate::input_log_file::evidence_path;
+use crate::input_log_set::numbered;
 use crate::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
 use crate::scale_recovery::second_stamp;
 use crate::spare_rebuild::tests::{bytes_of, end_of, runtime, training_log, written};
@@ -135,7 +136,7 @@ fn standing_by_at(
     std::sync::mpsc::Sender<ReceiptBatch>,
     std::thread::JoinHandle<Ended>,
 ) {
-    spawned(dir, log, ordered, None, look)
+    spawned(dir, log, ordered, None, look, false)
 }
 
 /// As [`standing_by`], with at most `limits` records and bytes in each file of its log. Every cutoff it
@@ -149,7 +150,7 @@ fn standing_by_within(
     std::sync::mpsc::Sender<ReceiptBatch>,
     std::thread::JoinHandle<Ended>,
 ) {
-    spawned(dir, log, ordered, limits, LONGEST_SILENT)
+    spawned(dir, log, ordered, limits, LONGEST_SILENT, false)
 }
 
 fn spawned(
@@ -158,6 +159,7 @@ fn spawned(
     ordered: bool,
     limits: Option<(u64, u64)>,
     look: std::time::Duration,
+    from_state: bool,
 ) -> (
     std::sync::mpsc::Sender<ReceiptBatch>,
     std::thread::JoinHandle<Ended>,
@@ -182,7 +184,13 @@ fn spawned(
             old_chain: None,
             cover: &|| Some(Cover::FULL),
         };
-        let ended = stand_by(runtime(LoadVariant::Conus), &log, &own_dir, Some(own));
+        let ended = if from_state {
+            let fresh = || Ok(runtime(LoadVariant::Conus));
+            let first = runtime(LoadVariant::Conus);
+            stand_by_from_state(first, &fresh, &log, &own_dir, Some(own), None)
+        } else {
+            stand_by(runtime(LoadVariant::Conus), &log, &own_dir, Some(own))
+        };
         (ended, frames)
     });
     (heard, standby)
@@ -875,3 +883,6 @@ fn a_standby_refuses_a_log_with_a_fault_and_one_of_a_training_session() {
     assert!(!own.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[path = "standby_state_tests.rs"]
+mod from_state;

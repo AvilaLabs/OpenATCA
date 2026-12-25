@@ -83,18 +83,24 @@ impl<'a> Console<'a> {
             controllers,
             ..ConsoleFiles::default()
         })?;
-        let approval = crate::runtime::package_approval::live_approval(&model)?;
-        let loaded = Loaded {
-            signin: signin.as_ref(),
-            given: session::Given::fed(signin.is_none()).on(approval),
-            ..Loaded::default()
-        };
-        loaded.enable(runtime)?;
-        Ok(Self {
+        let console = Self {
             model,
             signin,
             take,
-        })
+        };
+        console.enable(runtime)?;
+        Ok(console)
+    }
+
+    /// Gives `runtime`, made from the model and with no input, what a session with these entries has.
+    pub(crate) fn enable(&self, runtime: &mut RegionalRuntime) -> Result<(), String> {
+        let approval = crate::runtime::package_approval::live_approval(&self.model)?;
+        let loaded = Loaded {
+            signin: self.signin.as_ref(),
+            given: session::Given::fed(self.signin.is_none()).on(approval),
+            ..Loaded::default()
+        };
+        loaded.enable(runtime)
     }
 
     /// Serves the session of `runtime` in a new log at `log`, with its other files beside it, until `feed`

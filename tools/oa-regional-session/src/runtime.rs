@@ -45,12 +45,14 @@ pub(crate) mod state;
 pub use state::regional_checkpoint_clone;
 pub(crate) mod package_approval;
 mod radar_reads;
+pub(crate) mod read_frame;
 #[cfg(test)]
 pub(crate) use radar_reads::regional_radar_drill;
 pub(crate) use radar_reads::{
     regional_check_radar, regional_primary_targets, regional_radar_capacity,
     regional_radar_unrecorded,
 };
+use read_frame::mark_links;
 // The presentation frame the runtime publishes with each update (row w2-73).
 #[path = "presentation.rs"]
 mod presentation;
@@ -185,6 +187,8 @@ struct RuntimeFrameBuffers {
     /// The airports of the adaptation by the name a plan gives them, for a plan with no resolved
     /// route; built once.
     airports: crate::plan_confirm::AirportIndex,
+    /// The flights of the frame a session state was written after, until the first cutoff.
+    read_links: Vec<crate::emergency_marks::Link>,
 }
 
 /// Whether the track at `address` has a plan: the flight table claims the address (`claimed`,
@@ -215,6 +219,7 @@ impl RuntimeFrameBuffers {
             ),
             confirm: crate::plan_confirm::CodeConfirm::new(profile.surveillance.max_tracks),
             airports: crate::plan_confirm::AirportIndex::from_model(model),
+            read_links: Vec::new(),
         }
     }
 
@@ -224,6 +229,7 @@ impl RuntimeFrameBuffers {
     fn clear(&mut self) {
         self.current.clear();
         self.corroborated.clear();
+        self.read_links.clear();
     }
 }
 
@@ -2744,44 +2750,6 @@ pub fn regional_acknowledge_quarantine_before_commit(
 /// suppression names as an intruder alert (OA-CA-085).
 pub(crate) fn regional_pair_is_mci(runtime: &RegionalRuntime, a: u32, b: u32) -> bool {
     surveillance::surveillance_pair_is_mci(&runtime.surveillance, a, b)
-}
-
-/// The flight tied to each track a mark or the command can be about, into the room the session
-/// keeps for them: the corroborated views the nets read, and where the frame shows no
-/// surveillance, what the flight table and the tracker say.
-fn mark_links(
-    runtime: &mut RegionalRuntime,
-    also: Option<u32>,
-) -> Vec<crate::emergency_marks::Link> {
-    let mut links = surveillance::surveillance_take_mark_links(&mut runtime.surveillance);
-    links.clear();
-    let marks = surveillance::surveillance_emergency_marks(&runtime.surveillance);
-    if surveillance::surveillance_unshown(&runtime.surveillance) {
-        flight::flight_mark_links(
-            &runtime.flights,
-            runtime.centre,
-            &surveillance::surveillance_tags(&runtime.surveillance),
-            &|key, gufi| {
-                (marks.wants(key, also) || marks.of_flight(gufi))
-                    .then(|| surveillance::surveillance_held_callsign(&runtime.surveillance, key))
-                    .flatten()
-            },
-            &mut links,
-        );
-    } else if let Some(buffers) = runtime.frame_buffers.as_ref() {
-        links.extend(buffers.current.iter().filter_map(|row| {
-            let view = buffers.corroborated.get(usize::try_from(row.view?).ok()?)?;
-            if !marks.wants(row.address, also) && !marks.of_flight(view.gufi) {
-                return None;
-            }
-            Some(crate::emergency_marks::Link {
-                key: row.address,
-                gufi: view.gufi,
-                callsign: view.callsign,
-            })
-        }));
-    }
-    links
 }
 
 /// Whether the tracker holds a track of `key` while the frame shows no surveillance.

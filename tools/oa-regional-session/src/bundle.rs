@@ -17,7 +17,7 @@ use crate::input_log_file::{
     create_new, evidence_path, open_evidence, open_log, open_one, EvidenceCompare, OneFile,
     MAX_LOG_FILE_BYTES,
 };
-use crate::input_log_set::{files_of, numbered, LogSource, NEXT_HEADER_BYTES};
+use crate::input_log_set::{files_of, numbered, FileSet, LogSource, NEXT_HEADER_BYTES};
 use crate::scale_load::LoadVariant;
 use crate::scale_run::{centre_for, profile_for, runtime_from_snapshot, synthetic_snapshot};
 use oa_sha256::{sha256, to_hex, Sha256};
@@ -925,6 +925,12 @@ fn export_into(run: &Path, out: &Path) -> Result<Receipt, String> {
         FILE_BUILD,
     ];
     let mut sources: Vec<PathBuf> = sources.iter().map(|name| run.join(name)).collect();
+    // The run's first file may be in the folder of an engine before it.
+    let first = FileSet::of(&run_log).map_err(|error| format!("{FILE_LOG}: {error}"))?;
+    let first = first.file(0);
+    if let [_, log, evidence, ..] = sources.as_mut_slice() {
+        (*log, *evidence) = (first.clone(), evidence_path(&first));
+    }
     for later in files_of(&run_log).skip(1) {
         let (file, ..) = later.map_err(|error| format!("{FILE_LOG}: {error}"))?;
         let evidence = evidence_path(&file);

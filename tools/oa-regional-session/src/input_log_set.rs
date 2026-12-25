@@ -10,6 +10,8 @@
 //! old file goes on. The header of a file after the first is `OAINLOG3`, the adaptation, the number of
 //! the file, whether the session is a training session, the sequence of its first record and the digest
 //! of the record before that one.
+//!
+//! A log that begins from a state has the files before it in other folders, which [`FileSet`] names.
 
 use crate::input_log::{done_evidence, framed_record, Applied, LogInput, RECORD_FRAME_BYTES};
 use crate::input_log_codec::{CodecError, Dec, Enc};
@@ -18,6 +20,10 @@ use crate::training::TRAINING_RECORD_KIND;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+
+#[path = "input_log_set_before.rs"]
+mod before;
+pub(crate) use before::{before_path, FileSet};
 
 /// The record kind of [`LogInput::GoesOn`].
 pub(crate) const KIND: u8 = 60;
@@ -138,6 +144,11 @@ pub trait LogSource: Read {
     fn enter_next(&mut self) -> io::Result<()> {
         Err(io::Error::from(io::ErrorKind::Unsupported))
     }
+
+    /// Where the files are that the log did not write itself, for a refusal that names them.
+    fn elsewhere(&self) -> String {
+        String::new()
+    }
 }
 
 impl LogSource for &[u8] {}
@@ -146,23 +157,24 @@ impl LogSource for &[u8] {}
 /// log checks the next one against where it is and then goes to it.
 // A7.2: cold struct, size guard waived; one per reader of a log.
 pub struct LogFiles {
-    log: PathBuf,
+    files: FileSet,
     number: u32,
     current: OneFile,
 }
 
 impl LogFiles {
     pub(crate) fn open(log: &Path) -> io::Result<Self> {
+        let files = FileSet::of(log)?;
         Ok(Self {
-            log: log.to_owned(),
+            current: open_at(&files, 0)?,
             number: 0,
-            current: open_one(log)?,
+            files,
         })
     }
 
     /// The bytes of every file of the log.
     pub(crate) fn total_bytes(&self) -> io::Result<u64> {
-        let sizes = files_of(&self.log).map(|file| file.map(|(_, _, bytes)| bytes));
+        let sizes = files_in(self.files.clone()).map(|file| file.map(|(_, _, bytes)| bytes));
         sizes.sum()
     }
 }
@@ -175,21 +187,37 @@ impl Read for LogFiles {
 
 impl LogSource for LogFiles {
     fn next_head(&mut self) -> io::Result<Option<Vec<u8>>> {
-        head_of(&self.log, self.number.saturating_add(1))
+        head_in(&self.files, self.number.saturating_add(1))
     }
 
     fn enter_next(&mut self) -> io::Result<()> {
         let next = self.number.saturating_add(1);
-        self.current = open_one(&numbered(&self.log, next))?;
+        self.current = open_at(&self.files, next)?;
         self.number = next;
         Ok(())
     }
+
+    fn elsewhere(&self) -> String {
+        self.files.elsewhere()
+    }
 }
 
-/// The first bytes of file `number` of the log at `log`, as [`LogSource::next_head`] gives them.
-pub(crate) fn head_of(log: &Path, number: u32) -> io::Result<Option<Vec<u8>>> {
-    let Some(file) = there(open_one(&numbered(log, number)))? else {
-        if has_later_file(log, number)? {
+/// File `number` of a log, open for a reader.
+fn open_at(files: &FileSet, number: u32) -> io::Result<OneFile> {
+    let opened = there(open_one(&files.file(number)))?;
+    opened.ok_or_else(|| match files.missing(number) {
+        Some(why) => why,
+        None => io::Error::from(io::ErrorKind::NotFound),
+    })
+}
+
+/// The first bytes of file `number` of a log, as [`LogSource::next_head`] gives them.
+pub(crate) fn head_in(files: &FileSet, number: u32) -> io::Result<Option<Vec<u8>>> {
+    let Some(file) = there(open_one(&files.file(number)))? else {
+        if let Some(why) = files.missing(number) {
+            return Err(why);
+        }
+        if has_later_file(&files.log, number)? {
             let why = format!("file {number} is not there and a later one is");
             return Err(io::Error::new(io::ErrorKind::InvalidData, why));
         }
@@ -197,15 +225,29 @@ pub(crate) fn head_of(log: &Path, number: u32) -> io::Result<Option<Vec<u8>>> {
     };
     let mut head = Vec::with_capacity(NEXT_HEADER_BYTES);
     file.take(NEXT_HEADER_BYTES as u64).read_to_end(&mut head)?;
+    files.follows(number, &head)?;
     Ok(Some(head))
 }
 
 /// Every file of the log at `log`, open, with its name and its length, until a number is not there.
 pub(crate) fn files_of(log: &Path) -> impl Iterator<Item = io::Result<(PathBuf, File, u64)>> + '_ {
+    let (files, unread) = match FileSet::of(log) {
+        Ok(files) => (Some(files), None),
+        Err(error) => (None, Some(Err(error))),
+    };
+    unread
+        .into_iter()
+        .chain(files.into_iter().flat_map(files_in))
+}
+
+fn files_in(files: FileSet) -> impl Iterator<Item = io::Result<(PathBuf, File, u64)>> {
     (0..).map_while(move |number| {
-        let path = numbered(log, number);
-        let opened = there(oa_sealed::open_regular(&path)).transpose()?;
-        Some(opened.map(|(file, bytes)| (path, file, bytes)))
+        let path = files.file(number);
+        match there(oa_sealed::open_regular(&path)) {
+            Ok(None) => files.missing(number).map(Err),
+            Ok(Some((file, bytes))) => Some(Ok((path, file, bytes))),
+            Err(error) => Some(Err(error)),
+        }
     })
 }
 
@@ -245,7 +287,7 @@ fn there<T>(opened: io::Result<T>) -> io::Result<Option<T>> {
 // A7.2: cold struct, size guard waived; one per comparison.
 pub(crate) struct EvidenceFiles {
     /// The log the first is beside; `None` for a file that is not named as evidence is.
-    log: Option<PathBuf>,
+    files: Option<FileSet>,
     number: u32,
     current: OneFile,
 }
@@ -253,9 +295,15 @@ pub(crate) struct EvidenceFiles {
 impl EvidenceFiles {
     pub(crate) fn open(first: &Path) -> io::Result<Self> {
         let log = first.with_extension("");
+        let files = (evidence_path(&log) == first).then(|| FileSet::of(&log));
+        let files = files.transpose()?;
+        let current = match &files {
+            Some(files) => open_at_evidence(files, 0)?,
+            None => open_one(first)?,
+        };
         Ok(Self {
-            current: open_one(first)?,
-            log: (evidence_path(&log) == first).then_some(log),
+            current,
+            files,
             number: 0,
         })
     }
@@ -265,16 +313,26 @@ impl Read for EvidenceFiles {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         loop {
             let read = self.current.read(buf)?;
-            let Some(log) = self.log.as_ref().filter(|_| read == 0 && !buf.is_empty()) else {
+            let at_end = read == 0 && !buf.is_empty();
+            let Some(files) = self.files.as_ref().filter(|_| at_end) else {
                 return Ok(read);
             };
             let next = self.number.saturating_add(1);
-            let Some(file) = there(open_one(&evidence_path(&numbered(log, next))))? else {
-                return Ok(0);
+            let Some(file) = there(open_one(&evidence_path(&files.file(next))))? else {
+                return files.missing(next).map_or(Ok(0), Err);
             };
             (self.current, self.number) = (file, next);
         }
     }
+}
+
+/// The evidence of file `number` of a log, open for a reader.
+fn open_at_evidence(files: &FileSet, number: u32) -> io::Result<OneFile> {
+    let opened = there(open_one(&evidence_path(&files.file(number))))?;
+    opened.ok_or_else(|| match files.missing(number) {
+        Some(why) => why,
+        None => io::Error::from(io::ErrorKind::NotFound),
+    })
 }
 
 #[cfg(test)]

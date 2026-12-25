@@ -30,7 +30,7 @@ use oa_regional_session::operator::served::{Console, FromDisplay, Said};
 use oa_regional_session::runtime::{regional_adaptation_sha256, RegionalRuntime};
 use oa_regional_session::scale_load::{LoadSpec, LoadVariant};
 use oa_regional_session::scale_run::{centre_for, new_runtime_with_ca_preset, profile_for};
-use oa_regional_session::standby::{serve, stand_by, stand_by_console, Own};
+use oa_regional_session::standby::{serve, stand_by_from_state, Own};
 use oa_regional_session::ReceiptBatch;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -256,10 +256,9 @@ impl ServingArgs {
             old_chain: None,
             cover: &cover,
         });
-        let followed = match (own, console) {
-            (Some(own), Some(console)) => stand_by_console(runtime, log, own_dir, own, console),
-            (own, _) => stand_by(runtime, log, own_dir, own),
-        };
+        // From the newest state of the log it follows, where it has one.
+        let fresh = || served_runtime(load.variant, render);
+        let followed = stand_by_from_state(runtime, &fresh, log, own_dir, own, console);
         let followed = followed.map_err(|why| format!("standby: {why}"))?;
         says.end(format!("{}\n{}", offer.end(), followed.text()));
         Ok(ExitCode::from(u8::from(!followed.in_step())))

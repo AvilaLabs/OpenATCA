@@ -1,9 +1,68 @@
 //! What the log's writer and its session tell of the file being written, one of the several a log may be
 //! in ([`crate::input_log_set`], OA-REG-076).
 
-use super::{InputLogWriter, LogInput, SessionLog, HEADER_BYTES};
+use super::{
+    Durable, InputLogWriter, InputSide, LogInput, LogWriteError, SessionLog, HEADER_BYTES,
+};
 use crate::durable_sync::SyncWriter;
 use std::io::Write;
+use std::sync::Arc;
+
+impl<W: Write> SessionLog<W> {
+    /// The session's log over `log`, which has its header.
+    pub(super) fn over(log: InputLogWriter<W>) -> Self {
+        Self {
+            log,
+            side: InputSide::none(),
+            durable: None,
+            prepare: None,
+            take_write: None,
+            set_queued: None,
+            writer: None,
+            drained: None,
+            behind_shown: None,
+            audit_ticket: None,
+            notice_applied: Vec::new(),
+            pump: None,
+            wake: Arc::new(crate::loop_wake::LoopWake::new()),
+            last_cutoff: None,
+            rebuilding: None,
+            stop: None,
+            unlogged: 0,
+            other: None,
+        }
+    }
+}
+
+impl<W: Durable> SessionLog<W> {
+    /// As [`SessionLog::durable`], for a log whose first file here is a later one of its set
+    /// (OA-REG-156): it begins with `head`, the header of that file, and its records go on from
+    /// `(sequence, tail)`, those of the files before it.
+    pub(crate) fn later(
+        mut sink: W,
+        head: &[u8],
+        (sequence, tail): (u64, [u8; 32]),
+        (max_records, max_bytes): (u64, u64),
+    ) -> Result<Self, LogWriteError> {
+        sink.write_all(head)
+            .map_err(|error| LogWriteError::Sink(error.to_string()))?;
+        let mut session = Self::over(InputLogWriter {
+            sink,
+            next_sequence: sequence,
+            tail,
+            file_records: 0,
+            bytes: head.len() as u64,
+            max_records,
+            max_bytes,
+            failures: 0,
+            syncs: 0,
+            sync_fallbacks: 0,
+            closed: false,
+        });
+        session.durable = Some(W::make_durable);
+        Ok(session)
+    }
+}
 
 impl<W: Write> InputLogWriter<W> {
     /// The records from here on are taken for those of a new file; returns the records and bytes of

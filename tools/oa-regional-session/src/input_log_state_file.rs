@@ -60,7 +60,7 @@ impl Drop for Taken {
 }
 
 /// A state on its way to the thread.
-pub(super) struct Going(Sender<Taken>, Taken);
+pub(super) struct Going(Sender<Job>, Taken);
 
 impl Going {
     /// The log went on in file `number`: the state is written, if it is that file's.
@@ -68,7 +68,7 @@ impl Going {
         let Self(thread, taken) = self;
         if taken.number == number {
             // A thread that has ended takes nothing, and the buffer comes back.
-            let _ = thread.send(taken);
+            let _ = thread.send(Job::Write(taken));
         }
     }
 }
@@ -77,7 +77,7 @@ impl Going {
 #[derive(Default)]
 pub(super) struct States {
     shared: Arc<Shared>,
-    thread: Option<Sender<Taken>>,
+    thread: Option<Sender<Job>>,
     /// Whether the session has been asked at its start if it can be written.
     looked: bool,
     /// It cannot: it has a part that is not written, and has said so.
@@ -87,6 +87,8 @@ pub(super) struct States {
     /// The minutes the strip says the newest state is old, 0 for no such line.
     told: i64,
     skipped: u64,
+    /// Those of them a followed log had no state for, not yet said.
+    unsaid: u64,
 }
 
 impl States {
@@ -104,12 +106,13 @@ impl States {
         })
     }
 
-    fn thread(&mut self) -> Option<Sender<Taken>> {
+    fn thread(&mut self) -> Option<Sender<Job>> {
         if self.thread.is_none() {
-            let (send, receive) = channel::<Taken>();
+            let (send, receive) = channel::<Job>();
+            let shared = Arc::clone(&self.shared);
             std::thread::Builder::new()
                 .name("oa-state".to_owned())
-                .spawn(move || receive.into_iter().for_each(write))
+                .spawn(move || receive.into_iter().for_each(|job| job.done(&shared)))
                 .ok()?;
             self.thread = Some(send);
         }
@@ -117,11 +120,35 @@ impl States {
     }
 }
 
+/// What the state's thread is given to do.
+enum Job {
+    Write(Taken),
+    /// The state at the first path, in another log's folder, to be beside this one at the second.
+    Bring(PathBuf, PathBuf),
+}
+
+impl Job {
+    fn done(self, shared: &Shared) {
+        match self {
+            Self::Write(taken) => write(taken),
+            Self::Bring(from, to) => {
+                let brought = oa_sealed::read(&from).map_err(|error| error.to_string());
+                if let Err(why) = brought.and_then(|bytes| put(&to, &bytes, shared)) {
+                    eprintln!(
+                        "session state {} not copied: {why}; REPORT TO TECHNICIAN",
+                        from.display()
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Hashes and writes one state. A failure leaves no file, is counted and is said on the error
 /// stream; the next file has its own state.
 fn write(mut taken: Taken) {
     taken.bytes = seal(std::mem::take(&mut taken.bytes));
-    match put(&taken) {
+    match put(&taken.path, &taken.bytes, &taken.shared) {
         Ok(()) => *lock(&taken.shared.written_ns) = Some(taken.cutoff_ns),
         Err(why) => {
             taken.shared.failed.fetch_add(1, Ordering::AcqRel);
@@ -148,10 +175,9 @@ fn room_left(_: &Shared, _: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// Puts the bytes of `taken` under its name: whole and on disk before they have it.
-fn put(taken: &Taken) -> Result<(), String> {
-    let path = &taken.path;
-    let mut unnamed = path.clone().into_os_string();
+/// Puts a state under its name: whole and on disk before it has it.
+fn put(path: &Path, bytes: &[u8], shared: &Shared) -> Result<(), String> {
+    let mut unnamed = path.as_os_str().to_owned();
     unnamed.push(format!(".new-{}", std::process::id()));
     let unnamed = PathBuf::from(unnamed);
     let at = |label| crate::step_io::stall_point(path, label);
@@ -160,10 +186,10 @@ fn put(taken: &Taken) -> Result<(), String> {
     let mut file = create_new(&unnamed)?;
     let linked = (|| -> Result<(), String> {
         let mut written = 0;
-        for piece in taken.bytes.chunks(PIECE) {
+        for piece in bytes.chunks(PIECE) {
             at("state-piece");
             written += piece.len();
-            room_left(&taken.shared, written)?;
+            room_left(shared, written)?;
             file.write_all(piece).map_err(failed)?;
             file.sync_data().map_err(failed)?;
         }
@@ -187,6 +213,21 @@ fn put(taken: &Taken) -> Result<(), String> {
 }
 
 impl FileLog {
+    /// Has the state of file `number`, read at `from` in another log's folder, copied beside this log
+    /// (OA-REG-156), so that the next standby needs that folder for no state.
+    pub(crate) fn bring_state(&mut self, from: PathBuf, number: u32) {
+        let Some(log) = self.evidence.log.as_deref() else {
+            return;
+        };
+        let to = state_path(log, number);
+        if to != from {
+            if let Some(thread) = self.files.states.thread() {
+                // A thread that has ended takes nothing, and the list's path is used.
+                let _ = thread.send(Job::Bring(from, to));
+            }
+        }
+    }
+
     /// Before a cutoff of a session that writes states: when the newest is older than two files'
     /// time, a record of the log puts its age on the strip, and one takes it off when there is a
     /// newer.
@@ -258,6 +299,30 @@ impl FileLog {
         Ok(taken)
     }
 
+    /// At the record that a followed log goes on: the state of the file that begins there, for the
+    /// engine that may serve from this folder (OA-REG-156). None while what came of the file before
+    /// is not known: the number of this one follows from that one's.
+    pub(super) fn followed_state(&mut self, runtime: &mut RegionalRuntime) -> Option<Going> {
+        if !self.files.framed {
+            return None;
+        }
+        self.look_for_state(runtime);
+        if self.files.asked && !self.files.states.off {
+            self.files.states.skipped += 1;
+            self.files.states.unsaid += 1;
+            return None;
+        }
+        self.take_state(runtime, self.files.number.saturating_add(1))
+    }
+
+    /// Says how many states a followed log went without, at the end of its catching up.
+    pub(crate) fn say_skipped(&mut self) {
+        let unsaid = std::mem::take(&mut self.files.states.unsaid);
+        if unsaid > 0 {
+            eprintln!("{unsaid} session states skipped while catching up");
+        }
+    }
+
     /// Behind the record that the log goes on: the state file `number` begins with, to be handed
     /// over when that file is known to be made.
     pub(super) fn take_state(&mut self, runtime: &RegionalRuntime, number: u32) -> Option<Going> {
@@ -268,11 +333,16 @@ impl FileLog {
         let cutoff_ns = self.beside.carried.last_receipt_ns.unwrap_or(0);
         let Some(taken) = self.files.states.claim(number, path, cutoff_ns) else {
             self.files.states.skipped += 1;
-            eprintln!(
-                "session state of file {number} skipped, the one before still being written \
-                 ({} skipped)",
-                self.files.states.skipped
-            );
+            // A log that follows may meet many while it catches up, and says them once.
+            if self.session.is_rebuilding() {
+                self.files.states.unsaid += 1;
+            } else {
+                eprintln!(
+                    "session state of file {number} skipped, the one before still being written \
+                     ({} skipped)",
+                    self.files.states.skipped
+                );
+            }
             return None;
         };
         match self.encode_state(runtime, taken) {

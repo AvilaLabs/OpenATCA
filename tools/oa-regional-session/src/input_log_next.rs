@@ -7,11 +7,15 @@
 //! none of it. It learns at a later cutoff what came of it. If the file could not be made the old one
 //! goes on, the strip says so from then on, and it is tried again after another such time.
 
-use super::{create_new, evidence_path, lock, lock_unless_held, EvidenceSink, FileLog};
+use super::{
+    create_new, durable_path, evidence_path, limits, lock, lock_unless_held, stop_path,
+    EvidenceSink, FileLog, LogFile, Sink,
+};
 use crate::durable_sync::CallClock;
 use crate::host_faults::{HostNotice, CLASS_NEXT_FILE};
-use crate::input_log::{second_of, Evidence, LogInput};
+use crate::input_log::{second_of, Evidence, LogInput, SessionLog};
 use crate::input_log_set::{goes_on_record, is_training_record, numbered, NextHeader};
+use crate::runtime::state::session::Beside;
 use crate::runtime::RegionalRuntime;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
@@ -68,6 +72,15 @@ pub(super) struct PlainFile {
 }
 
 impl PlainFile {
+    /// `file`, to be file `number` of the log at `log`.
+    fn later(file: File, log: &Path, adaptation: [u8; 32], number: u32, training: bool) -> Self {
+        Self {
+            number,
+            training,
+            ..Self::new(file, log, adaptation)
+        }
+    }
+
     pub(super) fn new(file: File, log: &Path, adaptation: [u8; 32]) -> Self {
         Self {
             file,
@@ -216,6 +229,44 @@ impl FileLog {
         self.files.on = true;
     }
 
+    /// As [`FileLog::create`], for a log whose files before `header`'s are already at `path`: it
+    /// begins in the file that header is of (OA-REG-156).
+    pub(crate) fn create_later(
+        path: &Path,
+        adaptation: [u8; 32],
+        header: &NextHeader,
+    ) -> Result<Self, String> {
+        crate::log_stop::refuse_stale(&stop_path(path))?;
+        let held = crate::log_lock::hold(path)?;
+        let number = numbered(path, header.file);
+        let file = create_new(&number)?;
+        crate::host_faults::note_panic_path(crate::host_faults::panic_path(path));
+        let evidence = create_new(&evidence_path(&number))?;
+        let sink = LogFile::Plain(PlainFile::later(
+            file,
+            path,
+            adaptation,
+            header.file,
+            header.training,
+        ));
+        let at = (header.sequence, header.previous);
+        let head = header.bytes(&adaptation);
+        let session = SessionLog::later(Sink::new(sink), &head, at, limits())
+            .map_err(|error| error.text())?;
+        let evidence = EvidenceSink::Plain(evidence, evidence_path(&number));
+        let beside = (durable_path(path), stop_path(path));
+        let mut log = Self::over(session, evidence, beside);
+        log.held = Some(held);
+        log.files.number = header.file;
+        Ok(log)
+    }
+
+    /// Takes over what a state holds beside its runtime, for the log that goes on from it.
+    pub(crate) fn restore(&mut self, beside: Beside) {
+        self.session.behind_shown = beside.behind_shown;
+        self.beside = beside;
+    }
+
     /// Says that the caller calls [`FileLog::frame_out`] when the frame of a cutoff has left: a file
     /// that is due is then begun there, and not inside the cutoff. Called before the first input.
     pub(crate) fn go_on_at_frame_out(&mut self) {
@@ -335,7 +386,8 @@ impl FileLog {
         if matches!(input, LogInput::GoesOn) {
             // The file holds the session from the next cutoff on.
             self.files.since_ns = None;
-            self.file_begins(None);
+            let state = self.followed_state(runtime);
+            self.file_begins(state);
         } else if self.next_is_due(input) {
             if self.files.framed && self.files.due.is_none() {
                 let (records, _, bytes, _) = self.session.fill();

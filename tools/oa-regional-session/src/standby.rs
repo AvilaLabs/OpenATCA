@@ -14,7 +14,7 @@ use crate::host_faults::{of_takeover, Cover, CoverWatch, HostWatch};
 use crate::input_log::{Applied, InputSide, LogInput, StreamReader};
 use crate::input_log_file::{durable_path, fault_text, FileLog, LogSummary};
 use crate::input_log_recover::{apply_records, begin_own_run, carry_chain, Carried};
-use crate::input_log_set::{head_of, numbered, LogSource};
+use crate::input_log_set::{head_in, FileSet, LogSource, NextHeader};
 use crate::log_lock::{succeed, successor_path, Watch};
 use crate::log_stop::{known, stop_path, StopNote};
 use crate::operator::served::Console;
@@ -44,6 +44,10 @@ const HELD_CUTOFFS: usize = 20;
 /// How long after a takeover nothing may be shown while newer cutoffs than the one just stepped are
 /// held: past it a longer silence is worse than a picture a little older than the last one shown.
 const LONGEST_SILENT: Duration = Duration::from_secs(1);
+
+#[path = "standby_state.rs"]
+mod state;
+use state::{Begun, Wanted};
 
 /// The standby's own log, in its directory.
 pub const LOG_FILE: &str = "session.oalog";
@@ -238,7 +242,7 @@ pub fn serve(
 /// A log as it grows, in the file it is in. It ends once what is beside its first file says that
 /// nothing more comes and every byte written before that has been read.
 struct Tail<'a, 'b> {
-    log: PathBuf,
+    files: FileSet,
     number: u32,
     current: File,
     finished: PathBuf,
@@ -253,7 +257,11 @@ struct Tail<'a, 'b> {
 impl LogSource for BufReader<Tail<'_, '_>> {
     fn next_head(&mut self) -> std::io::Result<Option<Vec<u8>>> {
         let tail = self.get_ref();
-        head_of(&tail.log, tail.number.saturating_add(1))
+        head_in(&tail.files, tail.number.saturating_add(1))
+    }
+
+    fn elsewhere(&self) -> String {
+        self.get_ref().files.elsewhere()
     }
 
     fn enter_next(&mut self) -> std::io::Result<()> {
@@ -261,7 +269,7 @@ impl LogSource for BufReader<Tail<'_, '_>> {
         self.consume(self.buffer().len());
         let tail = self.get_mut();
         let next = tail.number.saturating_add(1);
-        tail.current = oa_sealed::open_regular(&numbered(&tail.log, next))?.0;
+        tail.current = opened(&tail.files, next)?;
         tail.number = next;
         Ok(())
     }
@@ -297,6 +305,14 @@ impl Read for Tail<'_, '_> {
     }
 }
 
+/// File `number` of a log, open to be followed.
+fn opened(files: &FileSet, number: u32) -> std::io::Result<File> {
+    match oa_sealed::open_regular(&files.file(number)) {
+        Ok((file, _)) => Ok(file),
+        Err(error) => Err(files.missing(number).unwrap_or(error)),
+    }
+}
+
 /// What a standby reached at the end of the live log.
 // A7.2: cold struct, size guard waived; one per standby.
 #[derive(Clone, Debug)]
@@ -324,6 +340,10 @@ pub struct Followed {
     pub own: LogSummary,
     /// One line for each weather file the live log names that could not be had.
     pub weather_missing: Vec<String>,
+    /// The file it began from and the records before it, when it began from a state.
+    pub from: Option<(u32, u64)>,
+    /// What it said of the states it refused, or that it had none.
+    pub said: Vec<String>,
 }
 
 impl Followed {
@@ -343,6 +363,12 @@ impl Followed {
             self.cutoffs,
             self.own.line()
         );
+        if let Some((file, skipped)) = self.from {
+            out.push_str(&format!("\nfrom\t{file}\t{skipped}"));
+        }
+        for line in &self.said {
+            out.push_str(&format!("\n{line}"));
+        }
         if let Some(note) = &self.stopped {
             out.push_str(&format!(
                 "\nOUT OF STEP: the live log stopped\n{}",
@@ -379,27 +405,55 @@ struct Reached {
     end: Option<End>,
     in_step: bool,
     weather_missing: Vec<String>,
+    from: Option<(u32, u64)>,
+    /// Where the state it began from was read.
+    state: Option<PathBuf>,
+    said: Vec<String>,
     /// The lock of the live log, this one's once that engine is gone.
     _live: Watch,
 }
 
 /// Follows the live log at `log` until it ends, on `runtime`, built as the live session's was, and
-/// writes what it applies to the log that `copy` makes once the live one can be followed. One on an
+/// writes what it applies to the log that `copy` makes once the live one can be followed. With
+/// `wanted` it begins from the newest state there is, and `runtime` is the one read from it. One on an
 /// issued package has its approval first (OA-AUDIT-025).
 fn follow_out(
     runtime: &mut RegionalRuntime,
     log: &Path,
-    copy: impl FnOnce([u8; 32]) -> Result<FileLog, String>,
+    wanted: Option<&Wanted<'_>>,
+    copy: impl FnOnce([u8; 32], Option<NextHeader>) -> Result<FileLog, String>,
     held: Option<&mut Held<'_>>,
 ) -> Result<(FileLog, Reached), String> {
     crate::runtime::package_approval::regional_may_go_on(runtime)?;
-    let (file, _) = oa_sealed::open_regular(log).map_err(|e| format!("guarded input: {e}"))?;
-    refuse_training(&file, log, Mode::Live)?;
+    let files = FileSet::of(log).map_err(|e| format!("guarded input: {e}"))?;
+    let (mut said, mut begun) = (Vec::new(), None);
+    if let Some(wanted) = wanted {
+        begun = state::newest(wanted, &files, &mut said)?;
+    }
+    let (mut number, mut start, mut state) = (0, None, None);
+    if let Some(begun) = begun {
+        let Begun {
+            runtime: read,
+            side,
+            beside,
+            header,
+            state: read_from,
+        } = *begun;
+        *runtime = *read;
+        number = header.file;
+        start = Some((header, side, beside));
+        state = Some(read_from);
+    }
+    let file = opened(&files, number).map_err(|e| format!("guarded input: {e}"))?;
+    // A state is of the session's mode, or it is not taken.
+    if start.is_none() {
+        refuse_training(&file, log, Mode::Live)?;
+    }
     let mut live = Watch::new(log)?;
     let (end, applied) = (Cell::new(None), Cell::new(None));
     let tail = Tail {
-        log: log.to_owned(),
-        number: 0,
+        files,
+        number,
         current: file,
         finished: durable_path(log),
         stopped: stop_path(log),
@@ -410,16 +464,28 @@ fn follow_out(
         end: &end,
     };
     let adaptation = regional_adaptation_sha256(runtime);
-    let mut reader = StreamReader::new(BufReader::with_capacity(1 << 16, tail), &adaptation)
-        .map_err(|fault| named(&fault, log, runtime))?;
-    let mut copy = copy(adaptation)?;
+    let tail = BufReader::with_capacity(1 << 16, tail);
+    let header = start.as_ref().map(|(header, ..)| *header);
+    let reader = match header {
+        Some(header) => StreamReader::from_file(tail, &adaptation, &header),
+        None => StreamReader::new(tail, &adaptation),
+    };
+    let mut reader = reader.map_err(|fault| named(&fault, log, runtime))?;
+    let mut copy = copy(adaptation, header)?;
     // As long as it follows it goes on where the live log does, and from then on when it is due.
     copy.go_on_in_new_files();
     copy.go_on_at_frame_out();
+    let (mut carried, mut answers) = (Carried::default(), Answers::default());
+    let from = header.map(|header| (header.file, header.sequence));
+    if let Some((_, side, beside)) = start {
+        *copy.side_mut() = side;
+        carried = beside.carried;
+        copy.restore(beside);
+    }
     copy.begin_rebuild();
     let weather = crate::weather::WeatherReplay::new(crate::weather::store_of(log));
     crate::runtime::regional_replay_weather(runtime, Some(weather.clone()));
-    let (mut carried, mut answers) = (Carried::default(), Answers::default());
+    applied.set(carried.last_receipt_ns);
     let mut reached = |carried: &Carried| applied.set(carried.last_receipt_ns);
     let followed = (&mut carried, &mut answers);
     let fault = apply_records(&mut reader, &mut copy, runtime, followed, &mut reached)?;
@@ -442,6 +508,9 @@ fn follow_out(
         end,
         in_step: copy.stop().is_none() && weather_missing.is_empty(),
         weather_missing,
+        from,
+        state,
+        said,
         _live: live,
     };
     Ok((copy, reached))
@@ -487,7 +556,7 @@ pub fn stand_by(
     own_dir: &Path,
     own: Option<Own<'_>>,
 ) -> Result<Followed, String> {
-    stand_by_for(runtime, log, own_dir, own, None)
+    stand_by_for((runtime, None), log, own_dir, own, None)
 }
 
 /// [`stand_by`] of a session that takes entries (OA-REG-141): `console` takes them once it goes on. The
@@ -499,16 +568,38 @@ pub fn stand_by_console(
     own: Own<'_>,
     console: Console<'_>,
 ) -> Result<Followed, String> {
-    stand_by_for(runtime, log, own_dir, Some(own), Some(console))
+    stand_by_for((runtime, None), log, own_dir, Some(own), Some(console))
 }
 
-fn stand_by_for(
-    mut runtime: RegionalRuntime,
+/// As [`stand_by`] and [`stand_by_console`], but from the newest state of the live log (OA-REG-156):
+/// `fresh` builds another runtime as `runtime` was before `console` took it, one for each state read.
+pub fn stand_by_from_state(
+    runtime: RegionalRuntime,
+    fresh: &dyn Fn() -> Result<RegionalRuntime, String>,
     log: &Path,
     own_dir: &Path,
     own: Option<Own<'_>>,
     console: Option<Console<'_>>,
 ) -> Result<Followed, String> {
+    stand_by_for((runtime, Some(fresh)), log, own_dir, own, console)
+}
+
+/// The runtime of a standby, and what builds another for a standby that begins from a state.
+type Built<'a> = (
+    RegionalRuntime,
+    Option<&'a dyn Fn() -> Result<RegionalRuntime, String>>,
+);
+
+fn stand_by_for(
+    (mut runtime, fresh): Built<'_>,
+    log: &Path,
+    own_dir: &Path,
+    own: Option<Own<'_>>,
+    console: Option<Console<'_>>,
+) -> Result<Followed, String> {
+    // The entry audit chain of the live engine: the one a takeover carries, or beside its log.
+    let chain = own.as_ref().and_then(|own| own.old_chain);
+    let chain = chain.map_or_else(|| log.with_file_name(ENTRY_AUDIT_FILE), Path::to_path_buf);
     let (mut held, serving) = match own {
         Some(own) => (
             Some(Held {
@@ -529,17 +620,51 @@ fn stand_by_for(
         None => (None, None),
     };
     let own_log = own_dir.join(LOG_FILE);
-    let mut side = InputSide::in_dir(own_dir);
-    if console.is_some() {
-        side.entry_audit_path = Some(own_dir.join(ENTRY_AUDIT_FILE));
-    }
-    let copy = |adaptation| -> Result<FileLog, String> {
-        std::fs::create_dir(own_dir).map_err(|e| format!("the standby's directory: {e}"))?;
+    let entries = console.is_some();
+    let side = || {
+        let mut side = InputSide::in_dir(own_dir);
+        if entries {
+            side.entry_audit_path = Some(own_dir.join(ENTRY_AUDIT_FILE));
+        }
+        side
+    };
+    let fresh = fresh.map(|fresh| {
+        let console = console.as_ref();
+        move || {
+            let mut runtime = Box::new(fresh()?);
+            if let Some(console) = console {
+                console.enable(&mut runtime)?;
+            }
+            Ok::<_, String>(runtime)
+        }
+    });
+    // Made once, for the first that puts a file in it.
+    let dir = Cell::new(false);
+    let made = || {
+        if dir.replace(true) {
+            return Ok(());
+        }
+        std::fs::create_dir(own_dir).map_err(|e| format!("the standby's directory: {e}"))
+    };
+    let wanted = fresh.as_ref().map(|fresh| Wanted {
+        dir: &made,
+        log,
+        own: &own_log,
+        fresh,
+        side: &side,
+        chain: &chain,
+    });
+    let copy = |adaptation, header: Option<NextHeader>| -> Result<FileLog, String> {
+        if let Some(header) = header {
+            return FileLog::create_later(&own_log, adaptation, &header);
+        }
+        made()?;
         let mut copy = FileLog::create(&own_log, adaptation)?;
-        *copy.side_mut() = side;
+        *copy.side_mut() = side();
         Ok(copy)
     };
-    let (mut copy, mut reached) = follow_out(&mut runtime, log, copy, held.as_mut())?;
+    let followed = follow_out(&mut runtime, log, wanted.as_ref(), copy, held.as_mut());
+    let (mut copy, mut reached) = followed?;
     let (carried, end) = (reached.carried, reached.end);
     let ordered = serving
         .as_ref()
@@ -558,6 +683,10 @@ fn stand_by_for(
             // Only here: one with no feed that took the name would keep it from one that has a feed.
             succeed(log, &own_log)?;
             taken();
+            // It serves: what a later standby needs of the folder before is now brought here.
+            if let Some((file, state)) = reached.from.zip(reached.state.take()) {
+                copy.bring_state(state, file.0);
+            }
             let mut newest = Newest {
                 taken: Instant::now(),
                 out: false,
@@ -615,6 +744,8 @@ fn stand_by_for(
         chain,
         own,
         weather_missing: reached.weather_missing,
+        from: reached.from,
+        said: reached.said,
     })
 }
 

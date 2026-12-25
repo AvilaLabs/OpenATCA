@@ -15,12 +15,13 @@ use super::{encode_alert_state, read_alert_state, RegionalRuntime, ALERT_PARTS};
 use crate::input_log::{apply_with, decode_input, encode_input, Evidence, InputSide, LogInput};
 use crate::input_log_recover::{carried_decode, carried_encode, Carried};
 use crate::runtime::presentation_state::{presentation_state_decode, presentation_state_encode};
+use crate::runtime::read_frame::{read_frame_decode, read_frame_encode};
 use crate::runtime::state_part::{flight_state_decode, flight_state_encode};
 use crate::surveillance::tracks::{tracker_part_decode, tracker_part_encode};
 
 const MAGIC: [u8; 8] = *b"OASTATE1";
 /// Changed by hand with any change of the bytes a state is written in.
-pub(crate) const STATE_VERSION: u16 = 3;
+pub(crate) const STATE_VERSION: u16 = 4;
 /// The magic and the length of the whole, ahead of the rest.
 const FRONT: usize = 16;
 const DIGEST: usize = 32;
@@ -83,7 +84,7 @@ type PartEncode = fn(&RegionalRuntime, &mut Enc) -> Result<(), String>;
 type PartDecode = fn(&mut RegionalRuntime, &mut Dec<'_>) -> Result<(), CodecError>;
 
 /// Every part, in the order it is written and read.
-const PARTS: [(&str, PartEncode, PartDecode); 5] = [
+const PARTS: [(&str, PartEncode, PartDecode); 6] = [
     ("tracker", tracker_encode_part, tracker_decode_part),
     ("surveillance", rest_encode_part, rest_decode_part),
     ("alerts", alerts_encode_part, alerts_decode_part),
@@ -93,7 +94,12 @@ const PARTS: [(&str, PartEncode, PartDecode); 5] = [
         presentation_encode_part,
         presentation_state_decode,
     ),
+    ("last frame", read_frame_encode_part, read_frame_decode),
 ];
+
+fn read_frame_encode_part(runtime: &RegionalRuntime, enc: &mut Enc) -> Result<(), String> {
+    read_frame_encode(runtime, enc).map_err(str::to_owned)
+}
 
 fn tracker_encode_part(runtime: &RegionalRuntime, enc: &mut Enc) -> Result<(), String> {
     tracker_part_encode(&runtime.surveillance, enc).map_err(str::to_owned)
