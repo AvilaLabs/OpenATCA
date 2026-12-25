@@ -35,6 +35,21 @@ class SplitTest(unittest.TestCase):
         self.assertEqual(got["ZJX"], frames[1] + frames[3] + frames[4])
         self.assertEqual(got["ZTL"], frames[2] + frames[3] + frames[4])
 
+    # REQ: OA-MEAS-007
+    def test_the_wrong_aircraft_counts_are_a_line_a_center_and_their_sum(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            for center, wrong in (("ZJX", 2), ("ZTL", 3)):
+                folder = Path(scratch) / center
+                folder.mkdir()
+                said = f"wrong aircraft, code alone (plans): right 10, wrong {wrong}, no address 1\n"
+                (folder / "wrong.txt").write_text(said)
+            got = all_centres.wrong_table(Path(scratch), ["ZJX", "ZTL", "ZAB"])
+        self.assertEqual(
+            got,
+            "\nwrong aircraft, code alone\ncenter\tright\twrong\tno address\n"
+            "ZJX\t10\t2\t1\nZTL\t10\t3\t1\nsum\t20\t5\t2\n",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
