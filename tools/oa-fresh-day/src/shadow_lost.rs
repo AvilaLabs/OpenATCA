@@ -14,6 +14,8 @@ const SHOWN_WITHIN_MS: i64 = 30_000;
 const AGAIN_MS: i64 = 60_000;
 /// An offer this long before a completion is the offer of it.
 const OFFERED_BEFORE_MS: i64 = 600_000;
+/// The record is read once a second, so an offer another replaced inside this need not be in it.
+const REPLACED_MS: i64 = 1_500;
 
 fn is_offer(m: &Eram, own: [u8; 4]) -> bool {
     m.centre == own
@@ -33,6 +35,28 @@ fn span(lines: &[Ours], t_ms: i64) -> &[Ours] {
     let from = lines.partition_point(|l| l.time_ms <= t_ms);
     let to = lines.partition_point(|l| l.time_ms <= t_ms + SHOWN_WITHIN_MS);
     lines.get(from.saturating_sub(1)..to).unwrap_or(&[])
+}
+
+/// Whether the offer of `unit` at `m` was replaced within [`REPLACED_MS`] by an offer or update of
+/// the same copy naming another unit, which the record then shows.
+fn replaced(msgs: &[&Eram], m: &Eram, unit: &str, lines: &[Ours]) -> bool {
+    msgs.iter()
+        .filter(|n| is_offer(n, m.centre) && (0..=REPLACED_MS).contains(&(n.recv_ms - m.recv_ms)))
+        .filter_map(|n| n.receiving.map(|u| unit_sector(&u)))
+        .filter(|next| next != unit)
+        .any(|next| {
+            span(lines, m.recv_ms)
+                .iter()
+                .any(|l| shows_offer(l, &next) || l.owner == next)
+        })
+}
+
+/// Whether the record, after `t_ms`, holds a handoff from `unit`: only the unit that has the
+/// aircraft offers it on, so this shows that it took it.
+fn offered_on(lines: &[Ours], t_ms: i64, unit: &str) -> bool {
+    span(lines, t_ms).iter().any(|l| {
+        l.time_ms > t_ms && l.handoff_state != oa_flight::HO_NONE && l.handoff_from == unit
+    })
 }
 
 /// Whether `unit` was counted less than [`AGAIN_MS`] before `t_ms`; counts it if not.
@@ -56,9 +80,10 @@ fn miss(
     m: &Eram,
     unit: &str,
     cold: &mut u64,
+    otherwise: Class,
 ) {
     let held = !span(ours.lines_of(m.gufi), m.recv_ms).is_empty();
-    let class = unfed_class(msgs, m, held, ours, report).unwrap_or(Class::Unexplained);
+    let class = unfed_class(msgs, m, held, ours, report).unwrap_or(otherwise);
     fig.differ(class);
     *cold += u64::from(
         report
@@ -89,7 +114,7 @@ pub(crate) fn lost_handoffs(
         Basis::Consistency,
     );
     let own = report.centre.feed_code();
-    let mut unseen_offer = 0u64;
+    let (mut unseen_offer, mut onward) = (0u64, 0u64);
     let (mut cold_done, mut cold_offers) = (0u64, 0u64);
     for (gufi, msgs) in flights {
         let lines = ours.lines_of(*gufi);
@@ -109,14 +134,13 @@ pub(crate) fn lost_handoffs(
                 {
                     offers.agree += 1;
                 } else {
-                    miss(
-                        report,
-                        &mut offers,
-                        (msgs, ours),
-                        m,
-                        &unit,
-                        &mut cold_offers,
-                    );
+                    let class = if replaced(msgs, m, &unit, lines) {
+                        Class::OfferReplaced
+                    } else {
+                        Class::Unexplained
+                    };
+                    let cold = &mut cold_offers;
+                    miss(report, &mut offers, (msgs, ours), m, &unit, cold, class);
                 }
                 continue;
             }
@@ -136,8 +160,12 @@ pub(crate) fn lost_handoffs(
                     || (l.handoff_state == oa_flight::HO_ACCEPTED && l.handoff_accepted == unit)
             }) {
                 done.agree += 1;
+            } else if offered_on(lines, m.recv_ms, &unit) {
+                done.agree += 1;
+                onward += 1;
             } else {
-                miss(report, &mut done, (msgs, ours), m, &unit, &mut cold_done);
+                let (cold, class) = (&mut cold_done, Class::Unexplained);
+                miss(report, &mut done, (msgs, ours), m, &unit, cold, class);
             }
             let published = msgs.iter().take(i).any(|p| {
                 is_offer(p, own)
@@ -158,6 +186,10 @@ pub(crate) fn lost_handoffs(
     ));
     let first = "not shown in the first 15 minutes of the run";
     done.other.push((first, cold_done));
+    done.other.push((
+        "completed handoffs shown by the unit's own next offer",
+        onward,
+    ));
     offers.other.push((first, cold_offers));
     report.figures.extend([done, offers]);
 }

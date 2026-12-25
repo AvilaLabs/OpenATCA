@@ -87,6 +87,7 @@ between reports), outside radar cover (a 1 degree cell with fewer than 100 refer
 | plan completed, cancelled or dropped on first sight | every ZJX message of a flight not held ends the plan; applied to the held-flight figure and to each sample of such a flight | the table refuses `complete`, `cancel`, `drop` for a flight it does not hold (277 drops, 14 completions, 5 cancellations on 12 Dec) |
 | every message of the plan until then ended it, and the session held it only later | the session did not hold the flight where it was read, held it later, and every message of the own copy up to this one completes, cancels or drops the plan | there is no plan to end until a later message opens one |
 | received after the last update of the run | the message was received at or after the run's last update | the session was never fed it |
+| offer replaced within 1.5 s | an offer the record did not show, with an offer or update of the same copy naming another unit no more than 1.5 s later, which the record does show | the record is read once a second |
 
 The first look at the differences of the 24 Nov hour changed this list three times (the zero record, the ceiling and
 the zero assigned altitude). This pass changed it again, at the coordinator's review and after the traces below: the

@@ -33,6 +33,7 @@ FIGURES = {
     "offers": "handoff offers the center published",
 }
 OFFER_NEVER = "completed handoffs whose published offer our record never showed"
+ONWARD = "completed handoffs shown by the unit's own next offer"
 COLD = "not shown in the first 15 minutes of the run"
 
 
@@ -91,6 +92,7 @@ def row(f):
         f["completed"]["unexplained"],
         f["completed"].get(COLD, 0),
         f["completed"].get(OFFER_NEVER, 0),
+        f["completed"].get(ONWARD, 0),
         f["offers"]["compared"],
         unshown,
         f["offers"]["unexplained"],
@@ -109,7 +111,7 @@ def table(results, centers, no_traffic):
         if report.is_file():
             rows[center] = row(figures(report.read_text()))
     heads = (
-        "published held completed lost lost-unexpl lost-15min offer-never offers not-shown "
+        "published held completed lost lost-unexpl lost-15min offer-never onward offers not-shown "
         "not-shown-unexpl events events-unexpl".split(),
         [f"{n}-{k}" for n in ("alt", "unit", "status") for k in ("cmp", "agree", "unexpl")],
     )

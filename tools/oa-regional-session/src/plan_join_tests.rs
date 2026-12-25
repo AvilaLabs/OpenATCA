@@ -531,3 +531,49 @@ fn a_frame_allocates_nothing() {
         assert_eq!(j.reserved_bytes(), reserved);
     }
 }
+
+/// The statuses the feed publishes of `plans`' flight 1, as `oa_flight::ST_*`.
+fn published(plans: &mut Plans, status: u8) {
+    let plan_id = *b"PLAN00000001";
+    plans.apply(1, 0, FlightOperation::StatusFromFeed { status, plan_id });
+}
+
+// Derivation: plan 1 states address A and code 4123 and its own aircraft flies, the track at A
+// reporting 4123. Cancelled, it joins nothing; published active again it joins that track by the
+// ordinary rules, from the address and code the record holds.
+// REQ: OA-FLT-089, OA-FLT-083
+#[test]
+fn a_plan_the_feed_opens_again_joins_its_own_aircraft_by_the_ordinary_rules() {
+    let mut plans = Plans::new();
+    plans.plan(1, Some(A), Some(CODE));
+    let mut j = join();
+    let flying = [track(A, CODE)];
+    assert_eq!(frame(&mut j, &plans, &flying, None).by_both, 1);
+    published(&mut plans, oa_flight::ST_CANCELLED);
+    assert_eq!(frame(&mut j, &plans, &flying, None).joined, 0);
+    assert!(!j.joined(A));
+    published(&mut plans, oa_flight::ST_ACTIVE);
+    assert_eq!(frame(&mut j, &plans, &flying, None).by_both, 1);
+    assert_eq!(j.plan_of(A), Some(plans.slot_of(1)));
+}
+
+// Derivation: while plan 1 was ended, plan 2 was filed with the same address and code, and the
+// track at A is now plan 2's. Plan 1 opened again is a second claimant: by the ordinary rules
+// neither the address nor the code gives the track a plan, so no flight data is on it.
+// REQ: OA-FLT-089, OA-FLT-083
+#[test]
+fn a_plan_opened_again_after_another_took_its_address_and_code_is_on_no_aircraft() {
+    let mut plans = Plans::new();
+    plans.plan(1, Some(A), Some(CODE));
+    published(&mut plans, oa_flight::ST_CANCELLED);
+    plans.plan(2, Some(A), Some(CODE));
+    let mut j = join();
+    let flying = [track(A, CODE)];
+    frame(&mut j, &plans, &flying, None);
+    assert_eq!(j.plan_of(A), Some(plans.slot_of(2)));
+    published(&mut plans, oa_flight::ST_ACTIVE);
+    let f = frame(&mut j, &plans, &flying, None);
+    assert_eq!((f.by_address, f.by_code, f.by_both), (0, 0, 0));
+    assert_eq!(j.row(A).unwrap().address_claims, 2);
+    assert_eq!(j.plan_of(A), None);
+}

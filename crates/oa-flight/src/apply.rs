@@ -1,7 +1,7 @@
 //! Applying one operation to the table: the lifecycle state machine, the field rules, the lag.
 //! Core (pure).
 
-use crate::feed::feed_handoff_op;
+use crate::feed::{feed_handoff_op, feed_step, opened_again};
 use crate::table::{
     flight_add, flight_is_live, index_address, index_tfms, slot_of_key, tfms_complete,
     unindex_address, unindex_tfms,
@@ -48,11 +48,12 @@ pub fn op_new(kind: u8, key: FlightKey, centre: [u8; 4], ts_ms: i64, seen_ms: i6
         doubt: 0,
         aircraft_type: [0; 4],
         beacon: 0,
+        feed: false,
     }
 }
 
 /// What a lifecycle operation does to a state.
-enum Step {
+pub(crate) enum Step {
     To(u8),
     Same,
     Refuse(u8),
@@ -314,6 +315,9 @@ fn apply_at(t: &mut FlightTable, op: &Op, avail: i64) -> Outcome {
     match result {
         Ok(changed) => {
             if let Some(g) = t.flights.get_mut(slot as usize) {
+                if op.feed && !flight_is_live(&f) && flight_is_live(g) {
+                    opened_again(g);
+                }
                 g.last_avail_ms = avail;
                 // A valid value for a field (restated or new) ends the doubt about it.
                 g.doubt &= !doubt_cleared_by(if op.kind == OP_HO_FEED {
@@ -387,7 +391,7 @@ fn plan_op(t: &mut FlightTable, slot: u32, op: &Op, avail: i64) -> Result<bool, 
         // A new centre's plan for a flight whose plans have all ended is the key filed again if
         // its plan identifier is a new one (listed as that conflict), and is refused otherwise.
         let refiled = f.n_views > 0 && !flight_is_live(&f);
-        if refiled {
+        if refiled && !op.feed {
             let known = f
                 .views
                 .iter()
@@ -433,7 +437,12 @@ fn plan_op(t: &mut FlightTable, slot: u32, op: &Op, avail: i64) -> Result<bool, 
         changed = true;
     }
     if conflict != Some(C_PLAN_REFILED) {
-        match lifecycle(v.state, op.kind, op.state) {
+        let step = if op.feed {
+            feed_step(v.state, op.kind, op.state)
+        } else {
+            lifecycle(v.state, op.kind, op.state)
+        };
+        match step {
             Step::Refuse(r) => return Err(r),
             Step::Same => {}
             Step::To(s) => {
@@ -445,12 +454,18 @@ fn plan_op(t: &mut FlightTable, slot: u32, op: &Op, avail: i64) -> Result<bool, 
     if !changed {
         return Ok(false);
     }
-    match gate(&v.stamp, op.ts_ms, op.msg, false) {
-        Gate::Refuse(r) => return Err(r),
-        Gate::Same | Gate::Go => {}
+    // The feed's statuses of one time are taken in the order received; an entry's are refused.
+    if op.feed {
+        if op.ts_ms < v.stamp.ts_ms {
+            return Err(R_STALE);
+        }
+    } else if let Gate::Refuse(r) = gate(&v.stamp, op.ts_ms, op.msg, false) {
+        return Err(r);
     }
     new.stamp = stamp;
-    if v.state == ST_DROPPED && new.state == ST_ACTIVE {
+    let ended = v.state == ST_DROPPED || (op.feed && is_terminal(v.state));
+    let live = new.state == ST_ACTIVE || (op.feed && new.state == ST_PROPOSED);
+    if ended && live {
         t.stats.reinstated += 1;
     }
     if let Some(slot_view) = t

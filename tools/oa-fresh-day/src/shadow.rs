@@ -74,6 +74,7 @@ pub enum Class {
     EndedOnFirstSight,
     EndedBeforeHeld,
     AfterLastUpdate,
+    OfferReplaced,
     Unexplained,
 }
 
@@ -113,6 +114,9 @@ impl Class {
                 "every message of the plan until then ended it, and the session held it only later"
             }
             Class::AfterLastUpdate => "received after the last update of the run",
+            Class::OfferReplaced => {
+                "replaced within 1.5 s by another offer or update, which the record shows"
+            }
             Class::Unexplained => "unexplained",
         }
     }

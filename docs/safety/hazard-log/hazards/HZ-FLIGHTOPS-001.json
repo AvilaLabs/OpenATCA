@@ -73,7 +73,8 @@
     "OA-FLT-062",
     "OA-FLT-085",
     "OA-FLT-087",
-    "OA-FLT-088"
+    "OA-FLT-088",
+    "OA-FLT-089"
   ],
   "source_refs": [
     {
@@ -731,6 +732,56 @@
       "requirement_id": "OA-FLT-088",
       "file": "tools/oa-regional-session/tests/flight_workflow.rs",
       "test_name": "feed_events_the_entry_rules_would_refuse_are_applied_and_counted_by_kind"
+    },
+    {
+      "requirement_id": "OA-FLT-089",
+      "file": "crates/oa-flight/tests/feed_status.rs",
+      "test_name": "an_ended_plan_published_live_has_that_status_again_and_is_counted_as_opened_again"
+    },
+    {
+      "requirement_id": "OA-FLT-089",
+      "file": "crates/oa-flight/tests/feed_status.rs",
+      "test_name": "a_proposed_plan_published_active_at_the_same_source_time_is_active"
+    },
+    {
+      "requirement_id": "OA-FLT-089",
+      "file": "crates/oa-flight/tests/feed_status.rs",
+      "test_name": "a_live_plan_published_ended_is_ended"
+    },
+    {
+      "requirement_id": "OA-FLT-089",
+      "file": "crates/oa-flight/tests/feed_status.rs",
+      "test_name": "an_active_plan_published_proposed_is_proposed"
+    },
+    {
+      "requirement_id": "OA-FLT-089",
+      "file": "crates/oa-flight/tests/feed_status.rs",
+      "test_name": "a_status_older_than_the_one_held_is_stale_and_of_one_time_the_later_received_wins"
+    },
+    {
+      "requirement_id": "OA-FLT-089",
+      "file": "crates/oa-flight/tests/feed_status.rs",
+      "test_name": "an_ended_status_of_a_flight_not_held_is_refused"
+    },
+    {
+      "requirement_id": "OA-FLT-089",
+      "file": "crates/oa-flight/tests/feed_status.rs",
+      "test_name": "a_flight_opened_again_after_it_ended_has_no_unit_or_handoff_from_before"
+    },
+    {
+      "requirement_id": "OA-FLT-089",
+      "file": "crates/oa-flight/tests/feed_status.rs",
+      "test_name": "an_entry_of_a_plan_is_still_refused_where_it_was"
+    },
+    {
+      "requirement_id": "OA-FLT-089",
+      "file": "tools/oa-regional-session/src/plan_join_tests.rs",
+      "test_name": "a_plan_the_feed_opens_again_joins_its_own_aircraft_by_the_ordinary_rules"
+    },
+    {
+      "requirement_id": "OA-FLT-089",
+      "file": "tools/oa-regional-session/src/plan_join_tests.rs",
+      "test_name": "a_plan_opened_again_after_another_took_its_address_and_code_is_on_no_aircraft"
     },
     {
       "requirement_id": "OA-FLT-062",

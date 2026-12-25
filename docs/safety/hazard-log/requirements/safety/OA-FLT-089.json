@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-089",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "Engineering safety candidate: this register clause constrains flight_state_updates_and_trajectory_presentation; failure can contribute to the stated hazard. Register clause: A plan status of the SFDPS feed says what has already happened, so it sets the status of that centre's view"
+}

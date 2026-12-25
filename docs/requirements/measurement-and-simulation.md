@@ -1145,17 +1145,20 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   compared. Of the session's own rules, with the driver's count of refusals as evidence in the report: a plan
   completed, cancelled or dropped on first sight. Of the run itself: every message of the plan until then ended it and the
   session held it only later, and a message received after the last update of the run, which the session was never fed.
+  Of the reading: an offer replaced within 1.5 s by another offer or update which the record shows, the record being read
+  once a second.
   A class is added only by an amendment of the page that names why it is about the input or a known limit.
   The handoff events are read as OA-FLT-088 says the record takes them. Two figures say
   what a sector would miss: the handoffs the session's center completed (an acceptance or a take of control in its own copy,
   one unit told again inside 60 s counted once) that the record did not show within 30 s as the acceptance or the new owner,
   and the offers that copy published (initiation or update) that the record did not show within 30 s; each one missed is
-  listed. The SFDPS feed is an input of the session, so these show that its handoffs are carried and are no independent
+  listed. A completion the record shows only as that unit's own next offer, a handoff held from it, counts as shown, and
+  in a count of its own: only the unit that has the aircraft can offer it on. The SFDPS feed is an input of the session, so these show that its handoffs are carried and are no independent
   agreement. Every figure prints what was compared, what agreed, each class's count and the unexplained count. Tests: the class
   order and names, a gross difference's class (ground, coasting before ground, a track starting or ending with zero velocity and altitude), an address the session never tracked
   (no ADS-B against unexplained), our tracks found in the reference (by address, by gate, class by code, cover by altitude band),
   another centre's flight counted apart and a flight the session lacks as a difference, an acceptance with no offer in
-  the run, completed handoffs and offers the record never showed, a flight that ended on first sight at the sample, and an angle-only difference settled by the aircraft's own ADS-B track (by address; the arbiter's side counted).
+  the run, completed handoffs and offers the record never showed, a replaced offer and a completion offered on, a flight that ended on first sight at the sample, and an angle-only difference settled by the aircraft's own ADS-B track (by address; the arbiter's side counted).
   A comparison is of one center (`--center`, one of the twenty en route centers of the 48 states, Jacksonville when none
   is named): only that center's copy of the feed judges the record, and positions are taken inside that center's box.
   The run takes the same flag and refuses a map package of another center. The two figures of what a sector would miss

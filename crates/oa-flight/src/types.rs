@@ -396,6 +396,8 @@ pub struct Op {
     pub aircraft_type: [u8; 4],
     /// The code for [`OP_BEACON`].
     pub beacon: u16,
+    /// A plan operation that is a status the feed publishes: it is set, not asked (OA-FLT-089).
+    pub feed: bool,
 }
 
 /// Why an operation was refused.

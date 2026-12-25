@@ -601,6 +601,46 @@ fn completed_handoffs_and_offers_the_record_never_showed_are_counted_and_listed(
         .any(|d| d.output == done.output && d.detail.ends_with("unit ZTL/56")));
 }
 
+// Derivation: an offer to 56 replaces the offer to 34 half a second later and the record shows 56;
+// the pair to 78 and 90 the record shows neither of; 34 accepts at 300 s and in the same second
+// offers on, and the record holds that handoff, from 34.
+// REQ: OA-MEAS-007
+#[test]
+fn a_replaced_offer_the_record_shows_and_an_acceptance_offered_on_are_counted_apart() {
+    let message = |t, event, unit: &[u8; 2]| {
+        let mut m = eram(t, 1);
+        m.handoff_event = event;
+        m.receiving = Some(unit8(b"ZTL", unit));
+        m.accepting = Some(unit8(b"ZTL", unit));
+        m
+    };
+    let rows = [
+        message(100_000, oa_fixm::HANDOFF_INITIATION, b"34"),
+        message(100_500, oa_fixm::HANDOFF_UPDATE, b"56"),
+        message(200_000, oa_fixm::HANDOFF_INITIATION, b"78"),
+        message(200_500, oa_fixm::HANDOFF_UPDATE, b"90"),
+        message(300_000, oa_fixm::HANDOFF_ACCEPTANCE, b"34"),
+    ];
+    let mut first = ours_line(101_000, 1, 0, "ZJX/12", oa_flight::HO_OFFERED);
+    first.handoff_to = "ZTL/56".into();
+    let cleared = ours_line(150_000, 1, 0, "ZJX/12", 0);
+    let mut onward = ours_line(301_000, 1, 0, "ZJX/12", oa_flight::HO_OFFERED);
+    onward.handoff_from = "ZTL/34".into();
+    onward.handoff_to = "ZTL/11".into();
+    let mut report = Report::default();
+    compare_handoffs(
+        &rows,
+        &Table::new(vec![first, cleared, onward]),
+        &mut report,
+    );
+    let (done, offers) = (&report.figures[1], &report.figures[2]);
+    assert_eq!(offers.classes.get(&Class::OfferReplaced), Some(&1));
+    // Both of the pair the record never showed.
+    assert_eq!(offers.unexplained(), 2);
+    assert_eq!((done.compared, done.agree), (1, 1));
+    assert_eq!(done.other[2].1, 1);
+}
+
 // REQ: OA-MEAS-008
 #[test]
 fn stars_and_our_join_agree_on_an_address_and_a_plan_with_no_address_in_the_feed_is_a_class() {

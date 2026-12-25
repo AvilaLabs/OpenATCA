@@ -17,7 +17,7 @@ use oa_flight::{
     OP_SET_PLAN, OP_TYPE,
 };
 use oa_flight_sfdps::{
-    feed_handoff_ops, row_ops_with_doubt, AdapterStats as SfdpsAdapterStats, MAX_OPS_PER_MESSAGE,
+    feed_ops, row_ops_with_doubt, AdapterStats as SfdpsAdapterStats, MAX_OPS_PER_MESSAGE,
 };
 use oa_quarantine::{
     queue_new, route_input, Disposition, InputIdentity, InputOutcome, InputSource, QuarantineEvent,
@@ -29,6 +29,7 @@ use oa_xml::{Limits as XmlLimits, Parser};
 use std::time::Instant;
 
 mod handoff;
+mod status;
 
 /// Stable source-order key supplied by the recording reader. It is preserved verbatim.
 // A7.2: cold shell decoded row, retained only within bounded offline adaptation.
@@ -2755,7 +2756,7 @@ fn adapt_sfdps_frame(
             &mut adapter_stats,
             &mut ops,
         );
-        feed_handoff_ops(&events, row, &mut ops);
+        feed_ops(&events, row, &mut ops);
         for op in &ops {
             if let Some(count) = out
                 .counts
@@ -2852,20 +2853,22 @@ fn adapt_sfdps_frame(
         let mut row_after_receipt = false;
         let mut refusal_reasons = 0u16;
         for (operation_index, op) in ops.iter().enumerate() {
-            match normalized_flight_operation(NormalizedFlightOperationInput {
-                kind: op.kind,
-                alt: op.alt,
-                plan_id: op.plan_id,
-                state: op.state,
-                unit_a: op.unit_a,
-                unit_b: op.unit_b,
-                address: op.address,
-                callsign: op.callsign,
-                dep: op.dep,
-                arr: op.arr,
-                doubt: op.doubt,
-                aircraft_type: op.aircraft_type,
-                beacon: op.beacon,
+            match status::published(op).or_else(|| {
+                normalized_flight_operation(NormalizedFlightOperationInput {
+                    kind: op.kind,
+                    alt: op.alt,
+                    plan_id: op.plan_id,
+                    state: op.state,
+                    unit_a: op.unit_a,
+                    unit_b: op.unit_b,
+                    address: op.address,
+                    callsign: op.callsign,
+                    dep: op.dep,
+                    arr: op.arr,
+                    doubt: op.doubt,
+                    aircraft_type: op.aircraft_type,
+                    beacon: op.beacon,
+                })
             }) {
                 Some((operation, address)) => {
                     let Some(source_ns) = op.ts_ms.checked_mul(1_000_000) else {
@@ -3124,14 +3127,10 @@ fn normalized_flight_operation(
         beacon,
     } = input;
     let op = match kind {
-        OP_SET_PLAN if valid_padded_code(&plan_id) => FlightOperation::SetPlan {
-            plan_id,
-            status: state,
-        },
+        OP_SET_PLAN | OP_COMPLETE | OP_CANCEL | OP_DROP => {
+            status::operation(kind, state, plan_id, false)?
+        }
         OP_DEPART => FlightOperation::Depart,
-        OP_COMPLETE => FlightOperation::Complete,
-        OP_CANCEL => FlightOperation::Cancel,
-        OP_DROP => FlightOperation::Drop,
         OP_ASSIGN if alt.form == ALT_SIMPLE => FlightOperation::AssignAltitude {
             altitude_ft: alt.a_ft,
         },
@@ -3583,10 +3582,10 @@ fn append_recorded_event_payload(
                     return Err(AdapterError::UnsupportedEvent);
                 }
                 FlightOperation::SetPlan { plan_id, status } => {
-                    if !valid_padded_code(&plan_id) {
-                        return Err(AdapterError::InvalidField);
-                    }
-                    write!(out, "\tPLAN\t{}\t{}", ascii_trimmed(&plan_id)?, status)
+                    status::plan_text(out, plan_id, status)?
+                }
+                FlightOperation::StatusFromFeed { status, plan_id } => {
+                    status::feed_text(out, status, plan_id)?
                 }
                 FlightOperation::Depart => write!(out, "\tDEPART"),
                 FlightOperation::Complete => write!(out, "\tCOMPLETE"),
@@ -4068,6 +4067,7 @@ mod tests {
         let rows = serialize_recorded_events(&events).unwrap();
         assert!(rows.contains("ASSIGNED_FORM\t2\t5500\t"));
         assert!(rows.contains("NOT_CARRIED\tINTERIM"));
+        assert!(rows.contains("STATUS_FEED\t2\tFP7")); // REQ: OA-FLT-089
         let reparsed: Vec<NormalizedEvent> = rows
             .split_terminator('\n')
             .skip(1)

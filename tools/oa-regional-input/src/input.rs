@@ -7,6 +7,7 @@
 use oa_flight::FlightKey;
 use oa_track::source_contract::ReportKind;
 
+mod feed;
 mod handoff;
 pub use handoff::HandoffOperation;
 
@@ -217,6 +218,12 @@ pub enum FlightOperation {
         operation: HandoffOperation,
         from: [u8; 8],
         to: [u8; 8],
+    },
+    /// A plan status of the recorded SFDPS feed (OA-FLT-089), as `oa_flight::ST_*`, with the plan
+    /// identifier of a live plan, else zeros.
+    StatusFromFeed {
+        status: u8,
+        plan_id: [u8; 12],
     },
     SetOwnerByKey {
         key: FlightKey,
@@ -803,20 +810,7 @@ fn parse_flight(parts: &[&str]) -> Result<EventKind, InputError> {
         "OWNER" if parts.len() == 11 => FlightOperation::SetOwner {
             unit: field::<8>(part(parts, 10)?)?,
         },
-        "OWNER_PARTS" if parts.len() == 12 => FlightOperation::SetOwnerParts {
-            unit_code: unit_code_field(part(parts, 10)?)?,
-            sector_code: match part(parts, 11)? {
-                "-" => [0; 4],
-                text => alphanumeric_field::<4>(text)?,
-            },
-        },
-        "OWNER_FEED" if parts.len() == 12 => FlightOperation::SetOwnerFromFeed {
-            unit_code: unit_code_field(part(parts, 10)?)?,
-            sector_code: match part(parts, 11)? {
-                "-" => [0; 4],
-                text => alphanumeric_field::<4>(text)?,
-            },
-        },
+        "OWNER_PARTS" | "OWNER_FEED" | "STATUS_FEED" => feed::parse(parts)?,
         "ADDRESS" if parts.len() == 10 => FlightOperation::SetAddress,
         "LIVE" if parts.len() == 10 => FlightOperation::Live,
         "TYPE" if parts.len() == 11 => FlightOperation::SetAircraftType {

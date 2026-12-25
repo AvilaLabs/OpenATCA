@@ -57,6 +57,20 @@
     (`FEED_HANDOFF_BREAKS`, in the driver's report).
   - **Limit.** The record holds one handoff a flight, and an event it has no unit for (an offer, update, acceptance or take
     that names none, or names `???`) sets nothing and marks the handoff in doubt.
+- **OA-FLT-089** A plan status of the SFDPS feed says what has already happened, so it sets the status of that centre's view
+  by an operation of its own (`FlightOperation::StatusFromFeed`), where a refusal under OA-FLT-007 would only leave the
+  record wrong. The rules for entries (OA-FLT-007, 008, 010, 011) are not changed by it.
+  - **Ended, published active or proposed.** That status again, counted as opened again (`reinstated`). A new plan
+    identifier is listed as the key filed again.
+  - **Live, published ended or proposed.** Ended; an active or departed plan published proposed is proposed. A departed
+    plan published active stays departed.
+  - **Time.** A status older than the view's is stale. At one source time the message received later wins.
+  - **What an opening again brings back.** A flight whose every plan was completed or cancelled keeps no controlling unit,
+    altitude or handoff from before; it has what the feed says from then on. It keeps the aircraft address and the beacon
+    code the feed assigned, which are the plan's, and it joins a track from them by OA-FLT-083 and OA-FLT-084 and from
+    nothing else; a code of the bank it gave back stays given back, and it is given one as any live flight is.
+  - **Limit.** An ended status of a flight the table does not hold, or of a centre that holds no view of it, is refused:
+    a flight first published ended is not held. The record keeps no count of the statuses taken at one source time.
 - **OA-FLT-011** A change older than the value a field holds is refused as stale and one at the same time with another value is
   refused (the earlier stays); an older restatement of the held value is no error; the rule holds for altitudes, the plan state
   and ownership.

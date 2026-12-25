@@ -1,9 +1,12 @@
-//! The handoff event of a row as one operation of the feed (OA-FLT-088), which the record takes as
-//! having happened. [`crate::row_ops`] gives the steps of the entry rules; this turns that step, or
-//! an initiation that names no transferring unit, into the feed's.
+//! The handoff event (OA-FLT-088) and the plan status (OA-FLT-089) of a row as operations of the
+//! feed, which the record takes as having happened. [`crate::row_ops`] gives those of the entry
+//! rules; these turn them, and an initiation that names no transferring unit, into the feed's.
 
 use oa_fixm::{has_field, unit_code, Events, Field, HANDOFF_INITIATION};
-use oa_flight::{op_new, Op, DOUBT_HANDOFF, OP_DOUBT, OP_HO_FEED, OP_HO_INITIATE, OP_HO_TAKE};
+use oa_flight::{
+    op_new, Op, DOUBT_HANDOFF, OP_CANCEL, OP_COMPLETE, OP_DOUBT, OP_DROP, OP_HO_FEED,
+    OP_HO_INITIATE, OP_HO_TAKE, OP_SET_PLAN,
+};
 
 /// The unit of a column as the message names it: zero when the field is absent or `???`.
 fn named(ev: &Events, row: usize, field: Field, column: &[[u8; 8]]) -> [u8; 8] {
@@ -14,11 +17,17 @@ fn named(ev: &Events, row: usize, field: Field, column: &[[u8; 8]]) -> [u8; 8] {
         .unwrap_or([0; 8])
 }
 
+/// Turns the row's `ops` into the feed's: its plan status and its handoff.
+pub fn feed_ops(ev: &Events, row: usize, ops: &mut Vec<Op>) {
+    feed_status_ops(ops);
+    feed_handoff_ops(ev, row, ops);
+}
+
 /// Rewrites the handoff operation of the row's `ops` into `OP_HO_FEED`, with the step in `state`,
 /// the transferring unit (zero when not named) in `unit_a` and the unit of the step in `unit_b`.
 /// An initiation without a transferring unit makes no step of the entry rules: it is made here,
 /// and the doubt the missing unit raised is taken back.
-pub fn feed_handoff_ops(ev: &Events, row: usize, ops: &mut Vec<Op>) {
+fn feed_handoff_ops(ev: &Events, row: usize, ops: &mut Vec<Op>) {
     let from = named(ev, row, Field::HandoffTransferring, &ev.xfer);
     let step = |op: &&mut Op| (OP_HO_INITIATE..=OP_HO_TAKE).contains(&op.kind);
     if let Some(op) = ops.iter_mut().find(step) {
@@ -55,5 +64,13 @@ pub fn feed_handoff_ops(ev: &Events, row: usize, ops: &mut Vec<Op>) {
         *doubt = op;
     } else {
         ops.insert(at, op);
+    }
+}
+
+/// Marks the plan status operation of the row's `ops` as the feed's.
+fn feed_status_ops(ops: &mut [Op]) {
+    let status = [OP_SET_PLAN, OP_COMPLETE, OP_CANCEL, OP_DROP];
+    for op in ops.iter_mut().filter(|op| status.contains(&op.kind)) {
+        op.feed = true;
     }
 }

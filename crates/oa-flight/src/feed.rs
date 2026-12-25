@@ -1,12 +1,46 @@
-//! A handoff event of the feed (OA-FLT-088). It says what has happened at another center, so it
-//! sets the handoff; the rules for entries, which may refuse a step, do not read it.
+//! A handoff event (OA-FLT-088) and a plan status (OA-FLT-089) of the feed. Each says what has
+//! happened at another center, so it sets the record; the rules for entries, which may refuse a
+//! step, do not read it.
 
-use crate::apply::{gate, stamp_of, Gate};
+use crate::apply::{gate, stamp_of, Gate, Step};
 use crate::types::{
-    FlightTable, Op, F_HANDOFF, F_OWNER, HO_ACCEPTED, HO_NONE, HO_OFFERED, OP_HO_ACCEPT,
-    OP_HO_FAIL, OP_HO_INITIATE, OP_HO_RETRACT, OP_HO_TAKE, OP_HO_UPDATE, R_BAD_VALUE,
-    R_HANDOFF_PENDING, R_NO_HANDOFF, R_SAME_STAMP_DIFFERENT, R_STALE, R_UNKNOWN_FLIGHT,
+    Flight, FlightTable, Op, FLIGHT_FREE, F_HANDOFF, F_OWNER, HO_ACCEPTED, HO_NONE, HO_OFFERED,
+    OP_CANCEL, OP_COMPLETE, OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE, OP_HO_RETRACT,
+    OP_HO_TAKE, OP_HO_UPDATE, R_BAD_VALUE, R_HANDOFF_PENDING, R_NO_HANDOFF, R_SAME_STAMP_DIFFERENT,
+    R_STALE, R_UNKNOWN_FLIGHT, ST_ACTIVE, ST_CANCELLED, ST_COMPLETED, ST_DEPARTED, ST_DROPPED,
 };
+
+/// What a plan status of the feed does to a view in state `cur`: the view takes the status
+/// published, whatever it held. A departed plan published active stays departed.
+pub(crate) fn feed_step(cur: u8, kind: u8, want: u8) -> Step {
+    let to = match kind {
+        OP_COMPLETE => ST_COMPLETED,
+        OP_CANCEL => ST_CANCELLED,
+        OP_DROP => ST_DROPPED,
+        _ if cur == ST_DEPARTED && want == ST_ACTIVE => ST_DEPARTED,
+        _ => want,
+    };
+    if to == cur {
+        Step::Same
+    } else {
+        Step::To(to)
+    }
+}
+
+/// A flight the feed opens again after every plan of it had ended holds nothing of the earlier
+/// plan's unit, altitudes or handoff: it has what the feed says from then on.
+pub(crate) fn opened_again(g: &mut Flight) {
+    g.owner = FLIGHT_FREE.owner;
+    g.assigned = FLIGHT_FREE.assigned;
+    g.assigned_fix = FLIGHT_FREE.assigned_fix;
+    g.interim = FLIGHT_FREE.interim;
+    g.requested = FLIGHT_FREE.requested;
+    g.ho_state = HO_NONE;
+    g.ho_from = [0; 8];
+    g.ho_to = [0; 8];
+    g.ho_accepted_by = [0; 8];
+    g.ho_fed = 0;
+}
 
 /// The order of the steps: at one time a later step replaces an earlier one.
 fn rank(step: u8) -> u8 {

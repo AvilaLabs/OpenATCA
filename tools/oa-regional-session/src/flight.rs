@@ -7,14 +7,14 @@ use oa_flight::{
     flights_sharing_tfms, key_gufi, op_new, Alt, Flight, FlightConfig, FlightTable, Outcome, Stamp,
     ALT_NIL, ALT_NONE, ALT_SIMPLE, C_COUNT, DOUBT_ASSIGNED, DOUBT_HANDOFF, DOUBT_INTERIM,
     DOUBT_OWNER, HO_ACCEPTED, HO_NONE, HO_OFFERED, MAX_VIEWS, OP_ADDRESS, OP_ASSIGN, OP_BEACON,
-    OP_CANCEL, OP_COMPLETE, OP_COUNT, OP_DEPART, OP_DOUBT, OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL,
-    OP_HO_INITIATE, OP_HO_RETRACT, OP_HO_TAKE, OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM, OP_LIVE,
-    OP_OWNER, OP_SET_PLAN, OP_TYPE, R_COUNT, ST_ACTIVE, ST_PROPOSED,
+    OP_COUNT, OP_DOUBT, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE, OP_HO_RETRACT, OP_HO_TAKE,
+    OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM, OP_LIVE, OP_OWNER, OP_TYPE, R_COUNT,
 };
 
 use crate::input::{EventKind, FlightOperation, HandoffOperation, NormalizedEvent, SourceKind};
 
 mod feed_handoff;
+mod plan;
 mod refusal;
 mod retire;
 pub(crate) mod state;
@@ -397,7 +397,9 @@ pub fn flight_table_capacity_refusal(driver: &FlightDriver, event: &NormalizedEv
         return false;
     };
     let (is_plan, key) = match operation {
-        FlightOperation::SetPlan { .. } => (true, key_gufi(event.identity.flight_gufi)),
+        FlightOperation::SetPlan { .. } | FlightOperation::StatusFromFeed { status: 1 | 2, .. } => {
+            (true, key_gufi(event.identity.flight_gufi))
+        }
         FlightOperation::SetPlanByKey { key, .. } => (true, key),
         _ => (false, key_gufi(event.identity.flight_gufi)),
     };
@@ -809,33 +811,14 @@ fn flight_apply_validated_event(
     let existing = flight_get(&driver.table, &key);
     let operation = feed_handoff::as_entry(existing, operation);
     let (kind, state, plan_id, alt, unit_a, unit_b, address, identity) = match operation {
-        FlightOperation::SetPlan { plan_id, status }
-        | FlightOperation::SetPlanByKey {
-            plan_id, status, ..
-        } => {
-            let state = match status {
-                1 => ST_PROPOSED,
-                2 => ST_ACTIVE,
-                other => other,
-            };
-            (
-                OP_SET_PLAN,
-                state,
-                plan_id,
-                None,
-                [0; 8],
-                [0; 8],
-                None,
-                None,
-            )
-        }
-        FlightOperation::CancelPlanByKey { plan_id, .. } => {
-            (OP_CANCEL, 0, plan_id, None, [0; 8], [0; 8], None, None)
-        }
-        FlightOperation::Depart => (OP_DEPART, 0, [0; 12], None, [0; 8], [0; 8], None, None),
-        FlightOperation::Complete => (OP_COMPLETE, 0, [0; 12], None, [0; 8], [0; 8], None, None),
-        FlightOperation::Cancel => (OP_CANCEL, 0, [0; 12], None, [0; 8], [0; 8], None, None),
-        FlightOperation::Drop => (OP_DROP, 0, [0; 12], None, [0; 8], [0; 8], None, None),
+        FlightOperation::SetPlan { .. }
+        | FlightOperation::SetPlanByKey { .. }
+        | FlightOperation::StatusFromFeed { .. }
+        | FlightOperation::CancelPlanByKey { .. }
+        | FlightOperation::Depart
+        | FlightOperation::Complete
+        | FlightOperation::Cancel
+        | FlightOperation::Drop => plan::parts(operation),
         FlightOperation::AssignAltitude { altitude_ft } => (
             OP_ASSIGN,
             0,
@@ -1100,6 +1083,7 @@ fn flight_apply_validated_event(
         event.source_message_id.unwrap_or(event.sequence),
     );
     op.state = state;
+    op.feed = matches!(operation, FlightOperation::StatusFromFeed { .. });
     if kind == OP_DOUBT {
         op.state = match operation {
             FlightOperation::DoubtByKey { stands: false, .. } => oa_flight::DOUBT_ENDS,

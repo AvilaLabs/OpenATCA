@@ -422,6 +422,7 @@ mod counter_tests {
                 seen_ms: 11,
                 msg: 12,
                 state: 0,
+                feed: false,
                 alt: Alt {
                     form: 0,
                     a_ft: 0,

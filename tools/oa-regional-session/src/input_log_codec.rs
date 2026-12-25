@@ -159,6 +159,11 @@ fn encode_flight_op(enc: &mut Enc, op: &FlightOperation) {
             enc.raw(&from);
             enc.raw(&to);
         }
+        FlightOperation::StatusFromFeed { status, plan_id } => {
+            enc.u8(26);
+            enc.u8(status);
+            enc.raw(&plan_id);
+        }
         FlightOperation::SetOwnerByKey { key, unit } => {
             enc.u8(12);
             encode_key(enc, &key);
@@ -289,6 +294,10 @@ fn decode_flight_op(dec: &mut Dec<'_>) -> Result<FlightOperation, CodecError> {
             operation: handoff_from(dec.u8()?)?,
             from: dec.arr()?,
             to: dec.arr()?,
+        },
+        26 => FlightOperation::StatusFromFeed {
+            status: dec.u8()?,
+            plan_id: dec.arr()?,
         },
         18 => FlightOperation::SetAircraftType { code: dec.arr()? },
         20 => FlightOperation::SetBeacon { code: dec.u16()? },
