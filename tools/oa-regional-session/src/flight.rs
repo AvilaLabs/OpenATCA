@@ -305,14 +305,8 @@ pub fn flight_stage_adapter_refusal(
         {
             Some(AdapterRefusal::FailingUnitIsNotOfferingOwner)
         }
-        FlightOperation::Handoff {
-            operation: HandoffOperation::Retract,
-            unit,
-        } if existing
-            .is_some_and(|flight| flight.ho_state != HO_NONE && flight.ho_from != unit) =>
-        {
-            Some(AdapterRefusal::FailingUnitIsNotOfferingOwner)
-        }
+        // A retraction of the feed names no unit and ends the handoff pending, so only one keyed
+        // by an entry names the offering unit.
         FlightOperation::HandoffByKey {
             operation: HandoffOperation::Offer,
             from_unit,

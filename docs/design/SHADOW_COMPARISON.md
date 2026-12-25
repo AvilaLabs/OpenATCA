@@ -78,7 +78,7 @@ between reports), outside radar cover (a 1 degree cell with fewer than 100 refer
 | flight of another centre | the SFDPS message is of a centre other than ZJX | the session keeps only its own centre by design |
 | callsign not in the SFDPS capture | the STARS plan has no GUFI in the capture and no flight of that callsign | the capture of the other feed lacks it |
 | plan carries no Mode S address in the feed | the SFDPS plan has no `aircraftAddress` | the session joins plan and track by address only (OA-REG-002) |
-| feed message out of order | an SFDPS message older than one already received for the field | the record keeps the newer value by design |
+| feed message out of order | an SFDPS message older than one already received for the field, of the session's own centre's copy | the record keeps the newer value by design |
 | event before the run began | an acceptance with no earlier initiation or update of the flight, in any centre's copy, naming the accepting unit as the receiving one | the run does not hold the offer |
 | the offer is in another centre's copy of the flight | the offer of the handoff is in a copy of the flight of a centre other than ZJX and in none of ZJX's, and ours holds no handoff | the session keeps ZJX's copy only, by design; SFDPS carries each centre's copy and the handoff events fall on either |
 | field malformed | the decoder refused the field (our record carries the doubt bit) | a property of the input |
@@ -385,14 +385,67 @@ MLAT ground speed is not a sound arbiter: the three MLAT-only addresses (AE67CD,
 of the 60 kt population in the 24 Nov hour, and their own MLAT speed jumps and lags, so a speed difference against an MLAT
 speed does not show which side is wrong.
 
+## The fourth pass: the handoffs traced
+
+The 12 Dec hour was run again on the code of the day and gave the third pass's figures (1,746 handoff events, 1,020
+agreeing, 196 unexplained). The 196 were then traced by replaying each flight's ZJX messages through the rules of the
+driver and the flight table and comparing the result with the session's record, which the replay reproduced for 653 of
+the 655 listed handoff differences (the other two are a row refused whole and an event received after the last update).
+
+Two faults were cured.
+
+* **A retraction of the feed was refused.** The staged check of the driver asked a retraction to name the offering unit,
+  and a retraction of the feed names none. It is applied now (OA-FLT-073). 24 of the 196 were this.
+* **The comparison let another centre's copy supersede and date our samples.** A later or newer message of a copy the
+  session does not keep took a ZJX message out of the comparison, or made it "out of order". Only ZJX's messages do so
+  now, in the flight data and the handoffs.
+
+| SFDPS 12 Dec | Session and comparison as before | Comparison cured | Session and comparison cured |
+|---|---|---|---|
+| Handoffs: compared / agree | 1,746 / 1,020 | 2,046 / 1,351 | 2,046 / 1,386 (67.74 %) |
+| Handoffs: unexplained | 196 | 215 | 183 |
+| Handoffs: out of order | 153 | 1 | 1 |
+| Assigned altitude: compared / unexplained | 109,333 / 104 | 126,325 / 107 | 126,325 / 107 |
+| Controlling unit: compared / unexplained | 99,802 / 106 | 115,474 / 106 | 115,474 / 106 |
+| Plan status: compared / unexplained | 110,501 / 104 | 128,890 / 107 | 128,890 / 107 |
+
+The 183 left, by cause:
+
+| Cause | Events | Whose |
+|---|---|---|
+| An offer for a flight with no controlling unit yet is refused; the message names the transferring unit (with the updates and acceptances that follow) | 102 | our rule |
+| A handoff announced by an update with no initiation published (with the acceptances that follow) | 30 | the feed lacks the initiation; our rule takes no offer from an update |
+| The accepting unit offers the flight onward before the feed's controlling unit moves, and the accepted handoff still pending refuses it | 15 | our rule |
+| The offer is only in another centre's copy, and the flight has an earlier handoff in ZJX's, so the class for that does not take it | 14 | the comparison |
+| A new offer while the earlier one is still pending, with no retraction or acceptance of the earlier one in ZJX's copy | 10 | the feed lacks a message |
+| A retraction, then an acceptance of the retracted offer | 5 | the feed contradicts itself |
+| The flight is not held: its plan was dropped on first sight | 3 | the feed |
+| An update stamped with the same time as the initiation before it | 2 | our rule |
+| An event received after the session's last update | 1 | the comparison |
+| A take control with no handoff pending, the controlling unit following 5 s later | 1 | our rule |
+
+What the named classes hold. Of the 404 "events before the run began", 335 came more than five minutes into the run: the
+class says only that no offer naming the unit was published. Of the 31 refused acceptances, 21 were by a sector of the
+facility offered to under sector 00, 7 by another sector of the same facility, 3 by another facility; in 28 the
+controlling unit followed to the acceptor within 30 s, but an offer made to another unit stays pending.
+
+Completions as a controller would see them (983 acceptances and take controls of ZJX's copy, a repeat within 60 s
+counted once): for 61 before and 62 after the cure, our record showed neither the acceptance nor the accepting unit as
+owner within 30 s (8 and 9 of them had a published offer). For 64 before and 61 after, the feed had published the offer
+and our record never showed it offered or accepted. The one added is an acceptance after a retraction.
+
+The four rules above are owners' decisions and were not changed. In the replay, taking the transferring unit when there
+is no owner would make 101 more events agree, taking an offer from an update 55, completing on an onward offer 15 and
+letting a newer offer replace a pending one 11; all four together 180.
+
 ## Remaining unexplained, and why
 
 * Track-angle differences of the independent set (1,809 after the 7 classed): the aircraft's own track mostly favours ours,
   but the record has no address of its own, so the arbiter cannot be tied to it (above).
 * Speed 20 kt or more with no arbiter near the record (567 of the independent set).
 * Our tracks not found in STDDS (1,748): not decomposed after the cover class changed.
-* Handoff events not agreeing: 196 on 12 Dec and 186 on 24 Nov (the 24 Nov run is the first-fix session).
-* Controlling unit 106, assigned altitude 104 and plan status 104 on 12 Dec: not traced.
+* Handoff events: 183 unexplained on 12 Dec, by cause above; 186 on 24 Nov (the first-fix session, not re-run).
+* Controlling unit 106, assigned altitude 107 and plan status 107 on 12 Dec: not traced.
 * STARS address join 858 and altitude 848, ownership 5,761 (24 Nov, first-fix session; not re-run with the four fixes:
   the STARS figures need a session run of 24 Nov, which this pass did not make).
 * Unit of the STARS `assignedAltitude`: classified by data as feet; no document held.
@@ -411,7 +464,7 @@ of this kind, and I name none that I cannot cite.
 | Flight data, STARS-based | Assigned-altitude and address agreement at least 98 % over what no class explains, 1,000 plans minimum | another centre, not in capture, no address in the feed, none assigned | ours | 85.59 % and 66.22 % over the unclassified: not met |
 | Ownership, STARS | At least 95 % agreement of centre against terminal | none | ours | 26.86 %: not met |
 | Flight data, SFDPS (consistency) | At least 99 % agreement for assigned altitude, controlling unit and plan status; every unheld ZJX flight with status active explained | out of order, malformed, form not compared | ours; a check of the handling, not of agreement with ERAM | not met on raw agreement (controlling unit 37 %, assigned altitude 88 to 98 %, plan status 97 to 99 %); every flight unheld with status active is explained by a class |
-| Handoffs (consistency) | At least 99 % of events leave our record in the state the event names, units equal | event before the run, out of order | ours | 42 to 44 %: not met |
+| Handoffs (consistency) | At least 99 % of events leave our record in the state the event names, units equal | event before the run, out of order | ours | 44 % (24 Nov, first-fix session) and 68 % (12 Dec): not met |
 | Alerts | none can be set: the feed carries no alert output. The criterion for alerts is not a shadow comparison; it is the offline measurement of `docs/safety/FIELD_MONITORING.md` and the hazard log | not applicable | HOLE | not comparable |
 | STARS handoff events | none can be set: a state only | not applicable | HOLE | not comparable |
 
@@ -432,6 +485,6 @@ refusals, which now fall, and the altitude marked not carried is marked in doubt
 * The session's converted route is not recorded, so route conversion is not compared with ERAM `expandedRoute`.
 * The STARS join and ownership figures have few classes.
 * The tracker suspects (28 rows) are listed and not traced; the tracker is not changed in this row.
-* The 106 controlling-unit, 104 assigned-altitude, 104 plan-status and 196 handoff differences of 12 Dec that no class
-  explains are not traced.
+* The 106 controlling-unit, 107 assigned-altitude and 107 plan-status differences of 12 Dec that no class explains are
+  not traced.
 * No STDDS and SFDPS day exists with all three feeds other than 24 Nov; the 12 Dec hour has no STARS reference.

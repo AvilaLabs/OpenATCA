@@ -1140,7 +1140,7 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   ours is within 20 kt of it (same aircraft by address, or by the nearest track with no contradicting track angle), and a track angle more than 15 degrees from the aircraft's own ADS-B track while ours is within 15 degrees of it and the speeds agree (same aircraft by address only: a record set against the nearest track has no aircraft of its own, and the arbiter would be ours by construction). Of the input: the aircraft on the ground, no ADS-B report
   of the aircraft within 10 s, a hole in the clip, a VFR code 1200 aircraft (STARS tracks few of them), a position in a
   1 degree cell and 5,000 ft altitude band that holds fewer than 100 reference records, a flight of
-  another centre (the session keeps only its own), a callsign not in the SFDPS capture, a feed message older than one already received, a field the decoder refused, an event whose
+  another centre (the session keeps only its own), a callsign not in the SFDPS capture, a feed message older than one already received of the session's own centre's copy (the only copy it keeps), a field the decoder refused, an event whose
   offer was before the run began, an offer in another centre's copy of the flight, a plan that carries no Mode S address in the feed, and an altitude form that is not
   compared. Of the session's own rules, each with the driver's count of refusals as evidence in the report: an
   handoff failure, which the input has no normalized form for, so that the row is refused whole (OA-FLT-073; an
@@ -1169,7 +1169,7 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
 - **OA-MEAS-009** The values the shadow comparison uses are fixed in code (`tools/oa-fresh-day/src/shadow.rs`) and are
   not changed after a run's figures are seen: an ADS-B report within 10 s of a record counts as the session's input
   for it; our flight record is read 5 s after an SFDPS message and a later message of the flight inside those 5 s
-  supersedes the sample; the first 120 s of a run are not compared; one sample of each of our tracks a minute is looked
+  supersedes the sample (a message of the session's own centre's copy: no other copy supersedes one or dates it); the first 120 s of a run are not compared; one sample of each of our tracks a minute is looked
   for in the reference, found by a record of its address within 30 s or by a record inside the 1 NM gate; a 1 degree cell
   is covered by radar at an altitude band of 5,000 ft with 100 records or more over the run; an ADS-B ground speed within 5 s of a record is its arbiter. The gate and the gross-difference limits are those of
   `docs/design/FRESH_DAY.md`. All of them are ours (the page says why for each). Tests:

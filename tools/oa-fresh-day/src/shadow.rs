@@ -1107,7 +1107,6 @@ impl FieldRun {
     }
 }
 
-/// The flights ERAM published under ZJX and whether the session holds each.
 /// Whether a published status is one that ends a plan.
 fn ended(status: u8) -> bool {
     matches!(
@@ -1123,6 +1122,7 @@ fn no_normalized_form(m: &Eram) -> bool {
     m.handoff_event == oa_fixm::HANDOFF_FAILURE
 }
 
+/// The flights ERAM published under ZJX and whether the session holds each.
 fn held_figure(flights: &HashMap<u128, Vec<&Eram>>, ours: &Table, report: &mut Report) -> Figure {
     let mut held = Figure::new(
         "flight data: flights ERAM published for ZJX, held by the session",
@@ -1216,21 +1216,19 @@ fn sample_field(
     if !field.present(m) {
         return;
     }
+    // The session keeps its own centre's copy only, so no other copy supersedes or dates a sample.
+    if m.centre != CENTRE {
+        run.other_centre += 1;
+        return;
+    }
     let t_check = m.recv_ms + LAG_S * 1000;
     // A message older than one already received for the field: the record keeps the newer value
     // by design, so the sample says nothing.
     let out_of_order = m.ts_ms < run.newest_ts;
     run.newest_ts = run.newest_ts.max(m.ts_ms);
-    let later = msgs
-        .iter()
-        .skip(i + 1)
-        .any(|n| n.recv_ms <= t_check && field.present(n));
-    if later {
+    let mut after = msgs.iter().skip(i + 1).filter(|n| n.centre == CENTRE);
+    if after.any(|n| n.recv_ms <= t_check && field.present(n)) {
         run.superseded += 1;
-        return;
-    }
-    if m.centre != CENTRE {
-        run.other_centre += 1;
         return;
     }
     run.fig.compared += 1;
@@ -1356,8 +1354,6 @@ pub fn compare_handoffs(rows: &[Eram], ours: &Table, report: &mut Report) {
             let Some((state, from, to, accepted)) = handoff_expect(m) else {
                 continue;
             };
-            let out_of_order = m.ts_ms < newest_ts;
-            newest_ts = newest_ts.max(m.ts_ms);
             // An acceptance is of an offer before the run when no earlier initiation or update
             // of the flight, in any centre's copy, names the accepting unit as the receiving one.
             let before_run = if m.handoff_event == oa_fixm::HANDOFF_ACCEPTANCE {
@@ -1371,17 +1367,17 @@ pub fn compare_handoffs(rows: &[Eram], ours: &Table, report: &mut Report) {
                 !initiated_in_run && m.handoff_event != oa_fixm::HANDOFF_INITIATION
             };
             initiated_in_run |= m.handoff_event == oa_fixm::HANDOFF_INITIATION;
-            let t_check = m.recv_ms + LAG_S * 1000;
-            if msgs
-                .iter()
-                .skip(i + 1)
-                .any(|n| n.recv_ms <= t_check && n.handoff_event != 0)
-            {
-                dropped += 1;
-                continue;
-            }
             if m.centre != CENTRE {
                 other_centre += 1;
+                continue;
+            }
+            // Order and supersession are of the session's own copy, the only one it keeps.
+            let out_of_order = m.ts_ms < newest_ts;
+            newest_ts = newest_ts.max(m.ts_ms);
+            let t_check = m.recv_ms + LAG_S * 1000;
+            let mut after = msgs.iter().skip(i + 1).filter(|n| n.centre == CENTRE);
+            if after.any(|n| n.recv_ms <= t_check && n.handoff_event != 0) {
+                dropped += 1;
                 continue;
             }
             fig.compared += 1;

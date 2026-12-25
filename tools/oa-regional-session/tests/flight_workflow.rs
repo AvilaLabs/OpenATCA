@@ -3,10 +3,10 @@
 use oa_flight::{ALT_NIL, HO_ACCEPTED, HO_NONE, R_NO_HANDOFF, R_STALE, ST_ACTIVE};
 use oa_regional_session::flight::{
     flight_apply_batch, flight_apply_batch_with_limit, flight_apply_event, flight_driver_capacity,
-    flight_driver_new, flight_driver_new_bounded, flight_driver_report, flight_view_as_of,
-    flight_view_for_gufi, flight_views_for_address, AdapterRefusal, FieldAsOf, FlightDriverConfig,
-    FlightDriverError, FlightViewStatus, SharedFlightView, MAX_DRIVER_FLIGHTS,
-    MAX_OFFLINE_DRIVER_FLIGHTS,
+    flight_driver_new, flight_driver_new_bounded, flight_driver_report,
+    flight_stage_adapter_refusal, flight_view_as_of, flight_view_for_gufi,
+    flight_views_for_address, AdapterRefusal, FieldAsOf, FlightDriverConfig, FlightDriverError,
+    FlightViewStatus, SharedFlightView, MAX_DRIVER_FLIGHTS, MAX_OFFLINE_DRIVER_FLIGHTS,
 };
 use oa_regional_session::{
     EventKind, FlightOperation, HandoffOperation, Identity, NormalizedEvent, SourceKind,
@@ -78,6 +78,37 @@ fn active_plan(gufi: u128, address: u32, time_ms: i64, sequence: u64) -> [Normal
             FlightOperation::SetAddress,
         ),
     ]
+}
+
+// REQ: OA-FLT-073
+#[test]
+fn a_retraction_that_names_no_unit_is_not_refused_and_ends_the_offer() {
+    let gufi = 0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10;
+    let mut table = driver(4, 16, 16);
+    for event in active_plan(gufi, ADDRESS, 100, 1) {
+        apply(&mut table, event);
+    }
+    let handoff = |operation, unit, time_ms, sequence| {
+        flight_event(
+            gufi,
+            ADDRESS,
+            time_ms,
+            sequence,
+            FlightOperation::Handoff { operation, unit },
+        )
+    };
+    let owner = FlightOperation::SetOwner {
+        unit: *b"ZAU12\0\0\0",
+    };
+    apply(&mut table, flight_event(gufi, ADDRESS, 102, 3, owner));
+    let offer = handoff(HandoffOperation::Offer, *b"ZMP34\0\0\0", 103, 4);
+    assert!(apply(&mut table, offer).adapter_refusal.is_none());
+
+    let retraction = handoff(HandoffOperation::Retract, [0; 8], 104, 5);
+    assert_eq!(flight_stage_adapter_refusal(&table, &retraction), None);
+    assert!(apply(&mut table, retraction).adapter_refusal.is_none());
+    let view = flight_view_for_gufi(&mut table, gufi, CENTRE, 104).expect("view is available");
+    assert_eq!(view.handoff_state, HO_NONE);
 }
 
 // REQ: OA-REG-001

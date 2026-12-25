@@ -706,4 +706,46 @@ mod tests {
             1_796_914_800
         );
     }
+
+    // REQ: OA-MEAS-008
+    #[test]
+    fn another_centres_copy_neither_supersedes_nor_dates_a_message_of_ours() {
+        use crate::shadow::{compare_flight_data, compare_handoffs, Report, Table};
+        let row = |recv_ms: i64, centre: &[u8; 4]| Eram {
+            recv_ms,
+            ts_ms: recv_ms,
+            gufi: 1,
+            centre: *centre,
+            callsign: [0; 8],
+            address: None,
+            status: 0,
+            assigned_form: oa_fixm::ALT_FORM_SIMPLE,
+            assigned_ft: 31_000,
+            assigned_hi_ft: 0,
+            controlling: None,
+            handoff_event: oa_fixm::HANDOFF_INITIATION,
+            receiving: None,
+            transferring: None,
+            accepting: None,
+            position: None,
+            velocity_dkt: None,
+        };
+        // Ours, another centre's copy a second later and stamped later, then ours again.
+        let first = row(100_000, b"ZJX\0");
+        let mut other = row(101_000, b"ZTL\0");
+        other.ts_ms = 300_000;
+        let second = row(200_000, b"ZJX\0");
+        let rows = [first, other, second];
+        let mut report = Report::default();
+        compare_handoffs(&rows, &Table::new(Vec::new()), &mut report);
+        compare_flight_data(&rows, &Table::new(Vec::new()), &mut report);
+        // Handoffs, held flights, assigned altitude, controlling unit, plan status.
+        let compared: Vec<u64> = report.figures.iter().map(|f| f.compared).collect();
+        assert_eq!(compared, [2, 1, 2, 0, 0]);
+        let out_of_order = crate::shadow::Class::OutOfOrder;
+        assert!(report
+            .figures
+            .iter()
+            .all(|f| !f.classes.contains_key(&out_of_order)));
+    }
 }
