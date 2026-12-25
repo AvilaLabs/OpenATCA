@@ -95,7 +95,8 @@ pub(crate) fn flight_state_encode(
         selected_mode: _,
         last_automation: _,
         entry_stamp: _,
-        neighbours,
+        // The bridge's part ([`crate::interfacility::state`]).
+        neighbours: _,
         // `plan_state`.
         holds: _,
         sectors: _,
@@ -159,13 +160,8 @@ pub(crate) fn flight_state_encode(
         #[cfg(test)]
             test_fail_view_build: _,
     } = runtime;
-    for (has, name) in [
-        (neighbours.is_some(), "neighbours"),
-        (!nam_flights.holds_nothing(), "NAM peer session"),
-    ] {
-        if has {
-            return Err(name);
-        }
+    if !nam_flights.holds_nothing() {
+        return Err("NAM peer session");
     }
     let waiting = waiting_encode(runtime)?;
     let plans = plan_state_bytes(runtime)?;

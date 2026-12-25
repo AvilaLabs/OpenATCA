@@ -18,10 +18,14 @@
 
 use super::find::Found;
 use super::notices::Telling;
+use super::state::{flight_id_put, flight_id_take, handoff_put, handoff_take};
 use super::{picture, Interfacility};
 use crate::flight::{flight_record, FlightDriver};
+use crate::state_column::{option_decode, option_encode};
 use crate::FlightOperation;
+use oa_field_codec::{CodecError, Dec, Enc};
 use oa_flight::{flight_is_live, Flight, FlightKey, DOUBT_HANDOFF, HO_NONE, HO_OFFERED};
+use oa_flight::{flight_key_decode, flight_key_encode};
 use oa_ifc::notice::differs_notice;
 use oa_ifc::{
     agree, Body, FlightId, Held, Holder, LinkState, Message, Offer, Outbox, Unit, STATE_EVERY_MS,
@@ -36,6 +40,45 @@ const NOT_HELD: Held = Held {
     holder: Holder::NotHeld,
     offer: None,
 };
+
+fn held_put(enc: &mut Enc, held: &Held) {
+    let Held { holder, offer } = held;
+    let (tag, unit) = match holder {
+        Holder::NotHeld => (0, None),
+        Holder::Nobody => (1, None),
+        Holder::LetGo => (2, None),
+        Holder::Another => (3, None),
+        Holder::Unlike => (4, None),
+        Holder::Unit(unit) => (5, Some(unit)),
+    };
+    enc.u8(tag);
+    if let Some(unit) = unit {
+        enc.raw(unit);
+    }
+    option_encode(enc, offer.as_ref(), |enc, Offer { by, id }| {
+        enc.raw(by);
+        option_encode(enc, *id, handoff_put);
+    });
+}
+
+fn held_take(dec: &mut Dec<'_>) -> Result<Held, CodecError> {
+    let holder = match dec.u8()? {
+        0 => Holder::NotHeld,
+        1 => Holder::Nobody,
+        2 => Holder::LetGo,
+        3 => Holder::Another,
+        4 => Holder::Unlike,
+        5 => Holder::Unit(dec.arr()?),
+        tag => return Err(CodecError::UnknownTag("neighbours.holder", tag)),
+    };
+    let offer = option_decode(dec, |dec| {
+        Ok(Offer {
+            by: dec.arr()?,
+            id: option_decode(dec, handoff_take)?,
+        })
+    })?;
+    Ok(Held { holder, offer })
+}
 
 /// The check of one flight with one neighbour.
 #[derive(Clone, Copy, Debug)]
@@ -69,6 +112,68 @@ pub(super) struct Check {
 }
 
 impl Check {
+    /// The flight of a check of a flight bound here.
+    pub(super) fn bound_flight(&self) -> Option<FlightKey> {
+        self.key.filter(|_| self.bound)
+    }
+
+    pub(super) fn state_encode(&self, enc: &mut Enc) {
+        // Taken apart with no `..`, so that a new field is judged.
+        let Check {
+            key,
+            bound,
+            ending,
+            named,
+            agreed_ms,
+            differs,
+            theirs,
+            heard_ms,
+            ours,
+            number,
+            due_ms,
+            told_ms,
+            doubt,
+            had,
+        } = self;
+        option_encode(enc, key.as_ref(), |enc, key| flight_key_encode(key, enc));
+        enc.bool(*bound);
+        enc.bool(*ending);
+        enc.u128(named.0);
+        flight_id_put(enc, &named.1);
+        option_encode(enc, *agreed_ms, Enc::i64);
+        enc.bool(*differs);
+        option_encode(enc, theirs.as_ref(), |enc, (count, held)| {
+            enc.u32(*count);
+            held_put(enc, held);
+        });
+        enc.i64(*heard_ms);
+        option_encode(enc, ours.as_ref(), held_put);
+        option_encode(enc, *number, Enc::u16);
+        enc.i64(*due_ms);
+        option_encode(enc, *told_ms, Enc::i64);
+        enc.bool(*doubt);
+        enc.bool(*had);
+    }
+
+    pub(super) fn state_decode(dec: &mut Dec<'_>) -> Result<Check, CodecError> {
+        Ok(Check {
+            key: option_decode(dec, flight_key_decode)?,
+            bound: dec.bool()?,
+            ending: dec.bool()?,
+            named: (dec.u128()?, flight_id_take(dec)?),
+            agreed_ms: option_decode(dec, Dec::i64)?,
+            differs: dec.bool()?,
+            theirs: option_decode(dec, |dec| Ok((dec.u32()?, held_take(dec)?)))?,
+            heard_ms: dec.i64()?,
+            ours: option_decode(dec, held_take)?,
+            number: option_decode(dec, Dec::u16)?,
+            due_ms: dec.i64()?,
+            told_ms: option_decode(dec, Dec::i64)?,
+            doubt: dec.bool()?,
+            had: dec.bool()?,
+        })
+    }
+
     /// A tick states it, and its flight is found by what it is called.
     pub(super) const fn looked_for(&self) -> bool {
         !self.bound && (self.ending || self.doubt)

@@ -334,18 +334,7 @@ type Give = fn(&mut RegionalRuntime);
 // REQ: OA-REG-152
 #[test]
 fn a_session_with_a_part_not_yet_written_is_refused_by_its_name() {
-    let parts: [(&str, Give); 2] = [
-        ("neighbours", |r| {
-            let own = crate::interfacility::Facility::new(*b"KZAU", &["ZAU"]).unwrap();
-            let start = crate::interfacility::NeighbourInput::Start {
-                session: 1,
-                own,
-                neighbours: Vec::new(),
-            };
-            crate::interfacility::logged::apply(r, &start);
-        }),
-        ("NAM peer session", |r| r.nam_flights.mark_received()),
-    ];
+    let parts: [(&str, Give); 1] = [("NAM peer session", |r| r.nam_flights.mark_received())];
     for (name, give) in parts {
         let mut session = runtime();
         give(&mut session);

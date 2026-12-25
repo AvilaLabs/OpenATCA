@@ -202,7 +202,7 @@ pub(crate) fn role(audit: &AlertControlAudit, command: &NeighbourCommand) -> Res
         .map_err(|error| format!("the position may not enter it: {error:?}; REPORT TO TECHNICIAN"))
 }
 
-pub(super) fn encode(enc: &mut Enc, command: &NeighbourCommand) {
+pub(crate) fn encode(enc: &mut Enc, command: &NeighbourCommand) {
     enc.u64(command.principal);
     enc.i64(command.time_ns);
     enc.raw(&command.peer);
@@ -220,7 +220,7 @@ pub(super) fn encode(enc: &mut Enc, command: &NeighbourCommand) {
     }
 }
 
-pub(super) fn decode(dec: &mut Dec<'_>) -> Result<NeighbourCommand, CodecError> {
+pub(crate) fn decode(dec: &mut Dec<'_>) -> Result<NeighbourCommand, CodecError> {
     let (principal, time_ns, peer) = (dec.u64()?, dec.i64()?, dec.arr()?);
     let op = match dec.u8()? {
         1 => NeighbourOp::Handoff(dec.arr()?),

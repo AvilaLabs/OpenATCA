@@ -1,7 +1,9 @@
 //! What the frame says of the neighbours, kept with the picture so that a copy of the session shows
 //! it too: the lost links (OA-DSP-197) and the notices that still stand (OA-IFC-036).
 
-use super::ControllerNotice;
+use super::{ControllerNotice, MAX_NEIGHBOURS};
+use crate::state_column::text_decode;
+use oa_field_codec::{CodecError, Dec, Enc};
 
 /// How long a notice stands on the frame (our own time): long enough to be read and acted on by
 /// voice. The doubt it leaves on the flight stands by itself until it is settled (OA-IFC-031).
@@ -12,6 +14,9 @@ pub const NOTICES_SHOWN: usize = 4;
 const NOTICES_KEPT: usize = 999;
 /// What follows the count of the notices the frame has no words of (MSG-866).
 pub const NOTICES_MORE: &str = " MORE NEIGHBOUR NOTICES - CHECK HANDOFFS AND POINT OUTS";
+
+/// The longest notice written, in bytes.
+const MAX_TEXT: usize = 256;
 
 /// The lost links and the standing notices, the newest last.
 #[derive(Clone, Debug, Default)]
@@ -25,9 +30,39 @@ fn stands(at_ns: i64, now_ns: i64) -> bool {
 }
 
 impl NeighbourStrip {
-    /// Whether no link is lost and no notice is kept.
-    pub(crate) fn is_empty(&self) -> bool {
-        self.lost.is_empty() && self.told.is_empty()
+    /// Appends the strip. `Err` names what is over its bound.
+    pub(crate) fn state_encode(&self, enc: &mut Enc) -> Result<(), &'static str> {
+        let NeighbourStrip { lost, told } = self;
+        if lost.len() > MAX_NEIGHBOURS || told.len() > NOTICES_KEPT {
+            return Err("neighbour strip");
+        }
+        enc.usize(lost.len());
+        lost.iter().for_each(|name| enc.raw(name));
+        enc.usize(told.len());
+        for (at_ns, text) in told {
+            if text.len() > MAX_TEXT {
+                return Err("neighbour strip");
+            }
+            enc.i64(*at_ns);
+            enc.usize(text.len());
+            enc.raw(text.as_bytes());
+        }
+        Ok(())
+    }
+
+    /// Reads what [`NeighbourStrip::state_encode`] wrote.
+    pub(crate) fn state_decode(&mut self, dec: &mut Dec<'_>) -> Result<(), CodecError> {
+        self.lost.clear();
+        for _ in 0..dec.len(MAX_NEIGHBOURS, "neighbour strip")? {
+            self.lost.push(dec.arr()?);
+        }
+        self.told.clear();
+        for _ in 0..dec.len(NOTICES_KEPT, "neighbour strip")? {
+            let at_ns = dec.i64()?;
+            let text = text_decode(dec, MAX_TEXT, "neighbour strip")?;
+            self.told.push((at_ns, text));
+        }
+        Ok(())
     }
 
     /// Keeps what the exchange has for the controller, and forgets what no longer stands.
@@ -57,6 +92,8 @@ impl NeighbourStrip {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::expect_used, clippy::indexing_slicing)]
+
     use super::*;
 
     fn notice(at_ns: i64, text: &str) -> ControllerNotice {
@@ -89,6 +126,34 @@ mod tests {
         assert_eq!(after, (vec!["E", "D", "C"], 0));
         assert_eq!(standing(&strip, NOTICE_STANDS_NS + 10), (vec!["E"], 0));
         assert_eq!(standing(&strip, NOTICE_STANDS_NS + 20), (vec![], 0));
+    }
+
+    // REQ: OA-REG-155
+    #[test]
+    fn a_strip_comes_back_and_one_over_its_bound_is_refused() {
+        let strip = NeighbourStrip {
+            lost: vec![*b"KZDC"; MAX_NEIGHBOURS],
+            told: vec![(1, "A".repeat(MAX_TEXT)); NOTICES_KEPT],
+        };
+        let mut enc = Enc::new();
+        strip.state_encode(&mut enc).expect("written");
+        let mut read = NeighbourStrip::default();
+        read.state_decode(&mut Dec::new(&enc.bytes)).expect("read");
+        assert_eq!((&read.lost, &read.told), (&strip.lost, &strip.told));
+        type Over = fn(&mut NeighbourStrip);
+        let over: [Over; 3] = [
+            |s| s.lost.push(*b"KZDC"),
+            |s| s.told.push((1, String::new())),
+            |s| s.told[0].1.push('A'),
+        ];
+        for change in over {
+            let mut long = strip.clone();
+            change(&mut long);
+            assert_eq!(long.state_encode(&mut Enc::new()), Err("neighbour strip"));
+        }
+        enc.bytes[0] = 9;
+        let refused = read.state_decode(&mut Dec::new(&enc.bytes));
+        assert_eq!(refused, Err(CodecError::BadValue("neighbour strip")));
     }
 
     // REQ: OA-IFC-036

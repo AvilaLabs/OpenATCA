@@ -424,7 +424,6 @@ fn a_kind_of_state_not_written_yet_is_refused_by_name() {
     refused_as("weather staged", &written, &|s| {
         s.weather_input.staged = Some(([0; 32], Err("unread".to_owned())));
     });
-    refused_as("neighbour", &written, &|s| s.neighbours.lost.push(*b"ZKC1"));
     refused_as("failed", &written, &|s| s.failed = true);
 }
 

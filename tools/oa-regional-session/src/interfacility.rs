@@ -38,8 +38,8 @@
 //! The table's answer is the answer: an operation it refuses, by its adapter or by the table
 //! itself, is counted, told to our controller and never acknowledged to the neighbour as done.
 //!
-//! In a session every call of the bridge is an input of the log ([`logged`]), and frames come and go
-//! by the queues of [`Edge`], from and to another engine of the host by [`LocalWire`].
+//! In a session every call of the bridge is an input of the log ([`logged`]); frames go by the
+//! queues of [`Edge`], to another engine of the host by [`LocalWire`].
 
 mod check;
 mod clock;
@@ -52,6 +52,7 @@ mod notices;
 mod own_run;
 mod plan;
 mod point_out;
+pub(crate) mod state;
 pub mod strip;
 mod units;
 
@@ -60,10 +61,9 @@ pub use self::edge::{Edge, MAX_FRAMES_A_STEP, MAX_WAITING};
 pub use self::neighbour_entry::{NeighbourAction, NeighbourCommand, NeighbourOp};
 pub use self::notices::{ControllerNotice, MAX_NOTICES};
 pub use self::own_run::PeerLink;
-pub use self::plan::Crossing;
 use self::point_out::End;
 pub use self::units::{unit8, ConfigError, Facility, FeedCode};
-pub use self::{local_wire::LocalWire, logged::NeighbourInput, logged::Neighbours};
+pub use self::{local_wire::LocalWire, logged::NeighbourInput, logged::Neighbours, plan::Crossing};
 use crate::flight::{
     flight_apply_event, flight_last_receipt_ns, flight_pointouts, flight_pointouts_set,
     flight_record, FlightDriver,

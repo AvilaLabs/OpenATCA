@@ -2,6 +2,7 @@
 //! (OA-REG-152): a session that goes on from a state answers each waiting entry once. Every type is
 //! taken apart with no `..`. Shell.
 
+use crate::interfacility::neighbour_entry;
 use oa_audit_core::{Action, Role};
 use oa_display::interaction::QueuedIntent;
 use oa_field_codec::{refuse_unless, CodecError, Dec, Enc};
@@ -129,8 +130,7 @@ fn dispatch_decode(dec: &mut Dec<'_>) -> Result<DispatchBody, CodecError> {
     })
 }
 
-/// A held command, in the bytes the input log carries it in. An entry to a neighbour is refused
-/// with the neighbours, which are not written.
+/// A held command, in the bytes the input log carries it in.
 fn command_encode(command: &HeldCommand, enc: &mut Enc) -> Result<(), Unwritten> {
     let written = |result: Result<(), CodecError>| result.map_err(|_| UNWRITTEN);
     match command {
@@ -162,7 +162,10 @@ fn command_encode(command: &HeldCommand, enc: &mut Enc) -> Result<(), Unwritten>
             enc.u8(6);
             ext::encode_track_command(enc, command);
         }
-        HeldCommand::Neighbour(_) => return Err("neighbours"),
+        HeldCommand::Neighbour(command) => {
+            enc.u8(7);
+            neighbour_entry::encode(enc, command);
+        }
     }
     Ok(())
 }
@@ -176,6 +179,7 @@ fn command_decode(dec: &mut Dec<'_>) -> Result<HeldCommand, CodecError> {
         4 => HeldCommand::SignIn(ext::decode_signin_command(dec)?),
         5 => HeldCommand::View(ext::decode_view_command(dec)?),
         6 => HeldCommand::Track(ext::decode_track_command(dec)?),
+        7 => HeldCommand::Neighbour(neighbour_entry::decode(dec)?),
         tag => return Err(CodecError::UnknownTag("held command", tag)),
     })
 }

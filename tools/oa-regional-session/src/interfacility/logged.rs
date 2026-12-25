@@ -168,7 +168,7 @@ pub(crate) fn decode(dec: &mut Dec<'_>) -> Result<NeighbourInput, CodecError> {
     })
 }
 
-fn encode_facility(enc: &mut Enc, facility: &Facility) -> Result<(), CodecError> {
+pub(super) fn encode_facility(enc: &mut Enc, facility: &Facility) -> Result<(), CodecError> {
     let codes = facility.codes();
     if codes.len() > MAX_CODES {
         return Err(CodecError::BadValue("feed codes"));
@@ -181,7 +181,7 @@ fn encode_facility(enc: &mut Enc, facility: &Facility) -> Result<(), CodecError>
     Ok(())
 }
 
-fn decode_facility(dec: &mut Dec<'_>) -> Result<Facility, CodecError> {
+pub(super) fn decode_facility(dec: &mut Dec<'_>) -> Result<Facility, CodecError> {
     let bad = CodecError::BadValue("feed codes");
     let name = dec.arr::<4>()?;
     let count = dec.u8()?;

@@ -1432,8 +1432,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     between two cutoffs and the redraws counted; the controller's lines, rings and looks; the status of the special
     use areas; the position's sectors and the open point-outs; the open emergencies and flight status a command reads;
     the mode C intruder pairs open, each with when it was first seen; what the session knows of its rules; the
-    scope's brightness, viewing profile, centre and range; the place each data block had in the last frame. Floats
-    by their bits.
+    scope's brightness, viewing profile, centre and range; the place each data block had in the last frame; the
+    neighbours whose link is lost and the notices of the exchange with them that are kept. Floats by their bits.
   - **Written of the track entries.** The marks, start points, manual tags, tag points, releases, coast tracks and
     their points, the aircraft acquired, the counts, and of each area whether it is on. The areas are the run's file,
     named by its digest.
@@ -1452,7 +1452,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Not written.** What the run's files and settings give again; what a frame or the drawing of a frame builds again
     before it reads it; measurements no frame reads (the rate histograms, conflict alert onsets). The presentation
     (OA-REG-154) and the alert nets (OA-REG-153) are parts of their own.
-  - **Refused**, by name, with nothing written: a session with a neighbour; a failed session; a weather
+  - **Refused**, by name, with nothing written: a failed session; a weather
     file staged and not yet applied, or a decoded one that still has its samples; and one holding more radar feed states
     than a site table has sites (4,096).
   - **Refused by a reader**, by name: another area file, or one where the writer had none or the reverse; another
@@ -1482,8 +1482,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Kept as the log is written.** What the live log keeps of its session, and the setup records, are taken from
     each record as it is written, by the same rule a rebuild reads them with. The setup records are kept up to 1 MiB.
   - **Parts.** Each with its name and length: the tracker (OA-REG-150), the rest of the surveillance (OA-REG-155), the
-    alert nets (OA-REG-153), the flights and controller entries (OA-REG-152), the presentation (OA-REG-154) and what
-    an entry reads of the last frame. The
+    alert nets (OA-REG-153), the flights and controller entries (OA-REG-152), the exchange with the neighbours,
+    the presentation (OA-REG-154) and what an entry reads of the last frame. The
     SHA-256 of all before ends the state. What the writer takes, a reader of the same profile takes.
   - **Refused** by the reader, by name: torn, altered, another version, rules number, adaptation, package or mode, a
     position the log does not have, a setup record the run refuses, and a part by its name and field. The digest is
@@ -1491,6 +1491,21 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     position are accepted. A session that refuses a later setup record or a part is not to be used.
   - **The draw.** In a run that draws its scope the reader draws the frame it read, on which a redraw and a
     display's report are made.
+  - **The exchange with neighbours.** Whether the session has one, then all the bridge holds: our facility and the
+    neighbours; each link as it is (OA-IFC-008 to OA-IFC-020), its waiting messages in their wire form; the open
+    handoffs and point-outs, what is owed, the handoffs seen, the standing checks and the doubts marked; the bound
+    flights, the notices not taken, the frames of the entries made since the last input, the clocks and the counts.
+    An entry to a neighbour that waits for its record is written with the other waiting entries. The links are
+    written although an engine that takes over makes them new: a standby follows the log first, and the next frame
+    there is judged by them. What the last input made (the frames and notices the live session takes) is replaced by
+    the next input before anything reads it and is not written, so a live session and one that followed its log
+    write the same bytes. A frame that waited at the edge or was on the wire has no record and is not in the state:
+    its sender sends it again. A NAM peer session is another exchange and has no state.
+  - **Its bounds**, for the writer and the reader alike: 8 neighbours, 64 bound flights, 32 notices of 256 bytes,
+    4,096 frames to take, 1,536 doubts marked, and for each neighbour 32 open exchanges, 64 owed, 64 seen, 192
+    checks, 32 point-outs withdrawn and 16 feed codes a facility. The reader also refuses a facility named twice,
+    a link between other facilities than those it stands between, a frame for no neighbour, and two rows for what
+    is kept once.
   - **Refused** by the writer, by name: a session that has failed, whatever a part does not write, a NAM peer
     session, setup records over 1 MiB, and a table over its bound.
   - **Caller.** `regional-scale-load --state-at CUTOFF` runs the synthetic load to that cutoff, writes the state,
@@ -1512,7 +1527,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **An old state.** When the newest is older than two file intervals (600 s of the session), a host notice of class
     11 in the log puts `SESSION STATE n MIN OLD - A RESTART WILL BE SLOW - REPORT TO TECHNICIAN` (kind 24, subject 10,
     message 885) on the strip, again as the minutes change, and takes it off when there is a newer one.
-  - **A session no state holds** (neighbours) is asked at its first frame, says once
+  - **A session no state holds** (a NAM peer) is asked at its first frame, says once
     on the error stream that it writes none, with the part's name, and shows no line of an old state.
   - **An earlier part.** A log that begins from a state in file N has, beside its own files, `<log>.before`: for each run of files it did not
     write, the first and last number, the path of that log, and the digest of the record behind its last file, which the header of the file
@@ -1535,13 +1550,14 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **The last frame.** Which plans each track was joined to, and the flight each track carried, are a part too: a
     tag entry and an emergency mark made before the first cutoff after a read are answered and recorded as in a
     session that never stopped.
-  - **Limits.** A standby (OA-REG-137) and a restart (OA-REG-109) resume from these bytes. A session with
-    neighbours or a NAM peer is refused by name.
+  - **Limits.** A standby (OA-REG-137) and a restart (OA-REG-109) resume from these bytes. A session with a
+    NAM peer is refused by name.
   - **Source.** Ours.
   - **Hazard.** HZ-DISPLAY-004.
   - **Tests.** `tools/oa-regional-session/src/session_state_tests.rs`, `src/session_state_proof_tests.rs`,
     `src/scale_state_tests.rs`, `src/standby_state_tests.rs`,
-    `src/runtime/transaction_tests/emergency_session_tests.rs`.
+    `src/runtime/transaction_tests/emergency_session_tests.rs`, `src/session_state_neighbour_tests.rs`,
+    `src/interfacility/state_tests.rs`, `crates/oa-ifc/tests/state.rs`.
 - **OA-REG-157** An engine that serves with a standby on another machine shows nothing as accepted that the standby would not have after a
   takeover. Whoever hears the other machine gives the session three things (`OtherCopy`, from `SessionLog::other_copy`): the records of the log
   the other has received, those it has on its disk, each counted from the first, and whether the engine serves alone. Numbers only rise.

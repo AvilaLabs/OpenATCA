@@ -94,7 +94,9 @@ fn every_field_is_decided(s: &Surveillance) {
         // The run's own: the store a replay reads; a staged file is refused by name.
         weather_input: _,
         // Refused by name ([`refused`]).
-        failed: _, neighbours: _,
+        failed: _,
+        // Written here.
+        neighbours: _,
         #[cfg(test)] test_hidden_rows: _,
         #[cfg(test)] test_keep_all_rows: _,
         #[cfg(test)] test_force_data_blocks: _,
@@ -108,7 +110,6 @@ fn refused(s: &Surveillance) -> Option<&'static str> {
     [
         // A file whose record has not been applied yet.
         ("weather staged", s.weather_input.staged.is_some()),
-        ("neighbour", !s.neighbours.is_empty()),
         ("failed", s.failed),
     ]
     .into_iter()
@@ -134,6 +135,7 @@ pub(crate) fn rest_state_encode(s: &Surveillance, enc: &mut Enc) -> Result<(), &
     separation_encode(&s.separation, enc);
     radar::radar_encode(s, enc)?;
     pairing::pairing_encode(s, enc);
+    s.neighbours.state_encode(enc)?;
     weather::weather_encode(s, enc)
 }
 
@@ -154,6 +156,7 @@ pub(crate) fn rest_state_decode(s: &mut Surveillance, dec: &mut Dec<'_>) -> Resu
     separation_decode(&mut s.separation, dec)?;
     radar::radar_decode(s, dec)?;
     pairing::pairing_decode(s, dec)?;
+    s.neighbours.state_decode(dec)?;
     weather::weather_decode(s, dec)
 }
 

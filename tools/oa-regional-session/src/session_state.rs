@@ -15,6 +15,7 @@ use oa_quarantine::{queue_release_checkpoint, queue_set_release_checkpoint};
 use super::{encode_alert_state, read_alert_state, RegionalRuntime, ALERT_PARTS};
 use crate::input_log::{apply_with, decode_input, encode_input, Evidence, InputSide, LogInput};
 use crate::input_log_recover::{carried_decode, carried_encode, Carried};
+use crate::interfacility::state::{neighbours_decode, neighbours_encode};
 use crate::runtime::presentation_state::{presentation_state_decode, presentation_state_encode};
 use crate::runtime::read_frame::{read_frame_decode, read_frame_encode};
 use crate::runtime::state_part::{flight_state_decode, flight_state_encode};
@@ -22,7 +23,7 @@ use crate::surveillance::tracks::{tracker_part_decode, tracker_part_encode};
 
 const MAGIC: [u8; 8] = *b"OASTATE1";
 /// Changed by hand with any change of the bytes a state is written in.
-pub(crate) const STATE_VERSION: u16 = 6;
+pub(crate) const STATE_VERSION: u16 = 7;
 /// The magic and the length of the whole, ahead of the rest.
 const FRONT: usize = 16;
 const DIGEST: usize = 32;
@@ -85,11 +86,12 @@ type PartEncode = fn(&RegionalRuntime, &mut Enc) -> Result<(), String>;
 type PartDecode = fn(&mut RegionalRuntime, &mut Dec<'_>) -> Result<(), CodecError>;
 
 /// Every part, in the order it is written and read.
-const PARTS: [(&str, PartEncode, PartDecode); 6] = [
+const PARTS: [(&str, PartEncode, PartDecode); 7] = [
     ("tracker", tracker_encode_part, tracker_decode_part),
     ("surveillance", rest_encode_part, rest_decode_part),
     ("alerts", alerts_encode_part, alerts_decode_part),
     ("flights", flights_encode_part, flight_state_decode),
+    ("neighbours", bridge_encode_part, bridge_decode_part),
     (
         "presentation",
         presentation_encode_part,
@@ -135,6 +137,15 @@ fn alerts_decode_part(runtime: &mut RegionalRuntime, dec: &mut Dec<'_>) -> Resul
 
 fn flights_encode_part(runtime: &RegionalRuntime, enc: &mut Enc) -> Result<(), String> {
     flight_state_encode(runtime, enc).map_err(str::to_owned)
+}
+
+fn bridge_encode_part(runtime: &RegionalRuntime, enc: &mut Enc) -> Result<(), String> {
+    neighbours_encode(runtime.neighbours.as_deref(), enc).map_err(str::to_owned)
+}
+
+fn bridge_decode_part(runtime: &mut RegionalRuntime, dec: &mut Dec<'_>) -> Result<(), CodecError> {
+    runtime.neighbours = neighbours_decode(dec)?;
+    Ok(())
 }
 
 fn presentation_encode_part(runtime: &RegionalRuntime, enc: &mut Enc) -> Result<(), String> {
@@ -547,6 +558,10 @@ pub(crate) fn decode(
     };
     Ok((beside, position))
 }
+
+#[cfg(test)]
+#[path = "session_state_neighbour_tests.rs"]
+mod neighbour_state_tests;
 
 #[cfg(test)]
 #[path = "session_state_pairing_tests.rs"]

@@ -140,6 +140,26 @@
   ],
   "verification_refs": [
     {
+      "requirement_id": "OA-REG-155",
+      "file": "tools/oa-regional-session/src/session_state_neighbour_tests.rs",
+      "test_name": "a_session_with_a_neighbour_read_from_its_state_goes_on_as_the_written_one"
+    },
+    {
+      "requirement_id": "OA-REG-155",
+      "file": "tools/oa-regional-session/src/session_state_neighbour_tests.rs",
+      "test_name": "a_session_with_a_neighbour_read_from_its_state_takes_over_as_the_written_one"
+    },
+    {
+      "requirement_id": "OA-REG-155",
+      "file": "tools/oa-regional-session/src/interfacility/state_tests.rs",
+      "test_name": "the_largest_bridge_is_written_and_one_over_any_bound_is_refused"
+    },
+    {
+      "requirement_id": "OA-REG-155",
+      "file": "tools/oa-regional-session/src/interfacility/state_tests.rs",
+      "test_name": "a_bridge_that_does_not_fit_is_refused_by_name"
+    },
+    {
       "requirement_id": "OA-REG-157",
       "file": "tools/oa-regional-session/src/entry_wait_tests.rs",
       "test_name": "an_engine_ended_at_any_step_of_an_entry_has_shown_nothing_the_other_lacks"
