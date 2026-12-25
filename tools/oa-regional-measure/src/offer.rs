@@ -47,6 +47,12 @@ impl Offer {
         std::thread::spawn(move || open(&path, &state));
     }
 
+    /// What lets the displays and the path go at once, from another thread.
+    pub(crate) fn closer(&self) -> impl FnOnce() + Send + 'static {
+        let state = Arc::clone(&self.0);
+        move || *lock(&state) = State::None
+    }
+
     /// Hands `frame` to the displays that are connected, and to the next that connects.
     pub(crate) fn frame(&self, frame: &[u8]) {
         match &mut *lock(&self.0) {

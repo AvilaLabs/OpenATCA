@@ -3,7 +3,7 @@
 //! file: times are since the program's start, and the record a method returns is put on the disk by
 //! whoever calls it, before anything else is asked of the seat. `docs/tla/ServingLease.tla` is the model.
 
-use crate::rule::{No, Question, Record, Witness};
+use crate::rule::{Ended, No, Question, Record, Witness};
 use crate::wire::Answer;
 use std::time::Duration;
 
@@ -141,6 +141,11 @@ impl Seat {
     pub fn said_yes(&mut self, written: Option<Record>, run: u64, now: Duration) {
         self.voter.said_yes(written, run, now);
         self.lease_until = Duration::ZERO;
+    }
+
+    /// The word that a run of the other engine has ended, as the witness takes it.
+    pub fn ended(&mut self, word: &Ended, now: Duration) -> Result<(), No> {
+        self.voter.ended(word, now)
     }
 
     /// The answer to the other engine's question of this `number`.

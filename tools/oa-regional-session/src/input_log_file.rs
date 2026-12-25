@@ -1416,7 +1416,9 @@ impl FileLog {
         let beside = durable.is_none() && matches!(*lock(&tail), LogFile::Plain(..));
         let log = self.session.log();
         let left = beside.then(|| Drained::beside_step(log.syncs(), log.records()));
-        let durable_call = durable.as_ref().or(left.as_ref()).map(|drained| {
+        let durable_call = durable.as_ref().or(left.as_ref());
+        let durable_call = durable_call.filter(|_| crate::standby_seat::marks_closed());
+        let durable_call = durable_call.map(|drained| {
             let path = self.durable_path.clone();
             let line = durable_line(drained);
             Call::start(deadline, "durable", move || {

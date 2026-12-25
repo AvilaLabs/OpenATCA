@@ -4,7 +4,7 @@
 use crate::host_faults::{of_takeover, Cover, HostWatch};
 use crate::input_log::{Applied, InputSide, LogInput};
 use crate::input_log_file::{durable_path, LogSummary};
-use crate::input_log_recover::{resume_from_state, NewLog, Resumed};
+use crate::input_log_recover::{resume_from_state_when, NewLog, Resumed};
 use crate::operator::served::{next_of, Console};
 use crate::operator::ENTRY_AUDIT_FILE;
 use crate::runtime::{regional_defers_entries, RegionalRuntime};
@@ -22,6 +22,9 @@ pub struct Again<'a> {
     pub log: &'a Path,
     /// A runtime as the old session's was built, new each time.
     pub fresh: &'a dyn Fn() -> Result<RegionalRuntime, String>,
+    /// Asked before the restart takes the successor's name, and so before it serves: it may wait, and
+    /// its error ends the restart. A restart with a seat waits here for the right to serve.
+    pub may: &'a dyn Fn() -> Result<(), String>,
 }
 
 /// What the session is served with.
@@ -43,7 +46,12 @@ pub fn serve_again(
     console: Option<Console<'_>>,
     run: Run<'_>,
 ) -> Result<(u64, LogSummary), String> {
-    let Again { old, log, fresh } = *again;
+    let Again {
+        old,
+        log,
+        fresh,
+        may,
+    } = *again;
     if durable_path(old).exists() {
         return Err(format!("{}: the session was closed", old.display()));
     }
@@ -77,7 +85,8 @@ pub fn serve_again(
         fresh: &enabled,
     };
     let mut runtime = enabled()?;
-    let (mut copy, resumed) = resume_from_state(old, chain.as_deref(), &new, &mut runtime)?;
+    let (mut copy, resumed) =
+        resume_from_state_when(old, chain.as_deref(), &new, &mut runtime, may)?;
     // It did not take the name, so another restart could serve beside it.
     if let Some(stop) = &resumed.new_log_stop {
         return Err(format!("the new log stopped in the rebuild: {stop:?}"));

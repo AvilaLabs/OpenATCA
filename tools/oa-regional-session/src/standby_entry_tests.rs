@@ -99,6 +99,7 @@ fn an_entry_that_took_effect_stands_over_a_switch_and_one_that_waited_is_refused
         taken: &mut || (),
         old_chain: Some(&old_path),
         cover: &|| None,
+        seat: None,
     };
     let own_dir = died.join("standby");
     let ended = stand_by(runtime_with(true), &log, &own_dir, Some(own)).unwrap();

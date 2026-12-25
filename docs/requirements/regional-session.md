@@ -1163,13 +1163,13 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     the bytes are read in; without this a late question can undo ALONE, and two serve (found in the model).
   - **The bytes** are 24 from the witness, then 64 to it and 40 back, on `witness.sock` in the folder, at most 8 connections, each closed when it is
     silent for 5 s or says something that is no question.
-  - **Limits.** No engine asks it yet. Whoever can open the socket can speak for an engine. It opens no network port; bytes between machines are for the
+  - **Limits.** Whoever can open the socket can speak for an engine. It opens no network port; bytes between machines are for the
     gateway of row w5-08.
   - **Model.** `docs/tla/ServingLease.tla` (`tools/check_node_model.sh`). What was searched is under OA-REG-144.
   - **Source.** Ours.
   - **Tests.** `tools/oa-serve-witness/src/rule.rs`, `src/wire.rs`, `src/folder.rs`, `tests/program.rs`.
 - **OA-REG-144** Who of the two engines of a session served from two machines may serve its displays (`tools/oa-serve-witness`, `src/seat.rs`, the
-  rule; no program runs it yet). Each engine keeps the record of OA-REG-143 and asks the other engine and the witness, one question on its way to each.
+  rule, and `src/chair.rs`, which runs it; `regional-scale-load --serve` and `--standby` with `--seat FOLDER,1|2,OTHER_SOCKET,WITNESS_SOCKET`). Each engine keeps the record of OA-REG-143 and asks the other engine and the witness, one question on its way to each.
   - **It serves** while its record names it and either says ALONE or a yes is under 1.5 s old, counted from when it asked.
   - **It says yes** to the other engine by the table of OA-REG-143, except that an engine its record names refuses only while it serves. A yes ends its
     own lease. A question under its own engine number is refused.
@@ -1180,6 +1180,20 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     its log lacks anything the engine that serves has confirmed, a wiped log above all. When a switch to it was
     ordered it asks the engine that serves although bound to it, and that one says no until it serves no more.
   - **It takes a yes** as `Back` in the model: a takeover only within 1.5 s of the asking and while unbound, or by the yes of the engine that served.
+  - **The seat.** Its record is on disk before a yes is given or used. It answers on `seat.sock` as the witness does, with the same tickets, and
+    asks each of the two others every 250 ms, with 1 s for an answer. A yes holds only while the monotonic clock says under 1.5 s since the
+    question and `/proc/uptime`, which counts a sleep, under 1.49 s. Once the right to serve is gone it does not come back in that run, and the
+    program is told. One whose record names itself and that is told by a no that the other engine serves in a newer term asks for no term above it.
+  - **The programs.** An engine with a seat steps no cutoff, takes no entry, offers no frame and takes no successor's name unless its seat says
+    at that moment that it may serve. One that loses the right closes its displays, leaves its log not marked closed, as one that is gone does, says
+    `stopped NO YES` and ends with status 3. A standby with a seat does not judge by the live log's lock or successor's name: it goes on when its
+    seat says so, and then reads what the file still has. It is in step for its seat when, at the last cutoff the live log gave it, its feed was at
+    most 2 cutoffs past that, and its own log has not stopped. It ends without going on when the live log stopped, or was closed with no switch
+    ordered. `switch` to the standby orders it; `close` to the one that serves, after a `switch` to it too, hands the session over, and it answers on
+    for 2 s.
+  - **A restart** (OA-REG-109) with a seat asks while it rebuilds. Its record names itself: it takes the successor's name and serves by a new yes, or
+    at once when the record says ALONE. Its record names the other, or a no says that the other serves in a newer term: it says `not mine` with the
+    term and ends with status 3, with no frame. With nobody to ask it waits and says so each second.
   - **A session begins** with an engine started to serve with no record. It makes a session number, asks the witness alone, with enrol, term 1 and
     ALONE, asks again with the same number until it is answered, writes the record of its yes and serves. The other engine is enrolled by its next
     questions. Any no ends the program with the reason. A standby never begins: with no record it only answers.
@@ -1189,9 +1203,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Limits.** What the other engine said of its log may be 1 s old, which holds only while both engines read one disk. Whoever can open a socket can
     speak for an engine. An engine that ends between the witness's write of a new session and its own leaves the witness with a session nobody has:
     the next beginning is refused, and the witness's folder has to be emptied by hand. A witness's folder that is emptied while the other engine
-    serves ALONE lets a second session begin. A restart from a log (OA-REG-109) runs no seat: it asks neither the witness nor the other engine
-    before it serves, and the lock and the successor name that hold it back are of one machine's folder. So a restart on the machine of the
-    engine that is gone and a standby that has taken over from a copy of its log (OA-REG-151) can both serve.
+    serves ALONE lets a second session begin. Both engines read one disk. An engine that is ALONE and ends is not taken over. A machine paused as a
+    whole is not seen. `--seat` does not go with `--supervise`, so a restart without a seat asks nobody and is held only by one folder's lock and
+    successor's name: with an engine on another machine every restart is to have its seat.
   - **Model.** `docs/tla/ServingLease.tla` (`tools/check_node_model.sh`): two engines, the witness, the three links and the three records, in
     whole ticks. The bounds below are counts of ticks, terms, faults and entries, not seconds.
     - **Searched to the end, with no state where two engines serve.** A fault is one link cut, a machine cut off, a machine that stops and
@@ -1211,7 +1225,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
       given up; a pause between the look at the clock and the sending of a frame; an old copy of a record put back; a second session; a wrong
       engine; an order that goes past the rule. The model is of the rule, not of the code.
   - **Source.** Ours.
-  - **Tests.** `tools/oa-serve-witness/src/seat.rs`, `tests/seat_world.rs`.
+  - **Tests.** `tools/oa-serve-witness/src/seat.rs`, `src/chair.rs`, `tests/seat_world.rs`, `tests/chair.rs`,
+    `tools/oa-regional-session/src/standby_tests.rs`, `tools/oa-regional-measure/tests/serving_seat.rs`.
 - **OA-REG-146** While the flight table or its key ledger is full and a flight has been refused for want of room in the
   last 10 minutes, the strip says `FLIGHT TABLE FULL <n> FLIGHTS NOT TAKEN - NO FLIGHT DATA FOR THEM - REPORT TO TECHNICIAN`,
   a capacity status (subject 4). `<n>` is the number of different flight keys refused in those 10 minutes, up to 1,024;

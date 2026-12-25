@@ -1,7 +1,7 @@
 {
   "id": "HZ-DISPLAY-004",
   "function": "traffic_and_safety_status_display",
-  "cause": "A presentation frame does not reach a display, or reaches it late or torn: the stream drops a frame for a display that is slow, a message is cut or is not a frame, a display disconnects, or a browser display reports a frame it has not drawn. The display then shows an older picture, or none, while an alert that is required stands in the frame it did not get. Held down by: a length and kind check on every message before it is read; a bounded queue and a bounded frame for each display, with every frame dropped for a display counted and told to that display with the next frame; no wait of the engine's update for any display; a disconnect read by the same rule as missed reports, so that DISPLAY NOT PRESENTING stands after 4 frames; and a web page that reports only after it has drawn the frame. The engine detects a degraded state (a feed lost, flight data lost, surveillance lost, the tracker failed) and does not publish it as a status, or the display shows other words than the engine's, so the controller is not told what failed. Held down by: a required status for each detected state with the product's own text and a message number, one text in the frame, the display, the message table and the handbook, a drill for each state that follows it to the display's report and to its end, and a conformance scenario recorded from the session after the faults. The main engine is lost and a display on the interface gets nothing, or takes the backup's picture for the main system's. Held down by: an adapter that reads the backup's documented stream and presents its tracks and conflict alert with a status that says whose picture it is, with every field the backup cannot give marked not provided, and a drill that kills the main engine and follows the same display and the kit through the backup's frames. The engine stops publishing (a hung step, a killed process, a dead link or bridge) and nothing in the display notices, so the last picture stays on the screen as if it were live and an entry made there looks accepted. Held down by: a rule in the display, kept by its own monotonic clock and not by the engine, that states the silence with the age of the last frame in a place no other layer can cover, keeps the picture, starts no sound from the old frame, shows an entry made meanwhile as not confirmed, and ends only with a new frame; the same rule in the bridge page; and conformance checks that move the clock the display is given and ask it what it shows. A session is in training and a controller takes its simulated traffic for live, or a live session shows traffic the simulator made, or a training run's traffic or record reaches a live consumer. Held down by: a mode chosen once and written as the first record of the input log, so a replay is in the mode of the run and a later choice is refused; the word TRAINING as the first required status of every frame of a training session and none in a live one; a check that refuses a live input, an output to a live consumer and a live node-network link in training and a simulated input or a word of the pilot in a live session, each with its reason and counted; and a training run's settings, manifest, log name and first record that say what it is. An engine that takes over, or is started again, begins from a saved state that is torn, is of another run, or lacks something the session held, and goes on with a picture that is not the lost engine's without saying so. Held down by: a digest over the whole state, checked before any of it is read; its version, session rules, adaptation, mode and place in the log held against the run's; every part refused by name when it does not fit; a session with something no part writes given no state at all; tests that a session read back makes the frames and the state of the one written; and the state before it, or the whole log, taken when one is refused.",
+  "cause": "A presentation frame does not reach a display, or reaches it late or torn: the stream drops a frame for a display that is slow, a message is cut or is not a frame, a display disconnects, or a browser display reports a frame it has not drawn. The display then shows an older picture, or none, while an alert that is required stands in the frame it did not get. Held down by: a length and kind check on every message before it is read; a bounded queue and a bounded frame for each display, with every frame dropped for a display counted and told to that display with the next frame; no wait of the engine's update for any display; a disconnect read by the same rule as missed reports, so that DISPLAY NOT PRESENTING stands after 4 frames; and a web page that reports only after it has drawn the frame. The engine detects a degraded state (a feed lost, flight data lost, surveillance lost, the tracker failed) and does not publish it as a status, or the display shows other words than the engine's, so the controller is not told what failed. Held down by: a required status for each detected state with the product's own text and a message number, one text in the frame, the display, the message table and the handbook, a drill for each state that follows it to the display's report and to its end, and a conformance scenario recorded from the session after the faults. The main engine is lost and a display on the interface gets nothing, or takes the backup's picture for the main system's. Held down by: an adapter that reads the backup's documented stream and presents its tracks and conflict alert with a status that says whose picture it is, with every field the backup cannot give marked not provided, and a drill that kills the main engine and follows the same display and the kit through the backup's frames. The engine stops publishing (a hung step, a killed process, a dead link or bridge) and nothing in the display notices, so the last picture stays on the screen as if it were live and an entry made there looks accepted. Held down by: a rule in the display, kept by its own monotonic clock and not by the engine, that states the silence with the age of the last frame in a place no other layer can cover, keeps the picture, starts no sound from the old frame, shows an entry made meanwhile as not confirmed, and ends only with a new frame; the same rule in the bridge page; and conformance checks that move the clock the display is given and ask it what it shows. A session is in training and a controller takes its simulated traffic for live, or a live session shows traffic the simulator made, or a training run's traffic or record reaches a live consumer. Held down by: a mode chosen once and written as the first record of the input log, so a replay is in the mode of the run and a later choice is refused; the word TRAINING as the first required status of every frame of a training session and none in a live one; a check that refuses a live input, an output to a live consumer and a live node-network link in training and a simulated input or a word of the pilot in a live session, each with its reason and counted; and a training run's settings, manifest, log name and first record that say what it is. An engine that takes over, or is started again, begins from a saved state that is torn, is of another run, or lacks something the session held, and goes on with a picture that is not the lost engine's without saying so. Held down by: a digest over the whole state, checked before any of it is read; its version, session rules, adaptation, mode and place in the log held against the run's; every part refused by name when it does not fit; a session with something no part writes given no state at all; tests that a session read back makes the frames and the state of the one written; and the state before it, or the whole log, taken when one is refused. Two engines of a session on two machines serve at once, or one is lost and none does, because the link between them is cut, one hangs or sleeps, or one is started again beside the one that took over. Held down by: an engine that makes no frame and takes no entry unless the other engine or a third machine has said yes to it within 1.5 s by two clocks, or it was written ALONE by one of them first; a yes that binds who gave it longer than it serves; a record on disk before a yes is given or used; a restart that asks before it takes the successor's name; and a model of the rule searched at small bounds.",
   "effect": "A controller may work from a picture that is behind the engine's, or from none, without being told, and may not see an alert that the engine raised.",
   "severity_class": "Catastrophic",
   "severity_status": "engineering_candidate",
@@ -68,7 +68,9 @@
     "OA-TRN-006",
     "OA-TRN-007",
     "OA-TRN-008",
-    "OA-TRN-016"
+    "OA-TRN-016",
+    "OA-REG-143",
+    "OA-REG-144"
   ],
   "source_refs": [
     {
@@ -130,6 +132,10 @@
     {
       "document": "docs/requirements/regional-session.md",
       "locator": "OA-REG-150, OA-REG-152 to OA-REG-156 and OA-REG-158"
+    },
+    {
+      "document": "docs/requirements/regional-session.md",
+      "locator": "OA-REG-143 and OA-REG-144"
     }
   ],
   "verification_refs": [
@@ -1212,6 +1218,26 @@
       "requirement_id": "OA-REG-158",
       "file": "crates/oa-track/src/shell/fusion/bytes_tests.rs",
       "test_name": "a_fusion_read_back_does_what_the_written_one_does"
+    },
+    {
+      "requirement_id": "OA-REG-143",
+      "file": "tools/oa-serve-witness/tests/program.rs",
+      "test_name": "a_witness_that_is_killed_keeps_its_record_and_says_no_to_the_other_for_a_while"
+    },
+    {
+      "requirement_id": "OA-REG-143",
+      "file": "tools/oa-serve-witness/tests/program.rs",
+      "test_name": "a_question_on_an_older_connection_than_one_judged_is_not_answered"
+    },
+    {
+      "requirement_id": "OA-REG-144",
+      "file": "tools/oa-regional-measure/tests/serving_seat.rs",
+      "test_name": "seat_cut_off_the_engine_that_serves_stops_before_the_other_takes_over"
+    },
+    {
+      "requirement_id": "OA-REG-144",
+      "file": "tools/oa-regional-measure/tests/serving_seat.rs",
+      "test_name": "seat_started_again_while_the_standby_takes_over_exactly_one_of_the_two_serves"
     }
   ],
   "proof_refs": []

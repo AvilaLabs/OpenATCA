@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-144",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "An engine that serves with no right beside one that took over gives controllers two pictures and two places for one entry; one that stops and is not taken over gives none."
+}

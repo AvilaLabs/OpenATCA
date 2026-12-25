@@ -306,6 +306,7 @@ fn an_approved_package_runs_through_a_kill_a_restart_and_a_takeover_with_nobody_
             shown: &mut |_, _| (),
             old_chain: None,
             cover: &|| Some(crate::host_faults::Cover::FULL),
+            seat: None,
         };
         crate::standby::stand_by(runtime, &followed_log, &own_dir, Some(own))
     });

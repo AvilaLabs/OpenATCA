@@ -40,6 +40,8 @@ oa-fresh-day = { path = "../oa-fresh-day" }
 oa-sha256-ni = { path = "../../crates/oa-sha256-ni" }
 oa-malloc-tune = { path = "../../crates/oa-malloc-tune" }
 oa-runway = { path = "../../crates/oa-runway" }
+# The seat of an engine of a session served from two machines (`serving_seat`).
+oa-serve-witness = { path = "../oa-serve-witness" }
 
 [package.metadata.openatca]
 class = "shell"

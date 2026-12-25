@@ -1,6 +1,0 @@
-{
-  "id": "OA-REG-143",
-  "function": "serve_witness",
-  "rationale": "No engine asks the witness yet, and it is a shell that the controller's picture does not read from; it changes nothing a controller is shown.",
-  "register_clause": "The witness of a session served from two machines answers which of two engines may serve."
-}

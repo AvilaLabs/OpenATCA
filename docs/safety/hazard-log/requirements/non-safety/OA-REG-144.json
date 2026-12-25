@@ -1,6 +1,0 @@
-{
-  "id": "OA-REG-144",
-  "function": "serve_witness",
-  "rationale": "No program runs the rule of an engine yet, so it changes nothing a controller is shown.",
-  "register_clause": "The rule of an engine served from two machines says when it may serve."
-}

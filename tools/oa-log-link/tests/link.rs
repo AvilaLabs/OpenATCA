@@ -840,6 +840,7 @@ fn a_standby_waits_through_a_cut_link_and_a_dead_keeper_and_takes_over_from_a_de
             },
             old_chain: None,
             cover: &|| Some(Cover::FULL),
+            seat: None,
         };
         stand_by(runtime(), &log, &own_dir, Some(own))
     });

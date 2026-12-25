@@ -18,9 +18,15 @@
 //! that it offers none. The standby opens the path of the engine it follows when the session is its own.
 //! Such a session takes the entries and reports of its displays (OA-REG-141), with the controllers of
 //! `--controllers` signed in if it is given, and has the other files of its console beside its log.
+//!
+//! With `--seat FOLDER,1|2,OTHER_SOCKET,WITNESS_SOCKET` (OA-REG-144) the process serves only while its
+//! seat says so (`serving_seat`). It says `stopped`, `NO YES` and the milliseconds when it has lost the
+//! right, `not mine` and the term when one that is started again is not to serve; its status is then 3.
+//! A `close` after a `switch` hands the session over.
 
 use crate::offer::{where_line, Offer};
 use crate::serving_feed::{cutoffs, Hearer, Source};
+use crate::serving_seat::{self, Seated, NOT_MINE};
 use oa_display_stream::IncomingKind;
 use oa_regional_session::cli::ModelSource;
 use oa_regional_session::commands::read_stamp;
@@ -35,6 +41,7 @@ use oa_regional_session::scale_run::{centre_for, new_runtime_with_ca_preset, pro
 use oa_regional_session::served_again::{serve_again, Again, Run};
 use oa_regional_session::standby::{serve, stand_by_from_state, Own};
 use oa_regional_session::ReceiptBatch;
+use std::cell::Cell;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -82,6 +89,8 @@ pub struct ServingArgs {
     feed_fast: Option<(u32, u32)>,
     /// A recorded clip is the feed, from this second of it, in place of the synthetic load.
     feed_clip: Option<(PathBuf, u32)>,
+    /// The seat of this engine, as `--seat` gave it.
+    seat: Option<String>,
 }
 
 impl ServingArgs {
@@ -101,6 +110,7 @@ impl ServingArgs {
             "--displays" => self.displays = Some(path()?),
             "--controllers" => self.controllers = Some(path()?),
             "--supervised" => self.supervised = true,
+            "--seat" => self.seat = rest.next(),
             "--supervise" => self.supervise = Some(path()?),
             "--standby" => self.standby = Some((path()?, path()?)),
             "--feed-from" => {
@@ -139,7 +149,9 @@ impl ServingArgs {
             let from = self.feed_from;
             from.map(|from| feed(source.clone(), (from, fast), last))
         };
-        let ended = if let Some(dir) = &self.supervise {
+        let ended = if self.seat.is_some() && self.supervise.is_some() {
+            Err("--seat goes with --serve or --standby".to_owned())
+        } else if let Some(dir) = &self.supervise {
             self.supervised(dir, load, last, render)
         } else if let Some(log) = &self.serve {
             let feed = feed().ok_or_else(|| "--serve needs --feed-from".to_owned());
@@ -188,16 +200,30 @@ impl ServingArgs {
         feed: Receiver<ReceiptBatch>,
     ) -> Result<ExitCode, String> {
         let displays = self.displays.as_deref();
+        let (told, says) = (Told::listen(self.supervised), Says::new());
+        let seated = self.seated(&told)?;
+        let seated = seated.as_ref();
+        // It opens no path and makes no log before the session is written as its own.
+        if let Some(seated) = seated {
+            seated.begin()?;
+        }
         let offer = Offer::start(displays)?;
         let mut runtime = served_runtime(load.variant, render)?;
-        let mut take = |to: &mut Vec<FromDisplay>| said(&offer, to);
+        let may = || seated.is_none_or(Seated::may_serve);
+        let mut take = |to: &mut Vec<FromDisplay>| said_while(&offer, to, &may);
         let console = self.console(&mut runtime, &mut take)?;
-        let (told, says) = (Told::listen(self.supervised), Says::new());
         says.line(where_line(displays));
+        when_lost(seated, &told, &offer);
         // A session started by hand has no standby on purpose, and says so once.
         let cover = || self.supervised.then(|| told.cover());
-        let mut shown =
-            |runtime: &RegionalRuntime, applied: &Applied| says.shown(&offer, runtime, applied);
+        let mut shown = |runtime: &RegionalRuntime, applied: &Applied| {
+            // The look before the frame.
+            if may() {
+                says.shown(&offer, runtime, applied);
+            } else {
+                told.close.store(true, Ordering::Release);
+            }
+        };
         let summary = if let Some(console) = console {
             let feed = (feed, &told.close);
             console.serve(runtime, path, feed, &mut shown, &cover)?.1
@@ -206,7 +232,7 @@ impl ServingArgs {
             log.go_on_in_new_files();
             oa_regional_session::input_log_audit::start(&mut log, &mut runtime)?;
             let closed = || told.close.load(Ordering::Acquire);
-            let next = || feed.recv().ok().filter(|_| !closed());
+            let next = || feed.recv().ok().filter(|_| !closed() && may());
             let watch = HostWatch::new();
             serve(&mut runtime, &mut log, watch, next, &mut shown, &cover);
             log.finish()
@@ -215,8 +241,9 @@ impl ServingArgs {
         // have sent since the last look is not taken: their connection ends with no answer to it, and
         // they say so.
         let displays = offer.end();
+        let code = leave(seated, &told, u8::from(summary.stop.is_some()));
         says.end(format!("{displays}\n{}", summary.line()));
-        Ok(ExitCode::from(u8::from(summary.stop.is_some())))
+        Ok(code)
     }
 
     /// Goes on with the session of the log `old` in the log `path` (OA-REG-109).
@@ -228,22 +255,48 @@ impl ServingArgs {
         feed: Receiver<ReceiptBatch>,
     ) -> Result<ExitCode, String> {
         let displays = self.displays.as_deref();
-        let offer = Offer::start(displays)?;
-        let mut take = |to: &mut Vec<FromDisplay>| said(&offer, to);
+        let (told, says) = (Told::listen(self.supervised), Says::new());
+        // It asks while the session is rebuilt.
+        let seated = self.seated(&told)?;
+        let seated = seated.as_ref();
+        // With a seat the engine of the other may hold the path: it is opened once this one may serve.
+        let offer = Offer::start(displays.filter(|_| seated.is_none()))?;
+        let may = || seated.is_none_or(Seated::may_serve);
+        let mut take = |to: &mut Vec<FromDisplay>| said_while(&offer, to, &may);
         let mut first = served_runtime(load.variant, render)?;
         let console = self.console(&mut first, &mut take)?;
         drop(first);
-        let (told, says) = (Told::listen(self.supervised), Says::new());
         says.line(where_line(displays));
+        when_lost(seated, &told, &offer);
         let fresh = || served_runtime(load.variant, render);
+        let not_mine = Cell::new(None);
+        let gate = || {
+            let Some(seated) = seated else {
+                return Ok(());
+            };
+            not_mine.set(seated.again()?);
+            if not_mine.get().is_some() {
+                return Err("the other engine serves".to_owned());
+            }
+            if let Some(path) = displays {
+                offer.take_over(path.to_path_buf());
+            }
+            Ok(())
+        };
         let again = Again {
             old,
             log: path,
             fresh: &fresh,
+            may: &gate,
         };
         let cover = || self.supervised.then(|| told.cover());
-        let mut shown =
-            |runtime: &RegionalRuntime, applied: &Applied| says.shown(&offer, runtime, applied);
+        let mut shown = |runtime: &RegionalRuntime, applied: &Applied| {
+            if may() {
+                says.shown(&offer, runtime, applied);
+            } else {
+                told.close.store(true, Ordering::Release);
+            }
+        };
         let mut resumed = |resumed: &Resumed| says.line(resumed_lines(resumed));
         let run = Run {
             feed,
@@ -253,10 +306,15 @@ impl ServingArgs {
             cover: &cover,
         };
         let served = serve_again(&again, console, run);
+        if let Some(term) = not_mine.get() {
+            says.end(format!("not mine\t{term}"));
+            return Ok(ExitCode::from(NOT_MINE));
+        }
         let (_, summary) = served.map_err(|why| format!("resume: {why}"))?;
         let displays = offer.end();
+        let code = leave(seated, &told, u8::from(summary.stop.is_some()));
         says.end(format!("{displays}\n{}", summary.line()));
-        Ok(ExitCode::from(u8::from(summary.stop.is_some())))
+        Ok(code)
     }
 
     /// Follows a session, and serves it when it has become this process's own.
@@ -272,11 +330,18 @@ impl ServingArgs {
         let displays = self.displays.as_ref().filter(|_| feed.is_some());
         let mut runtime = served_runtime(load.variant, render)?;
         let offer = Offer::default();
-        let mut take = |to: &mut Vec<FromDisplay>| said(&offer, to);
+        let (told, says) = (Told::listen(self.supervised), Says::new());
+        let seated = self.seated(&told)?;
+        let seated = seated.as_ref();
+        if seated.is_some() && feed.is_none() {
+            return Err("--seat needs --feed-from".into());
+        }
+        let may = || seated.is_none_or(Seated::may_serve);
+        let mut take = |to: &mut Vec<FromDisplay>| said_while(&offer, to, &may);
         // One with no feed follows the entries, so it needs the same controllers.
         let console = self.console(&mut runtime, &mut take)?;
-        let (told, says) = (Told::listen(self.supervised), Says::new());
         says.line(where_line(displays.map(PathBuf::as_path)));
+        when_lost(seated, &told, &offer);
         let mut at = |applied: Option<i64>| {
             if let Some(applied) = applied {
                 let order = if told.switch.load(Ordering::Acquire) {
@@ -293,8 +358,13 @@ impl ServingArgs {
             }
             says.line(format!("taken\t{}", read_stamp().wall_ms));
         };
-        let mut shown =
-            |runtime: &RegionalRuntime, applied: &Applied| says.shown(&offer, runtime, applied);
+        let mut shown = |runtime: &RegionalRuntime, applied: &Applied| {
+            if may() {
+                says.shown(&offer, runtime, applied);
+            } else {
+                told.close.store(true, Ordering::Release);
+            }
+        };
         let cover = || Some(told.cover());
         let own = feed.map(|feed| Own {
             feed,
@@ -306,13 +376,22 @@ impl ServingArgs {
             // A session that takes entries has its chain beside its log.
             old_chain: None,
             cover: &cover,
+            seat: seated.map(|seated| seated as &dyn oa_regional_session::standby::Seat),
         });
         // From the newest state of the log it follows, where it has one.
         let fresh = || served_runtime(load.variant, render);
         let followed = stand_by_from_state(runtime, &fresh, log, own_dir, own, console);
         let followed = followed.map_err(|why| format!("standby: {why}"))?;
-        says.end(format!("{}\n{}", offer.end(), followed.text()));
-        Ok(ExitCode::from(u8::from(!followed.in_step())))
+        let displays = offer.end();
+        let code = leave(seated, &told, u8::from(!followed.in_step()));
+        says.end(format!("{displays}\n{}", followed.text()));
+        Ok(code)
+    }
+
+    /// The seat of this process, if it was given one.
+    fn seated<'a>(&self, told: &'a Told) -> Result<Option<Seated<'a>>, String> {
+        let chair = self.seat.as_deref().map(serving_seat::open).transpose()?;
+        Ok(chair.map(|chair| Seated::new(chair, &told.switch)))
     }
 
     /// Runs the supervisor, whose engines take the options this program was given.
@@ -395,6 +474,41 @@ fn feed(source: Source, (from, fast): (i64, (u32, u32)), last: u32) -> Receiver<
 fn due(second: u32, (ms, cutoffs): (u32, u32)) -> i64 {
     let fast = second.min(cutoffs);
     i64::from(fast) * i64::from(ms) + i64::from(second - fast) * 1_000
+}
+
+/// Has the displays closed and the session ended at the moment the seat loses the right to serve.
+fn when_lost(seated: Option<&Seated<'_>>, told: &Arc<Told>, offer: &Offer) {
+    let Some(seated) = seated else {
+        return;
+    };
+    let (told, closed) = (Arc::clone(told), offer.closer());
+    seated.when_lost(move || {
+        told.close.store(true, Ordering::Release);
+        closed();
+    });
+}
+
+/// What a seat makes of the end of a session: hands over one that was closed after a switch was
+/// ordered. Gives the status of the process, `ended` for one with no seat.
+fn leave(seated: Option<&Seated<'_>>, told: &Told, ended: u8) -> ExitCode {
+    let Some(seated) = seated else {
+        return ExitCode::from(ended);
+    };
+    if seated.lost() {
+        return ExitCode::from(NOT_MINE);
+    }
+    if told.switch.load(Ordering::Acquire) && told.close.load(Ordering::Acquire) {
+        seated.hand_over();
+    }
+    ExitCode::from(ended)
+}
+
+/// [`said`] for as long as the engine may serve: what comes after is taken by nobody.
+fn said_while(offer: &Offer, to: &mut Vec<FromDisplay>, may: &dyn Fn() -> bool) {
+    said(offer, to);
+    if !may() {
+        to.clear();
+    }
 }
 
 /// Moves what the displays have said since the last call to `to`.

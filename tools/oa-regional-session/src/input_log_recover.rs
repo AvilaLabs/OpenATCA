@@ -316,7 +316,7 @@ pub(crate) fn apply_records<R: LogSource>(
     log: &mut crate::input_log_file::FileLog,
     runtime: &mut crate::runtime::RegionalRuntime,
     (carried, answers): (&mut Carried, &mut Answers),
-    each: &mut dyn FnMut(&Carried),
+    each: &mut dyn FnMut(&Carried, bool),
 ) -> Result<Option<LogFault>, String> {
     use crate::input_log::Evidence;
     // The old run's inputs follow the rule its log names, or the old one if it names none. A session
@@ -346,7 +346,7 @@ pub(crate) fn apply_records<R: LogSource>(
         if let Some(frame) = applied.frame {
             crate::runtime::regional_reclaim(runtime, *frame);
         }
-        each(carried);
+        each(carried, log.stop().is_some());
     }
 }
 
@@ -437,7 +437,7 @@ pub fn resume(
     let began = Instant::now();
     let mut start = Start::whole(recover_log_file(old)?);
     start.took.recovery = began.elapsed();
-    go_on(old, old_chain, log, runtime, start)
+    go_on(old, old_chain, log, runtime, (start, &|| Ok(())))
 }
 
 /// What a restart is given to make its new log from a state (OA-REG-156).
@@ -460,6 +460,18 @@ pub fn resume_from_state(
     old_chain: Option<&Path>,
     new: &NewLog<'_>,
     runtime: &mut RegionalRuntime,
+) -> Result<(FileLog, Resumed), String> {
+    resume_from_state_when(old, old_chain, new, runtime, &|| Ok(()))
+}
+
+/// [`resume_from_state`] that asks `may` before it takes the old log's successor name, which may wait,
+/// and whose error ends the restart (OA-REG-144).
+pub(crate) fn resume_from_state_when(
+    old: &Path,
+    old_chain: Option<&Path>,
+    new: &NewLog<'_>,
+    runtime: &mut RegionalRuntime,
+    may: &dyn Fn() -> Result<(), String>,
 ) -> Result<(FileLog, Resumed), String> {
     crate::runtime::package_approval::regional_may_go_on(runtime)?;
     let _held = crate::log_lock::take_up(old)?;
@@ -539,7 +551,7 @@ pub fn resume_from_state(
     // As a standby does, it has the states of the files that begin in the rebuild.
     log.go_on_in_new_files();
     log.go_on_at_frame_out();
-    go_on(old, old_chain, log, runtime, start)
+    go_on(old, old_chain, log, runtime, (start, may))
 }
 
 /// Where a restart begins.
@@ -620,7 +632,7 @@ fn go_on(
     old_chain: Option<&Path>,
     mut log: FileLog,
     runtime: &mut RegionalRuntime,
-    start: Start,
+    (start, may): (Start, &dyn Fn() -> Result<(), String>),
 ) -> Result<(FileLog, Resumed), String> {
     let Start {
         mut carried,
@@ -651,7 +663,7 @@ fn go_on(
     // The weather files the old log names are in its store.
     let weather = crate::weather::WeatherReplay::of(old).keeping(Some(&own));
     crate::runtime::regional_replay_weather(runtime, Some(weather.clone()));
-    let fault = apply_records(&mut reader, &mut log, runtime, reached, &mut |_| ())?;
+    let fault = apply_records(&mut reader, &mut log, runtime, reached, &mut |_, _| ())?;
     crate::runtime::regional_replay_weather(runtime, None);
     said.extend(weather.missing_lines());
     // The log ends where the recovery found its last whole record, in the same torn record if in one.
@@ -669,6 +681,7 @@ fn go_on(
     let new_log_stop = log.stop().cloned();
     // One that stopped holds a part of the session: the next restart is from the old log again.
     if new_log_stop.is_none() {
+        may()?;
         crate::log_lock::succeed(old, &own)?;
         at("restart-named");
         if let Some((header, state)) = header.zip(state) {

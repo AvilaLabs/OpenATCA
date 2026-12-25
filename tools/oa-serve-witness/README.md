@@ -1,8 +1,9 @@
 # oa-serve-witness
 
 The witness of a session served from two machines (OA-REG-143): a program on a third machine that says
-which of the two engines may serve the displays. No engine asks it yet: the rule by which one will is `src/seat.rs`
-(OA-REG-144).
+which of the two engines may serve the displays. An engine's rule is `src/seat.rs` and its seat, which asks the
+witness and the other engine and answers on `seat.sock`, is `src/chair.rs` (OA-REG-144). `regional-scale-load
+--serve` and `--standby` take one with `--seat FOLDER,1|2,OTHER_SOCKET,WITNESS_SOCKET`.
 
     oa-serve-witness run FOLDER     answers on FOLDER/witness.sock until it is ended
     oa-serve-witness show FOLDER    prints the record, or `no record`

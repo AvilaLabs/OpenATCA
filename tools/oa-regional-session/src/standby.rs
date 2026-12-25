@@ -8,6 +8,8 @@
 //! It ends when the live log does: closed, stopped, or left by an engine that is gone, which the lock
 //! beside the log tells (`log_lock`). Then, or when an operator has ordered it, a standby
 //! in step that has a feed of its own goes on with the session in the live engine's place (OA-REG-139).
+//! With a seat (OA-REG-144) neither the lock nor the successor's name says so: it goes on when the seat
+//! says that the session is its own.
 
 use crate::commands::read_stamp;
 use crate::host_faults::{of_takeover, Cover, CoverWatch, HostWatch};
@@ -21,6 +23,8 @@ use crate::operator::served::Console;
 use crate::operator::ENTRY_AUDIT_FILE;
 use crate::runtime::{regional_adaptation_sha256, RegionalRuntime};
 use crate::spare_rebuild::{named, refuse_training, Mode};
+use crate::standby_seat::Seated;
+pub use crate::standby_seat::{leave_unmarked, Seat};
 use crate::switch_answers::Answers;
 use crate::ReceiptBatch;
 use std::cell::Cell;
@@ -67,13 +71,15 @@ enum End {
     EngineGone,
     /// Its engine is gone, and another standby went on from it.
     Succeeded,
+    /// The seat of this standby says that the session is its own.
+    Mine,
 }
 
 /// Whether the standby goes on with the session in the live engine's place. This alone decides it, so a
 /// third party that has to agree is asked here.
 fn goes_on(end: Option<End>, in_step: bool, ordered: bool) -> bool {
     let engine_ended = match end {
-        Some(End::EngineGone) => true,
+        Some(End::EngineGone | End::Mine) => true,
         Some(End::Finished) => ordered,
         // The session of a stopped log went on without it, and another standby has this one.
         Some(End::Stopped | End::Succeeded) | None => false,
@@ -82,12 +88,12 @@ fn goes_on(end: Option<End>, in_step: bool, ordered: bool) -> bool {
 }
 
 /// What a standby hears itself, held until it is known whether the live log has it.
-struct Held<'a> {
+pub(crate) struct Held<'a> {
     feed: Receiver<ReceiptBatch>,
     /// See [`Own::at`], and what it was last told.
     at: &'a mut dyn FnMut(Option<i64>),
     told: Option<i64>,
-    cutoffs: VecDeque<ReceiptBatch>,
+    pub(crate) cutoffs: VecDeque<ReceiptBatch>,
     /// The receipt time of the newest cutoff given up for a later one.
     dropped: Option<i64>,
 }
@@ -201,6 +207,9 @@ pub struct Own<'a> {
     pub old_chain: Option<&'a Path>,
     /// What stands behind it once it serves, asked before each cutoff.
     pub cover: &'a dyn Fn() -> Option<Cover>,
+    /// Who may serve, for a standby of a session with seats. It steps no cutoff unless the seat says
+    /// that the session is its own.
+    pub seat: Option<&'a dyn Seat>,
 }
 
 /// Steps the session at each cutoff `next` gives, through its log, with the notices of its host and of
@@ -248,7 +257,11 @@ struct Tail<'a, 'b> {
     finished: PathBuf,
     stopped: PathBuf,
     successor: PathBuf,
-    live: &'a mut Watch,
+    /// The live log's lock; none with a seat.
+    live: Option<&'a mut Watch>,
+    seat: Option<&'a Seated<'a>>,
+    /// The last cutoff at which it was judged whether it is in step, and what came of it.
+    judged: (Option<i64>, bool),
     held: Option<&'a mut Held<'b>>,
     applied: &'a Cell<Option<i64>>,
     end: &'a Cell<Option<End>>,
@@ -281,14 +294,27 @@ impl Read for Tail<'_, '_> {
             if let Some(held) = self.held.as_mut() {
                 held.listen(self.applied.get());
             }
+            if let Some(seat) = self.seat {
+                seat.tell(&mut self.judged, self.applied.get(), self.held.as_deref());
+            }
             let ended = self.end.get().is_some();
             let n = self.current.read(buf)?;
             if n > 0 || ended {
                 return Ok(n);
             }
+            if let Some(seat) = self.seat {
+                self.end.set(self.end_by(seat)?);
+                if self.end.get().is_none() {
+                    std::thread::sleep(TAIL_POLL);
+                }
+                continue;
+            }
             // The lock before the files: an engine that ends as it should closes its log before it
             // lets go, so a free lock and no file is an engine that died.
-            let gone = self.live.engine_gone()?;
+            let gone = match self.live.as_mut() {
+                Some(live) => live.engine_gone()?,
+                None => false,
+            };
             // The stop first: a log that stopped is closed as well when its session ends.
             if self.stopped.exists() {
                 self.end.set(Some(End::Stopped));
@@ -302,6 +328,21 @@ impl Read for Tail<'_, '_> {
                 std::thread::sleep(TAIL_POLL);
             }
         }
+    }
+}
+
+impl Tail<'_, '_> {
+    /// The end with a seat. A log that stopped, or that its engine closed with no switch ordered, is one
+    /// no standby goes on from; else the seat alone says when the session is this standby's.
+    fn end_by(&self, seat: &Seated<'_>) -> std::io::Result<Option<End>> {
+        Ok(if self.stopped.exists() {
+            Some(End::Stopped)
+        } else if self.finished.exists() && !seat.ordered.load(Ordering::Acquire) {
+            Some(End::Finished)
+        } else {
+            let mine = seat.seat.mine().map_err(std::io::Error::other)?;
+            mine.then_some(End::Mine)
+        })
     }
 }
 
@@ -409,8 +450,8 @@ struct Reached {
     /// Where the state it began from was read.
     state: Option<PathBuf>,
     said: Vec<String>,
-    /// The lock of the live log, this one's once that engine is gone.
-    _live: Watch,
+    /// The lock of the live log, this one's once that engine is gone; none with a seat.
+    _live: Option<Watch>,
 }
 
 /// Follows the live log at `log` until it ends, on `runtime`, built as the live session's was, and
@@ -423,6 +464,7 @@ fn follow_out(
     wanted: Option<&Wanted<'_>>,
     copy: impl FnOnce([u8; 32], Option<NextHeader>) -> Result<FileLog, String>,
     held: Option<&mut Held<'_>>,
+    seat: Option<&Seated<'_>>,
 ) -> Result<(FileLog, Reached), String> {
     crate::runtime::package_approval::regional_may_go_on(runtime)?;
     let files = FileSet::of(log).map_err(|e| format!("guarded input: {e}"))?;
@@ -449,7 +491,10 @@ fn follow_out(
     if start.is_none() {
         refuse_training(&file, log, Mode::Live)?;
     }
-    let mut live = Watch::new(log)?;
+    let mut live = match seat {
+        Some(_) => None,
+        None => Some(Watch::new(log)?),
+    };
     let (end, applied) = (Cell::new(None), Cell::new(None));
     let tail = Tail {
         files,
@@ -458,7 +503,9 @@ fn follow_out(
         finished: durable_path(log),
         stopped: stop_path(log),
         successor: successor_path(log),
-        live: &mut live,
+        live: live.as_mut(),
+        seat,
+        judged: (None, false),
         held,
         applied: &applied,
         end: &end,
@@ -486,7 +533,12 @@ fn follow_out(
     let weather = crate::weather::WeatherReplay::of(log).keeping(copy.path());
     crate::runtime::regional_replay_weather(runtime, Some(weather.clone()));
     applied.set(carried.last_receipt_ns);
-    let mut reached = |carried: &Carried| applied.set(carried.last_receipt_ns);
+    let mut reached = |carried: &Carried, stopped: bool| {
+        applied.set(carried.last_receipt_ns);
+        if let Some(seat) = seat {
+            seat.own_stopped.set(stopped);
+        }
+    };
     let followed = (&mut carried, &mut answers);
     let fault = apply_records(&mut reader, &mut copy, runtime, followed, &mut reached)?;
     drop(reader);
@@ -590,6 +642,53 @@ type Built<'a> = (
     Option<&'a dyn Fn() -> Result<RegionalRuntime, String>>,
 );
 
+/// What a standby that goes on serves with.
+type Serving<'a> = (
+    &'a AtomicBool,
+    &'a AtomicBool,
+    (
+        &'a mut dyn FnMut(),
+        &'a mut dyn FnMut(&RegionalRuntime, &Applied),
+    ),
+    Option<&'a Path>,
+    &'a dyn Fn() -> Option<Cover>,
+);
+
+/// What the standby holds of its feed, and what it serves with; neither for one with no feed.
+fn parts<'a>(own: Option<Own<'a>>) -> (Option<Held<'a>>, Option<Serving<'a>>) {
+    let Some(own) = own else {
+        return (None, None);
+    };
+    let held = Held {
+        feed: own.feed,
+        at: own.at,
+        told: None,
+        cutoffs: VecDeque::with_capacity(HELD_CUTOFFS),
+        dropped: None,
+    };
+    let serving = (
+        own.ordered,
+        own.closed,
+        (own.taken, own.shown),
+        own.old_chain,
+        own.cover,
+    );
+    (Some(held), Some(serving))
+}
+
+/// Takes the successor's name of the live log, for a standby with no seat.
+fn succeed_without(seat: Option<&dyn Seat>, log: &Path, own_log: &Path) -> Result<(), String> {
+    match seat {
+        Some(_) => Ok(()),
+        None => succeed(log, own_log),
+    }
+}
+
+/// Whether the session it serves is to end: closed, or with a seat no longer its own.
+fn closed_or_not_mine(closed: &AtomicBool, seat: Option<&dyn Seat>) -> bool {
+    closed.load(Ordering::Acquire) || seat.is_some_and(|seat| seat.mine() != Ok(true))
+}
+
 fn stand_by_for(
     (mut runtime, fresh): Built<'_>,
     log: &Path,
@@ -600,25 +699,9 @@ fn stand_by_for(
     // The entry audit chain of the live engine: the one a takeover carries, or beside its log.
     let chain = own.as_ref().and_then(|own| own.old_chain);
     let chain = chain.map_or_else(|| log.with_file_name(ENTRY_AUDIT_FILE), Path::to_path_buf);
-    let (mut held, serving) = match own {
-        Some(own) => (
-            Some(Held {
-                feed: own.feed,
-                at: own.at,
-                told: None,
-                cutoffs: VecDeque::with_capacity(HELD_CUTOFFS),
-                dropped: None,
-            }),
-            Some((
-                own.ordered,
-                own.closed,
-                (own.taken, own.shown),
-                own.old_chain,
-                own.cover,
-            )),
-        ),
-        None => (None, None),
-    };
+    let seated = own.as_ref().and_then(Seated::of);
+    let seat = seated.as_ref().map(|seated| seated.seat);
+    let (mut held, serving) = parts(own);
     let own_log = own_dir.join(LOG_FILE);
     let entries = console.is_some();
     let side = || {
@@ -663,7 +746,14 @@ fn stand_by_for(
         *copy.side_mut() = side();
         Ok(copy)
     };
-    let followed = follow_out(&mut runtime, log, wanted.as_ref(), copy, held.as_mut());
+    let followed = follow_out(
+        &mut runtime,
+        log,
+        wanted.as_ref(),
+        copy,
+        held.as_mut(),
+        seated.as_ref(),
+    );
     let (mut copy, mut reached) = followed?;
     let (carried, end) = (reached.carried, reached.end);
     let ordered = serving
@@ -681,7 +771,7 @@ fn stand_by_for(
                 return Err(NO_ENTRIES.into());
             }
             // Only here: one with no feed that took the name would keep it from one that has a feed.
-            succeed(log, &own_log)?;
+            succeed_without(seat, log, &own_log)?;
             taken();
             // It serves: what a later standby needs of the folder before is now brought here.
             if let Some((file, state)) = reached.from.zip(reached.state.take()) {
@@ -703,7 +793,7 @@ fn stand_by_for(
             feed_lost = held.dropped > last;
             chain = reached.begin(old_chain, &mut runtime, &mut copy, feed_lost)?;
             let watch = reached.watch();
-            let closed = || closed.load(Ordering::Acquire);
+            let closed = || closed_or_not_mine(closed, seat);
             let (cutoffs, own) = match console {
                 Some(console) => {
                     let served = console.go_on(runtime, copy, own_dir, carried.console)?;

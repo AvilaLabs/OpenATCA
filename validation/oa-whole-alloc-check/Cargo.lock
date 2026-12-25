@@ -396,6 +396,7 @@ dependencies = [
  "oa-safety",
  "oa-scope-replay",
  "oa-sealed",
+ "oa-serve-witness",
  "oa-sha256",
  "oa-sha256-ni",
  "oa-track",
@@ -552,6 +553,13 @@ name = "oa-sector-plan"
 version = "0.0.1"
 dependencies = [
  "oa-field-codec",
+]
+
+[[package]]
+name = "oa-serve-witness"
+version = "0.0.1"
+dependencies = [
+ "oa-sealed",
 ]
 
 [[package]]

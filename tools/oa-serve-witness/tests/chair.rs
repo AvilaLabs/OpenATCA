@@ -1,0 +1,274 @@
+//! Seats with their threads, sockets and clocks, and a witness, in one process. The two links of the engine
+//! that serves go through relays of the test, which are cut.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use oa_serve_witness::chair::Chair;
+use oa_serve_witness::folder::Folder;
+use oa_serve_witness::rule::{Question, Record, Ticket};
+use oa_serve_witness::serve;
+use oa_serve_witness::wire::{Request, ANSWERS, GREETS};
+use std::io::{Read, Write};
+use std::net::Shutdown;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant};
+
+/// No test waits for a time: each waits for what it asks for, and this long at most.
+const LIMIT: Duration = Duration::from_secs(30);
+
+/// A folder of this process under the temporary directory, removed when it goes out of use.
+struct Fresh(PathBuf);
+
+impl Fresh {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("oa-chair-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn join(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for Fresh {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn until(what: &str, mut there: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !there() {
+        assert!(start.elapsed() < LIMIT, "not: {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A witness that answers on a thread of the test for as long as the process runs.
+fn witness(dir: PathBuf) -> PathBuf {
+    let socket = dir.join("witness.sock");
+    std::thread::spawn(move || serve::run(&dir));
+    until("a witness", || UnixStream::connect(&socket).is_ok());
+    socket
+}
+
+/// A link: what connects to `from` speaks with `to` until the link is cut.
+#[derive(Clone)]
+struct Link(Arc<AtomicBool>);
+
+impl Link {
+    fn new() -> Self {
+        Self(Arc::new(AtomicBool::new(false)))
+    }
+
+    fn cut(&self, cut: bool) {
+        self.0.store(cut, Ordering::SeqCst);
+    }
+
+    fn relay(&self, from: &Path, to: PathBuf) -> PathBuf {
+        let listener = UnixListener::bind(from).unwrap();
+        let link = self.clone();
+        std::thread::spawn(move || {
+            for near in listener.incoming().map_while(Result::ok) {
+                let Ok(far) = UnixStream::connect(&to) else {
+                    continue;
+                };
+                link.copy(near.try_clone().unwrap(), far.try_clone().unwrap());
+                link.copy(far, near);
+            }
+        });
+        from.to_path_buf()
+    }
+
+    fn copy(&self, mut from: UnixStream, mut to: UnixStream) {
+        let cut = Arc::clone(&self.0);
+        from.set_read_timeout(Some(Duration::from_millis(10)))
+            .unwrap();
+        std::thread::spawn(move || {
+            let mut bytes = [0; 256];
+            while !cut.load(Ordering::SeqCst) {
+                match from.read(&mut bytes) {
+                    Ok(0) => break,
+                    Ok(read) if to.write_all(bytes.get(..read).unwrap()).is_ok() => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                    _ => break,
+                }
+            }
+            let _ = from.shutdown(Shutdown::Both);
+            let _ = to.shutdown(Shutdown::Both);
+        });
+    }
+}
+
+/// A witness, engine 1 that has begun a session and serves it, and engine 2 that stands by in step.
+struct Three {
+    dir: Fresh,
+    witness: PathBuf,
+    a: Arc<Chair>,
+    b: Arc<Chair>,
+    /// Between the two engines, and between engine 1 and the witness.
+    engines: Link,
+    far: Link,
+    /// When engine 1 was told that it serves no more.
+    lost: mpsc::Receiver<Instant>,
+}
+
+fn three(name: &str) -> Three {
+    let dir = Fresh::new(name);
+    let witness = witness(dir.join("w"));
+    let (engines, far) = (Link::new(), Link::new());
+    let to_b = engines.relay(&dir.join("to-b"), dir.join("b").join("seat.sock"));
+    let to_a = engines.relay(&dir.join("to-a"), dir.join("a").join("seat.sock"));
+    let to_w = far.relay(&dir.join("to-w"), witness.clone());
+    let a = Chair::open(&dir.join("a"), 1, &to_b, &to_w).unwrap();
+    let (tell, lost) = mpsc::channel();
+    a.when_lost(move || tell.send(Instant::now()).unwrap());
+    assert!(!a.serves(), "it has no record");
+    a.begin().unwrap();
+    assert_eq!(a.wait_mine(LIMIT), Ok(true));
+    assert!(a.record().unwrap().alone);
+    let b = Chair::open(&dir.join("b"), 2, &to_a, &witness).unwrap();
+    until("engine 2 is enrolled", || b.record().is_some());
+    b.set_ready(true);
+    let alone = |chair: &Chair| chair.record().is_some_and(|r| r.alone);
+    until("ALONE is over", || !alone(&a) && !alone(&b));
+    assert!(!b.serves());
+    Three {
+        dir,
+        witness,
+        a,
+        b,
+        engines,
+        far,
+        lost,
+    }
+}
+
+// REQ: OA-REG-144
+#[test]
+#[allow(clippy::explicit_write)]
+fn cut_off_the_engine_that_serves_is_told_before_the_other_serves_and_does_not_serve_again() {
+    let three = three("cut");
+    three.engines.cut(true);
+    three.far.cut(true);
+    let cut = Instant::now();
+    assert_eq!(three.b.wait_mine(LIMIT), Ok(true));
+    let taken = Instant::now();
+    let lost = three.lost.recv_timeout(LIMIT).unwrap();
+    writeln!(
+        std::io::stderr(),
+        "cut off: told after {} ms, the other serves after {} ms",
+        (lost - cut).as_millis(),
+        (taken - cut).as_millis()
+    )
+    .unwrap();
+    assert!(lost < taken);
+    assert!(!three.a.serves());
+    three.engines.cut(false);
+    three.far.cut(false);
+    until("it hears of the new term", || {
+        three.a.record().is_some_and(|r| r.engine == 2)
+    });
+    assert_eq!(three.a.wait_mine(Duration::from_secs(2)), Ok(false));
+    assert!(three.b.serves());
+}
+
+// REQ: OA-REG-144
+#[test]
+fn a_hand_over_gives_the_other_the_session_and_is_no_loss() {
+    let three = three("hand");
+    three.b.order();
+    until("handed over", || three.a.hand_over());
+    assert!(!three.a.serves());
+    assert_eq!(three.b.wait_mine(LIMIT), Ok(true));
+    assert_eq!(three.b.record().map(|r| (r.term, r.engine)), Some((2, 2)));
+    // Never told: what would have told it is dropped.
+    assert!(three.lost.recv_timeout(Duration::from_millis(200)).is_err());
+    assert!(!three.a.hand_over(), "it has nothing to give");
+}
+
+// REQ: OA-REG-144
+#[test]
+fn a_witness_that_holds_a_session_takes_no_second_one() {
+    let three = three("second");
+    let c = Chair::open(
+        &three.dir.join("c"),
+        1,
+        &three.dir.join("nowhere"),
+        &three.witness,
+    )
+    .unwrap();
+    c.begin().unwrap();
+    let why = c.wait_mine(LIMIT).unwrap_err();
+    assert!(why.contains("does not take a new session"), "{why}");
+    assert!(!c.serves());
+    assert!(three.a.serves(), "the first is not disturbed");
+    let why = three.a.begin().unwrap_err();
+    assert!(why.contains("has a record"), "{why}");
+}
+
+/// A record on the disk of a seat or a witness, before it is opened.
+fn given(dir: &Path, term: u64, engine: u8, alone: bool) {
+    let (folder, _) = Folder::open(dir).unwrap();
+    folder
+        .write(&Record {
+            session: [7; 16],
+            term,
+            engine,
+            alone,
+        })
+        .unwrap();
+}
+
+// REQ: OA-REG-144
+#[test]
+fn started_again_it_serves_alone_by_its_record_and_never_when_told_that_the_other_does() {
+    let dir = Fresh::new("again");
+    let nowhere = dir.join("nowhere");
+    given(&dir.join("alone"), 1, 1, true);
+    let alone = Chair::open(&dir.join("alone"), 1, &nowhere, &nowhere).unwrap();
+    assert!(alone.serves(), "nobody is asked first");
+
+    given(&dir.join("w"), 2, 2, false);
+    let witness = witness(dir.join("w"));
+    given(&dir.join("old"), 1, 1, false);
+    let old = Chair::open(&dir.join("old"), 1, &nowhere, &witness).unwrap();
+    until("it hears of the other", || old.others_term() == Some(2));
+    // Long past the witness's wait, after which a term above the other's would be a yes.
+    assert_eq!(old.wait_mine(Duration::from_secs(3)), Ok(false));
+    assert_eq!(old.record().map(|r| (r.term, r.engine)), Some((1, 1)));
+}
+
+// REQ: OA-REG-143
+#[test]
+fn a_question_on_a_connection_that_was_given_up_is_not_answered_once_a_newer_one_was() {
+    let dir = Fresh::new("late");
+    let nowhere = dir.join("nowhere");
+    let _chair = Chair::open(&dir.join("a"), 1, &nowhere, &nowhere).unwrap();
+    let line = || {
+        let mut stream = UnixStream::connect(dir.join("a").join("seat.sock")).unwrap();
+        stream.set_read_timeout(Some(LIMIT)).unwrap();
+        let mut bytes = [0; GREETS];
+        stream.read_exact(&mut bytes).unwrap();
+        (stream, Ticket::decode(&bytes).unwrap())
+    };
+    let asks = |(stream, ticket): &mut (UnixStream, Ticket)| {
+        let question = Request::Question(Question {
+            session: [7; 16],
+            number: 1,
+            engine: 2,
+            run: 9,
+            term: 1,
+            alone: false,
+            enrol: true,
+        });
+        stream.write_all(&question.encode(*ticket)).unwrap();
+        stream.read(&mut [0; ANSWERS]).unwrap()
+    };
+    let (mut older, mut newer) = (line(), line());
+    assert_eq!(asks(&mut newer), ANSWERS);
+    assert_eq!(asks(&mut older), 0, "answered");
+}

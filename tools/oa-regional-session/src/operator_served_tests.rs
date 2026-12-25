@@ -280,6 +280,7 @@ fn a_standby_takes_entries_with_the_sign_in_kept_and_an_entry_not_sent_is_in_for
         },
         old_chain: None,
         cover: &|| None,
+        seat: None,
     };
     let followed = stand_by_console(rebuilt, &died.join(LOG_FILE), &own_dir, own, console);
     let followed = followed.unwrap();
@@ -588,6 +589,7 @@ fn a_standby_makes_no_entry_to_a_neighbour_that_waited_and_records_that() {
             },
             old_chain: Some(&old_chain),
             cover: &|| None,
+            seat: None,
         };
         let own_dir = dir.join("standby");
         let ended = crate::standby::stand_by(runtime(), &log, &own_dir, Some(own)).unwrap();
@@ -679,6 +681,7 @@ fn taken_over(
         },
         old_chain: None,
         cover: &|| None,
+        seat: None,
     };
     let own_dir = dir.join("standby");
     let followed = stand_by_console(rebuilt, &died.join(LOG_FILE), &own_dir, own, console);

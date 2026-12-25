@@ -635,6 +635,7 @@ dependencies = [
  "oa-safety",
  "oa-scope-replay",
  "oa-sealed",
+ "oa-serve-witness",
  "oa-sha256",
  "oa-sha256-ni",
  "oa-track",

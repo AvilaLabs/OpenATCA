@@ -1,6 +1,7 @@
 //! The program that answers (shell): the socket of the folder, a thread for each connection, and one
 //! lock over the rule and the record, so that no yes goes before its record is on the disk. The threads
 //! take the lock in no order, so what is asked on an older connection is refused once a newer one was judged.
+//! An engine's seat (`chair`) answers on its socket by the same threads and the same rule of the tickets.
 
 use crate::folder::Folder;
 use crate::rule::{Newest, No, Record, Ticket, Witness};
@@ -56,6 +57,54 @@ impl Printer {
     }
 }
 
+/// Which connections a voter gives tickets to and what on them it still judges. Behind its lock.
+pub(crate) struct Door {
+    /// The ticket of the last connection.
+    ticket: Ticket,
+    newest: Newest,
+}
+
+impl Door {
+    pub(crate) fn new() -> io::Result<Self> {
+        let ticket = Ticket {
+            start: random()?,
+            count: 0,
+        };
+        Ok(Self {
+            ticket,
+            newest: Newest::default(),
+        })
+    }
+
+    pub(crate) fn next_ticket(&mut self) -> Ticket {
+        self.ticket.count += 1;
+        self.ticket
+    }
+
+    /// Whether what came on the connection of `given` is judged at all.
+    pub(crate) fn admits(&mut self, request: &Request, carried: Ticket, given: Ticket) -> bool {
+        match request {
+            Request::Question(asked) => self.newest.takes(asked.engine, carried, given),
+            Request::Ended(_) => carried == given,
+        }
+    }
+}
+
+/// What answers on a socket: the witness, or an engine's seat.
+pub(crate) trait Voter: Send + Sync + 'static {
+    /// The ticket of a new connection, none when it can give no more.
+    fn ticket(&self) -> Option<Ticket>;
+    /// The answer to what was asked, and why the program must end. `None` closes the connection.
+    fn answer(
+        &self,
+        request: &Request,
+        carried: Ticket,
+        given: Ticket,
+    ) -> Option<(Answer, Option<String>)>;
+    /// Told why the program must end, once the answer that goes with it is sent.
+    fn lost(&self, why: String);
+}
+
 /// What the lock is over.
 struct State {
     witness: Witness,
@@ -63,25 +112,10 @@ struct State {
     printer: Printer,
     /// A write has failed: what is on the disk is no longer known, so nothing more is said yes to.
     failed: bool,
-    /// The ticket of the last connection.
-    ticket: Ticket,
-    newest: Newest,
+    door: Door,
 }
 
 impl State {
-    fn next_ticket(&mut self) -> Ticket {
-        self.ticket.count += 1;
-        self.ticket
-    }
-
-    /// Whether what came on the connection of `given` is judged at all.
-    fn admits(&mut self, request: &Request, carried: Ticket, given: Ticket) -> bool {
-        match request {
-            Request::Question(asked) => self.newest.takes(asked.engine, carried, given),
-            Request::Ended(_) => carried == given,
-        }
-    }
-
     /// The answer to a request, and why the program must end if the record could not be written.
     fn answer(&mut self, request: &Request, start: Instant) -> (Answer, Option<String>) {
         let mut why = None;
@@ -158,7 +192,30 @@ struct Shared {
     start: Instant,
     /// Why the program must end.
     lost: SyncSender<String>,
-    open: AtomicUsize,
+}
+
+impl Voter for Shared {
+    // A thread that ended while it held the lock leaves the witness saying nothing.
+    fn ticket(&self) -> Option<Ticket> {
+        Some(self.state.lock().ok()?.door.next_ticket())
+    }
+
+    fn answer(
+        &self,
+        request: &Request,
+        carried: Ticket,
+        given: Ticket,
+    ) -> Option<(Answer, Option<String>)> {
+        let mut state = self.state.lock().ok()?;
+        // One that was given up may be read after a newer one; it gets no answer.
+        let admitted = state.door.admits(request, carried, given);
+        admitted.then(|| state.answer(request, self.start))
+    }
+
+    fn lost(&self, why: String) {
+        // The channel holds the one reason there can be.
+        let _ = self.lost.try_send(why);
+    }
 }
 
 /// Answers on `dir/witness.sock` until the program is ended. It returns only when it cannot go on.
@@ -166,13 +223,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
     let (folder, record) = Folder::open(dir)?;
     let start = Instant::now();
     let at = |e: io::Error| format!("{}: {e}", dir.display());
-    let socket = dir.join("witness.sock");
-    match fs::remove_file(&socket) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(at(e)),
-        _ => {}
-    }
-    let listener = UnixListener::bind(&socket).map_err(at)?;
-    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).map_err(at)?;
+    let listener = bind(dir, "witness.sock").map_err(at)?;
     let mut printer =
         Printer::start().map_err(|e| format!("the thread of standard output: {e}"))?;
     let held = match record {
@@ -192,21 +243,12 @@ pub fn run(dir: &Path) -> Result<(), String> {
             folder,
             printer,
             failed: false,
-            ticket: Ticket {
-                start: random().map_err(|e| format!("/dev/urandom: {e}"))?,
-                count: 0,
-            },
-            newest: Newest::default(),
+            door: Door::new().map_err(|e| format!("/dev/urandom: {e}"))?,
         }),
         start,
         lost,
-        open: AtomicUsize::new(0),
     });
-    let accepting = Arc::clone(&shared);
-    std::thread::Builder::new()
-        .name("accept".into())
-        .spawn(move || accept(&listener, &accepting))
-        .map_err(|e| format!("the thread of the socket: {e}"))?;
+    listen(listener, shared).map_err(|e| format!("the thread of the socket: {e}"))?;
     let why = why.recv().map_err(|e| e.to_string())?;
     // The last lines are written if somebody reads them.
     std::thread::sleep(Duration::from_millis(100));
@@ -220,37 +262,58 @@ pub fn random() -> io::Result<u64> {
     Ok(u64::from_le_bytes(bytes))
 }
 
+/// The socket `name` of a folder that is held, so that one that is there is of a program that is gone.
+pub(crate) fn bind(dir: &Path, name: &str) -> io::Result<UnixListener> {
+    let socket = dir.join(name);
+    match fs::remove_file(&socket) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let listener = UnixListener::bind(&socket)?;
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
+
+/// Answers what is asked on `listener` by `voter`, on threads of its own.
+pub(crate) fn listen<V: Voter>(listener: UnixListener, voter: Arc<V>) -> io::Result<()> {
+    std::thread::Builder::new()
+        .name("accept".into())
+        .spawn(move || accept(&listener, &voter))?;
+    Ok(())
+}
+
 /// Gives each connection its thread. Only this adds to the count, so the limit holds.
-fn accept(listener: &UnixListener, shared: &Arc<Shared>) {
+fn accept<V: Voter>(listener: &UnixListener, voter: &Arc<V>) {
+    let open = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
         let Ok(stream) = stream else {
             // Out of descriptors, say: it is tried again and not at once.
             std::thread::sleep(Duration::from_millis(50));
             continue;
         };
-        if shared.open.load(Ordering::SeqCst) >= CONNECTIONS {
+        if open.load(Ordering::SeqCst) >= CONNECTIONS {
             continue;
         }
         // Given here, in the order of accepting: a later connection has a higher count.
-        let Ok(given) = shared.state.lock().map(|mut state| state.next_ticket()) else {
+        let Some(given) = voter.ticket() else {
             continue;
         };
-        shared.open.fetch_add(1, Ordering::SeqCst);
-        let theirs = Arc::clone(shared);
+        open.fetch_add(1, Ordering::SeqCst);
+        let (theirs, counted) = (Arc::clone(voter), Arc::clone(&open));
         let spawned = std::thread::Builder::new()
             .name("connection".into())
             .spawn(move || {
-                connection(&stream, &theirs, given);
-                theirs.open.fetch_sub(1, Ordering::SeqCst);
+                connection(&stream, &*theirs, given);
+                counted.fetch_sub(1, Ordering::SeqCst);
             });
         if spawned.is_err() {
-            shared.open.fetch_sub(1, Ordering::SeqCst);
+            open.fetch_sub(1, Ordering::SeqCst);
         }
     }
 }
 
 /// Reads and answers until the other end is gone, silent or wrong. Nothing is read or sent under the lock.
-fn connection(mut stream: &UnixStream, shared: &Shared, given: Ticket) {
+fn connection<V: Voter>(mut stream: &UnixStream, voter: &V, given: Ticket) {
     let timed = stream
         .set_read_timeout(Some(SILENT))
         .and_then(|()| stream.set_write_timeout(Some(SILENT)));
@@ -266,20 +329,12 @@ fn connection(mut stream: &UnixStream, shared: &Shared, given: Ticket) {
         let Some((request, carried)) = Request::decode(&bytes) else {
             return;
         };
-        // A thread that ended while it held the lock leaves the witness saying nothing.
-        let Ok(mut state) = shared.state.lock() else {
+        let Some((answer, why)) = voter.answer(&request, carried, given) else {
             return;
         };
-        // One that was given up may be read after a newer one; it gets no answer.
-        if !state.admits(&request, carried, given) {
-            return;
-        }
-        let (answer, why) = state.answer(&request, shared.start);
-        drop(state);
         let sent = stream.write_all(&answer.encode()).is_ok();
         if let Some(why) = why {
-            // The channel holds the one reason there can be.
-            let _ = shared.lost.try_send(why);
+            voter.lost(why);
         }
         if !sent {
             return;

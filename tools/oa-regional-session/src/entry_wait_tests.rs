@@ -34,6 +34,7 @@ fn taken_over(dir: &std::path::Path, log: &[u8], had: &Had, now_ns: i64) -> usiz
         taken: &mut || (),
         old_chain: Some(&old_path),
         cover: &|| None,
+        seat: None,
     };
     let ended = stand_by(runtime_with(true), &path, &died.join("standby"), Some(own)).unwrap();
     assert!(ended.in_step(), "{ended:?}");

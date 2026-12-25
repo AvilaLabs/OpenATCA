@@ -432,7 +432,13 @@ fn the_live_log_keeps_of_its_session_what_a_rebuild_reads() {
     rebuilt.begin_rebuild();
     let (mut carried, mut answers) = (Carried::default(), Answers::default());
     let reached = (&mut carried, &mut answers);
-    let fault = apply_records(&mut reader, &mut rebuilt, &mut fresh, reached, &mut |_| ());
+    let fault = apply_records(
+        &mut reader,
+        &mut rebuilt,
+        &mut fresh,
+        reached,
+        &mut |_, _| (),
+    );
     assert_eq!(fault, Ok(None));
     assert_eq!(encoded(&carried), live);
     assert_eq!(encoded(&rebuilt.beside().carried), live);

@@ -7,6 +7,7 @@ use crate::input_log_set::numbered;
 use crate::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
 use crate::scale_recovery::second_stamp;
 use crate::spare_rebuild::tests::{bytes_of, end_of, runtime, training_log, written};
+use std::cell::Cell;
 use std::io::Write;
 use std::time::Instant;
 
@@ -183,6 +184,7 @@ fn spawned(
             taken: &mut || (),
             old_chain: None,
             cover: &|| Some(Cover::FULL),
+            seat: None,
         };
         let ended = if from_state {
             let fresh = || Ok(runtime(LoadVariant::Conus));
@@ -194,6 +196,58 @@ fn spawned(
         (ended, frames)
     });
     (heard, standby)
+}
+
+// Derivation: a standby is in step with 2 cutoffs of its feed past the last from the live log and not with
+// 3, judged when the live log gives a new one: a feed that goes on while the log gives none changes
+// nothing, since a live engine that is gone leaves it so. One whose own log stopped is never in step.
+// REQ: OA-REG-144
+#[test]
+fn a_standby_with_a_seat_is_in_step_by_what_it_had_when_the_live_log_last_gave_a_cutoff() {
+    struct Told(Cell<bool>);
+    impl Seat for Told {
+        fn follows(&self, in_step: bool) {
+            self.0.set(in_step);
+        }
+        fn mine(&self) -> Result<bool, String> {
+            Ok(false)
+        }
+    }
+    let load = ScaleLoad::new(LoadSpec {
+        seed: 7,
+        aircraft: 30,
+        variant: LoadVariant::Conus,
+    });
+    let (told, ordered) = (Told(Cell::new(false)), AtomicBool::new(false));
+    let seated = Seated {
+        seat: &told,
+        ordered: &ordered,
+        own_stopped: Cell::new(false),
+    };
+    let (_heard, feed) = std::sync::mpsc::channel();
+    let mut held = Held {
+        feed,
+        at: &mut |_| (),
+        told: None,
+        cutoffs: (1..=3).map(|second| fed(&load, second)).collect(),
+        dropped: None,
+    };
+    let at = |second| Some(fed(&load, second).receipt_ns);
+    let mut judged = (None, false);
+    seated.tell(&mut judged, None, Some(&held));
+    assert!(!told.0.get(), "no cutoff from the log yet");
+    seated.tell(&mut judged, at(1), Some(&held));
+    assert!(told.0.get(), "2 behind");
+    held.cutoffs.push_back(fed(&load, 4));
+    seated.tell(&mut judged, at(1), Some(&held));
+    assert!(told.0.get(), "the log gave no new one");
+    seated.tell(&mut judged, Some(0), Some(&held));
+    assert!(!told.0.get(), "4 behind");
+    seated.tell(&mut judged, at(2), Some(&held));
+    assert!(told.0.get());
+    seated.own_stopped.set(true);
+    seated.tell(&mut judged, at(2), Some(&held));
+    assert!(!told.0.get(), "its own log stopped");
 }
 
 // Derivation: a log of 5 cutoffs is given to the standby a byte at a time. With all of a record there

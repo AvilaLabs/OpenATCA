@@ -1,0 +1,536 @@
+//! The chair of an engine of a session served from two machines (shell, row w5-04): `seat` with its
+//! clocks and its record on the disk, the socket `seat.sock` on which the other engine asks it (`serve`),
+//! and a thread for each of the two it asks. The program of an engine serves only while `Chair::serves`
+//! says so at that moment.
+//!
+//! The lease is looked at by two clocks. `Instant` stops while the machine sleeps and `/proc/uptime`
+//! does not, so a yes holds only while both say that it is young. What binds a voter is by `Instant`
+//! alone: a sleep only makes it longer.
+
+use crate::folder::Folder;
+use crate::rule::{No, Question, Record, Ticket};
+use crate::seat::{Peer, Seat, SERVES};
+use crate::serve::{self, Door, Voter};
+use crate::wire::{Answer, Request, ANSWERS, GREETS};
+use std::io::{self, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+/// The socket of a seat's folder on which the other engine asks.
+pub const SOCKET: &str = "seat.sock";
+/// How often each of the two others is asked.
+const ASKS_EVERY: Duration = Duration::from_millis(250);
+/// For an answer, and for the ticket of a new connection.
+const ANSWER_WITHIN: Duration = Duration::from_secs(1);
+/// A connection on which nothing was asked for this long is made anew: the voter closes a silent one.
+const IDLE: Duration = Duration::from_secs(3);
+/// How often the lease is looked at, and whether a question has become due.
+const LOOKS_EVERY: Duration = Duration::from_millis(20);
+/// How long a yes holds by `/proc/uptime`, which counts in steps of 10 ms.
+const SERVES_BY_UPTIME: Duration = Duration::from_millis(1_490);
+
+/// One moment by both clocks.
+#[derive(Clone, Copy, Debug)]
+struct Moment {
+    /// By `Instant`, since the chair was opened.
+    awake: Duration,
+    /// By `/proc/uptime`; none when it cannot be read, and then no yes holds.
+    uptime: Option<Duration>,
+}
+
+/// Until when the last yes holds, by both clocks.
+#[derive(Default)]
+struct Lease {
+    awake: Duration,
+    uptime: Duration,
+}
+
+impl Lease {
+    /// A yes to the question sent at `sent`.
+    fn take(&mut self, sent: Moment) {
+        if let Some(uptime) = sent.uptime {
+            self.awake = self.awake.max(sent.awake.saturating_add(SERVES));
+            self.uptime = self.uptime.max(uptime.saturating_add(SERVES_BY_UPTIME));
+        }
+    }
+
+    fn holds(&self, now: Moment) -> bool {
+        now.awake < self.awake && now.uptime.is_some_and(|uptime| uptime < self.uptime)
+    }
+}
+
+/// The seconds since the machine started, asleep ones too.
+fn uptime() -> Option<Duration> {
+    let mut text = String::new();
+    let file = oa_sealed::open(Path::new("/proc/uptime")).ok()?;
+    file.take(64).read_to_string(&mut text).ok()?;
+    // As `123.45`: seconds and hundredths.
+    let (seconds, hundredths) = text.split_ascii_whitespace().next()?.split_once('.')?;
+    let hundredths = (hundredths.len() == 2).then_some(hundredths.parse::<u64>().ok()?)?;
+    Some(Duration::from_secs(seconds.parse().ok()?) + Duration::from_millis(hundredths * 10))
+}
+
+/// What is run when the right to serve is gone.
+type WhenLost = Box<dyn FnOnce() + Send>;
+
+/// What the lock is over.
+struct State {
+    seat: Seat,
+    folder: Folder,
+    door: Door,
+    lease: Lease,
+    /// It has had the right to serve.
+    served: bool,
+    /// It had it and has it no more. It never has it again in this run.
+    over: bool,
+    /// And that was by its own hand-over.
+    handed: bool,
+    lost: Option<WhenLost>,
+    /// It was started to begin a session.
+    beginning: bool,
+    /// The term in which a no named the other engine, to one whose own record did not know it.
+    taken: Option<u64>,
+    /// Why nothing more is said yes to and nothing is served.
+    failed: Option<String>,
+}
+
+impl State {
+    /// Whether it may serve at `now`, and what it has seen of that is kept.
+    fn look(&mut self, engine: u8, now: Moment) -> bool {
+        let alone = self
+            .seat
+            .record()
+            .is_some_and(|r| r.engine == engine && r.alone);
+        let serves = !self.over
+            && self.failed.is_none()
+            && self.taken.is_none()
+            && self.seat.serves(now.awake)
+            && (alone || self.lease.holds(now));
+        self.over |= self.served && !serves;
+        self.served |= serves;
+        serves
+    }
+
+    /// Puts a record of the seat on the disk. After a write that failed nothing is known of the disk.
+    fn write(&mut self, record: &Record) -> bool {
+        match self.folder.write(record) {
+            Ok(()) => true,
+            Err(e) => {
+                self.failed = Some(format!("the record cannot be written: {e}"));
+                false
+            }
+        }
+    }
+}
+
+/// The seat of one engine while its program runs.
+pub struct Chair {
+    engine: u8,
+    start: Instant,
+    state: Mutex<State>,
+}
+
+impl Chair {
+    /// Takes the seat of `folder` for engine 1 or 2: answers on `folder/seat.sock` and asks the other
+    /// engine on `other` and the witness on `witness`. It has no right to serve before a yes, unless its
+    /// record says ALONE.
+    pub fn open(
+        folder: &Path,
+        engine: u8,
+        other: &Path,
+        witness: &Path,
+    ) -> Result<Arc<Self>, String> {
+        if !matches!(engine, 1 | 2) {
+            return Err(format!("engine {engine}: an engine is 1 or 2"));
+        }
+        let at = |e: io::Error| format!("{}: {e}", folder.display());
+        let (held, record) = Folder::open(folder)?;
+        // Another number at each start of the program, never 0.
+        let run = serve::random()
+            .map_err(|e| format!("/dev/urandom: {e}"))?
+            .max(1);
+        let chair = Arc::new(Self {
+            engine,
+            start: Instant::now(),
+            state: Mutex::new(State {
+                seat: Seat::new(engine, run, record),
+                folder: held,
+                door: Door::new().map_err(|e| format!("/dev/urandom: {e}"))?,
+                lease: Lease::default(),
+                served: false,
+                over: false,
+                handed: false,
+                lost: None,
+                beginning: false,
+                taken: None,
+                failed: None,
+            }),
+        });
+        let listener = serve::bind(folder, SOCKET).map_err(at)?;
+        serve::listen(listener, Arc::clone(&chair)).map_err(at)?;
+        for (peer, path) in [(Peer::Engine, other), (Peer::Witness, witness)] {
+            let (theirs, path) = (Arc::clone(&chair), path.to_path_buf());
+            thread("asks", move || theirs.asks(peer, &path))?;
+        }
+        let theirs = Arc::clone(&chair);
+        thread("lease", move || theirs.watches())?;
+        Ok(chair)
+    }
+
+    /// For the first engine of a session, on an empty folder: it asks the witness to take a new session,
+    /// ALONE. `wait_mine` says when that is written by both, or why the witness would not.
+    pub fn begin(&self) -> Result<(), String> {
+        let number = || serve::random().map_err(|e| format!("/dev/urandom: {e}"));
+        let mut session = [0; 16];
+        let bytes = number()?.to_le_bytes().into_iter();
+        for (to, from) in session.iter_mut().zip(bytes.chain(number()?.to_le_bytes())) {
+            *to = from;
+        }
+        let mut state = self.lock()?;
+        if !state.seat.begin(session) {
+            return Err("the seat has a record: a session is begun with an empty folder".into());
+        }
+        state.beginning = true;
+        Ok(())
+    }
+
+    /// Whether the engine may serve at this moment. Asked before every step and again before the frame
+    /// goes out.
+    pub fn serves(&self) -> bool {
+        self.lock()
+            .is_ok_and(|mut state| state.look(self.engine, self.now()))
+    }
+
+    /// Waits until the engine may serve. False after `timeout` without, or when it never will again. An
+    /// error is why the program must end.
+    pub fn wait_mine(&self, timeout: Duration) -> Result<bool, String> {
+        let asked = Instant::now();
+        loop {
+            {
+                let mut state = self.lock()?;
+                if let Some(why) = &state.failed {
+                    return Err(why.clone());
+                }
+                if state.look(self.engine, self.now()) {
+                    return Ok(true);
+                }
+                if state.over {
+                    return Ok(false);
+                }
+            }
+            if asked.elapsed() >= timeout {
+                return Ok(false);
+            }
+            std::thread::sleep(LOOKS_EVERY);
+        }
+    }
+
+    /// The term in which the other engine serves, when the record or a no says so. One that is started
+    /// again does not serve then; for one that stands by it is how things are.
+    pub fn others_term(&self) -> Option<u64> {
+        let state = self.lock().ok()?;
+        let named = state.seat.record().filter(|r| r.engine != self.engine);
+        state.taken.or(named.map(|r| r.term))
+    }
+
+    pub fn record(&self) -> Option<Record> {
+        self.lock().ok()?.seat.record()
+    }
+
+    /// As the standby: whether it is in step with its feed and lacks nothing that was confirmed. It asks
+    /// for the session only while it is.
+    pub fn set_ready(&self, ready: bool) {
+        if let Ok(mut state) = self.lock() {
+            state.seat.ready = ready;
+            state.seat.whole = ready;
+        }
+    }
+
+    /// As the standby: a switch to it was ordered.
+    pub fn order(&self) {
+        if let Ok(mut state) = self.lock() {
+            state.seat.ordered = true;
+        }
+    }
+
+    /// Run once, on a thread of the chair, when it had the right to serve and has it no more. Not after
+    /// `hand_over`.
+    pub fn when_lost(&self, then: impl FnOnce() + Send + 'static) {
+        if let Ok(mut state) = self.lock() {
+            state.lost = Some(Box::new(then));
+        }
+    }
+
+    /// Whether it had the right to serve and lost it, other than by `hand_over`.
+    pub fn lost_it(&self) -> bool {
+        self.lock().is_ok_and(|state| state.over && !state.handed)
+    }
+
+    /// An ordered switch: writes the next term with the other engine's name, and serves no more. False
+    /// when it may not, and then nothing has changed.
+    pub fn hand_over(&self) -> bool {
+        let Ok(mut state) = self.lock() else {
+            return false;
+        };
+        let now = self.now();
+        if !state.look(self.engine, now) {
+            return false;
+        }
+        let Some(record) = state.seat.hand_over(now.awake) else {
+            return false;
+        };
+        (state.over, state.handed) = (true, true);
+        state.lost = None;
+        state.write(&record)
+    }
+
+    // A thread that ended while it held the lock leaves the seat without a right to anything.
+    fn lock(&self) -> Result<MutexGuard<'_, State>, String> {
+        self.state
+            .lock()
+            .map_err(|_| "a thread of the chair ended with its lock".into())
+    }
+
+    fn now(&self) -> Moment {
+        Moment {
+            awake: self.start.elapsed(),
+            uptime: uptime(),
+        }
+    }
+
+    /// Looks at the lease until it is gone and then says so.
+    fn watches(&self) {
+        loop {
+            std::thread::sleep(LOOKS_EVERY);
+            let Ok(mut state) = self.lock() else {
+                return;
+            };
+            state.look(self.engine, self.now());
+            let then = state.over.then(|| state.lost.take()).flatten();
+            drop(state);
+            if let Some(then) = then {
+                then();
+            }
+        }
+    }
+
+    /// Asks `peer` on the socket `path`, one question at a time, for as long as the program runs.
+    fn asks(&self, peer: Peer, path: &Path) {
+        let mut line: Option<(UnixStream, Ticket, Instant)> = None;
+        let mut due = Instant::now();
+        loop {
+            std::thread::sleep(LOOKS_EVERY);
+            if Instant::now() < due {
+                continue;
+            }
+            if line
+                .as_ref()
+                .is_some_and(|(.., used)| used.elapsed() > IDLE)
+            {
+                line = None;
+            }
+            // Before the question, so that its age does not count the connecting.
+            if line.is_none() {
+                line = dial(path).map(|(stream, ticket)| (stream, ticket, Instant::now()));
+            }
+            let Some((stream, ticket, used)) = &mut line else {
+                due = Instant::now() + ASKS_EVERY;
+                continue;
+            };
+            let Ok(mut state) = self.lock() else {
+                return;
+            };
+            // One that was told that the session is the other's does not ask for a term above it.
+            let sent = self.now();
+            let asked = match state.taken.is_some() || state.failed.is_some() {
+                true => None,
+                false => state.seat.ask(peer, sent.awake),
+            };
+            drop(state);
+            let Some(question) = asked else {
+                continue;
+            };
+            (due, *used) = (Instant::now() + ASKS_EVERY, Instant::now());
+            match exchange(stream, *ticket, question) {
+                Some(answer) => self.take(peer, &answer, sent),
+                None => {
+                    // The connection is given up before another is made (OA-REG-143).
+                    line = None;
+                    if let Ok(mut state) = self.lock() {
+                        state.seat.lost(peer);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Takes the answer of `peer` to the question sent at `sent`: a yes is used only once its record is on
+    /// the disk.
+    fn take(&self, peer: Peer, answer: &Answer, sent: Moment) {
+        let Ok(mut state) = self.lock() else {
+            return;
+        };
+        let now = self.now();
+        // A lease that ran out before this answer came is over, whatever the answer says.
+        state.look(self.engine, now);
+        if state.failed.is_some() {
+            return;
+        }
+        if let Some(no) = answer.no {
+            self.told_no(&mut state, no, answer.record);
+        }
+        let before = state.seat.record();
+        if let Some(record) = state.seat.answered(peer, answer, sent.awake, now.awake) {
+            if Some(record) != before && !state.write(&record) {
+                return;
+            }
+            state.seat.written(record, sent.awake);
+            state.lease.take(sent);
+        }
+        if state.lease.holds(now) {
+            if let Some(record) = state.seat.end_alone(now.awake) {
+                state.write(&record);
+            }
+        }
+        state.look(self.engine, self.now());
+    }
+
+    /// What a no says beyond itself.
+    fn told_no(&self, state: &mut State, no: No, theirs: Option<Record>) {
+        let Some(mine) = state.seat.record() else {
+            if state.beginning {
+                state.failed = Some(format!(
+                    "the witness does not take a new session ({no:?}): it holds one already"
+                ));
+            }
+            return;
+        };
+        let newer = theirs
+            .filter(|r| r.session == mine.session && r.engine != self.engine && r.term > mine.term);
+        if mine.engine == self.engine && !state.served {
+            state.taken = newer.map(|r| r.term).or(state.taken);
+        }
+    }
+}
+
+impl Voter for Chair {
+    fn ticket(&self) -> Option<Ticket> {
+        Some(self.lock().ok()?.door.next_ticket())
+    }
+
+    /// Answers the other engine, or takes the word that its run has ended.
+    fn answer(
+        &self,
+        request: &Request,
+        carried: Ticket,
+        given: Ticket,
+    ) -> Option<(Answer, Option<String>)> {
+        let mut state = self.lock().ok()?;
+        if !state.door.admits(request, carried, given) {
+            return None;
+        }
+        let now = self.now();
+        state.look(self.engine, now);
+        let failed = state.failed.is_some();
+        let (number, result) = match request {
+            Request::Question(asked) => {
+                let result = match state.seat.judge(asked, now.awake) {
+                    _ if failed => Err(No::Disk),
+                    Err(no) => Err(no),
+                    Ok(written) if written.is_none_or(|r| state.write(&r)) => {
+                        // The yes binds from its sending, which is after the write.
+                        state.seat.said_yes(written, asked.run, self.now().awake);
+                        Ok(())
+                    }
+                    Ok(_) => Err(No::Disk),
+                };
+                (asked.number, result)
+            }
+            Request::Ended(word) if !failed => (word.number, state.seat.ended(word, now.awake)),
+            Request::Ended(word) => (word.number, Err(No::Disk)),
+        };
+        state.look(self.engine, self.now());
+        Some((state.seat.answer(result.err(), number), None))
+    }
+
+    // A disk that fails ends the program by `wait_mine` and by `when_lost`.
+    fn lost(&self, _why: String) {}
+}
+
+fn thread(name: &str, body: impl FnOnce() + Send + 'static) -> Result<(), String> {
+    let spawned = std::thread::Builder::new().name(name.into()).spawn(body);
+    spawned
+        .map(drop)
+        .map_err(|e| format!("the thread {name} of the chair: {e}"))
+}
+
+/// A new connection to the voter on `path` and the ticket it gives.
+fn dial(path: &Path) -> Option<(UnixStream, Ticket)> {
+    let stream = UnixStream::connect(path).ok()?;
+    stream.set_write_timeout(Some(ANSWER_WITHIN)).ok()?;
+    let mut bytes = [0; GREETS];
+    read_within(&stream, &mut bytes)?;
+    Some((stream, Ticket::decode(&bytes)?))
+}
+
+/// The answer to `question`, none when there is none in time or it is not the answer to it.
+fn exchange(mut stream: &UnixStream, ticket: Ticket, question: Question) -> Option<Answer> {
+    let bytes = Request::Question(question).encode(ticket);
+    stream.write_all(&bytes).ok()?;
+    let mut bytes = [0; ANSWERS];
+    read_within(stream, &mut bytes)?;
+    Answer::decode(&bytes).filter(|answer| answer.number == question.number)
+}
+
+/// Fills `bytes` within `ANSWER_WITHIN`, however they come.
+fn read_within(mut stream: &UnixStream, mut bytes: &mut [u8]) -> Option<()> {
+    let asked = Instant::now();
+    while !bytes.is_empty() {
+        let left = ANSWER_WITHIN.checked_sub(asked.elapsed())?;
+        stream
+            .set_read_timeout(Some(left.max(Duration::from_millis(1))))
+            .ok()?;
+        let read = stream.read(bytes).ok().filter(|read| *read > 0)?;
+        bytes = bytes.get_mut(read..)?;
+    }
+    Some(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn moment(awake: u64, uptime: u64) -> Moment {
+        Moment {
+            awake: Duration::from_millis(awake),
+            uptime: Some(Duration::from_millis(uptime)),
+        }
+    }
+
+    // REQ: OA-REG-144
+    #[test]
+    fn a_yes_holds_only_while_both_clocks_say_it_is_young() {
+        let mut lease = Lease::default();
+        assert!(!lease.holds(moment(0, 0)));
+        lease.take(moment(1_000, 50_000));
+        assert!(lease.holds(moment(2_490, 51_489)));
+        assert!(!lease.holds(moment(2_500, 51_000)), "by Instant");
+        // The machine slept for 30 s: `Instant` stood still.
+        assert!(!lease.holds(moment(1_100, 80_100)), "by uptime");
+        assert!(!lease.holds(moment(2_000, 51_490)));
+        let unread = Moment {
+            uptime: None,
+            ..moment(1_100, 0)
+        };
+        assert!(!lease.holds(unread));
+        lease.take(Moment {
+            uptime: None,
+            ..moment(9_000, 0)
+        });
+        assert!(!lease.holds(moment(9_100, 58_000)), "a yes with no clock");
+        assert!(uptime().unwrap() > Duration::ZERO);
+    }
+}

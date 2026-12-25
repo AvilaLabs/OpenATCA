@@ -1,8 +1,8 @@
-//! The folder the witness keeps its record in (shell):
+//! The folder the witness, or an engine's seat (`chair`), keeps its record in (shell):
 //!
 //! - `record`: what it holds, as text. Written whole beside itself (`record.part`) and then renamed.
 //! - `lock`: held by the program that answers for this folder.
-//! - `witness.sock`: where it is asked (`serve`).
+//! - `witness.sock` or `seat.sock`: where it is asked (`serve`).
 
 use crate::rule::Record;
 use oa_sealed::Sealed;
@@ -37,7 +37,7 @@ impl Folder {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => {
                 return Err(format!(
-                    "{}: another program is the witness of this folder",
+                    "{}: another program holds this folder",
                     dir.display()
                 ))
             }
