@@ -1683,3 +1683,62 @@ fn the_rejections_before_the_offsets_cost_a_call_only_for_the_targets_that_can_b
         assert_eq!(f.untracked.clear, 4, "{c_lon}");
     }
 }
+
+/// One frame of two controlled tracks, each with an untracked target that comes near and goes.
+fn passing_frame(s: &mut MciSession, second: i32) -> crate::mci_session::MciFrame {
+    let near = |from: i32, to: i32| {
+        if (from..to).contains(&second) {
+            0
+        } else {
+            3_000_000
+        }
+    };
+    let tracks = [
+        at(1, 0, 5_000),
+        at(2, near(5, 40) + 50_000, 5_200),
+        at(3, 10_000_000, 5_000),
+        at(4, 10_050_000 + near(30, 60), 5_000),
+    ];
+    run(s, &tracks, &[0; 4], &[1, 3])
+}
+
+fn state_bytes(s: &MciSession) -> Vec<u8> {
+    let mut enc = oa_field_codec::Enc::new();
+    s.encode(&mut enc);
+    enc.bytes
+}
+
+// Derivation: at 20 s the first untracked target is near its controlled track, so a pair is in
+// alert in the frame before. The 60 frames after it see that pair end and a second begin and end:
+// read back, the same frames, and no episode counted twice.
+// REQ: OA-REG-153
+#[test]
+fn the_intruder_alert_read_back_counts_in_sixty_frames_what_the_written_one_does() {
+    use oa_field_codec::{CodecError, Dec};
+    let mut s = MciSession::new(&config(), 8);
+    for second in 1..=20 {
+        passing_frame(&mut s, second);
+    }
+    assert_eq!(s.totals().episodes, 1);
+    let written = state_bytes(&s);
+    let mut back = MciSession::new(&config(), 8);
+    let mut dec = Dec::new(&written);
+    back.decode(&mut dec).unwrap();
+    dec.finish().unwrap();
+    assert!(state_bytes(&back) == written);
+    for second in 21..=80 {
+        let frame = passing_frame(&mut s, second);
+        assert_eq!(passing_frame(&mut back, second), frame, "{second} s");
+        assert_eq!(back.totals(), s.totals(), "{second} s");
+    }
+    assert_eq!(s.totals().episodes, 2);
+    assert!(state_bytes(&back) == state_bytes(&s));
+    // More pairs than the bytes hold, and a byte short.
+    let mut bad = written.clone();
+    bad[7] = 1;
+    let refused = back.decode(&mut Dec::new(&bad));
+    assert_eq!(refused, Err(CodecError::BadValue("mci.previous")));
+    let cut = written.len() - 1;
+    let refused = back.decode(&mut Dec::new(&written[..cut]));
+    assert_eq!(refused, Err(CodecError::Truncated));
+}

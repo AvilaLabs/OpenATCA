@@ -229,6 +229,8 @@ struct PairFrame {
     over_capacity: u16,
 }
 
+mod bytes;
+
 /// The session's monitor: every adapted pair, or none.
 pub struct FinalMonitorSession {
     pairs: Vec<ConfiguredPair>,

@@ -814,6 +814,8 @@ fn wake_of(leader: &Member, follower: &Member) -> Result<(), NotChecked> {
     }
 }
 
+mod bytes;
+
 /// The session's cues: the config's finals, the last frame's result and the alert log.
 pub struct WakeSession {
     sha256: [u8; 32],

@@ -382,6 +382,8 @@ impl MciTotals {
     }
 }
 
+mod bytes;
+
 // A7.2: cold struct, size guard waived; one per run.
 #[derive(Clone, Debug)]
 pub struct MciSession {

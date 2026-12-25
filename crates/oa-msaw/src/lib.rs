@@ -48,6 +48,7 @@ compile_error!("core supports native64 and audited wasm32-unknown-unknown only")
 
 extern crate alloc;
 
+mod bytes;
 pub mod calc;
 mod corridor;
 mod cycle;
@@ -57,6 +58,7 @@ mod rename;
 mod state;
 mod types;
 
+pub use bytes::{msaw_decode, msaw_encode};
 pub use calc::{
     aligned, altitude_use, bearing_gap_deg, conservative_vrate_fpm, corridor_hit_for,
     corridor_hit_ft, corridor_hit_linear, extrapolated_alt_ft, floor_of, not_climbing,

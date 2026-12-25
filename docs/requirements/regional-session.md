@@ -1215,7 +1215,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     `src/runtime/entry_state_tests.rs`, `src/entry_pending/state_tests.rs`,
     `crates/oa-relief/src/core/signin/state_tests.rs`, `crates/oa-display/src/core/interaction/state_tests.rs`,
     `src/scale_recovery_tests.rs`.
-- **OA-REG-153** The state of the alert nets that are written is read back as nets that raise in every later cycle the
+- **OA-REG-153** The state of the alert nets is read back as nets that raise in every later cycle the
   alerts, events and counts the written ones raise. It is the second part of a session state.
   - **Written.** Conflict alert: its open alerts, the altitudes of the last cycle, the times of the last two cycles, the
     totals, the rows counted lost, where the rotation and the next scan start, the untracked list, and its logs of
@@ -1225,32 +1225,39 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     that ended and are still held, with any end not yet on the audit chain and the two audit counts. The marked
     emergencies with what was stated of them and what their lines say, and the voice passes due. The level bust memory:
     each track's altitude conformance, when each alert was raised and the two counts. Route conformance: each track's
-    memory, the strip's lines, the counts and the notes of the first alerts raised; whether it is on is part of the
-    run's configuration. Floats by their bits.
+    memory, the strip's lines, the counts and the notes of the first alerts raised. Terrain warning: its open alerts,
+    the time and count of its cycles, whether it has failed, its totals, the input counted lost and the two overflow
+    counts. The final monitor: each pair's clocks, the alerts of its last due evaluation and its standing loss. The mode
+    C intruder alert: the pairs in alert in the last frame and the run's totals. Wake cues:
+    the pairs with a cue and the pairs past the gate on the last scan, the alerts in force, the alert log and the
+    records it had no room for. Whether each of these four or route conformance is on is part of the run's
+    configuration. Floats by their bits.
   - **Not written.** The configuration and what is derived from it, which the reader is given, and the tables one cycle
     fills again before it reads them. Slots past the number an ended control record holds.
-  - **Refused**, by name: a session with terrain warning, the final monitor, the mode C intruder alert or wake cues;
-    and, by field name, bytes that do not fit the tables.
+  - **Refused**, by field name: bytes that do not fit the tables or the nets the reader's session has.
   - **Caller.** `regional-scale-load --recovery` writes each part of the run after its last cutoff, reads it back and
     writes it again, and reports a `<part>_state_bytes` line for each part
     and `alert_state_ms`. Parts that differ are a mismatch and exit 1.
   - **Limits.** As OA-REG-150: nothing is put on disk, nothing resumes from these bytes, and they carry no version,
     configuration or digest. Times, counts and addresses are taken as written, and the order of the open alerts is not
-    checked. The refused parts are not written yet, so no session with one of them can have a state.
+    checked.
   - **Source.** Ours.
   - **Tests.** `crates/oa-ca/src/bytes_tests.rs`, `crates/oa-net-state/src/net/bytes.rs`,
     `crates/oa-net-state/src/inhibit/table_tests.rs`, `tools/oa-regional-session/src/scale_recovery_tests.rs`,
     `tools/oa-regional-session/src/surveillance/alert_state/ended_tests.rs`,
     `tools/oa-regional-session/src/emergency_marks_tests.rs`,
     `tools/oa-regional-session/src/surveillance/tests/radar_fusion_tests/altitude_tests.rs`,
-    `tools/oa-regional-session/src/route_conform/bytes_tests.rs`.
+    `tools/oa-regional-session/src/route_conform/bytes_tests.rs`, `crates/oa-msaw/tests/bytes.rs`,
+    `tools/oa-regional-session/src/msaw_bridge/state_tests.rs`,
+    `tools/oa-regional-session/src/final_monitor/bytes_tests.rs`, `tools/oa-regional-session/src/mci_session_tests.rs`,
+    `tools/oa-regional-session/src/wake_session/bytes_tests.rs`, `tools/oa-regional-session/src/runtime/alert_state_tests.rs`.
 - **OA-REG-154** What the session holds of its presentation is written as bytes and read back into a session of the
   same profile, which then makes the frames the written one makes. A state without it would begin every standing alert
   again and sound it again.
   - **Written.** When each alert began, what is sounding, the reports expected of the display with the ring of frames
     sent and its counts, the entry results waiting for a frame, the answers of the engine before that are still
-    shown, the display numbers of entries in their ring, the last entry published, what the overlays were published from, the counts of reports and of cut texts, the bytes of
-    the last frame, and whether that frame showed no tracks. The frame is read back from its bytes: a redraw and a
+    shown, the display numbers of entries in their ring, the last entry published, what the overlays were published
+    from, the counts of reports and of cut texts, the bytes of the last frame, and whether that frame showed no tracks. The frame is read back from its bytes: a redraw and a
     display's report read it between two cutoffs (`tools/oa-regional-session/src/presentation_state.rs`,
     `presentation_state_encode`). Every type is taken apart with no `..`.
   - **Not written.** The build and adaptation digests and the message table, which a new presentation fills; the

@@ -144,6 +144,12 @@ pub fn load_msaw_manifest(path: &Path, cutoff_ms: i64) -> Result<(RegionalData, 
     Ok((data, oa_sha256::sha256(&bytes)))
 }
 
+mod state;
+pub(crate) use state::{
+    regional_msaw_note_lost_input, regional_msaw_rename_key, regional_msaw_start_of,
+    regional_msaw_state_decode, regional_msaw_state_encode,
+};
+
 // A7.2: one cold owned offline composition; subsystem state remains owned by its core.
 pub struct RegionalMsaw {
     state: MsawState,
@@ -615,29 +621,6 @@ pub(crate) fn regional_msaw_synthetic_with_reported_open_limit_for_test(
     )?;
     service.settings.msaw.max_open = reported_open_limit;
     Ok(service)
-}
-
-/// Tells the terrain warning that `n` aircraft the tracker lost reached it as no row: its next
-/// cycle counts them and reads degraded for missing input (`oa_msaw::msaw_note_lost_input`).
-pub(crate) fn regional_msaw_note_lost_input(service: &mut RegionalMsaw, n: u64) {
-    oa_msaw::msaw_note_lost_input(&mut service.state, n);
-}
-
-/// The start of the open terrain alert of `key`, when it has one.
-pub(crate) fn regional_msaw_start_of(service: &RegionalMsaw, key: u32) -> Option<i64> {
-    oa_msaw::msaw_open(&service.state)
-        .iter()
-        .find(|alert| alert.addr == key)
-        .map(|alert| alert.start_ns)
-}
-
-/// Gives the open terrain alert of the key `old` to the key `new` (OA-MSAW-207).
-pub(crate) fn regional_msaw_rename_key(
-    service: &mut RegionalMsaw,
-    old: u32,
-    new: u32,
-) -> oa_msaw::MsawRenamed {
-    oa_msaw::msaw_rename_key(&mut service.state, old, new)
 }
 
 pub fn regional_msaw_net_policy(service: &RegionalMsaw) -> (i64, i64) {

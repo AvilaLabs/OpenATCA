@@ -25,7 +25,7 @@ fn report(records: u64, answer: &str, matched: bool) -> RecoveryReport {
                 same: true,
             },
             alerts: AlertNets {
-                bytes: [1_200, 340, 5_600, 14, 24, 40, 1],
+                bytes: [1_200, 340, 5_600, 14, 24, 40, 1, 900, 1, 77, 33],
                 encode_ns: 2_000_000,
                 decode_ns: 3_500_000,
                 same: true,
@@ -108,7 +108,9 @@ fn the_report_text_carries_every_measure() {
          conflict_alert_state_bytes\t1200\nnet_state_table_state_bytes\t340\n\
          inhibit_table_state_bytes\t5600\nended_controls_state_bytes\t14\n\
          emergency_marks_state_bytes\t24\nlevel_bust_state_bytes\t40\n\
-         route_conformance_state_bytes\t1\nalert_state_ms\tencode 2.000\tdecode 3.500\n\
+         route_conformance_state_bytes\t1\nterrain_warning_state_bytes\t900\n\
+         final_monitor_state_bytes\t1\nmode_c_intruder_state_bytes\t77\n\
+         wake_cues_state_bytes\t33\nalert_state_ms\tencode 2.000\tdecode 3.500\n\
          result\tmatch: every evidence line, frame digests included, equals the live run\treplay matches live evidence: 63 records"
     );
     let mut none = report(63, "", false);
@@ -155,21 +157,18 @@ fn a_mismatch_exits_nonzero() {
     assert_eq!(flights.exit_code(), 1);
 }
 
-// Terrain warning is a net no part writes: a session that has it is refused by its name, and one
-// without it has every part written and read back as the same bytes.
+// Every part is written and read back as the same bytes, with and without terrain warning.
 // REQ: OA-REG-153
 #[test]
-fn a_session_with_a_net_that_is_not_written_is_refused_by_its_name() {
+fn every_part_of_a_session_reads_back_as_the_same_bytes() {
     let new = |msaw| new_runtime(centre_for(LoadVariant::Conus), profile_for(false), msaw).unwrap();
-    let mut enc = Enc::new();
-    assert_eq!(
-        encode_alert_state(&new(true), 0, &mut enc),
-        Err("alert state: terrain warning is not written".to_owned())
-    );
-    assert!(enc.bytes.is_empty());
+    let with_msaw = alert_nets(&new(true)).unwrap();
+    assert!(with_msaw.same);
     let mut runtime = new(false);
     let nets = alert_nets(&runtime).unwrap();
     assert!(nets.same && nets.bytes.iter().all(|&bytes| bytes > 0));
+    // Part 7 holds more than the word that terrain warning is off.
+    assert!(with_msaw.bytes[7] > nets.bytes[7]);
     // With route conformance its part holds more than the word that it is off.
     let setup = crate::route_conform::RouteConformSetup {
         limit_mm: 1_000_000,

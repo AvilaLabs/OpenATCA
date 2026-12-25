@@ -1,9 +1,12 @@
-//! The state of the alert nets as bytes (OA-REG-153), a part at a time ([`PARTS`]). A session
-//! that holds alert state no part writes is refused by name.
+//! The state of the surveillance's alert nets as bytes (OA-REG-153), a part at a time
+//! ([`PARTS`]).
 
 use super::*;
 use crate::emergency_marks::{emergency_table_decode, emergency_table_encode};
-use crate::msaw_bridge::{regional_msaw_net_policy, RegionalMsaw};
+use crate::msaw_bridge::{
+    checkpoint_clone as msaw_clone, regional_msaw_net_policy, regional_msaw_state_decode,
+    regional_msaw_state_encode, RegionalMsaw,
+};
 use crate::route_conform::RouteConform;
 use oa_field_codec::{refuse_unless, Dec, Enc};
 use oa_safety::inhibit::{inhibit_table_decode, inhibit_table_encode};
@@ -16,7 +19,7 @@ use ended::{ended_decode, ended_encode};
 pub(super) use level_bust::{level_bust_decode, level_bust_encode};
 
 /// The parts, in the order of [`encode`]'s index.
-pub(crate) const PARTS: [&str; 7] = [
+pub(crate) const PARTS: [&str; 8] = [
     "conflict_alert",
     "net_state_table",
     "inhibit_table",
@@ -24,6 +27,7 @@ pub(crate) const PARTS: [&str; 7] = [
     "emergency_marks",
     "level_bust",
     "route_conformance",
+    "terrain_warning",
 ];
 
 /// A copy of a list with the room the list has.
@@ -36,17 +40,6 @@ pub(super) fn clone_with_room<T: Clone>(list: &Vec<T>) -> Result<Vec<T>, String>
 pub(super) fn state_table_for(msaw: Option<&RegionalMsaw>) -> Result<StateTable, String> {
     let (stale_ns, future_ns) = msaw.map_or((10 * SECOND_NS, 0), regional_msaw_net_policy);
     state_table_new(stale_ns, future_ns).map_err(err)
-}
-
-/// The first alert state of this surveillance that no part writes, by name.
-pub(crate) fn unwritten(s: &Surveillance) -> Option<&'static str> {
-    [
-        ("terrain warning", s.msaw.is_some()),
-        ("wake cues", s.wake.is_some()),
-        ("mode C intruder alert", s.keep_withheld_rows),
-    ]
-    .into_iter()
-    .find_map(|(name, held)| held.then_some(name))
 }
 
 /// Appends part `part` of [`PARTS`].
@@ -62,7 +55,8 @@ pub(crate) fn encode(s: &Surveillance, part: usize, enc: &mut Enc) {
         3 => ended_encode(&s.ended_controls, enc),
         4 => emergency_table_encode(&s.emergency_marks, enc),
         5 => level_bust_encode(&s.alt_conform, &s.alt_raised, &s.ground, enc),
-        _ => route_encode(s.route_conform.as_deref(), enc),
+        6 => route_encode(s.route_conform.as_deref(), enc),
+        _ => msaw_encode(s.msaw.as_ref(), enc),
     }
 }
 
@@ -115,7 +109,7 @@ pub(crate) fn rewrite(s: &Surveillance, part: usize, bytes: &[u8]) -> Result<Vec
                 .map_err(refused)?;
             level_bust_encode(&conform, &raised, &ground, &mut again);
         }
-        _ => {
+        6 => {
             let held = s.route_conform.as_deref().map(RouteConform::setup);
             let configured = dec.bool().map_err(refused)?;
             refuse_unless(configured == held.is_some(), "route.configured").map_err(refused)?;
@@ -129,6 +123,20 @@ pub(crate) fn rewrite(s: &Surveillance, part: usize, bytes: &[u8]) -> Result<Vec
                 .transpose()?;
             route_encode(route.as_ref(), &mut again);
         }
+        _ => {
+            let configured = dec.bool().map_err(refused)?;
+            refuse_unless(configured == s.msaw.is_some(), "msaw.configured").map_err(refused)?;
+            let service = s
+                .msaw
+                .as_ref()
+                .map(|held| {
+                    let mut service = msaw_clone(held)?;
+                    regional_msaw_state_decode(&mut service, &mut dec).map_err(refused)?;
+                    Ok::<_, String>(service)
+                })
+                .transpose()?;
+            msaw_encode(service.as_ref(), &mut again);
+        }
     }
     dec.finish().map_err(refused)?;
     Ok(again.bytes)
@@ -139,5 +147,13 @@ fn route_encode(route: Option<&RouteConform>, enc: &mut Enc) {
     enc.bool(route.is_some());
     if let Some(route) = route {
         route.encode(enc);
+    }
+}
+
+/// Whether the run has terrain warning, then what it holds.
+fn msaw_encode(service: Option<&RegionalMsaw>, enc: &mut Enc) {
+    enc.bool(service.is_some());
+    if let Some(service) = service {
+        regional_msaw_state_encode(service, enc);
     }
 }

@@ -11,12 +11,13 @@ use crate::entry_audit::Stamp;
 use crate::input_log::LogInput;
 use crate::input_log_file::{evidence_path, open_log, FileLog};
 use crate::runtime::presentation_state::{presentation_state_decode, presentation_state_encode};
-use crate::runtime::state::encode_alert_state;
+use crate::runtime::state::{
+    alert_part_name, encode_alert_state, rewrite_alert_state, ALERT_PARTS,
+};
 use crate::runtime::state_part::{flight_state_decode, flight_state_encode};
 use crate::runtime::{regional_adaptation_sha256, RegionalRuntime};
 use crate::scale_load::{LoadVariant, ScaleLoad};
 use crate::scale_run::{centre_for, new_runtime, profile_for, RunConfig};
-use crate::surveillance::alert_state;
 use oa_field_codec::{Dec, Enc};
 use oa_track_core::{tracker_config, tracker_decode, tracker_encode, Tracker};
 use std::io::{Read, Write};
@@ -57,8 +58,8 @@ pub struct Recorded {
 /// The bytes are not put on disk and nothing resumes from them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AlertNets {
-    /// Bytes of each part of [`alert_state::PARTS`].
-    pub bytes: [u64; alert_state::PARTS.len()],
+    /// Bytes of each part, in the order of the parts.
+    pub bytes: [u64; ALERT_PARTS],
     /// Nanoseconds to write all parts once, and to read them back and write them again.
     pub encode_ns: u64,
     pub decode_ns: u64,
@@ -68,7 +69,7 @@ pub struct AlertNets {
 
 fn alert_nets(runtime: &RegionalRuntime) -> Result<AlertNets, String> {
     let mut nets = AlertNets {
-        bytes: [0; alert_state::PARTS.len()],
+        bytes: [0; ALERT_PARTS],
         encode_ns: 0,
         decode_ns: 0,
         same: true,
@@ -76,10 +77,10 @@ fn alert_nets(runtime: &RegionalRuntime) -> Result<AlertNets, String> {
     for (part, bytes) in nets.bytes.iter_mut().enumerate() {
         let before = Instant::now();
         let mut written = Enc::new();
-        encode_alert_state(runtime, part, &mut written)?;
+        encode_alert_state(runtime, part, &mut written);
         nets.encode_ns = nets.encode_ns.saturating_add(elapsed_ns(before));
         let before = Instant::now();
-        let again = alert_state::rewrite(&runtime.surveillance, part, &written.bytes)?;
+        let again = rewrite_alert_state(runtime, part, &written.bytes)?;
         nets.decode_ns = nets.decode_ns.saturating_add(elapsed_ns(before));
         nets.same &= again == written.bytes;
         *bytes = u64::try_from(written.bytes.len()).unwrap_or(u64::MAX);
@@ -210,7 +211,8 @@ impl AlertNets {
     /// A line of bytes for each part, then one line of time for all.
     fn text(&self) -> String {
         let mut text = String::new();
-        for (part, bytes) in alert_state::PARTS.iter().zip(self.bytes) {
+        for (part, bytes) in self.bytes.iter().enumerate() {
+            let part = alert_part_name(part);
             text.push_str(&format!("{part}_state_bytes\t{bytes}\n"));
         }
         text.push_str(&format!(

@@ -264,6 +264,7 @@ dependencies = [
 name = "oa-msaw"
 version = "0.0.1"
 dependencies = [
+ "oa-field-codec",
  "oa-ieee",
  "oa-math",
  "oa-safety",
