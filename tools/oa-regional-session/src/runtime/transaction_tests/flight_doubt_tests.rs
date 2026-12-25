@@ -310,3 +310,100 @@ fn a_plan_key_held_by_two_live_flights_shows_fp_and_a_different_key_does_not() {
     assert!(!shows_fp(&apart), "{apart:?}");
     assert!(shows_callsign(&apart), "{apart:?}");
 }
+
+/// The session after four scans of the track, and the last frame: each of `flights` an active plan
+/// `N123AB` at the track's address at the first, then its end (`DROP` or `COMPLETE`) at the second.
+fn after_ends(flights: &[(u128, Option<&str>)]) -> (RegionalRuntime, RegionalFrame) {
+    let mut runtime = runtime_with_centre(*b"ZAU\0");
+    let planned: Vec<_> = flights
+        .iter()
+        .map(|&(gufi, _)| (gufi, ACTIVE, "N123AB"))
+        .collect();
+    let mut last = None;
+    for second in 1..=4_i64 {
+        let receipt_ns = second * surveillance::SECOND_NS;
+        let mut batch = scan_batch(receipt_ns, if second == 1 { &planned } else { &[] });
+        for (&(gufi, end), sequence) in flights.iter().zip(100_u64..) {
+            if let Some(end) = end.filter(|_| second == 2) {
+                batch.events.push(
+                    parse_event_line(&format!(
+                        "v1\t{receipt_ns}\t{receipt_ns}\t{sequence}\tFLIGHT\t{gufi:032x}\t{TRACK_ADDRESS:06x}\tZAU\tFLIGHT\t{end}"
+                    ))
+                    .expect("valid synthetic end of a plan"),
+                );
+            }
+        }
+        last = Some(regional_step(&mut runtime, &batch).expect("one track frame"));
+    }
+    (runtime, last.expect("four frames"))
+}
+
+/// The status of the address and the number of claimants it was decided on.
+fn address_status(runtime: &mut RegionalRuntime) -> (FlightViewStatus, usize) {
+    let mut views = Vec::with_capacity(4);
+    let result = flight::flight_views_for_address(
+        &mut runtime.flights,
+        TRACK_ADDRESS,
+        *b"ZAU\0",
+        i64::MAX,
+        &mut views,
+    );
+    (result.status, result.claimants)
+}
+
+fn drawn(runtime: &RegionalRuntime) -> Vec<String> {
+    surveillance::surveillance_text_rows(&runtime.surveillance)
+        .expect("runtime text rows")
+        .into_iter()
+        .map(|row| row.text)
+        .collect()
+}
+
+// A plan dropped or completed beside one that flies does not count: the flying one is the
+// claimant, its plan is drawn and the frame's row, which the probe is given, holds it.
+// REQ: OA-REG-002
+// REQ: OA-DSP-085
+#[test]
+fn a_plan_not_flying_beside_one_that_flies_does_not_make_the_address_ambiguous() {
+    for end in ["DROP", "COMPLETE"] {
+        let (mut runtime, frame) = after_ends(&[(1, None), (2, Some(end))]);
+        assert_eq!(address_status(&mut runtime), (FlightViewStatus::Found, 1));
+        let rows = drawn(&runtime);
+        assert!(shows_callsign(&rows), "{end}: {rows:?}");
+        assert!(!shows_fp(&rows), "{end}: {rows:?}");
+        let row = frame.flights.first().expect("the track's row");
+        assert_eq!(row.claimants, 1, "{end}");
+        assert_eq!(row.view.as_ref().map(|v| v.gufi), Some(1));
+        assert_eq!(frame.flight_correlation.ambiguous_observed_tracks, 0);
+    }
+}
+
+// Two plans that fly leave it open; with none flying, one or two are as doubtful as before.
+// REQ: OA-REG-002
+// REQ: OA-DSP-085
+#[test]
+fn two_flying_plans_are_ambiguous_and_plans_none_of_which_flies_count_as_before() {
+    let (mut runtime, frame) = after_ends(&[(1, None), (2, None)]);
+    assert_eq!(
+        address_status(&mut runtime),
+        (FlightViewStatus::AmbiguousAddress, 2)
+    );
+    assert!(shows_fp(&drawn(&runtime)));
+    let row = frame.flights.first().expect("the track's row");
+    assert_eq!(row.claimants, 2);
+    assert!(row.view.is_none());
+    assert_eq!(frame.flight_correlation.ambiguous_observed_tracks, 1);
+    for (flights, claimants) in [
+        (&[(1, Some("DROP"))][..], 1),
+        (&[(1, Some("DROP")), (2, Some("DROP"))][..], 2),
+    ] {
+        let (mut runtime, _) = after_ends(flights);
+        assert_eq!(
+            address_status(&mut runtime),
+            (FlightViewStatus::UnknownCentre, claimants)
+        );
+        let rows = drawn(&runtime);
+        assert!(shows_fp(&rows), "{rows:?}");
+        assert!(!shows_callsign(&rows), "{rows:?}");
+    }
+}

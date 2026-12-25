@@ -6099,12 +6099,9 @@ fn execute(
         let mut pending_flight_key = None;
         if reasons == 0 {
             if flight_capacity_refusal {
-                // A full core table can contain terminal rows that are still eligible for
-                // receipt-backed retirement. Reclaim only after all stages validate, then
-                // recheck the real core capacity before classifying this item as refused.
-                reclaim_retired_flight_keys(runtime, event.receipt_ns / 1_000_000)?;
-                flight_capacity_refusal =
-                    flight::flight_table_capacity_refusal(&runtime.flights, event);
+                // A full core table can hold ended or dropped rows that make way. Only after all
+                // stages validate, and before this item is classified as refused.
+                flight_capacity_refusal = key_reclaim::room_for_plan(runtime, event)?;
             }
             if !flight_capacity_refusal {
                 match preflight_flight_key(runtime, event)? {

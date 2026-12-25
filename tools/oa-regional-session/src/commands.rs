@@ -890,8 +890,8 @@ pub(crate) use oa_reference_display::block_marks::PendingPointOut;
 /// The open point-outs, for the scope's marks.
 ///
 /// The mark is tied to the flight, not to the address alone: a point-out is drawn only while
-/// exactly one flight claims the address it was made on (a second claimant would put the mark on a
-/// block that may be the other flight) and the flight still has the plan, address, owner and handoff
+/// exactly one claimant of the address it was made on decides it ([`flight::flight_pointout_ground`];
+/// a second one would put the mark on a block that may be the other flight) and the flight still has the plan, address, owner and handoff
 /// state it was asked in. The sweep that precedes this ends those that no longer fit; the filter here keeps
 /// the mark off a point-out whose end could not be appended and so is still open.
 pub(crate) fn pending_pointouts(driver: &FlightDriver) -> Vec<PendingPointOut> {

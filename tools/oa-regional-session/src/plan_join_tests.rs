@@ -557,6 +557,23 @@ fn a_plan_the_feed_opens_again_joins_its_own_aircraft_by_the_ordinary_rules() {
     assert_eq!(j.plan_of(A), Some(plans.slot_of(1)));
 }
 
+// Derivation: the feed's first word of plan 1 is that it dropped it, and its aircraft flies at A.
+// Held dropped, it joins nothing; published active it joins that track by the ordinary rules.
+// REQ: OA-FLT-089, OA-FLT-083
+#[test]
+fn a_flight_first_published_dropped_joins_no_track_until_its_plan_is_active() {
+    let mut plans = Plans::new();
+    published(&mut plans, oa_flight::ST_DROPPED);
+    plans.apply(1, A, FlightOperation::SetAddress);
+    let mut j = join();
+    let flying = [track(A, CODE)];
+    let f = frame(&mut j, &plans, &flying, None);
+    assert_eq!((f.joined, j.joined(A)), (0, false));
+    published(&mut plans, oa_flight::ST_ACTIVE);
+    assert_eq!(frame(&mut j, &plans, &flying, None).by_address, 1);
+    assert_eq!(j.plan_of(A), Some(plans.slot_of(1)));
+}
+
 // Derivation: while plan 1 was ended, plan 2 was filed with the same address and code, and the
 // track at A is now plan 2's. Plan 1 opened again is a second claimant: by the ordinary rules
 // neither the address nor the code gives the track a plan, so no flight data is on it.

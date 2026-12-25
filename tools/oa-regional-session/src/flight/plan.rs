@@ -6,8 +6,44 @@ use oa_flight::{
     ST_DROPPED, ST_PROPOSED,
 };
 
+use oa_flight::{flight_get, flights_len, key_gufi, FlightKey};
+
 use super::feed_handoff::OpParts;
-use crate::input::FlightOperation;
+use super::FlightDriver;
+use crate::input::{EventKind, FlightOperation, NormalizedEvent};
+
+/// The key of the flight a plan of the event would add to the table, and whether the plan is live;
+/// `None` for any other event and for a flight already held.
+fn new_flight(driver: &FlightDriver, event: &NormalizedEvent) -> Option<(FlightKey, bool)> {
+    let EventKind::Flight(operation) = event.kind else {
+        return None;
+    };
+    let (key, live) = match operation {
+        FlightOperation::SetPlan { .. }
+        | FlightOperation::StatusFromFeed {
+            status: ST_PROPOSED | ST_ACTIVE,
+            ..
+        } => (key_gufi(event.identity.flight_gufi), true),
+        FlightOperation::SetPlanByKey { key, .. } => (key, true),
+        FlightOperation::StatusFromFeed {
+            status: ST_DROPPED, ..
+        } => (key_gufi(event.identity.flight_gufi), false),
+        _ => return None,
+    };
+    flight_get(&driver.table, &key)
+        .is_none()
+        .then_some((key, live))
+}
+
+/// Detect the known core table-capacity refusal before the event can advance accepted timestamps.
+pub fn flight_table_capacity_refusal(driver: &FlightDriver, event: &NormalizedEvent) -> bool {
+    new_flight(driver, event).is_some() && flights_len(&driver.table) >= driver.capacity
+}
+
+/// Whether the event is a live plan of a flight not held, which a dropped plan makes way for.
+pub(crate) fn flight_new_live_plan(driver: &FlightDriver, event: &NormalizedEvent) -> bool {
+    new_flight(driver, event).is_some_and(|(_, live)| live)
+}
 
 /// The parts of a plan operation; `operation` is one.
 pub(super) fn parts(operation: FlightOperation) -> OpParts {

@@ -94,7 +94,8 @@ pub use state::{
 pub use table::{
     flight_get, flight_index_cells, flight_is_flying, flight_is_live, flight_key_index_cells,
     flights_check, flights_claiming_address, flights_digest, flights_len, flights_log_clear,
-    flights_new, flights_remove, flights_sharing_tfms, flights_sweep, view_of, Claimants,
+    flights_make_room, flights_new, flights_remove, flights_sharing_tfms, flights_sweep, view_of,
+    Claimants,
 };
 pub use types::{
     key_gufi, key_tfms, Alt, Conflict, Flight, FlightConfig, FlightError, FlightKey, FlightStats,
@@ -107,9 +108,9 @@ pub use types::{
     KEY_TFMS, LIVE_STEP_MS, MAX_VIEWS, OP_ADDRESS, OP_ASSIGN, OP_BEACON, OP_CANCEL, OP_COMPLETE,
     OP_COUNT, OP_DEPART, OP_DOUBT, OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_FEED, OP_HO_INITIATE,
     OP_HO_RETRACT, OP_HO_TAKE, OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM, OP_LIVE, OP_NAMES, OP_OWNER,
-    OP_REQUEST, OP_SET_PLAN, OP_TYPE, REM_COUNT, REM_EXPLICIT, REM_RETIRED, REM_SILENT, R_BAD_KEY,
-    R_BAD_TIME, R_BAD_TRANSITION, R_BAD_VALUE, R_COUNT, R_HANDOFF_PENDING, R_NAMES, R_NO_HANDOFF,
-    R_NO_VIEW, R_SAME_STAMP_DIFFERENT, R_STALE, R_TABLE_FULL, R_TERMINAL, R_UNKNOWN_FLIGHT,
-    R_VIEWS_FULL, ST_ACTIVE, ST_CANCELLED, ST_COMPLETED, ST_COUNT, ST_DEPARTED, ST_DROPPED,
-    ST_NONE, ST_PROPOSED,
+    OP_REQUEST, OP_SET_PLAN, OP_TYPE, REM_COUNT, REM_EXPLICIT, REM_RETIRED, REM_ROOM, REM_SILENT,
+    R_BAD_KEY, R_BAD_TIME, R_BAD_TRANSITION, R_BAD_VALUE, R_COUNT, R_HANDOFF_PENDING, R_NAMES,
+    R_NO_HANDOFF, R_NO_VIEW, R_SAME_STAMP_DIFFERENT, R_STALE, R_TABLE_FULL, R_TERMINAL,
+    R_UNKNOWN_FLIGHT, R_VIEWS_FULL, ST_ACTIVE, ST_CANCELLED, ST_COMPLETED, ST_COUNT, ST_DEPARTED,
+    ST_DROPPED, ST_NONE, ST_PROPOSED,
 };

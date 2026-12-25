@@ -14,7 +14,7 @@
 //! adaptation data (JO 7110.65BB 5-2-1: the computer assigns only discrete codes unless every
 //! discrete code allocated to the facility is in use).
 
-use crate::table::{flight_get, flight_is_live};
+use crate::table::{flight_get, flight_is_flying, flight_is_live};
 use crate::types::{FlightKey, FlightTable};
 use alloc::vec::Vec;
 
@@ -77,7 +77,7 @@ pub enum BankError {
 pub enum BankRefusal {
     /// Every issuable code is held.
     Exhausted,
-    /// The flight is not in the table or has ended.
+    /// The flight is not in the table, has ended, or is dropped and holds no code.
     NoLiveFlight,
 }
 
@@ -218,6 +218,11 @@ pub fn bank_assign(b: &mut CodeBank, t: &FlightTable, key: &FlightKey) -> Result
     }
     if let Some(c) = bank_code_of(b, key) {
         return Ok(c);
+    }
+    // A dropped plan keeps a code it holds and is given none (OA-FLT-089).
+    if !flight_get(t, key).is_some_and(|f| flight_is_flying(&f)) {
+        b.stats.refused_no_live_flight = b.stats.refused_no_live_flight.saturating_add(1);
+        return Err(BankRefusal::NoLiveFlight);
     }
     let start = b.cursor;
     let mut c = start;

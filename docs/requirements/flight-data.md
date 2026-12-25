@@ -69,13 +69,21 @@
     altitude or handoff from before; it has what the feed says from then on. It keeps the aircraft address and the beacon
     code the feed assigned, which are the plan's, and it joins a track from them by OA-FLT-083 and OA-FLT-084 and from
     nothing else; a code of the bank it gave back stays given back, and it is given one as any live flight is.
-  - **Limit.** An ended status of a flight the table does not hold, or of a centre that holds no view of it, is refused:
-    a flight first published ended is not held. The record keeps no count of the statuses taken at one source time.
+  - **First published dropped.** A flight the table does not hold whose first status is DROPPED is held as a dropped
+    plan. It counts for the table and takes units, handoff and assignments as published; it joins no track (OA-FLT-083)
+    and is given no code of the bank. A dropped plan never keeps a live one out: in a full table a live plan takes the
+    place of the dropped flight silent longest, whether it was first seen dropped or dropped later, and the removal is
+    logged. A first DROPPED takes no flight's place.
+  - **Limit.** A held dropped flight does not leave the address of a live plan open (OA-REG-002); with no flying plan
+    at the address it counts as any claimant does. The regional session runs no sweep of silent flights, so there a
+    dropped flight stays until room is wanted.
+  - **Limit.** A COMPLETED or CANCELLED status of a flight the table does not hold, and an ended status of a centre that
+    holds no view of a flight it does, is refused. The record keeps no count of the statuses taken at one source time.
 - **OA-FLT-011** A change older than the value a field holds is refused as stale and one at the same time with another value is
   refused (the earlier stays); an older restatement of the held value is no error; the rule holds for altitudes, the plan state
   and ownership.
 - **OA-FLT-012** A flight leaves the table only by a removal that is written to the removal log first; a full table refuses a new
-  flight and evicts none; the sweep retires flights whose plans ended or that went silent, logged each, and removes none when
+  flight and evicts none, except that a live plan takes a dropped one's place (OA-FLT-089); the sweep retires flights whose plans ended or that went silent, logged each, and removes none when
   the log has no room.
 - **OA-FLT-013** After every step of every sequence of up to four operations over a fixed alphabet covering every operation kind,
   and of random sequences of sixty operations, the audit of the table holds: keys, indexes and chains, views, altitude forms,
@@ -465,15 +473,16 @@ wording therefore stay ours, and a source found in one of those documents replac
   handoff state is kept with the request (`po_request_during`). A record that cannot be appended leaves that point-out
   open, the others are still tried and it is tried again at the next cutoff; the same holds for the time limit. While
   it stays open the scope draws no `PO` mark for it unless the flight still has its plan, address, owner and handoff
-  state and exactly one flight claims the address (a second claimant would put the mark on a block that may be the
+  state and one claimant decides the address (OA-REG-002; a second would put the mark on a block that may be the
   other flight), and the strip of a position that is party to one or more of them shows the line `PO END NOT RECORDED
   n`, n being how many, ahead of the other notices of the track-loss row. An approval or a refusal is taken only on a
   point-out found by the flight, plan, address and centre of the flight as it is now and the answering position, and
   only if the owner is known and is the position that asked and the handoff state is the one it was asked in
   (`answer_guard`); otherwise it is refused as `NO POINT-OUT FOR THIS FLIGHT AND POSITION`, and an owner in doubt as
   `OWNER IN DOUBT`, in which case the point-out stays open. A flight with no view for the centre has no entry to
-  answer on. The scope marks a point-out only while exactly one flight claims its address, and it stays open until it
-  ends.
+  answer on. The scope marks a point-out only while one claimant decides its address, and it stays open until it
+  ends. For a flying flight the claimants that decide are those of OA-REG-002; for one that is not flying (dropped)
+  every claimant counts, so its mark is not put on the block of a flight that is flying.
   - **Tests.** `crates/oa-flight/tests/pointout.rs`, `tools/oa-regional-session/tests/point_out.rs` and
     `tools/oa-regional-session/src/runtime/transaction_tests/pointout_tag_tests.rs`.
 - **OA-FLT-072** A flight has an aircraft type, set by its own flight operation (`OP_TYPE`, event line `FLIGHT ... TYPE

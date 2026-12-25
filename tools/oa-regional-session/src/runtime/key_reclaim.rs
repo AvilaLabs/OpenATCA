@@ -19,6 +19,28 @@ thread_local! {
     static WALKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+/// For an event the full table refuses: retires ended flights, then, for a live plan, gives it the
+/// place of a dropped one (OA-FLT-089). Whether the table still refuses it.
+pub(super) fn room_for_plan(
+    runtime: &mut RegionalRuntime,
+    event: &crate::input::NormalizedEvent,
+) -> Result<bool, String> {
+    let now_ms = event.receipt_ns / 1_000_000;
+    reclaim_retired_flight_keys(runtime, now_ms)?;
+    if flight::flight_table_capacity_refusal(&runtime.flights, event)
+        && flight::flight_new_live_plan(&runtime.flights, event)
+        && flight::flight_driver_make_room(&mut runtime.flights, now_ms)
+            .map_err(|error| format!("dropped flight removal receipt: {error}"))?
+            .is_some()
+    {
+        reclaim_retired_flight_keys(runtime, now_ms)?;
+    }
+    Ok(flight::flight_table_capacity_refusal(
+        &runtime.flights,
+        event,
+    ))
+}
+
 /// Retires every flight of the ledger that is not live and drops the keys that have no flight.
 pub(super) fn reclaim_retired_flight_keys(
     runtime: &mut RegionalRuntime,

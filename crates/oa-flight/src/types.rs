@@ -511,7 +511,9 @@ pub const REM_RETIRED: u8 = 1;
 /// A live flight with no operation for longer than the silence limit.
 pub const REM_SILENT: u8 = 2;
 /// Number of removal reasons.
-pub const REM_COUNT: usize = 3;
+/// The reason a dropped flight left: its place was taken by a live plan (OA-FLT-089).
+pub const REM_ROOM: u8 = 3;
+pub const REM_COUNT: usize = 4;
 
 /// A flight's removal from the table, written before it is removed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

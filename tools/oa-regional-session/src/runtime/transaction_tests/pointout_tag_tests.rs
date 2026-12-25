@@ -162,6 +162,49 @@ fn the_tag_is_not_drawn_while_a_second_flight_claims_the_address() {
     assert_eq!(tags(&runtime), 0, "and marks no block");
 }
 
+/// The blocks that carry the word `PO`, beside `FP?` when the flight's plan is not shown.
+fn marked(runtime: &RegionalRuntime) -> usize {
+    surveillance::surveillance_text_rows(&runtime.surveillance)
+        .expect("text rows")
+        .into_iter()
+        .filter(|row| row.text.split(' ').any(|word| word == "PO"))
+        .count()
+}
+
+/// The line that drops the plan of flight `gufi` at `second`.
+fn drop_row(second: i64, gufi: u128) -> NormalizedEvent {
+    let receipt_ns = second * surveillance::SECOND_NS;
+    parse_event_line(&format!(
+        "v1\t{receipt_ns}\t{receipt_ns}\t{}\tFLIGHT\t{gufi:032x}\t{TRACK_ADDRESS:06x}\tZAU\tFLIGHT\tDROP",
+        100 * u64::try_from(gufi).unwrap() + 10
+    ))
+    .expect("valid synthetic drop")
+}
+
+// A dropped plan of the same address is no second claimant: the point-out on the flying flight
+// keeps its mark. A point-out on a flight that is itself dropped keeps it while the flight is
+// alone, and loses it while another claims the address.
+// REQ: OA-DSP-141
+// REQ: OA-REG-002
+#[test]
+fn a_dropped_plan_takes_no_mark_off_a_flying_flight_and_a_dropped_flight_shares_none() {
+    let mut runtime = runtime_with_flight(Some(ONE));
+    open_one(&mut runtime, 2_000);
+    let rows = flight_rows(3, 2, TRACK_ADDRESS, "SECTOR1");
+    regional_step(&mut runtime, &with_flights(3, rows)).expect("a second plan");
+    assert_eq!((open(&runtime), marked(&runtime)), (1, 0), "two flying");
+    regional_step(&mut runtime, &with_flights(4, vec![drop_row(4, 2)])).expect("dropped");
+    assert_eq!((open(&runtime), marked(&runtime)), (1, 1), "one dropped");
+
+    let mut runtime = runtime_with_flight(Some(ONE));
+    open_one(&mut runtime, 2_000);
+    regional_step(&mut runtime, &with_flights(3, vec![drop_row(3, 1)])).expect("dropped");
+    assert_eq!((open(&runtime), marked(&runtime)), (1, 1), "alone");
+    let rows = flight_rows(4, 2, TRACK_ADDRESS, "SECTOR1");
+    regional_step(&mut runtime, &with_flights(4, rows)).expect("a flying claimant");
+    assert_eq!((open(&runtime), marked(&runtime)), (1, 0), "beside one");
+}
+
 // The flight leaves the table (retired for a new one at capacity): its point-out ends.
 // REQ: OA-FLT-071
 #[test]

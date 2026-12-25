@@ -936,7 +936,7 @@ frame of their feed has been fed (as the ADS-B table is).
   minimum width (at its 8 px size the row ends at 962 px). The strip reserves the top 284 rows (280 until the safety row
   was raised from 8 to 10 px, OA-DIF-030).
 - **OA-DSP-098** A target whose flight plan is not shown although one claims it carries the tag
-  `FP?`: two or more flights claim the address, the plan's identity does not match, or the lookup
+  `FP?`: two or more claimants decide the address (OA-REG-002), the plan's identity does not match, or the lookup
   was refused. A target with no plan, a matched plan that is shown, or a matched plan that is not
   active takes no `FP?`. The tag follows `ID?` in the tag order, at every block level.
 - **OA-DSP-099** A target whose newest contributing measurement is 30 s old or older carries the
@@ -1494,7 +1494,7 @@ frame of their feed has been fed (as the ADS-B table is).
   its callsign, altitude and tag row, keeps the row. The position of the scope is the sectors the console holds when
   it holds any, else the profile's scope unit; with neither, nothing is marked. The marks are set from the point-outs
   open at the end of each cutoff, after the ones whose flight changed have ended (OA-FLT-071), and are tied to the
-  flight and not to the address alone: a point-out marks a block only while exactly one flight claims its address.
+  flight and not to the address alone: a point-out marks a block only while one claimant decides its address (OA-FLT-071).
   A frame with none open, or none joining the scope, is the frame it was, and the status strip rows are not touched unless a point-out end is not recorded (OA-FLT-071).
   A symbol-only block (no altitude and no flight shown) is not given the row: it holds only the doubt tags and the
   layout counts the symbol-only targets that have none as blockless, so a row there would move other blocks; the

@@ -227,8 +227,7 @@ pub(crate) fn keys(runtime: &RegionalRuntime) -> Vec<u128> {
 
 // Derivation: a table of 4 live flights. Each way a flight can stop being live marks the ledger,
 // the walk of the next new plan frees it and the plan is taken: keys 2 to 5 are left. A dropped
-// flight is still live: it marks nothing and the new plan is refused with no walk. Without the mark
-// on an end the new plan is refused.
+// flight is still live: it marks nothing. Without the mark on an end the new plan is refused.
 // REQ: OA-REG-018
 #[test]
 fn every_end_of_a_flight_marks_the_ledger_and_a_drop_does_not() {
@@ -254,10 +253,40 @@ fn every_end_of_a_flight_marks_the_ledger_and_a_drop_does_not() {
     let dropped = event(2, 1, 1, FlightOperation::Drop);
     assert!(step(&mut runtime, 2, vec![dropped]).is_empty());
     assert!(!flight::flight_driver_walk_due(&runtime.flights));
-    let before = walks();
-    let new = event(3, 1, 5, plan(oa_flight::ST_ACTIVE));
-    assert_eq!(step(&mut runtime, 3, vec![new]).len(), 1);
-    assert_eq!((walks() - before, keys(&runtime)), (0, vec![1, 2, 3, 4]));
+}
+
+/// The status the feed publishes, with no plan identifier for a dropped one.
+fn status(status: u8) -> FlightOperation {
+    let plan_id = if status == oa_flight::ST_DROPPED {
+        [0; 12]
+    } else {
+        PLAN_ID
+    };
+    FlightOperation::StatusFromFeed { status, plan_id }
+}
+
+// Derivation: a table of 4 holds three live plans and one the feed first published dropped. A
+// second dropped one is refused: it takes no flight's place. A live plan takes the dropped one's,
+// and the next, with every flight flying, is refused.
+// REQ: OA-FLT-089, OA-REG-018
+#[test]
+fn a_live_plan_takes_the_place_of_a_dropped_one_in_a_full_table() {
+    let mut runtime = session(4, None);
+    let mut events: Vec<_> = (1..=3u64)
+        .map(|n| event(1, n, u128::from(n), plan(oa_flight::ST_ACTIVE)))
+        .collect();
+    events.push(event(1, 4, 4, status(oa_flight::ST_DROPPED)));
+    assert!(step(&mut runtime, 1, events).is_empty());
+    assert_eq!(keys(&runtime), [1, 2, 3, 4]);
+    let other = event(2, 1, 5, status(oa_flight::ST_DROPPED));
+    assert_eq!(step(&mut runtime, 2, vec![other]).len(), 1);
+    assert_eq!(keys(&runtime), [1, 2, 3, 4]);
+    let live = event(3, 1, 6, status(oa_flight::ST_ACTIVE));
+    assert!(step(&mut runtime, 3, vec![live]).is_empty());
+    assert_eq!(keys(&runtime), [1, 2, 3, 6]);
+    let more = event(4, 1, 7, plan(oa_flight::ST_ACTIVE));
+    assert_eq!(step(&mut runtime, 4, vec![more]).len(), 1);
+    assert_eq!(keys(&runtime), [1, 2, 3, 6]);
 }
 
 // Derivation: an ended flight retired past the ledger, as the NAM flight path retires one whose

@@ -259,7 +259,7 @@ an aircraft with no flight. The same entry, the same audit (`AlertAcknowledge`) 
 - **Ownership.** 5-14-6c.4 and 5-13-1c.3: the alert may not be suppressed or inhibited at or for another control
   position without coordination. Read as: an intruder alert is suppressed only by a position that owns the flight
   of one of its two aircraft (the flight's owner is stated, not in doubt, and is the entering position's unit, and
-  exactly one flight claims the address). The entry for a pair neither of whose flights the position owns is
+  one claimant decides the address, OA-REG-002). The entry for a pair neither of whose flights the position owns is
   refused, unaudited, with the reason, as the other refusals made before a command is logged are. The conflict
   alert's entry has no ownership check today (it takes any flight bound in the view) and is unchanged; this is the
   reading of c.4 for the intruder alert, whose aircraft is not a flight to select.

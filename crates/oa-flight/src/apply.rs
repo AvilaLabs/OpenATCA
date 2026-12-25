@@ -273,7 +273,10 @@ fn apply_at(t: &mut FlightTable, op: &Op, avail: i64) -> Outcome {
     }
     let slot = match slot_of_key(t, &op.key) {
         Some(s) => s,
-        None if op.kind == OP_SET_PLAN => {
+        // The feed's first word of a flight may be that it dropped it (OA-FLT-089).
+        None if op.kind == OP_SET_PLAN
+            || (op.feed && op.kind == OP_DROP && op.centre != [0; 4]) =>
+        {
             let Some(s) = flight_add(t, &op.key) else {
                 return refuse(t, op, avail, R_TABLE_FULL, ST_NONE);
             };
@@ -379,7 +382,8 @@ fn plan_op(t: &mut FlightTable, slot: u32, op: &Op, avail: i64) -> Result<bool, 
         .take(usize::from(f.n_views))
         .position(|v| v.centre == op.centre)
     else {
-        if op.kind != OP_SET_PLAN {
+        let first_drop = op.feed && op.kind == OP_DROP && f.n_views == 0;
+        if op.kind != OP_SET_PLAN && !first_drop {
             return Err(R_NO_VIEW);
         }
         if usize::from(f.n_views) >= MAX_VIEWS {
@@ -406,7 +410,7 @@ fn plan_op(t: &mut FlightTable, slot: u32, op: &Op, avail: i64) -> Result<bool, 
         if let Some(v) = g.views.get_mut(n) {
             *v = View {
                 centre: op.centre,
-                state: op.state,
+                state: if first_drop { ST_DROPPED } else { op.state },
                 plan_id: op.plan_id,
                 stamp,
             };

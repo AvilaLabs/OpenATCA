@@ -10,8 +10,8 @@ use crate::types::{
     Flight, FlightConfig, FlightError, FlightKey, FlightStats, FlightTable, Removal, View,
     ALT_AT_FIX, ALT_BLOCK, ALT_NIL, ALT_NONE, ALT_SIMPLE, ALT_VFR, ALT_VFR_ON_TOP_PLUS, C_COUNT,
     FLIGHT_FREE, F_COUNT, HO_ACCEPTED, HO_NONE, HO_OFFERED, KEY_FREE, KEY_GUFI, KEY_TFMS,
-    MAX_VIEWS, OP_COUNT, OP_HO_INITIATE, OP_HO_TAKE, REM_RETIRED, REM_SILENT, R_COUNT, ST_ACTIVE,
-    ST_CANCELLED, ST_COMPLETED, ST_COUNT, ST_DEPARTED, ST_DROPPED, ST_NONE, ST_PROPOSED,
+    MAX_VIEWS, OP_COUNT, OP_HO_INITIATE, OP_HO_TAKE, REM_RETIRED, REM_ROOM, REM_SILENT, R_COUNT,
+    ST_ACTIVE, ST_CANCELLED, ST_COMPLETED, ST_COUNT, ST_DEPARTED, ST_DROPPED, ST_NONE, ST_PROPOSED,
 };
 
 /// Flights a table may be asked to hold.
@@ -120,6 +120,19 @@ pub struct Claimants {
     pub flying: usize,
     /// The only claimant is live but not flying (dropped).
     pub sole_dropped: bool,
+}
+
+impl Claimants {
+    /// The claimants that decide which plan the address names: those flying when any flies, as a
+    /// plan dropped, completed or cancelled beside one flying does not count, and all of them when
+    /// none does.
+    pub fn deciding(&self) -> usize {
+        if self.flying > 0 {
+            self.flying
+        } else {
+            self.total
+        }
+    }
 }
 
 /// Walks the chain of the address index, newest claimant first, and counts every flight that
@@ -486,6 +499,20 @@ fn remove_slot(t: &mut FlightTable, slot: u32, at_ms: i64, reason: u8) -> bool {
     t.free.push(slot);
     t.stats.removed += 1;
     true
+}
+
+/// Removes, with a log entry, the dropped flight (live, not flying) with no operation for longest,
+/// so that a live plan finds a place (OA-FLT-089). Its key, or `None` when no flight is dropped or
+/// the log has no room. One pass over the table.
+pub fn flights_make_room(t: &mut FlightTable, at_ms: i64) -> Option<FlightKey> {
+    let (slot, key) = t
+        .flights
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.key.kind != KEY_FREE && flight_is_live(f) && !flight_is_flying(f))
+        .min_by_key(|(_, f)| f.last_avail_ms)
+        .map(|(slot, f)| (slot, f.key))?;
+    remove_slot(t, u32::try_from(slot).ok()?, at_ms, REM_ROOM).then_some(key)
 }
 
 /// Removes, with a log entry each, every flight whose plans have all ended for longer than

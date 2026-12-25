@@ -1,7 +1,9 @@
 //! Retiring ended flights from the table, and marking when the session's key ledger may hold a
 //! key that a reclaiming walk would free.
 
-use oa_flight::{flight_get, flight_is_live, flights_remove, FlightKey, Outcome, REM_RETIRED};
+use oa_flight::{
+    flight_get, flight_is_live, flights_make_room, flights_remove, FlightKey, Outcome, REM_RETIRED,
+};
 
 use super::{give_waiting, FlightDriver};
 
@@ -51,6 +53,30 @@ pub(crate) fn flight_driver_remove_retired(
     if !flights_remove(&mut driver.table, key, at_ms, REM_RETIRED) {
         return Err("core refused retirement or removal log capacity");
     }
+    consume_removal(driver, key, at_ms).map(Some)
+}
+
+/// Makes room for a live plan: removes the dropped flight silent the longest, if there is one
+/// (OA-FLT-089).
+pub(crate) fn flight_driver_make_room(
+    driver: &mut FlightDriver,
+    at_ms: i64,
+) -> Result<Option<oa_flight::Removal>, &'static str> {
+    if !driver.table.removals.is_empty() {
+        return Err("pending core removal row was not consumed");
+    }
+    match flights_make_room(&mut driver.table, at_ms) {
+        Some(key) => consume_removal(driver, &key, at_ms).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// Takes the removal row of `key` from the core and gives back what the flight held.
+fn consume_removal(
+    driver: &mut FlightDriver,
+    key: &FlightKey,
+    at_ms: i64,
+) -> Result<oa_flight::Removal, &'static str> {
     // The key may be in the ledger with no flight behind it now.
     driver.walk_due = true;
     let Some(removal) = driver.table.removals.first().copied() else {
@@ -69,5 +95,5 @@ pub(crate) fn flight_driver_remove_retired(
             .retain(|key| flight_get(table, key).is_some_and(|f| flight_is_live(&f)));
         give_waiting(driver);
     }
-    Ok(Some(removal))
+    Ok(removal)
 }

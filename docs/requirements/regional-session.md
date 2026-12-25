@@ -6,6 +6,13 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 
 - **OA-REG-001** Authoritative normalized flight updates execute actual flight operations; offer and acceptance preserve current ownership, and only a valid take transfers it. Clearances and stale refusals retain source evidence.
 - **OA-REG-002** Track/flight joins use positive full aircraft addresses and retain all claimants; ambiguous joins and future snapshots cannot select a flight for prediction.
+  - **Which claimants decide.** Which plan an aircraft flies is open when two flying plans (proposed, active or
+    departed) claim its address. A dropped, completed or cancelled plan beside exactly one flying does not count: the
+    flying one is the claimant, and its callsign must still corroborate it. With none flying, every claimant counts.
+    The count the decision was made on is the one the frame's row and the record carry. Tests:
+    `a_plan_not_flying_beside_one_that_flies_does_not_make_the_address_ambiguous`,
+    `two_flying_plans_are_ambiguous_and_plans_none_of_which_flies_count_as_before`,
+    `a_dropped_plan_takes_no_mark_off_a_flying_flight_and_a_dropped_flight_shares_none`.
   - **A flight message that is not a restatement renews the flight's lease (row w2-51).** A flight is held current for
     the join by the receipt of the last flight message that changed the flight table (`Outcome::Applied`) and was itself
     current (its source time within the tracker's drop time of its receipt: 60 s, or 120 s in the archived-hour timing

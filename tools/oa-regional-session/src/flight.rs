@@ -19,11 +19,14 @@ mod refusal;
 mod retire;
 pub(crate) mod state;
 pub use feed_handoff::FEED_HANDOFF_BREAKS;
+pub(crate) use plan::flight_new_live_plan;
+pub use plan::flight_table_capacity_refusal;
 use refusal::record_adapter_refusal;
 #[cfg(test)]
 pub(crate) use retire::flight_driver_walk_force;
 pub(crate) use retire::{
-    flight_driver_remove_retired, flight_driver_walk_done, flight_driver_walk_due,
+    flight_driver_make_room, flight_driver_remove_retired, flight_driver_walk_done,
+    flight_driver_walk_due,
 };
 pub(crate) use state::checkpoint_clone;
 
@@ -391,24 +394,6 @@ pub fn flight_record_capacity_refusal(driver: &mut FlightDriver) {
     driver.stats.output_capacity_refusals = driver.stats.output_capacity_refusals.saturating_add(1);
 }
 
-/// Detect the known core table-capacity refusal before the event can advance accepted timestamps.
-pub fn flight_table_capacity_refusal(driver: &FlightDriver, event: &NormalizedEvent) -> bool {
-    let EventKind::Flight(operation) = event.kind else {
-        return false;
-    };
-    let (is_plan, key) = match operation {
-        FlightOperation::SetPlan { .. } | FlightOperation::StatusFromFeed { status: 1 | 2, .. } => {
-            (true, key_gufi(event.identity.flight_gufi))
-        }
-        FlightOperation::SetPlanByKey { key, .. } => (true, key),
-        _ => (false, key_gufi(event.identity.flight_gufi)),
-    };
-    if !is_plan {
-        return false;
-    }
-    flight_get(&driver.table, &key).is_none() && flights_len(&driver.table) >= driver.capacity
-}
-
 /// Altitude interpretation kept explicit, including forms the shared trajectory adapter cannot
 /// reduce to one numeric effective clearance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -550,7 +535,9 @@ pub enum FlightViewStatus {
     OutputCapacity,
 }
 
-/// Query result and counters. `claimants` counts flights, not plan-centre views.
+/// Query result and counters. `claimants` counts the flights, not plan-centre views, that the
+/// status was decided on: those flying when any flies, else every claimant ([`Claimants::deciding`]
+/// of `oa_flight`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FlightViewResult {
     pub status: FlightViewStatus,
@@ -609,8 +596,9 @@ pub fn flight_pointouts(driver: &FlightDriver) -> &oa_flight::PointOutBook {
 }
 
 /// What the flight of a point-out is now, for ending the point-outs it no longer fits: its owner,
-/// handoff state, plan, address, and how many flights claim that address. A read: no query is
-/// counted. `None` when the flight is not in the table or holds no view for the centre.
+/// handoff state, plan, address, and how many flights claim that address: of a flying flight the
+/// claimants that decide ([`oa_flight::Claimants::deciding`]), of one not flying every claimant,
+/// so that its mark is not put on the block of one that flies. A read: no query is counted. `None` when the flight is not in the table or holds no view for the centre.
 pub(crate) fn flight_pointout_ground(
     driver: &FlightDriver,
     subject: &oa_flight::PoSubject,
@@ -627,7 +615,11 @@ pub(crate) fn flight_pointout_ground(
             plan_id: view.plan_id,
             address: view.address,
         },
-        claimants.total,
+        if oa_flight::flight_is_flying(&flight) {
+            claimants.deciding()
+        } else {
+            claimants.total
+        },
     ))
 }
 
@@ -1332,8 +1324,11 @@ pub fn flight_apply_batch_with_limit(
 /// The largest ICAO (24-bit) address; above it the non-ICAO bit is set.
 const ICAO_ADDRESS_MAX: u32 = 0x00ff_ffff;
 
-/// Copies all live flights that positively claim `address` at exactly `centre` into `out`.
-/// Address collisions remain visible: every claimant is returned, and the status is ambiguous.
+/// Copies the flying flights that positively claim `address` at exactly `centre` into `out`.
+/// Address collisions remain visible: two flying claimants are both returned, and the status is
+/// ambiguous. A claimant not flying (dropped, completed or cancelled) beside exactly one flying
+/// does not count; with none flying, two or more claimants are ambiguous or unknown as the centre
+/// holds them.
 /// If any selected state has an availability stamp after `cutoff_ms`, the output is cleared so a
 /// caller cannot read a future snapshot as of an earlier time. `out` is caller-owned and is
 /// bounded to 32 rows by this interface.
@@ -1357,14 +1352,15 @@ pub fn flight_views_for_address(
     let mut claimed = Vec::new();
     let claimant_info =
         flights_claiming_address(&driver.table, address, &mut claimed, driver.capacity);
-    if claimant_info.total == 0 {
+    let claimants = claimant_info.deciding();
+    if claimants == 0 {
         driver.stats.unknown_flight_queries = driver.stats.unknown_flight_queries.saturating_add(1);
         return view_result(FlightViewStatus::UnknownFlight, 0, 0);
     }
     if out.capacity() > MAX_OFFLINE_DRIVER_FLIGHTS || out.capacity() < claimed.len() {
         driver.stats.output_capacity_refusals =
             driver.stats.output_capacity_refusals.saturating_add(1);
-        return view_result(FlightViewStatus::OutputCapacity, claimant_info.total, 0);
+        return view_result(FlightViewStatus::OutputCapacity, claimants, 0);
     }
     let mut matched = 0usize;
     let mut future = false;
@@ -1384,20 +1380,16 @@ pub fn flight_views_for_address(
         out.clear();
         driver.stats.future_snapshot_refusals =
             driver.stats.future_snapshot_refusals.saturating_add(1);
-        return view_result(FlightViewStatus::FutureSnapshot, claimant_info.total, 0);
+        return view_result(FlightViewStatus::FutureSnapshot, claimants, 0);
     }
     if matched == 0 {
         driver.stats.unknown_centre_queries = driver.stats.unknown_centre_queries.saturating_add(1);
-        return view_result(FlightViewStatus::UnknownCentre, claimant_info.total, 0);
+        return view_result(FlightViewStatus::UnknownCentre, claimants, 0);
     }
-    if claimant_info.total > 1 {
-        view_result(
-            FlightViewStatus::AmbiguousAddress,
-            claimant_info.total,
-            out.len(),
-        )
+    if claimants > 1 {
+        view_result(FlightViewStatus::AmbiguousAddress, claimants, out.len())
     } else {
-        view_result(FlightViewStatus::Found, claimant_info.total, out.len())
+        view_result(FlightViewStatus::Found, claimants, out.len())
     }
 }
 
