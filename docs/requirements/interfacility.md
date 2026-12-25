@@ -17,8 +17,8 @@ and they were not consulted. The orders read are JO 7110.65BB (effective 20 Febr
 and 13-1-15 and JO 7210.3 12-6-1c; the ERAM to non-US ICD NAS-IC-82422100 3.2.2.2 for the detection bound.
 
 **Not built, as missing from this row.** The handoff track update (the RTU of the NAM document), the procedural transfer of
-control and its acceptance (TOC, AOC), the free text of a point-out (Field 31 c), a transport (the link is a state machine
-the caller feeds bytes and the time; nothing opens a socket), plan transfer on the receiving side (a plan a neighbour sends
+control and its acceptance (TOC, AOC), the free text of a point-out (Field 31 c), a transport between hosts (the link is a state machine
+the caller feeds bytes and the time; OA-IFC-037 has the wire between two engines of one host), plan transfer on the receiving side (a plan a neighbour sends
 only confirms a flight we hold, OA-IFC-022), and an entry of our controller that sends a plan (OA-IFC-035 has the others).
 
 **Our limits and times, in one place.** Every value below that is not a quoted figure is ours and is marked so where it is
@@ -704,7 +704,8 @@ standing check, OA-IFC-032.
   engine taking over. Each is logged before the bridge acts on it, and the bridge writes the session's own flight table and
   point-out book. The evidence of each record holds the digest of the frames it wants sent and of the notices for our
   controller, so a replay of the log makes the same flights, notices and frames, byte for byte, and `--check-evidence`
-  compares them. A frame is given to the wire only when the record it came from is on disk. In a cutoff the step comes first,
+  compares them. A frame is given to the wire only when the record it came from is on disk. A script's log syncs in
+  the step, so a script has the same exchange each time it is run. In a cutoff the step comes first,
   then at most 128 frames that have arrived, one from each neighbour in turn, then the time; 256 frames of a neighbour wait at
   the most, and one more is dropped and counted (all ours). An offer or a point-out request for a flight not bound yet is looked for in the table by
   its whole identity and binds it. When another engine takes over, its number is new, each link is new, what was open is ended, told and in doubt as for a
@@ -780,3 +781,27 @@ standing check, OA-IFC-032.
     `a_flood_of_notices_keeps_the_newest_in_the_room_there_is`);
     `tools/oa-regional-session/tests/interfacility_session.rs`
     (`a_handoff_the_lost_link_ended_is_told_on_the_frame_for_two_minutes`).
+
+- **OA-IFC-037** A session of the console may have another engine of the same host for its neighbour, with `--neighbour
+  OURS=CODE,THEIRS=CODE,DIRECTORY`. Each engine reads a datagram socket of the local system in the folder `neighbours` of that directory, named by its
+  facility (`KZMP.sock`), and sends to the other's; a datagram is one frame of the exchange. The folder is made if
+  it is not there and is its owner's alone from then on; one another user made is refused, and so is the socket of an engine that lives. What a dead engine
+  left is replaced. The session starts with nobody at the other end, and the link opens when somebody is. Nothing waits for the
+  neighbour: what arrived is taken at the cutoff, 256 frames at the most, a frame the system has no room for goes at the next, 256
+  waiting at the most, and one that is lost is sent again by the link (OA-IFC-012). A training session refuses it, and so do a session
+  with no input log and a replay.
+  - **Source.** Ours.
+  - **Our own choice.** Datagrams of the local system: they keep their order and their bounds, and no neighbour that hangs can
+    hold a cutoff. The access to the folder is what says who the neighbour is.
+  - **Residual risk.** Whatever runs as the same user can speak as the neighbour, and the directory given must be one that no
+    other user may write to. No test has a folder of another user. Two facilities on two hosts cannot use it: a wire
+    between hosts must say who is at the other end, and how is not decided. A script on a recording may be given a live engine for
+    its neighbour, which would be told of old traffic; the record of its start says it had one. A frame lost past the room there is, is not counted.
+  - **Hazard.** `HZ-COORDINATION-001`.
+  - **Tests.** `tools/oa-regional-session/tests/interfacility_wire.rs`
+    (`frames_arrive_whole_and_in_order_though_the_system_has_room_for_few`,
+    `a_neighbour_that_does_not_read_costs_a_stated_number_of_frames`,
+    `a_socket_is_taken_from_a_dead_engine_and_never_from_one_that_lives`,
+    `a_flight_is_handed_from_one_engine_to_another_over_the_wire`);
+    `tools/oa-regional-session/tests/operator_neighbour.rs`
+    (`a_console_with_another_engine_for_a_neighbour_sends_to_its_socket_and_its_log_replays`).

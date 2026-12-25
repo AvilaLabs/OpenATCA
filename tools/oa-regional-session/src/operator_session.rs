@@ -25,7 +25,8 @@ pub(super) struct Given {
     /// The idle limit of a session on a display.
     idle_limit_seconds: Option<u64>,
     no_sign_in: bool,
-    simulated_neighbour: bool,
+    /// Which kind of neighbour, as the record of the start names it.
+    neighbour: Option<&'static str>,
     /// The approval of the issued package of a live session.
     approval: Option<oa_adapt::approval::Approval>,
 }
@@ -57,7 +58,7 @@ impl Given {
             preferences: files.preferences.is_some(),
             idle_limit_seconds: idle,
             no_sign_in: files.no_sign_in,
-            simulated_neighbour: files.simulated_neighbour.is_some(),
+            neighbour: files.neighbour.map(|option| option.recorded_as()),
             approval: None,
         }
     }
@@ -125,10 +126,8 @@ pub(super) fn start_of(
         ],
     };
     // The facilities are in the input log, which such a session always has.
-    if given.simulated_neighbour {
-        started
-            .given
-            .push(("simulated_neighbour", "given".to_owned()));
+    if let Some(kind) = given.neighbour {
+        started.given.push((kind, "given".to_owned()));
     }
     let fields = started.fields(runtime);
     let user = oa_audit_log::offline::OsUser::of_this_process();

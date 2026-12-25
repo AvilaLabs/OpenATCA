@@ -1,0 +1,6 @@
+{
+  "id": "OA-IFC-037",
+  "function": "interfacility_local_wire",
+  "hazard_id": "HZ-COORDINATION-001",
+  "rationale": "A frame from someone who is not the neighbour could take or give a handoff, and a neighbour that hangs could hold up the picture."
+}

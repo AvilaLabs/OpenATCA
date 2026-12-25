@@ -1,82 +1,179 @@
-//! The neighbouring facility a scripted or a training session may be given (`--simulated-neighbour`,
-//! OA-IFC-034): the simulated neighbour of `oa_ifc::sim`, behind the session's edge. A session
-//! without the option has none of this.
+//! The neighbouring facility a session of the console may be given: another engine on the same host
+//! (`--neighbour`, OA-IFC-037), or in a script or a training session the simulated neighbour of
+//! `oa_ifc::sim` (`--simulated-neighbour`, OA-IFC-034). Either is behind the session's edge. A
+//! session without the option has none of this.
 
 use super::*;
 use crate::interfacility::neighbour_entry::label;
-use crate::interfacility::{Edge, Facility, NeighbourAction, NeighbourCommand, NeighbourInput};
+use crate::interfacility::{
+    Edge, Facility, LocalWire, NeighbourAction, NeighbourCommand, NeighbourInput,
+};
 use crate::runtime::{place_of, regional_callsign, regional_neighbours};
 use oa_ifc::sim::{Sim, SimConfig};
 use oa_ifc::WIRE_MAX;
 
 const FORM: &str =
     "--simulated-neighbour is OURS=CODE,THEIRS=CODE, as KZMP=ZMP,KZDC=ZDC; correct it and start again";
+const FORM_LOCAL: &str =
+    "--neighbour is OURS=CODE,THEIRS=CODE,DIRECTORY, as KZMP=ZMP,KZDC=ZDC,/run/oa; correct it and start again";
 const NEEDS_LOG: &str =
-    "--simulated-neighbour needs --input-log: a frame goes out only once its record is on disk";
+    "a neighbour needs --input-log: a frame goes out only once its record is on disk";
 const NBR_NO_ACTOR: &str = "NBR requires an ACTOR; enter ACTOR 1 or ACTOR 2";
 const NBR_NO_FLIGHT: &str =
     "NBR requires a selected flight that is current; SELECT the flight again";
 const NOT_AT_A_DISPLAY: &str =
     "--simulated-neighbour is for a script or a training session: its traffic is not real; leave it out";
+const NOT_IN_TRAINING: &str =
+    "--neighbour is another engine and training traffic is not real; give --simulated-neighbour";
+const IN_THE_LOG: &str =
+    "--replay-log takes the neighbour from the log; leave --neighbour and --simulated-neighbour out";
+const NO_WIRE: &str =
+    "--neighbour needs a directory of this user, one engine for each facility; correct it and start again";
 /// The steps the simulated neighbour takes in a cutoff, and the time between them.
 const STEPS: i64 = 10;
 const STEP_MS: i64 = 100;
 
-/// Refuses the option where a live picture would show what the simulated neighbour says, and
-/// where no log would hold what it sent.
+/// The neighbour a session is given.
+// A7.2: cold struct, one per run.
+#[derive(Clone, Debug)]
+pub struct NeighbourOption {
+    own: Facility,
+    theirs: Facility,
+    /// The directory of the sockets; none for the simulated neighbour.
+    dir: Option<PathBuf>,
+}
+
+impl NeighbourOption {
+    pub(super) fn recorded_as(&self) -> &'static str {
+        match self.dir {
+            Some(_) => "neighbour",
+            None => "simulated_neighbour",
+        }
+    }
+}
+
+/// The neighbour that the option `key` with the value `text` gives.
+pub fn option(key: &str, text: &str) -> Result<NeighbourOption, String> {
+    let local = key == "--neighbour";
+    let form = if local { FORM_LOCAL } else { FORM };
+    let (facilities, dir) = if local {
+        let (facilities, dir) = text
+            .match_indices(',')
+            .nth(1)
+            .and_then(|(at, _)| Some((text.get(..at)?, text.get(at + 1..)?)))
+            .filter(|(_, dir)| !dir.is_empty())
+            .ok_or(form)?;
+        (facilities, Some(PathBuf::from(dir)))
+    } else {
+        (text, None)
+    };
+    let one = |part: &str, positions: &[&str]| -> Result<Facility, String> {
+        let (name, code) = part.split_once('=').ok_or(form)?;
+        let name = <[u8; 4]>::try_from(name.as_bytes()).map_err(|_| form)?;
+        let codes: Vec<&str> = positions.iter().copied().chain([code]).collect();
+        Facility::new(name, &codes).map_err(|error| format!("{form} ({error:?})"))
+    };
+    let (ours, theirs) = facilities.split_once(',').ok_or(form)?;
+    // The flights of our own positions are our facility's: the first four characters of their units.
+    let positions = crate::commands::UNITS[0].get(..4).unwrap_or(&[]);
+    let positions = std::str::from_utf8(positions).map_err(|_| form)?;
+    Ok(NeighbourOption {
+        own: one(ours, &[positions])?,
+        theirs: one(theirs, &[])?,
+        dir,
+    })
+}
+
+/// Refuses the option where a live picture would show what the simulated neighbour says, where
+/// a real one would be told of simulated traffic, and where no log would hold what was sent.
 pub(super) fn admit(options: &ConsoleOptions) -> Result<(), String> {
-    let Some(text) = options.simulated_neighbour.as_deref() else {
+    let Some(neighbour) = &options.neighbour else {
         return Ok(());
     };
-    facilities(text)?;
-    match &options.mode {
-        ConsoleMode::Replay { .. } => {
-            Err("--replay-log takes the neighbour from the log, not --simulated-neighbour; leave it out".into())
+    match (&options.mode, &neighbour.dir) {
+        (ConsoleMode::Replay { .. }, _) => Err(IN_THE_LOG.into()),
+        (_, Some(_)) if options.training.is_some() => Err(NOT_IN_TRAINING.into()),
+        (ConsoleMode::Device { .. }, None) if options.training.is_none() => {
+            Err(NOT_AT_A_DISPLAY.into())
         }
-        ConsoleMode::Device { .. } if options.training.is_none() => Err(NOT_AT_A_DISPLAY.into()),
-        ConsoleMode::Script(_) if options.input_log.is_none() => Err(NEEDS_LOG.into()),
+        (ConsoleMode::Script(_), _) if options.input_log.is_none() => Err(NEEDS_LOG.into()),
         _ => Ok(()),
     }
 }
 
-/// Ours and the neighbour's, from the option's text.
-fn facilities(text: &str) -> Result<(Facility, Facility), String> {
-    let one = |part: &str, positions: &[&str]| -> Result<Facility, String> {
-        let (name, code) = part.split_once('=').ok_or(FORM)?;
-        let name = <[u8; 4]>::try_from(name.as_bytes()).map_err(|_| FORM)?;
-        let codes: Vec<&str> = positions.iter().copied().chain([code]).collect();
-        Facility::new(name, &codes).map_err(|error| format!("{FORM} ({error:?})"))
-    };
-    let (ours, theirs) = text.split_once(',').ok_or(FORM)?;
-    // The flights of our own positions are our facility's: the first four characters of their units.
-    let positions = crate::commands::UNITS[0].get(..4).unwrap_or(&[]);
-    let positions = std::str::from_utf8(positions).map_err(|_| FORM)?;
-    Ok((one(ours, &[positions])?, one(theirs, &[])?))
+/// What is at the other end of the edge.
+enum FarEnd {
+    /// The simulated neighbour, and the time it has come to; none before the first cutoff.
+    Simulated(Box<Sim>, Option<i64>),
+    Local(LocalWire),
 }
 
-/// The simulated neighbour of a session, and the edge it is behind.
+impl FarEnd {
+    /// Gives the far end the frames that are due to it at `now_ms`; what it has sent.
+    fn exchange(&mut self, due: Vec<(usize, Vec<u8>)>, now_ms: i64) -> Vec<Vec<u8>> {
+        let due = due.into_iter().map(|(_, frame)| frame);
+        let (sim, sim_ms) = match self {
+            Self::Local(wire) => {
+                wire.send(due);
+                return wire.arrived().collect();
+            }
+            Self::Simulated(sim, sim_ms) => (sim, sim_ms),
+        };
+        let from_ms = sim_ms.replace(now_ms).unwrap_or_else(|| {
+            sim.start(now_ms);
+            now_ms
+        });
+        for frame in due {
+            sim.deliver(from_ms, &frame);
+        }
+        let mut sent = Vec::new();
+        let mut frame = [0u8; WIRE_MAX];
+        for step in (0..STEPS).rev() {
+            let at = now_ms.saturating_sub(step * STEP_MS).max(from_ms);
+            sim.step(at);
+            while let Some(len) = sim.take_for_us(at, &mut frame) {
+                sent.push(frame.get(..len).unwrap_or(&[]).to_vec());
+            }
+        }
+        sent
+    }
+}
+
+/// The neighbour of a session, and the edge it is behind.
 // A7.2: cold struct, size guard waived; one per session.
 pub(super) struct NeighbourAtEdge {
     edge: Edge,
-    sim: Sim,
-    /// The time the neighbour has come to; none before the first cutoff.
-    sim_ms: Option<i64>,
+    far: FarEnd,
+    /// Whether the link was asked to open, which the first cutoff does.
+    asked: bool,
 }
 
 impl SessionRunner {
     /// Configures the neighbour of `option` in the session, before its first cutoff.
-    pub(super) fn start_neighbour(&mut self, option: Option<&str>) -> Result<(), String> {
-        let Some(text) = option else {
+    pub(super) fn start_neighbour(
+        &mut self,
+        option: Option<&NeighbourOption>,
+    ) -> Result<(), String> {
+        let Some(option) = option else {
             return Ok(());
         };
         if self.log.is_none() {
             return Err(NEEDS_LOG.into());
         }
-        let (own, theirs) = facilities(text)?;
+        let (own, theirs) = (option.own.clone(), option.theirs.clone());
         // The second of the start: no earlier start of this facility has had the number.
         let second = clock_stamp(self.wall_start)?.wall_ms / 1_000;
         let session = u32::try_from(second).map_err(|_| "the clock is out of range")?;
-        let sim = Sim::new(SimConfig::normal(), theirs.name(), own.name());
+        let far = match &option.dir {
+            Some(dir) => FarEnd::Local(
+                LocalWire::open(dir, own.name(), theirs.name())
+                    .map_err(|error| format!("{NO_WIRE} ({error})"))?,
+            ),
+            None => {
+                let sim = Sim::new(SimConfig::normal(), theirs.name(), own.name());
+                FarEnd::Simulated(Box::new(sim), None)
+            }
+        };
         self.strict(&LogInput::Neighbour(NeighbourInput::Start {
             session,
             own,
@@ -84,8 +181,8 @@ impl SessionRunner {
         }))?;
         self.neighbour = Some(Box::new(NeighbourAtEdge {
             edge: Edge::new(1),
-            sim,
-            sim_ms: None,
+            far,
+            asked: false,
         }));
         Ok(())
     }
@@ -151,31 +248,17 @@ impl SessionRunner {
     }
 
     fn exchange_with(&mut self, held: &mut NeighbourAtEdge, now_ns: i64) -> Result<(), String> {
-        let now_ms = now_ns / 1_000_000;
         let mut inputs = Vec::new();
-        let from_ms = match held.sim_ms.replace(now_ms) {
-            Some(before) => before,
-            None => {
-                held.sim.start(now_ms);
-                inputs.push(NeighbourInput::Open {
-                    neighbour: 0,
-                    now_ns,
-                });
-                now_ms
-            }
-        };
-        let on_disk = self.log.as_ref().map_or(0, |log| log.records_on_disk().1);
-        for (_, frame) in held.edge.release(on_disk) {
-            held.sim.deliver(from_ms, &frame);
+        if !std::mem::replace(&mut held.asked, true) {
+            inputs.push(NeighbourInput::Open {
+                neighbour: 0,
+                now_ns,
+            });
         }
-        let mut frame = [0u8; WIRE_MAX];
-        for step in (0..STEPS).rev() {
-            let at = now_ms.saturating_sub(step * STEP_MS).max(from_ms);
-            held.sim.step(at);
-            while let Some(len) = held.sim.take_for_us(at, &mut frame) {
-                held.edge
-                    .arrived(0, frame.get(..len).unwrap_or(&[]).to_vec());
-            }
+        let on_disk = self.log.as_ref().map_or(0, |log| log.records_on_disk().1);
+        let due = held.edge.release(on_disk);
+        for frame in held.far.exchange(due, now_ns / 1_000_000) {
+            held.edge.arrived(0, frame);
         }
         inputs.extend(held.edge.inputs(now_ns));
         for input in inputs {

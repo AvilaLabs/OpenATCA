@@ -1,9 +1,11 @@
-//! The operated console with a simulated neighbouring facility (`--simulated-neighbour`, OA-IFC-034):
+//! The operated console with a neighbouring facility, simulated (`--simulated-neighbour`, OA-IFC-034)
+//! or another engine of the host (`--neighbour`, OA-IFC-037):
 //! the exchange is in the input log and replays to the same evidence, and a session without the
 //! option has no record of one.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use oa_regional_session::cli::{synthetic_model, ModelSource};
+use oa_regional_session::operator::neighbour::option;
 use oa_regional_session::operator::{
     parse_args, replay_input_log_with_files, run_script_session_with_files, ConsoleFiles,
 };
@@ -28,8 +30,14 @@ fn run(
     let script = dir.join("script");
     fs::write(&script, lines).unwrap();
     let log = dir.join(format!("{name}.oalog"));
+    // A comma and a directory make it another engine.
+    let key = match neighbour.map(|text| text.matches(',').count()) {
+        Some(2) => "--neighbour",
+        _ => "--simulated-neighbour",
+    };
+    let neighbour = neighbour.map(|text| option(key, text)).transpose()?;
     let files = ConsoleFiles {
-        simulated_neighbour: neighbour,
+        neighbour: neighbour.as_ref(),
         ..ConsoleFiles::default()
     };
     run_script_session_with_files(
@@ -157,13 +165,13 @@ fn a_controller_of_the_console_hands_a_flight_to_the_neighbour() {
 fn a_simulated_exchange_is_refused_at_a_display_without_a_log_and_in_a_replay() {
     let parse = |line: &str| {
         let args: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
-        parse_args(&args).map(|options| options.simulated_neighbour)
+        parse_args(&args).map(|options| options.neighbour)
     };
     let script = "--input i --out o --synthetic-model --script s";
     let taken = parse(&format!(
         "{script} --input-log l --simulated-neighbour {NEIGHBOUR}"
     ));
-    assert_eq!(taken.unwrap().as_deref(), Some(NEIGHBOUR));
+    assert!(taken.unwrap().is_some());
     let device =
         "--input i --out o --synthetic-model --drm d --tty t --connector 1 --input-device e";
     for (line, said) in [
@@ -183,8 +191,50 @@ fn a_simulated_exchange_is_refused_at_a_display_without_a_log_and_in_a_replay() 
             format!("--synthetic-model --replay-log l --simulated-neighbour {NEIGHBOUR}"),
             "takes the neighbour from the log",
         ),
+        (
+            format!("{script} --input-log l --neighbour {NEIGHBOUR}"),
+            "THEIRS=CODE,DIRECTORY",
+        ),
+        (
+            format!("--out o --synthetic-model --script s --training t --input-log l --neighbour {NEIGHBOUR},d"),
+            "training traffic is not real",
+        ),
     ] {
         let refused = parse(&line).unwrap_err();
         assert!(refused.contains(said), "{line}: {refused}");
     }
+}
+
+// Another engine of the host: the console takes its socket, sends the neighbour the request to open
+// and runs with nobody there. A directory that is not there is refused before the session starts.
+// REQ: OA-IFC-037
+#[test]
+fn a_console_with_another_engine_for_a_neighbour_sends_to_its_socket_and_its_log_replays() {
+    use std::os::unix::net::UnixDatagram;
+    let dir = std::env::temp_dir().join(format!("oa-console-wire-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let wires = dir.join("wires");
+    fs::create_dir(&dir).unwrap();
+    let neighbour = format!("{NEIGHBOUR},{}", wires.display());
+    let refused = session(&dir, "missing", Some(&neighbour)).unwrap_err();
+    assert!(refused.contains("a directory of this user"), "{refused}");
+    fs::create_dir_all(wires.join("neighbours")).unwrap();
+    let theirs = UnixDatagram::bind(wires.join("neighbours/KZDC.sock")).unwrap();
+    theirs.set_nonblocking(true).unwrap();
+    let live = session(&dir, "local", Some(&neighbour)).unwrap();
+    assert!(live.contains("neighbour link opened"), "{live}");
+    assert!(!live.contains("neighbour frame"), "nobody answered: {live}");
+    let mut frame = [0u8; 256];
+    let len = theirs.recv(&mut frame).expect("a request to open");
+    let asked = oa_ifc::decode(frame.get(..len).unwrap()).expect("a message");
+    assert_eq!(asked.body.kind(), oa_ifc::Kind::LinkRequest);
+    replay_input_log_with_files(
+        &dir.join("local.oalog"),
+        &model(&dir),
+        Some(&evidence(&dir, "local")),
+        None,
+        &ConsoleFiles::default(),
+    )
+    .expect("the replay matches");
+    fs::remove_dir_all(&dir).unwrap();
 }

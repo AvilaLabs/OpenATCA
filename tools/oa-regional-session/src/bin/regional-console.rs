@@ -35,7 +35,7 @@ fn main() {
             power_status: options.power_status.as_deref(),
             scope: options.scope,
             training: options.training.as_deref(),
-            simulated_neighbour: options.simulated_neighbour.as_deref(),
+            neighbour: options.neighbour.as_ref(),
         };
         match options.mode {
             oa_regional_session::operator::ConsoleMode::Script(script) => {

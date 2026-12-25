@@ -33,19 +33,20 @@
 //! ([`Interfacility::settle_handoff`]); a restated or refused operation does not end it, and a
 //! difference that outlives the controller's word is told again.
 //!
-//! A flight plan cannot be put in the table from here, so a neighbour that sends one is told it is
-//! not taken.
+//! No flight plan is put in the table from here: a neighbour's plan confirms a flight the table has,
+//! and any other is refused.
 //!
 //! The table's answer is the answer: an operation it refuses, by its adapter or by the table
 //! itself, is counted, told to our controller and never acknowledged to the neighbour as done.
 //!
 //! In a session every call of the bridge is an input of the log ([`logged`]), and frames come and go
-//! by the queues of [`Edge`]. No transport is connected.
+//! by the queues of [`Edge`], from and to another engine of the host by [`LocalWire`].
 
 mod check;
 mod clock;
 mod edge;
 mod find;
+mod local_wire;
 pub mod logged;
 pub mod neighbour_entry;
 mod notices;
@@ -57,6 +58,7 @@ mod units;
 
 use self::check::Check;
 pub use self::edge::{Edge, MAX_FRAMES_A_STEP, MAX_WAITING};
+pub use self::local_wire::LocalWire;
 pub use self::logged::{NeighbourInput, Neighbours};
 pub use self::neighbour_entry::{NeighbourAction, NeighbourCommand, NeighbourOp};
 pub use self::notices::{ControllerNotice, MAX_NOTICES};

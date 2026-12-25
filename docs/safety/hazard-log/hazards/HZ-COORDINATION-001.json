@@ -87,7 +87,8 @@
     "OA-IFC-033",
     "OA-IFC-034",
     "OA-IFC-035",
-    "OA-IFC-036"
+    "OA-IFC-036",
+    "OA-IFC-037"
   ],
   "source_refs": [
     {
@@ -1358,6 +1359,16 @@
       "requirement_id": "OA-IFC-036",
       "file": "tools/oa-regional-session/tests/interfacility_session.rs",
       "test_name": "a_handoff_the_lost_link_ended_is_told_on_the_frame_for_two_minutes"
+    },
+    {
+      "requirement_id": "OA-IFC-037",
+      "file": "tools/oa-regional-session/tests/interfacility_wire.rs",
+      "test_name": "a_socket_is_taken_from_a_dead_engine_and_never_from_one_that_lives"
+    },
+    {
+      "requirement_id": "OA-IFC-037",
+      "file": "tools/oa-regional-session/tests/interfacility_wire.rs",
+      "test_name": "a_flight_is_handed_from_one_engine_to_another_over_the_wire"
     },
     {
       "requirement_id": "OA-IFC-001",

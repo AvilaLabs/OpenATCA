@@ -1,6 +1,6 @@
 //! The edge of the session toward its neighbours: what has arrived waits here for the next cutoff,
-//! and what the bridge wants sent waits for its record to be on disk (OA-IFC-034). In process; no
-//! socket is opened here.
+//! and what the bridge wants sent waits for its record to be on disk (OA-IFC-034). No socket is
+//! opened here.
 
 use super::NeighbourInput;
 use std::collections::VecDeque;

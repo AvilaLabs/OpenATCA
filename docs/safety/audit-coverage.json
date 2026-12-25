@@ -885,9 +885,9 @@
       "reason": "The person is at the other facility and its system records them. No program of this repository opens such a link today; the adapters and the replay use it. A program that does needs its own row."
     },
     {
-      "name": "simulated_neighbour",
+      "name": "neighbour",
       "class": "RECORDED",
-      "what": "A console started with --simulated-neighbour, in a script or a training session: a simulated facility offers handoffs and point-outs and answers ours.",
+      "what": "A console started with a neighbouring facility, another engine of the host (--neighbour) or a simulated one (--simulated-neighbour, in a script or a training session): it offers handoffs and point-outs and answers ours.",
       "file": "tools/oa-regional-session/src/operator_neighbour.rs",
       "function": "start_neighbour",
       "inputs": [
@@ -900,6 +900,7 @@
       ],
       "options": {
         "console": [
+          "--neighbour",
           "--simulated-neighbour"
         ]
       },
@@ -908,7 +909,7 @@
       "named": "the operating system's user who started it",
       "on_failure": "The session does not start, and says that its start could not be recorded.",
       "test": "tools/oa-regional-session/tests/operator_neighbour.rs::a_console_with_a_simulated_neighbour_logs_the_exchange_and_its_log_replays",
-      "reason": "A live session at a display refuses the option. What the neighbour does is no action of a person here: it is logged and a replay repeats it. Our controller's entries to it are neighbour_entry."
+      "reason": "A live session at a display refuses the simulated one. What the neighbour does is no action of a person here: it is logged and a replay repeats it. Our controller's entries to it are neighbour_entry."
     },
     {
       "name": "neighbour_entry",

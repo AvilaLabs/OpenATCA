@@ -4,7 +4,7 @@
 #[path = "operator_begin.rs"]
 mod begin;
 #[path = "operator_neighbour.rs"]
-mod neighbour;
+pub mod neighbour;
 #[path = "operator_refusals.rs"]
 mod refusals;
 #[path = "operator_served.rs"]
@@ -245,8 +245,8 @@ pub struct ConsoleOptions {
     /// `--training FILE`: the session is a training session on the scenario in `FILE`, with
     /// simulated traffic and no `--input` (OA-TRN-001, OA-REG-125).
     pub training: Option<PathBuf>,
-    /// `--simulated-neighbour OURS=CODE,THEIRS=CODE` (OA-IFC-034); none has no neighbour.
-    pub simulated_neighbour: Option<String>,
+    /// `--neighbour` or `--simulated-neighbour` (OA-IFC-034, OA-IFC-037); none has no neighbour.
+    pub neighbour: Option<neighbour::NeighbourOption>,
     /// `--scalar-sha256`: hash the frames on the portable rounds, not the SHA extensions, for a run
     /// compared against one on them (OA-SHA-005). It covers the frame digests only: every other
     /// hash is on the portable rounds already.
@@ -276,8 +276,8 @@ pub struct ConsoleFiles<'a> {
     /// The scenario of a training session, as [`ConsoleOptions::training`]; the run's `input` is
     /// then not read.
     pub training: Option<&'a Path>,
-    /// As [`ConsoleOptions::simulated_neighbour`].
-    pub simulated_neighbour: Option<&'a str>,
+    /// As [`ConsoleOptions::neighbour`].
+    pub neighbour: Option<&'a neighbour::NeighbourOption>,
 }
 
 /// A7.2: cold explicit device configuration, checked before device access.
@@ -309,7 +309,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
     let (mut weather_dir, mut weather_mode) = (None, None);
     let (mut acquisition_file, mut power_status, mut scope) = (None, None, None);
     let (mut controllers, mut preferences) = (None, None);
-    let (mut training, mut simulated_neighbour) = (None, None);
+    let (mut training, mut neighbour) = (None, None);
     let (mut scalar_sha256, mut no_sign_in) = (false, false);
     let mut index = 0usize;
     while index < args.len() {
@@ -380,8 +380,8 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
             "--scalar-sha256" if !scalar_sha256 => scalar_sha256 = true,
             "--no-sign-in" if !no_sign_in => no_sign_in = true,
             "--training" if training.is_none() => training = Some(path(&mut index)?),
-            "--simulated-neighbour" if simulated_neighbour.is_none() => {
-                simulated_neighbour = Some(value(&mut index)?.to_owned())
+            "--neighbour" | "--simulated-neighbour" if neighbour.is_none() => {
+                neighbour = Some(neighbour::option(key, value(&mut index)?)?)
             }
             "--scope-size" if scope.is_none() => {
                 scope = Some(parse_scope_size(value(&mut index)?)?)
@@ -441,7 +441,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
         power_status,
         scope,
         training,
-        simulated_neighbour,
+        neighbour,
         scalar_sha256,
     };
     neighbour::admit(&options)?;
@@ -6006,7 +6006,7 @@ pub fn run_script_session_with_files(
     )?;
     runner.set_aside = started.set_aside;
     runner.trainer = started.trainer;
-    runner.start_neighbour(files.simulated_neighbour)?;
+    runner.start_neighbour(files.neighbour)?;
     runner.start_weather(files.weather, true)?;
     runner.power = files
         .power_status
@@ -6356,7 +6356,7 @@ pub fn run_device_session(
     };
     runner.set_aside = started.set_aside;
     runner.trainer = started.trainer;
-    runner.start_neighbour(files.simulated_neighbour)?;
+    runner.start_neighbour(files.neighbour)?;
     // A live console never waits for the reading thread.
     runner.start_weather(files.weather, false)?;
     runner.power = Some(crate::power_status::PowerWatch::new(

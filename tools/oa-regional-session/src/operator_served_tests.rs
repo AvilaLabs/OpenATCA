@@ -453,8 +453,10 @@ fn link_up(mut session: Session) -> Session {
                   FLIGHT\tBEACON\t4123\n";
     let text = long_recording(40).replace(named, &format!("{named}{beacon}"));
     session.feed = batches(&text).into_iter();
-    let neighbour = Some("KZMP=ZMP,KZDC=ZDC");
-    session.served.runner.start_neighbour(neighbour).unwrap();
+    let neighbour =
+        crate::operator::neighbour::option("--simulated-neighbour", "KZMP=ZMP,KZDC=ZDC").unwrap();
+    let runner = &mut session.served.runner;
+    runner.start_neighbour(Some(&neighbour)).unwrap();
     for _ in 0..6 {
         session.cutoff(&[]);
     }
