@@ -23,8 +23,10 @@
 //! Every adoption and retirement is written to a bounded record ([`AdoptRecord`]) that the
 //! caller reads with [`fusion_adoptions`].
 
+use super::bytes::{read_list, record, write_list, Field};
 use super::*;
 use crate::applied::AppliedSource;
+use oa_field_codec::{CodecError, Dec, Enc};
 
 use crate::fusion_params::{
     ADOPT_ADSB_AGE_NS, ADOPT_ALT_FT, ADOPT_CHI2, ADOPT_CODE_AGE_NS, ADOPT_LOG_MAX, ADOPT_MAX_M,
@@ -90,6 +92,48 @@ pub(super) struct AdoptState {
     /// name the old key. At most [`ADOPT_RENAMES_MAX`]; a bucket that has taken that many refuses
     /// the next.
     renames: Vec<(u32, u32)>,
+}
+
+record! { AdoptPair { radar_key, addr, n, first_ns, last_ns } }
+record! { AddrOffer { radar_key, addr, t_ns } }
+
+impl AdoptState {
+    pub(super) fn write(&self, enc: &mut Enc) -> Result<(), CodecError> {
+        let AdoptState {
+            pairs,
+            offers,
+            log,
+            // A repeat is taken in a pass that does not begin a bucket, on what the last one left.
+            scans_left,
+            reads_left,
+            renames,
+        } = self;
+        write_list(pairs, ADOPT_PAIRS_MAX, "fusion.adopt_pairs", enc)?;
+        write_list(offers, ADOPT_PAIRS_MAX, "fusion.adopt_offers", enc)?;
+        write_list(log, ADOPT_LOG_MAX, "fusion.adopt_log", enc)?;
+        write_list(renames, ADOPT_RENAMES_MAX, "fusion.adopt_renames", enc)?;
+        (*scans_left, *reads_left).write(enc);
+        Ok(())
+    }
+
+    pub(super) fn read(&mut self, dec: &mut Dec<'_>) -> Result<(), CodecError> {
+        read_list(&mut self.pairs, ADOPT_PAIRS_MAX, "fusion.adopt_pairs", dec)?;
+        read_list(
+            &mut self.offers,
+            ADOPT_PAIRS_MAX,
+            "fusion.adopt_offers",
+            dec,
+        )?;
+        read_list(&mut self.log, ADOPT_LOG_MAX, "fusion.adopt_log", dec)?;
+        read_list(
+            &mut self.renames,
+            ADOPT_RENAMES_MAX,
+            "fusion.adopt_renames",
+            dec,
+        )?;
+        (self.scans_left, self.reads_left) = Field::read(dec)?;
+        Ok(())
+    }
 }
 
 pub(super) fn adopt_state_new() -> AdoptState {

@@ -8,7 +8,9 @@
 //! [`fusion_check_events`] and [`fusion_clear_check_events`] after each advance. An event that
 //! does not fit is counted in [`fusion_check_events_lost`], never dropped silently.
 
+use super::bytes::{read_list, same, write_list, Field};
 use super::*;
+use oa_field_codec::{CodecError, Dec, Enc};
 
 /// One thing the fusion applied. Plain data (A1); A7.2: 80 bytes, held in one table reserved at
 /// start.
@@ -37,6 +39,24 @@ pub(super) struct CheckEvents {
     events: Vec<CheckEvent>,
     capacity: usize,
     lost: u64,
+}
+
+impl CheckEvents {
+    pub(super) fn write(&self, enc: &mut Enc) -> Result<(), CodecError> {
+        let CheckEvents {
+            events,
+            capacity,
+            lost,
+        } = self;
+        (*capacity, *lost).write(enc);
+        write_list(events, *capacity, "fusion.check_events", enc)
+    }
+
+    pub(super) fn read(&mut self, dec: &mut Dec<'_>) -> Result<(), CodecError> {
+        same(self.capacity, "fusion.check_events", dec)?;
+        self.lost = dec.u64()?;
+        read_list(&mut self.events, self.capacity, "fusion.check_events", dec)
+    }
 }
 
 /// Turns the record on with room for `capacity` events, reserved now. Calling it again replaces

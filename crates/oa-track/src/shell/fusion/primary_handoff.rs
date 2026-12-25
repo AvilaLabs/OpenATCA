@@ -5,7 +5,9 @@
 //! candidate used it. One a candidate used waits until the candidate has become a track, and then
 //! it is never handed over, or until the candidate can no longer become one.
 
+use super::bytes::{read_list, record, write_list, Field};
 use super::*;
+use oa_field_codec::{CodecError, Dec, Enc};
 
 /// Limit: plots waiting for the caller. More are counted and dropped.
 pub const UNTAKEN_MAX: usize = 16_384;
@@ -67,6 +69,23 @@ fn give(ready: &mut Vec<Untaken>, lost: &mut u64, plot: Untaken) {
         ready.push(plot);
     } else {
         *lost += 1;
+    }
+}
+
+record! { Held { plot, toa_ns, lat_e7, lon_e7, taken } }
+
+impl Handoff {
+    pub(super) fn write(&self, enc: &mut Enc) -> Result<(), CodecError> {
+        let Handoff { ready, held, lost } = self;
+        lost.write(enc);
+        write_list(ready, UNTAKEN_MAX, "fusion.untaken", enc)?;
+        write_list(held, HELD_MAX, "fusion.held_plots", enc)
+    }
+
+    pub(super) fn read(&mut self, dec: &mut Dec<'_>) -> Result<(), CodecError> {
+        self.lost = Field::read(dec)?;
+        read_list(&mut self.ready, UNTAKEN_MAX, "fusion.untaken", dec)?;
+        read_list(&mut self.held, HELD_MAX, "fusion.held_plots", dec)
     }
 }
 

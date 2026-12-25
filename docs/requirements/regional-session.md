@@ -1485,20 +1485,30 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Hazard.** HZ-DISPLAY-004.
   - **Tests.** `tools/oa-regional-session/src/entry_wait_tests.rs`, `tools/oa-regional-session/src/frame_hold_tests.rs`,
     `crates/oa-display-stream/tests/stream.rs` (`a_display_is_told_how_many_frames_the_engine_held_and_never_sent`).
-- **OA-REG-158** The state of the radar fusion's core tables is read back as tables that do with every later plot
-  what the written ones do. It is a part of a session state.
+- **OA-REG-158** The state of the radar fusion is read back into a fusion made with the same configuration and radars,
+  which then does with every later plot and report what the written one does. It is a part of a session state.
   - **Written.** A radar's registration estimate with its suspect state and reference slots; a track's code runs; a
     track's per-radar plot histories, its rejected-plot runs and the pair calibrations; a keyed table with each entry in
     its slot; the pool of primary paths with the order of its free slots and each radar's drift samples; the counts of
-    the CAT048 and multilateration inputs. Every type is taken apart with no `..`.
+    the CAT048 and multilateration inputs. Of the fusion itself: its tracker, the queues of reports and plots still
+    waiting, the tables of keys, codes, scans and plots already seen, the radar-split and address-adoption tables, the
+    time alignment, the candidates, the radar-only track records, the counters, and the logs and records a run turns
+    on. Every type is taken apart with no `..`.
   - **Not written.** The configuration, which the reader is given, and what a call clears or fills before it reads it.
   - **Refused**, by field name: a size that is not the one the reader's configuration gives or that is over a table's
-    bound, a slot or a link outside the table, an unknown tag, and bytes that end inside a field.
+    bound, a registration made for another scan period, calibrations judged on another threshold near a radar than the
+    reader's run sets, a radar of another sensor number or period, another configuration or setting of the run (code
+    separation, radar split, address adoption, time alignment, a record's room), a slot or a link outside the table, an
+    unknown tag, and bytes that end inside a field. The writer refuses a table over the reader's bound. A refused read
+    leaves the fusion partly read, to be thrown away.
+  - **Compared, not the whole of a radar.** A radar's place and error figures are not in the state: the reader is
+    given the same ones.
   - **Limits.** As OA-REG-150: nothing is put on disk and nothing resumes from these bytes. No session writes them yet:
     a session with radar still has no state.
   - **Source.** Ours.
   - **Tests.** `crates/oa-track/src/core/registration/bytes.rs`, `crates/oa-track/src/core/code_conflict/bytes.rs`,
     `crates/oa-track/src/core/radar_split/bytes.rs`, `crates/oa-track/src/core/fixed_map/bytes.rs`,
+    `crates/oa-track/src/shell/fusion/bytes_tests.rs`,
     `crates/oa-track/src/core/primary/bytes.rs`, `crates/oa-track/src/core/wam/bytes.rs`,
     `crates/oa-track/src/core/cat048/bytes.rs`.
 - **OA-REG-105** A session with radar fusion (OA-REG-098) checks each ADS-B position against the radar's plots of the

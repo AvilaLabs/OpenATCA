@@ -52,8 +52,8 @@ impl RegState {
             refs,
             // Written from the slots by each agreement test before it reads them.
             scratch: _,
-            // The scan period's, which the reader's estimator was made with.
-            stale_ns: _,
+            // The scan period's: the reader's must be the same.
+            stale_ns,
             cs_r,
             cs_a,
             cs_n,
@@ -62,6 +62,7 @@ impl RegState {
             cs_var_r,
             cs_var_a,
         } = self;
+        enc.i64(*stale_ns);
         for value in [range_m, var_range_m2, az_deg, var_az_deg2] {
             enc.f64(*value);
         }
@@ -135,6 +136,7 @@ impl RegState {
     /// Reads what [`RegState::encode`] wrote into an estimator made with the same slots and scan
     /// period.
     pub fn decode(&mut self, dec: &mut Dec<'_>) -> Result<(), CodecError> {
+        refuse_unless(dec.i64()? == self.stale_ns, "registration.scan")?;
         [
             self.range_m,
             self.var_range_m2,
@@ -367,6 +369,8 @@ mod tests {
         assert!(r.used > 0);
         let other = read(&written, reg_new_with(8, 4 * S));
         assert_eq!(other.err(), Some(CodecError::BadValue("registration.refs")));
+        let other = read(&written, reg_new_with(16, 5 * S));
+        assert_eq!(other.err(), Some(CodecError::BadValue("registration.scan")));
         let cut = written.len() - 1;
         let refused = read(&written[..cut], made());
         assert_eq!(refused.err(), Some(CodecError::Truncated));

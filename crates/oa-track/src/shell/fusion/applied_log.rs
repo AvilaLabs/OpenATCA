@@ -10,9 +10,11 @@
 //! still true; the session's altitudes stand on purpose, since without them no aircraft would have
 //! a terrain warning, and the loss is counted there.
 
+use super::bytes::{read_list, same, write_list, Field};
 use super::*;
 use crate::applied::{report_effect, AppliedReport, AppliedSource, ReportedAltitude, TrackChange};
 use crate::types::{TrackerStats, M_LOW_QUALITY, NONE_I32};
+use oa_field_codec::{CodecError, Dec, Enc};
 
 /// The table and its loss count. A7.2: cold struct (one per fusion that has the record on).
 #[derive(Debug)]
@@ -20,6 +22,24 @@ pub(super) struct AppliedLog {
     changes: Vec<TrackChange>,
     capacity: usize,
     lost: u64,
+}
+
+impl AppliedLog {
+    pub(super) fn write(&self, enc: &mut Enc) -> Result<(), CodecError> {
+        let AppliedLog {
+            changes,
+            capacity,
+            lost,
+        } = self;
+        (*capacity, *lost).write(enc);
+        write_list(changes, *capacity, "fusion.applied", enc)
+    }
+
+    pub(super) fn read(&mut self, dec: &mut Dec<'_>) -> Result<(), CodecError> {
+        same(self.capacity, "fusion.applied", dec)?;
+        self.lost = dec.u64()?;
+        read_list(&mut self.changes, self.capacity, "fusion.applied", dec)
+    }
 }
 
 /// Turns the record on with room for `capacity` changes, reserved now. Calling it again replaces

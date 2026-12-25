@@ -6,8 +6,7 @@ use oa_field_codec::{refuse_unless, CodecError, Dec, Enc};
 
 // The caller writes and reads each entry itself: core takes no callback from the shell (B5).
 // Within the crate, whose shell holds the tables, so that no generic item is added to what the
-// core offers (B5); the fusion's codec, which calls these, is not written yet.
-#[cfg_attr(not(test), allow(dead_code))]
+// core offers (B5).
 impl<K: TableKey, V: Copy> FixedMap<K, V> {
     /// Appends the table's size and counts; the caller appends each of [`FixedMap::placed`] after
     /// them. A table of more than `max_slots` slots, which no reader of the same configuration

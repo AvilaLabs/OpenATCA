@@ -383,7 +383,8 @@ fn filter_decode(dec: &mut Dec<'_>) -> Result<Filter, CodecError> {
     })
 }
 
-fn measurement_encode(m: &Measurement, enc: &mut Enc) {
+/// Appends a report, for a layer above that holds reports of its own.
+pub fn measurement_encode(m: &Measurement, enc: &mut Enc) {
     let Measurement {
         toa_ns,
         pos_cov_m2,
@@ -421,7 +422,11 @@ fn measurement_encode(m: &Measurement, enc: &mut Enc) {
     enc.f32(*vel_lag_s);
 }
 
-fn measurement_decode(dec: &mut Dec<'_>) -> Result<Measurement, CodecError> {
+/// Reads what [`measurement_encode`] wrote.
+///
+/// # Errors
+/// The bytes end before the report does.
+pub fn measurement_decode(dec: &mut Dec<'_>) -> Result<Measurement, CodecError> {
     Ok(Measurement {
         toa_ns: dec.i64()?,
         pos_cov_m2: dec.f32s()?,

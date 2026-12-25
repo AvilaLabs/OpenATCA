@@ -30,10 +30,12 @@
 //! in use is held: it moves when the number is a whole step from it, and is dropped, or its radar
 //! counted among the least late again, only under [`TIME_ALIGN_DEAD_OFF_S`].
 
+use super::bytes::{read_list, read_table, write_list, write_map};
 use super::{fusion_last_adsb_ns, Fusion};
 use crate::fixed_map::FixedMap;
 use crate::params::NS_PER_S;
 use crate::shell::tracker::{tracker_has_key, tracker_predict_checked};
+use oa_field_codec::{refuse_unless, CodecError, Dec, Enc};
 use oa_geo::aeqd::{frame_new, project, unproject};
 use oa_track_core::types::{to_e7, Measurement, OutRow};
 
@@ -91,6 +93,31 @@ pub(super) struct AlignState {
     /// Per track, the plot it took last: the radar, the stamp and the place as it was applied.
     last: FixedMap<u32, (u16, i64, i32, i32)>,
     last_max: usize,
+}
+
+impl AlignState {
+    pub(super) fn write(&self, enc: &mut Enc) -> Result<(), CodecError> {
+        let AlignState {
+            radars,
+            parent,
+            last,
+            // The tracker's track limit.
+            last_max: _,
+        } = self;
+        write_list(radars, radars.len(), "fusion.time_align", enc)?;
+        write_list(parent, radars.len(), "fusion.time_align", enc)?;
+        write_map(last, last.slot_count(), "fusion.time_align", enc)
+    }
+
+    pub(super) fn read(&mut self, dec: &mut Dec<'_>) -> Result<(), CodecError> {
+        let sites = self.radars.len();
+        read_list(&mut self.radars, sites, "fusion.time_align", dec)?;
+        read_list(&mut self.parent, sites, "fusion.time_align", dec)?;
+        let whole = self.radars.len() == sites && self.parent.len() == sites;
+        let known = self.parent.iter().all(|&p| usize::from(p) < sites);
+        refuse_unless(whole && known, "fusion.time_align")?;
+        read_table(&mut self.last, "fusion.time_align", dec)
+    }
 }
 
 /// Turns the time alignment on or off. Off (the default) nothing is carried and the fusion's

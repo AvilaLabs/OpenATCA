@@ -866,7 +866,6 @@ pub struct RadarTrackRec {
 /// The keys one bucket records as ended by a refusal; past it, any plot for a key that is gone is
 /// dropped.
 const ENDED_KEYS_MAX: usize = 8;
-
 /// What is known of a key from ADS-B. A7.2: cold, per-key.
 #[derive(Debug, Clone, Copy)]
 struct KeyInfo {
@@ -14772,7 +14771,8 @@ mod tests {
         assert!(dst.t_ns.iter().all(|t| *t >= late) && !dst.t_ns.is_empty());
     }
 }
-
+mod bytes;
+pub use bytes::{fusion_decode, fusion_encode};
 mod ground_hold;
 pub use ground_hold::{fusion_advance, fusion_advance_with_ground};
 mod check_events;

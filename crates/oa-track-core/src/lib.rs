@@ -46,7 +46,9 @@ mod vfilter;
 pub use filter::{Filter, StoredFilter};
 pub use hfilter::{HFilter, HModel};
 pub use params::RATE_KNOWN_MAX_STD_FPS;
-pub use tracker::state::{tracker_stats_decode, tracker_stats_encode};
+pub use tracker::state::{
+    measurement_decode, measurement_encode, tracker_stats_decode, tracker_stats_encode,
+};
 #[cfg(any(test, feature = "test-hooks"))]
 pub use tracker::tracker_latch_radar_for_test;
 pub use tracker::{

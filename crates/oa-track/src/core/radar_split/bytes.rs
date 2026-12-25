@@ -143,7 +143,8 @@ impl SplitCals {
         self.table_full = dec.u64()?;
         self.later = dec.u32()?;
         self.restarts = dec.u16()?;
-        self.near_centi = dec.u16()?;
+        // A run sets the threshold itself; calibrations judged on another are not taken.
+        refuse_unless(dec.u16()? == self.near_centi, "split.near_chi2")?;
         self.used = dec.len(SPLIT_CAL_PAIRS, "split.pairs")?;
         self.pairs = [FREE_CAL; SPLIT_CAL_PAIRS];
         for pair in self.pairs.iter_mut().take(self.used) {
@@ -372,5 +373,11 @@ mod tests {
         enc.bytes[33] = 2;
         let refused = SplitCals::new().decode(&mut Dec::new(&enc.bytes));
         assert_eq!(refused, Err(CodecError::BadValue("split.pairs")));
+        let mut other = SplitCals::new();
+        other.set_near_chi2(600.0);
+        let mut enc = Enc::new();
+        other.encode(&mut enc);
+        let refused = SplitCals::new().decode(&mut Dec::new(&enc.bytes));
+        assert_eq!(refused, Err(CodecError::BadValue("split.near_chi2")));
     }
 }
