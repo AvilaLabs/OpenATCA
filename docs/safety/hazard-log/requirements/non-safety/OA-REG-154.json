@@ -1,6 +1,0 @@
-{
-  "id": "OA-REG-154",
-  "function": "presentation_state_bytes",
-  "rationale": "Only the load measurement writes and reads the bytes, in memory; no session resumes from them and nothing a controller is shown depends on them.",
-  "register_clause": "What the session holds of its presentation is written as bytes and read back into a session of the same profile, which then makes the frames the written one makes."
-}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-155",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "Surveillance read back other than it was written draws rates, inhibited areas, emergencies or a separation mode that are not those of the engine that is gone."
+}

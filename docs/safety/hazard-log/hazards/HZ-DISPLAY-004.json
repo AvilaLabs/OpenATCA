@@ -1,7 +1,7 @@
 {
   "id": "HZ-DISPLAY-004",
   "function": "traffic_and_safety_status_display",
-  "cause": "A presentation frame does not reach a display, or reaches it late or torn: the stream drops a frame for a display that is slow, a message is cut or is not a frame, a display disconnects, or a browser display reports a frame it has not drawn. The display then shows an older picture, or none, while an alert that is required stands in the frame it did not get. Held down by: a length and kind check on every message before it is read; a bounded queue and a bounded frame for each display, with every frame dropped for a display counted and told to that display with the next frame; no wait of the engine's update for any display; a disconnect read by the same rule as missed reports, so that DISPLAY NOT PRESENTING stands after 4 frames; and a web page that reports only after it has drawn the frame. The engine detects a degraded state (a feed lost, flight data lost, surveillance lost, the tracker failed) and does not publish it as a status, or the display shows other words than the engine's, so the controller is not told what failed. Held down by: a required status for each detected state with the product's own text and a message number, one text in the frame, the display, the message table and the handbook, a drill for each state that follows it to the display's report and to its end, and a conformance scenario recorded from the session after the faults. The main engine is lost and a display on the interface gets nothing, or takes the backup's picture for the main system's. Held down by: an adapter that reads the backup's documented stream and presents its tracks and conflict alert with a status that says whose picture it is, with every field the backup cannot give marked not provided, and a drill that kills the main engine and follows the same display and the kit through the backup's frames. The engine stops publishing (a hung step, a killed process, a dead link or bridge) and nothing in the display notices, so the last picture stays on the screen as if it were live and an entry made there looks accepted. Held down by: a rule in the display, kept by its own monotonic clock and not by the engine, that states the silence with the age of the last frame in a place no other layer can cover, keeps the picture, starts no sound from the old frame, shows an entry made meanwhile as not confirmed, and ends only with a new frame; the same rule in the bridge page; and conformance checks that move the clock the display is given and ask it what it shows. A session is in training and a controller takes its simulated traffic for live, or a live session shows traffic the simulator made, or a training run's traffic or record reaches a live consumer. Held down by: a mode chosen once and written as the first record of the input log, so a replay is in the mode of the run and a later choice is refused; the word TRAINING as the first required status of every frame of a training session and none in a live one; a check that refuses a live input, an output to a live consumer and a live node-network link in training and a simulated input or a word of the pilot in a live session, each with its reason and counted; and a training run's settings, manifest, log name and first record that say what it is.",
+  "cause": "A presentation frame does not reach a display, or reaches it late or torn: the stream drops a frame for a display that is slow, a message is cut or is not a frame, a display disconnects, or a browser display reports a frame it has not drawn. The display then shows an older picture, or none, while an alert that is required stands in the frame it did not get. Held down by: a length and kind check on every message before it is read; a bounded queue and a bounded frame for each display, with every frame dropped for a display counted and told to that display with the next frame; no wait of the engine's update for any display; a disconnect read by the same rule as missed reports, so that DISPLAY NOT PRESENTING stands after 4 frames; and a web page that reports only after it has drawn the frame. The engine detects a degraded state (a feed lost, flight data lost, surveillance lost, the tracker failed) and does not publish it as a status, or the display shows other words than the engine's, so the controller is not told what failed. Held down by: a required status for each detected state with the product's own text and a message number, one text in the frame, the display, the message table and the handbook, a drill for each state that follows it to the display's report and to its end, and a conformance scenario recorded from the session after the faults. The main engine is lost and a display on the interface gets nothing, or takes the backup's picture for the main system's. Held down by: an adapter that reads the backup's documented stream and presents its tracks and conflict alert with a status that says whose picture it is, with every field the backup cannot give marked not provided, and a drill that kills the main engine and follows the same display and the kit through the backup's frames. The engine stops publishing (a hung step, a killed process, a dead link or bridge) and nothing in the display notices, so the last picture stays on the screen as if it were live and an entry made there looks accepted. Held down by: a rule in the display, kept by its own monotonic clock and not by the engine, that states the silence with the age of the last frame in a place no other layer can cover, keeps the picture, starts no sound from the old frame, shows an entry made meanwhile as not confirmed, and ends only with a new frame; the same rule in the bridge page; and conformance checks that move the clock the display is given and ask it what it shows. A session is in training and a controller takes its simulated traffic for live, or a live session shows traffic the simulator made, or a training run's traffic or record reaches a live consumer. Held down by: a mode chosen once and written as the first record of the input log, so a replay is in the mode of the run and a later choice is refused; the word TRAINING as the first required status of every frame of a training session and none in a live one; a check that refuses a live input, an output to a live consumer and a live node-network link in training and a simulated input or a word of the pilot in a live session, each with its reason and counted; and a training run's settings, manifest, log name and first record that say what it is. An engine that takes over, or is started again, begins from a saved state that is torn, is of another run, or lacks something the session held, and goes on with a picture that is not the lost engine's without saying so. Held down by: a digest over the whole state, checked before any of it is read; its version, session rules, adaptation, mode and place in the log held against the run's; every part refused by name when it does not fit; a session with something no part writes given no state at all; tests that a session read back makes the frames and the state of the one written; and the state before it, or the whole log, taken when one is refused.",
   "effect": "A controller may work from a picture that is behind the engine's, or from none, without being told, and may not see an alert that the engine raised.",
   "severity_class": "Catastrophic",
   "severity_status": "engineering_candidate",
@@ -49,6 +49,13 @@
     "OA-REG-133",
     "OA-REG-134",
     "OA-REG-138",
+    "OA-REG-150",
+    "OA-REG-152",
+    "OA-REG-153",
+    "OA-REG-154",
+    "OA-REG-155",
+    "OA-REG-156",
+    "OA-REG-158",
     "OA-REG-151",
     "OA-REG-139",
     "OA-REG-157",
@@ -119,6 +126,10 @@
     {
       "document": "docs/design/POWER_SHED.md",
       "locator": "Part 2: the node network"
+    },
+    {
+      "document": "docs/requirements/regional-session.md",
+      "locator": "OA-REG-150, OA-REG-152 to OA-REG-156 and OA-REG-158"
     }
   ],
   "verification_refs": [
@@ -1061,6 +1072,131 @@
       "requirement_id": "OA-REG-140",
       "file": "tools/oa-regional-measure/tests/serving_cli.rs",
       "test_name": "a_supervised_session_goes_on_by_its_standby_past_a_hang_a_kill_an_order_and_the_supervisors_death"
+    },
+    {
+      "requirement_id": "OA-REG-150",
+      "file": "crates/oa-track-core/src/tracker/state_tests.rs",
+      "test_name": "a_tracker_read_back_does_what_the_written_one_does_at_every_later_report"
+    },
+    {
+      "requirement_id": "OA-REG-150",
+      "file": "crates/oa-track-core/src/tracker/state_tests.rs",
+      "test_name": "bytes_that_do_not_fit_the_tables_are_refused_by_field_name"
+    },
+    {
+      "requirement_id": "OA-REG-152",
+      "file": "crates/oa-flight/src/state_tests.rs",
+      "test_name": "a_table_read_back_writes_the_same_bytes_and_takes_what_follows_the_same_way"
+    },
+    {
+      "requirement_id": "OA-REG-152",
+      "file": "tools/oa-regional-session/src/entry_pending/state_tests.rs",
+      "test_name": "every_part_of_the_table_is_read_back"
+    },
+    {
+      "requirement_id": "OA-REG-152",
+      "file": "tools/oa-regional-session/src/entry_pending/state_tests.rs",
+      "test_name": "what_the_table_holds_and_the_writer_cannot_carry_is_refused_by_name"
+    },
+    {
+      "requirement_id": "OA-REG-153",
+      "file": "crates/oa-ca/src/bytes_tests.rs",
+      "test_name": "conflict_alert_read_back_goes_on_as_the_one_written"
+    },
+    {
+      "requirement_id": "OA-REG-153",
+      "file": "crates/oa-msaw/tests/bytes.rs",
+      "test_name": "the_net_read_back_raises_in_sixty_cycles_what_the_written_one_does"
+    },
+    {
+      "requirement_id": "OA-REG-153",
+      "file": "tools/oa-regional-session/src/final_monitor/bytes_tests.rs",
+      "test_name": "the_final_monitor_read_back_alerts_in_sixty_frames_what_the_written_one_does"
+    },
+    {
+      "requirement_id": "OA-REG-154",
+      "file": "tools/oa-regional-session/src/presentation_state_tests.rs",
+      "test_name": "a_standing_alert_neither_begins_nor_sounds_again_after_the_state"
+    },
+    {
+      "requirement_id": "OA-REG-154",
+      "file": "tools/oa-regional-session/src/presentation_state_tests.rs",
+      "test_name": "a_state_that_does_not_fit_is_refused_by_the_name_of_the_field"
+    },
+    {
+      "requirement_id": "OA-REG-155",
+      "file": "tools/oa-regional-session/src/surveillance/rest_state_tests.rs",
+      "test_name": "the_session_read_back_goes_on_as_the_original_does"
+    },
+    {
+      "requirement_id": "OA-REG-155",
+      "file": "tools/oa-regional-session/src/surveillance/rest_state_tests.rs",
+      "test_name": "a_kind_of_state_not_written_yet_is_refused_by_name"
+    },
+    {
+      "requirement_id": "OA-REG-155",
+      "file": "tools/oa-regional-session/src/surveillance/rest_state_entry_tests.rs",
+      "test_name": "a_session_with_track_entries_read_back_goes_on_as_the_original_does"
+    },
+    {
+      "requirement_id": "OA-REG-155",
+      "file": "tools/oa-regional-session/src/surveillance/rest_state_entry_tests.rs",
+      "test_name": "a_reader_of_another_run_is_refused_by_name"
+    },
+    {
+      "requirement_id": "OA-REG-156",
+      "file": "tools/oa-regional-session/src/session_state_tests.rs",
+      "test_name": "a_state_that_is_not_this_sessions_is_refused_by_name_and_changes_nothing"
+    },
+    {
+      "requirement_id": "OA-REG-156",
+      "file": "tools/oa-regional-session/src/session_state_tests.rs",
+      "test_name": "the_bytes_of_a_fixed_state_have_not_moved_without_the_version"
+    },
+    {
+      "requirement_id": "OA-REG-156",
+      "file": "tools/oa-regional-session/src/session_state_proof_tests.rs",
+      "test_name": "a_new_session_read_from_a_state_goes_on_as_the_one_written"
+    },
+    {
+      "requirement_id": "OA-REG-156",
+      "file": "tools/oa-regional-session/src/standby_state_tests.rs",
+      "test_name": "a_standby_from_a_state_goes_on_as_one_from_the_start"
+    },
+    {
+      "requirement_id": "OA-REG-156",
+      "file": "tools/oa-regional-session/src/standby_state_tests.rs",
+      "test_name": "a_state_that_cannot_be_taken_is_said_and_the_one_before_it_taken"
+    },
+    {
+      "requirement_id": "OA-REG-156",
+      "file": "tools/oa-regional-session/src/input_log_state_file_tests.rs",
+      "test_name": "a_write_ended_at_any_step_leaves_no_state_or_a_whole_one"
+    },
+    {
+      "requirement_id": "OA-REG-158",
+      "file": "tools/oa-regional-session/src/session_state_radar_tests.rs",
+      "test_name": "a_radar_session_read_into_a_fresh_one_goes_on_as_the_written_one"
+    },
+    {
+      "requirement_id": "OA-REG-158",
+      "file": "tools/oa-regional-session/src/session_state_radar_tests.rs",
+      "test_name": "a_radar_state_is_refused_by_a_session_with_other_radars"
+    },
+    {
+      "requirement_id": "OA-REG-158",
+      "file": "tools/oa-regional-session/src/session_state_radar_tests.rs",
+      "test_name": "a_radar_session_is_restarted_from_its_state"
+    },
+    {
+      "requirement_id": "OA-REG-158",
+      "file": "tools/oa-regional-session/src/session_state_radar_tests.rs",
+      "test_name": "a_standby_of_a_radar_session_begins_from_its_state"
+    },
+    {
+      "requirement_id": "OA-REG-158",
+      "file": "crates/oa-track/src/shell/fusion/bytes_tests.rs",
+      "test_name": "a_fusion_read_back_does_what_the_written_one_does"
     }
   ],
   "proof_refs": []

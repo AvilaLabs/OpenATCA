@@ -1,6 +1,0 @@
-{
-  "id": "OA-REG-153",
-  "function": "alert_state_bytes",
-  "rationale": "Only the load measurement writes and reads the bytes, in memory; no session resumes from them and nothing a controller is shown depends on them.",
-  "register_clause": "The state of the alert nets that are written is read back as nets that raise in every later cycle the alerts, events and counts the written ones raise."
-}

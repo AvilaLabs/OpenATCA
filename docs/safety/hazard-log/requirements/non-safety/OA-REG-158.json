@@ -1,6 +1,0 @@
-{
-  "id": "OA-REG-158",
-  "function": "radar_state_bytes",
-  "rationale": "The bytes are a part of a session state (OA-REG-156) and are classified as that is: the log stays the record, and a state that is refused costs the time of a replay.",
-  "register_clause": "The state of the radar fusion is read back into a fusion made with the same configuration and radars, which then does with every later plot and report what the written one does."
-}

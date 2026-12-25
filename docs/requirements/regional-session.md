@@ -1196,13 +1196,13 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Caller.** `regional-scale-load --recovery` writes the tracker of the run after its last cutoff, reads it back and
     writes it again, and reports `tracker_state_bytes`, `tracker_encode_ms` and `tracker_decode_ms`. Two encodings
     that differ are a mismatch and exit 1.
-  - **Limits.** Nothing is put on disk and nothing resumes from these bytes: a restart still replays the log. The bytes
-    carry no version, configuration or digest, so a reader given another configuration with the same table sizes would
-    take them; the state file that holds them has to check that. A field whose value the tables do not bound (a time, a
+  - **Limits.** The bytes carry no version, configuration or digest, so a reader given another configuration with the
+    same table sizes would take them; the whole state (OA-REG-156), in which a standby and a restart read them, checks
+    that. A field whose value the tables do not bound (a time, a
     count, a filter's number) is taken as written. A NaN is written as the one NaN core code writes, so its sign and
-    payload, which differ between machines and which no core code may read, are not kept. The other parts of a
-    session's state are not written.
+    payload, which differ between machines and which no core code may read, are not kept.
   - **Source.** Ours.
+  - **Hazard.** HZ-DISPLAY-004.
   - **Tests.** `crates/oa-track-core/src/tracker/state_tests.rs`, `crates/oa-field-codec/src/lib.rs`,
     `tools/oa-regional-session/src/scale_recovery_tests.rs`.
 - **OA-REG-151** The log of a session served from two machines, over a link. `oa-log-link` (`tools/oa-log-link`, whose README gives the commands) keeps a
@@ -1275,8 +1275,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Caller.** `regional-scale-load --recovery` writes the flight data of the run after its last cutoff, reads it into
     a new runtime and writes it again, and reports `flight_state_bytes` and `flight_state_ms`. Two encodings that differ
     are a mismatch and exit 1.
-  - **Limits.** Nothing is put on disk and nothing resumes from these bytes. The bytes carry no version or digest of
-    their own, so the file that holds them has to check both. A NAM peer session that has been configured and has
+  - **Limits.** The bytes carry no version or digest of their own: the whole state (OA-REG-156), in which a standby and
+    a restart read them, checks both. A NAM peer session that has been configured and has
     received nothing is not seen by this writer, which reads the runtime alone. The entry chain's position and digest
     are not in the bytes: the file that holds them has to carry them, and the reader's chain has to be at them. The
     scope's brightness, range and profile are the surveillance's and are not set by these bytes. The joins of the last
@@ -1286,6 +1286,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Not written yet.** These bytes are not the whole session. Surveillance and the alerts are parts of their own
     (OA-REG-150, OA-REG-153, OA-REG-155), as is the presentation (OA-REG-154).
   - **Source.** Ours.
+  - **Hazard.** HZ-DISPLAY-004.
   - **Tests.** `crates/oa-flight/src/state_tests.rs`, `tools/oa-regional-session/src/runtime/state_tests.rs`,
     `src/runtime/entry_state_tests.rs`, `src/entry_pending/state_tests.rs`,
     `crates/oa-relief/src/core/signin/state_tests.rs`, `crates/oa-display/src/core/interaction/state_tests.rs`,
@@ -1315,10 +1316,10 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Caller.** `regional-scale-load --recovery` writes each part of the run after its last cutoff, reads it back and
     writes it again, and reports a `<part>_state_bytes` line for each part
     and `alert_state_ms`. Parts that differ are a mismatch and exit 1.
-  - **Limits.** As OA-REG-150: nothing is put on disk, nothing resumes from these bytes, and they carry no version,
-    configuration or digest. Times, counts and addresses are taken as written, and the order of the open alerts is not
+  - **Limits.** As OA-REG-150: the bytes carry no version, configuration or digest, which the whole state checks. Times, counts and addresses are taken as written, and the order of the open alerts is not
     checked.
   - **Source.** Ours.
+  - **Hazard.** HZ-DISPLAY-004.
   - **Tests.** `crates/oa-ca/src/bytes_tests.rs`, `crates/oa-net-state/src/net/bytes.rs`,
     `crates/oa-net-state/src/inhibit/table_tests.rs`, `tools/oa-regional-session/src/scale_recovery_tests.rs`,
     `tools/oa-regional-session/src/surveillance/alert_state/ended_tests.rs`,
@@ -1351,12 +1352,13 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Caller.** `regional-scale-load --recovery` writes the presentation after the last cutoff, reads it back into the
     same runtime and writes it again, and reports `presentation_state_bytes`, `presentation_encode_ms` and
     `presentation_decode_ms`. Two encodings that differ are a mismatch and exit 1.
-  - **Limits.** Nothing is put on disk and nothing resumes from these bytes. A session over one of the bounds has no
+  - **Limits.** A session over one of the bounds has no
     state until it is under them again, and has only the replay of its log. The bytes carry no
     version, profile or digest; the state file that holds them has to check those. What the display's draw of a frame
     holds, from which the engine's own report is made, is not written: until the first draw after a read there is
     none. The tracker, the flights and the alerts are parts of their own (OA-REG-150, OA-REG-152, OA-REG-153).
   - **Source.** Ours.
+  - **Hazard.** HZ-DISPLAY-004.
   - **Tests.** `tools/oa-regional-session/src/presentation_state_tests.rs`, `src/scale_recovery_tests.rs`.
 - **OA-REG-155** What is left of the surveillance beside the tracker and the alert nets is read back as a surveillance
   that makes the same frames at every later cutoff as the one written. It is one part of a session state.
@@ -1385,8 +1387,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     table over its bound, or out of the order its search needs.
   - **Limits.** The altitude table has no size limit, so its length is bounded only by the bytes there are. The order
     of start points, tag points, releases and coast tracks, which is the order they were entered in, is taken as
-    written. Only the load measurement writes and reads these bytes, in memory; no session resumes from them.
+    written.
   - **Source.** Ours.
+  - **Hazard.** HZ-DISPLAY-004.
   - **Tests.** `tools/oa-regional-session/src/surveillance/rest_state_tests.rs`, `src/scale_recovery_tests.rs`,
     `crates/oa-display/src/core/ctl_tools.rs`, `crates/oa-msaw/src/own_rate.rs`,
     `tools/oa-regional-session/src/surveillance/rest_state_entry_tests.rs`, `src/track_control_state_tests.rs`.
@@ -1457,9 +1460,10 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **The last frame.** Which plans each track was joined to, and the flight each track carried, are a part too: a
     tag entry and an emergency mark made before the first cutoff after a read are answered and recorded as in a
     session that never stopped.
-  - **Limits.** A standby (OA-REG-137) and a restart (OA-REG-109) resume from these bytes. A session with radar,
+  - **Limits.** A standby (OA-REG-137) and a restart (OA-REG-109) resume from these bytes. A session with
     neighbours, a NAM peer, weather or a runway pairing is refused by name.
   - **Source.** Ours.
+  - **Hazard.** HZ-DISPLAY-004.
   - **Tests.** `tools/oa-regional-session/src/session_state_tests.rs`, `src/session_state_proof_tests.rs`,
     `src/scale_state_tests.rs`, `src/standby_state_tests.rs`,
     `src/runtime/transaction_tests/emergency_session_tests.rs`.
@@ -1511,6 +1515,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     so a state read with another site file is refused.
   - **Limits.** The radar periods of the paths in the primary returns are not held against the reader's.
   - **Source.** Ours.
+  - **Hazard.** HZ-DISPLAY-004.
   - **Tests.** `crates/oa-track/src/core/registration/bytes.rs`, `crates/oa-track/src/core/code_conflict/bytes.rs`,
     `crates/oa-track/src/core/radar_split/bytes.rs`, `crates/oa-track/src/core/fixed_map/bytes.rs`,
     `crates/oa-track/src/shell/fusion/bytes_tests.rs`,

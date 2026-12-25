@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-158",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "Radar state read back other than it was written corrects the radars with another estimate, applies a waiting plot twice or never, or forgets that a radar is behind, and the tracks shown after a takeover or a restart are not where the lost engine had them."
+}

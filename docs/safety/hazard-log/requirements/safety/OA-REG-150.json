@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-150",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "A tracker read back other than it was written goes on with tracks that are not where the lost engine had them, and an engine that takes over or is started again shows them as the live picture."
+}

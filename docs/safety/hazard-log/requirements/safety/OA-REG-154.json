@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-154",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "A presentation read back other than it was written sounds an alert again or not at all, or shows a sign-in or a waiting entry that is not the one the lost engine had."
+}

@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-152",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "Flight data read back other than it was written leaves an aircraft with another plan, owner, code or handoff than the controllers gave it, and an engine that takes over or is started again shows it as theirs."
+}
