@@ -121,6 +121,7 @@ fn config(args: &Args) -> WholeNasConfig {
         real: args.snapshot.as_ref().map(|snapshot| RealAdaptation {
             snapshot: snapshot.clone(),
             view: ZJX_VIEW,
+            cut: false,
         }),
         pace: args.pace,
         record: Some(args.out.clone()),

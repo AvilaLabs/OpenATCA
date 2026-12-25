@@ -657,3 +657,27 @@ fn a_report_time_outside_2000_to_2100_is_refused_and_counted() {
         PayloadError::BadRecord(4)
     );
 }
+
+// Derivation: report i of the 50 is at 400,000,000 + 1,000 i north and as far west of 90 W. The box
+// holds 10 to 19 on its edges: ten records stay, in order, and the payload decodes as theirs. A box
+// that holds none leaves a payload of no records, and bytes of no payload are left as they are.
+// REQ: OA-MEAS-007
+#[test]
+fn a_payload_cut_to_a_box_holds_the_records_inside_it_edges_included() {
+    let r = sample_rows(50);
+    let mut p = Vec::new();
+    encode_payload(&mut p, &r, 0, 50).unwrap();
+    let box_of_ten = [400_010_000, 400_019_000, -900_019_000, -900_010_000];
+    let mut cut = p.clone();
+    cut_payload(&mut cut, box_of_ten);
+    let mut kept = Reports::default();
+    assert_eq!(decode_payload(&cut, &mut kept).unwrap(), 10);
+    assert_eq!(kept.lat_e7, r.lat_e7[10..20]);
+    assert_eq!(kept.time_ns, r.time_ns[10..20]);
+    cut_payload(&mut p, [0, 1, 0, 1]);
+    assert_eq!(p.len(), PAYLOAD_HEADER_LEN);
+    assert_eq!(decode_payload(&p, &mut Reports::default()).unwrap(), 0);
+    let mut other = b"not a payload".to_vec();
+    cut_payload(&mut other, box_of_ten);
+    assert_eq!(other, b"not a payload");
+}

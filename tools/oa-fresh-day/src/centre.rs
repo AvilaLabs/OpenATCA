@@ -72,6 +72,11 @@ impl Centre {
         })
     }
 
+    /// The box as latitude least and greatest, then longitude least and greatest.
+    pub fn area(&self) -> [i32; 4] {
+        [self.lat.0, self.lat.1, self.lon.0, self.lon.1]
+    }
+
     /// The code SFDPS gives its copy of a flight (`flight@centre`).
     pub fn feed_code(&self) -> [u8; 4] {
         let mut code = [0; 4];

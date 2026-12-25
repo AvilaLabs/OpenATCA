@@ -1166,6 +1166,14 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   holds less than one that ran on. `all_centres.py` beside the tool runs the centers one after another and prints one
   table for the country; a run with the flight feed alone (`--no-traffic`) says so in that table's heading. Tests: a center by name and its codes, the
   report of another center, the refused package and the refused name.
+  Each feed is read once for all the centers of a run. The comparison takes several centers at once (`--center ID,ID`, a
+  record and a report in a folder of each) and reads the SFDPS, STDDS and ADS-B of their window once. `all_centres.py`
+  splits the SFDPS recording in one reading into one for each center, of the messages that name that center and those
+  that name none, which its session reads; the session's record is that of a run on the whole recording, but for the
+  count of other centers' copies it was not given. A session on a clip of a wider area takes it cut to the center's box
+  as it is read (`--cut-to-center`), so no cut of each center is written; the comparison of such a run takes the same
+  flag, and counts as ADS-B given to the session only what is inside the box. Tests: a payload cut to a box; a frame cut
+  to a center gives the comparison the reports inside its box only.
 
 - **OA-MEAS-008** Each figure of the shadow comparison says on what basis it was made. `independent`: the reference is
   not an input of the session (STDDS records with `adsb` false against our tracks; the STARS association of a plan

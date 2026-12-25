@@ -14,6 +14,11 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+mod days;
+#[cfg(test)]
+use days::stream_normalized_events_limited;
+pub use days::{stream_normalized_events_days, stream_normalized_events_days_marked};
+
 pub const MAX_H2_INPUT_STREAMS: usize = 32;
 pub const MAX_H2_PHYSICAL_INPUT_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 pub const MAX_H2_EXPANDED_INPUT_BYTES: u64 = 64 * 1024 * 1024 * 1024;
@@ -1110,75 +1115,6 @@ pub fn stream_normalized_events(
     stream_normalized_events_days(inputs, receive_window_ns, centre, 1, visit)
 }
 
-/// [`stream_normalized_events`] for a session that reads `days` consecutive days of ADS-B as
-/// one stream, with the caps of one day for each day.
-pub fn stream_normalized_events_days(
-    inputs: &[StreamInput],
-    receive_window_ns: Option<(i64, i64)>,
-    centre: [u8; 4],
-    days: u64,
-    visit: impl FnMut(
-        crate::input::NormalizedEvent,
-        crate::recordings::EventProvenance,
-        &crate::input::RouteTexts,
-    ) -> Result<(), String>,
-) -> Result<NormalizedStreamSummary, String> {
-    stream_normalized_events_days_marked(inputs, receive_window_ns, centre, days, visit, || {})
-}
-
-/// [`stream_normalized_events_days`] that calls `input_end` once every input has been read to its
-/// end (hashed and checked) and before the events the normalizer still holds are handed on. A
-/// caller that times the events it is given uses it to tell the read of the rest of the input
-/// from the work of an event.
-pub fn stream_normalized_events_days_marked(
-    inputs: &[StreamInput],
-    receive_window_ns: Option<(i64, i64)>,
-    centre: [u8; 4],
-    days: u64,
-    visit: impl FnMut(
-        crate::input::NormalizedEvent,
-        crate::recordings::EventProvenance,
-        &crate::input::RouteTexts,
-    ) -> Result<(), String>,
-    input_end: impl FnOnce(),
-) -> Result<NormalizedStreamSummary, String> {
-    stream_normalized_events_limited(
-        inputs,
-        receive_window_ns,
-        centre,
-        H2_LIMITS.for_days(days),
-        NORMALIZED_EVENTS_PER_DAY.saturating_mul(days.max(1)),
-        visit,
-        input_end,
-    )
-}
-
-/// [`stream_normalized_events_days`] under the given caps, so a test can put a cap at a boundary.
-fn stream_normalized_events_limited(
-    inputs: &[StreamInput],
-    receive_window_ns: Option<(i64, i64)>,
-    centre: [u8; 4],
-    limits: Limits,
-    event_cap: u64,
-    visit: impl FnMut(
-        crate::input::NormalizedEvent,
-        crate::recordings::EventProvenance,
-        &crate::input::RouteTexts,
-    ) -> Result<(), String>,
-    input_end: impl FnOnce(),
-) -> Result<NormalizedStreamSummary, String> {
-    if !crate::input::is_valid_centre_code(&centre) {
-        return Err("normalization centre must be a valid padded ASCII alphanumeric code".into());
-    }
-    let mut normalizer = NormalizedStreamState::new(receive_window_ns, centre, visit)?;
-    normalizer.event_cap = event_cap;
-    let recording = stream_oaf_segments_limited(inputs, receive_window_ns, limits, |frame| {
-        normalizer.process_frame(frame)
-    })?;
-    input_end();
-    normalizer.finish(recording)
-}
-
 fn accumulate_adapter_diagnostics(
     source: &mut NormalizedInputCounts,
     adapter: &crate::recordings::RecordedAdapterCounts,
@@ -1309,6 +1245,8 @@ struct NormalizedStreamState<F> {
     event_cap: u64,
     receive_window_ns: Option<(i64, i64)>,
     centre: [u8; 4],
+    /// The box the ADS-B reports are cut to as they are read; `None` takes every report.
+    area: Option<[i32; 4]>,
     sequence_starts: [u64; 2],
     pending_group: Vec<(
         crate::input::NormalizedEvent,
@@ -1353,6 +1291,7 @@ where
             event_cap: NORMALIZED_EVENTS_PER_DAY,
             receive_window_ns,
             centre,
+            area: None,
             sequence_starts: [0; 2],
             pending_group,
             pending_heap,
@@ -1369,8 +1308,11 @@ where
         })
     }
 
-    fn process_frame(&mut self, frame: RecordedFrame) -> Result<(), String> {
+    fn process_frame(&mut self, mut frame: RecordedFrame) -> Result<(), String> {
         let archive_adsb = frame.source == RecordingSource::Adsb;
+        if let Some(area) = self.area.filter(|_| archive_adsb) {
+            oa_adsb::cut_payload(&mut frame.payload, area);
+        }
         // A new frame header is a strict receipt barrier. Drain all earlier ADS-B rows and
         // normalized cutoffs before this frame can contribute quality or phase candidates.
         self.flush_adsb_rows(frame.receipt_ns)?;
@@ -2769,6 +2711,7 @@ mod tests {
             None,
             *b"ZAU1",
             1,
+            None,
             |_, _, _| {
                 seen.set(seen.get() + 1);
                 Ok(())
@@ -2810,11 +2753,14 @@ mod tests {
                 &inputs,
                 None,
                 *b"ZAU1",
-                Limits {
-                    physical_bytes,
-                    ..H2_LIMITS
-                },
-                event_cap,
+                (
+                    Limits {
+                        physical_bytes,
+                        ..H2_LIMITS
+                    },
+                    event_cap,
+                    None,
+                ),
                 |_, _, _| Ok(()),
                 || {},
             )

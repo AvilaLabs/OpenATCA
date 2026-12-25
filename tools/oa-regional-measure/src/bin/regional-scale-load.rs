@@ -29,7 +29,7 @@ use oa_regional_session::stage_clock;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--state-at CUTOFF] [--spare-rebuild LOG [--live] [--lines FILE] [--render]] [--supervise DIR --feed-from UNIX_S [--feed-fast MS CUTOFFS] [--feed-clip FILE FROM_S] [--displays SOCKET [--controllers FILE]] [--render]] [--serve LOG --feed-from UNIX_S [--feed-fast MS CUTOFFS] [--feed-clip FILE FROM_S] [--displays SOCKET [--controllers FILE]] [--render]] [--standby LOG DIR [--feed-from UNIX_S [--feed-fast MS CUTOFFS] [--feed-clip FILE FROM_S] [--displays SOCKET [--controllers FILE]]] [--render]] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO | --inject-tracker-drop FROM,TO,EVERY | --inject-output-failure FROM,TO] [--tag-audit | --tag-audit-strict] [--report-display] [--alert-dump DIR [--alert-rates]] [--ca-preset FILE|synthetic]] | regional-scale-load --whole-nas --clip FILE [--gate] [--memory] [--keep-background-cache] [--msaw-inputs MANIFEST] [--frames-dir DIR [--frames-every N] [--frames-view operational|post]] [--pace] [--snapshot FILE [--center ID]] [--record DIR [--commands DIR [--command-seed N]]] [--safety-digest] [--grade-files [--open-alerts]] [--then FILE ...] [--receive-window START,END] [--memory-series] [--source-interval-ms N] [--daily] [--out DIR] [--from S] [--to S] [--size WxH] [--progress]";
+const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--state-at CUTOFF] [--spare-rebuild LOG [--live] [--lines FILE] [--render]] [--supervise DIR --feed-from UNIX_S [--feed-fast MS CUTOFFS] [--feed-clip FILE FROM_S] [--displays SOCKET [--controllers FILE]] [--render]] [--serve LOG --feed-from UNIX_S [--feed-fast MS CUTOFFS] [--feed-clip FILE FROM_S] [--displays SOCKET [--controllers FILE]] [--render]] [--standby LOG DIR [--feed-from UNIX_S [--feed-fast MS CUTOFFS] [--feed-clip FILE FROM_S] [--displays SOCKET [--controllers FILE]]] [--render]] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO | --inject-tracker-drop FROM,TO,EVERY | --inject-output-failure FROM,TO] [--tag-audit | --tag-audit-strict] [--report-display] [--alert-dump DIR [--alert-rates]] [--ca-preset FILE|synthetic]] | regional-scale-load --whole-nas --clip FILE [--gate] [--memory] [--keep-background-cache] [--msaw-inputs MANIFEST] [--frames-dir DIR [--frames-every N] [--frames-view operational|post]] [--pace] [--snapshot FILE [--center ID [--cut-to-center]]] [--record DIR [--commands DIR [--command-seed N]]] [--safety-digest] [--grade-files [--open-alerts]] [--then FILE ...] [--receive-window START,END] [--memory-series] [--source-interval-ms N] [--daily] [--out DIR] [--from S] [--to S] [--size WxH] [--progress]";
 
 struct Args {
     variants: Vec<LoadVariant>,
@@ -98,6 +98,7 @@ struct Args {
     snapshot: Option<PathBuf>,
     /// The centre of that snapshot; Jacksonville Center when not named.
     center: Option<Centre>,
+    cut_to_center: bool,
     /// A whole-NAS run appends its record (hourly.tsv, updates.csv, margins.csv) to this existing directory as it goes.
     record: Option<PathBuf>,
     /// The daily report mode: nets with nothing to evaluate are written NOT RUN, not failed.
@@ -204,6 +205,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         pace: false,
         snapshot: None,
         center: None,
+        cut_to_center: false,
         record: None,
         daily: false,
         commands: None,
@@ -261,6 +263,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--pace" => out.pace = true,
             "--snapshot" => out.snapshot = Some(path(args.next())?),
             "--center" => out.center = Some(Centre::named(&args.next().unwrap_or_default())?),
+            "--cut-to-center" => out.cut_to_center = true,
             "--daily" => out.daily = true,
             "--commands" => out.commands = Some(path(args.next())?),
             "--command-seed" => out.command_seed = number(args.next())?,
@@ -290,6 +293,9 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     check_options(&out)?;
     if out.center.is_some() && out.snapshot.is_none() {
         return Err("regional-scale-load: --center needs --snapshot FILE".to_string());
+    }
+    if out.cut_to_center && out.center.is_none() {
+        return Err("regional-scale-load: --cut-to-center needs --center ID".to_string());
     }
     if let Some(dir) = &out.frames_dir {
         FramesConfig::new(dir, out.frames_every, out.frames_view.unwrap_or_default())?;
@@ -551,10 +557,10 @@ fn whole_nas(args: &Args) -> ExitCode {
         }
     }
     let config = WholeNasConfig {
-        real: args
-            .snapshot
-            .as_ref()
-            .map(|snapshot| RealAdaptation::new(snapshot.clone(), args.center.unwrap_or_default())),
+        real: args.snapshot.as_ref().map(|snapshot| RealAdaptation {
+            cut: args.cut_to_center,
+            ..RealAdaptation::new(snapshot.clone(), args.center.unwrap_or_default())
+        }),
         pace: args.pace,
         record: args.record.clone(),
         commands: args.commands.as_ref().map(|dir| CommandConfig {
@@ -913,6 +919,18 @@ mod tests {
         assert_eq!(args.center.map(|c| c.id), Some("ZAU"));
         let alone = parse(&["--whole-nas", "--center", "ZAU"]).err().unwrap();
         assert!(alone.contains("--center needs --snapshot"));
+        assert!(!args.cut_to_center);
+        let cut = [
+            "--whole-nas",
+            "--snapshot",
+            "s",
+            "--center",
+            "ZAU",
+            "--cut-to-center",
+        ];
+        assert!(parse(&cut).unwrap().cut_to_center);
+        let none = parse(&["--whole-nas", "--cut-to-center"]).err().unwrap();
+        assert!(none.contains("--cut-to-center needs --center"));
         let unknown = parse(&["--whole-nas", "--snapshot", "s", "--center", "ZZZ"]);
         assert!(unknown.err().unwrap().contains("ZZZ"));
     }

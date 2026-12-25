@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """One recorded window for each en route center, one session a center, and one table for the country.
 
-Each center is run (`regional-scale-load --whole-nas --center`), compared with its own copy of the
-feed (`shadow-compare --center`) and its record deleted; `report.txt` and `differences.tsv` stay
-under --out, which holds FAA data and stays out of the repository. One center runs at a time.
+The SFDPS recording is split in one reading into one for each center, which its session reads
+(`regional-scale-load --whole-nas --center`); the records are then compared together
+(`shadow-compare --center ID,ID`), which reads each feed once, and deleted. `report.txt` and
+`differences.tsv` stay under --out, which holds FAA data and stays out of the repository. One
+process runs at a time.
 With --no-traffic the sessions are given one report of each second of the ADS-B cut, which steps
 them through the window; no figure of aircraft, time, memory or bytes of a center comes from that.
 Needs OPENATCA_DATA.
 """
 import argparse
+import gzip
+import re
 import shutil
 import struct
 import subprocess
@@ -21,6 +25,9 @@ CENTERS = "ZAB ZAU ZBW ZDC ZDV ZFW ZHU ZID ZJX ZKC ZLA ZLC ZMA ZME ZMP ZNY ZOA Z
 HEADER = struct.Struct("<4sBBHQqqI")
 # The ADS-B payload header: magic, record length, reserved, count, reserved.
 PAYLOAD = struct.Struct("<4sHHII")
+
+# The center of a message of the feed.
+CENTRE = re.compile(rb' centre="([A-Z]{3})"')
 
 # The figures of report.txt the table reads, by the start of the output's name.
 FIGURES = {
@@ -55,6 +62,32 @@ def thin(clip, out, start_s):
             kept += body[PAYLOAD.size : PAYLOAD.size + size * count]
             frame = HEADER.pack(magic, kind, flags, reserved, seq, recv, jms, len(kept)) + kept
             sink.write(frame + struct.pack("<I", zlib.crc32(frame)))
+
+
+def split(feed, out, centers, window):
+    """One recording for each center of the frames of the window that name it or no center, in one
+    reading of the feed. Under the name of the recording, in a folder of the center's own."""
+    start, end = (int(t) * 1_000_000_000 for t in window.split(","))
+    sinks = {}
+    for center in centers:
+        (out / center).mkdir(parents=True, exist_ok=True)
+        sinks[center.encode()] = gzip.open(out / center / feed.name, "wb", compresslevel=1)
+    with gzip.open(feed, "rb") as source:
+        while head := source.read(HEADER.size):
+            magic, _, _, _, _, recv, _, length = HEADER.unpack(head)
+            if magic != b"OAF1":
+                raise SystemExit(f"{feed}: not an OAF1 recording")
+            body = source.read(length + 4)
+            if recv >= end:
+                break
+            if recv < start:
+                continue
+            named = set(CENTRE.findall(body))
+            for center, sink in sinks.items():
+                if not named or center in named:
+                    sink.write(head + body)
+    for sink in sinks.values():
+        sink.close()
 
 
 def figures(report):
@@ -144,37 +177,54 @@ def traced(differences):
     return gufis
 
 
-def run_center(a, center, clip):
-    """One session, its comparison, and the record deleted."""
-    record, result = a.records / center, a.out / center
+def run_session(a, center, clip, feed):
+    """The session of one center, its record under --records."""
+    record = a.records / center
     record.mkdir(parents=True)
     snapshot = a.airspace / f"{center.lower()}-{a.release}.snap"
     load = [a.load, "--whole-nas", "--daily", "--clip", clip, "--snapshot", snapshot]
-    load += ["--center", center, "--sfdps", a.sfdps_file, "--receive-window", a.window]
+    load += ["--center", center, "--sfdps", feed, "--receive-window", a.window]
     load += ["--record", record, "--grade-files"]
-    compare = [a.compare, "--run", record, "--adsb", clip, "--sfdps", a.sfdps_dir]
-    compare += ["--center", center]
-    try:
-        with open(a.records / f"{center}.log", "w") as log:
-            subprocess.run(load, check=True, stdout=log, stderr=log)
-            subprocess.run([*compare, "--out", result], check=True, stdout=log, stderr=log)
-            if a.trace:
-                gufis = traced(result / "differences.tsv")
-                if gufis:
-                    with open(a.records / f"{center}.trace", "w") as out:
-                        again = [*compare, "--out", a.records / "unused", "--trace", ",".join(gufis)]
-                        subprocess.run(again, check=True, stdout=out, stderr=log)
-    finally:
-        shutil.rmtree(record)
+    if not a.no_traffic:
+        load.append("--cut-to-center")
+    with open(a.records / f"{center}.log", "w") as log:
+        subprocess.run(load, check=True, stdout=log, stderr=log)
+
+
+def compare(a, centers, clip):
+    """The records of `centers` compared together, each result under --out, and the traces asked."""
+    command = [a.compare, "--adsb", clip, "--sfdps", a.sfdps_dir]
+    if not a.no_traffic:
+        command.append("--cut-to-center")
+    if a.stdds_dir:
+        command += ["--stdds-capture", a.stdds_dir]
+    # One center's record and result are named; several are folders under the two.
+    one = len(centers) == 1
+    run, out = (a.records / centers[0], a.out / centers[0]) if one else (a.records, a.records / "results")
+    with open(a.records / "compare.log", "w") as log:
+        together = [*command, "--center", ",".join(centers), "--run", run, "--out", out]
+        subprocess.run(together, check=True, stdout=log, stderr=log)
+        if not one:
+            for center in centers:
+                shutil.move(out / center, a.out / center)
+            out.rmdir()
+        for center in centers if a.trace else []:
+            gufis = traced(a.out / center / "differences.tsv")
+            if gufis:
+                with open(a.records / f"{center}.trace", "w") as trace:
+                    again = [*command, "--center", center, "--run", a.records / center]
+                    again += ["--out", a.records / "unused", "--trace", ",".join(gufis)]
+                    subprocess.run(again, check=True, stdout=trace, stderr=log)
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--load", required=True, help="the regional-scale-load binary")
     p.add_argument("--compare", required=True, help="the shadow-compare binary")
-    p.add_argument("--clip", required=True, type=Path, help="the ADS-B cut")
-    p.add_argument("--sfdps-file", required=True, help="the SFDPS recording the sessions read")
+    p.add_argument("--clip", required=True, type=Path, help="the ADS-B clip, of the centers or wider")
+    p.add_argument("--sfdps-file", required=True, type=Path, help="the SFDPS recording of the window")
     p.add_argument("--sfdps-dir", required=True, help="the folder of SFDPS the comparator reads")
+    p.add_argument("--stdds-dir", help="the folder of STDDS, when STARS is compared too")
     p.add_argument("--airspace", required=True, type=Path, help="the folder of map packages")
     p.add_argument("--release", default="2026-10-29.v3")
     p.add_argument("--window", required=True, help="receive window, START,END in UTC epoch seconds")
@@ -187,20 +237,31 @@ def main():
     a.records.mkdir(parents=True, exist_ok=True)
     a.out.mkdir(parents=True, exist_ok=True)
     centers = a.centers.split(",")
+    wanted = [c for c in centers if not (a.out / c / "report.txt").is_file()]
     clip = a.clip
     if a.no_traffic:
         clip = a.records / "no-traffic.oaf"
         thin(a.clip, clip, int(a.window.split(",")[0]))
-    failed = []
-    for center in centers:
-        if (a.out / center / "report.txt").is_file():
-            continue
+    split(a.sfdps_file, a.records / "feed", wanted, a.window)
+    failed, ran = [], []
+    for center in wanted:
         try:
-            run_center(a, center, clip)
-            print(f"{center} done", flush=True)
+            run_session(a, center, clip, a.records / "feed" / center / a.sfdps_file.name)
+            ran.append(center)
+            print(f"{center} run", flush=True)
         except (subprocess.CalledProcessError, OSError) as error:
             failed.append(center)
             print(f"{center} failed: {type(error).__name__}, see its log", flush=True)
+    if ran:
+        try:
+            compare(a, ran, clip)
+        except (subprocess.CalledProcessError, OSError) as error:
+            failed += ran
+            print(f"comparison failed: {type(error).__name__}, see compare.log", flush=True)
+    for center in ran:
+        if center not in failed:
+            shutil.rmtree(a.records / center)
+    shutil.rmtree(a.records / "feed", ignore_errors=True)
     text = table(a.out, centers, a.no_traffic)
     (a.out / "country.txt").write_text(text)
     print(text, end="")

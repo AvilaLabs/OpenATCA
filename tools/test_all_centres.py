@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""The split of an SFDPS recording into one for each center (tools/oa-fresh-day/all_centres.py)."""
+import gzip
+import struct
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "oa-fresh-day"))
+import all_centres  # noqa: E402
+
+
+def frame(second, body):
+    head = all_centres.HEADER.pack(b"OAF1", 1, 0, 0, second, second * 1_000_000_000, 0, len(body))
+    return head + body + struct.pack("<I", 0)
+
+
+class SplitTest(unittest.TestCase):
+    # REQ: OA-MEAS-007
+    def test_a_center_gets_the_frames_of_the_window_that_name_it_or_no_center(self):
+        zjx, ztl, both, none = (
+            b'<flight centre="ZJX"/>',
+            b'<flight centre="ZTL"/>',
+            b'<a centre="ZTL"/><b centre="ZJX"/>',
+            b"<status/>",
+        )
+        frames = [frame(9, zjx), frame(10, zjx), frame(11, ztl), frame(12, both), frame(13, none), frame(20, zjx)]
+        with tempfile.TemporaryDirectory() as scratch:
+            feed = Path(scratch) / "scds-sfdps.oaf.gz"
+            with gzip.open(feed, "wb") as sink:
+                sink.write(b"".join(frames))
+            all_centres.split(feed, Path(scratch) / "out", ["ZJX", "ZTL"], "10,20")
+            got = {c: gzip.decompress((Path(scratch) / "out" / c / feed.name).read_bytes()) for c in ("ZJX", "ZTL")}
+        self.assertEqual(got["ZJX"], frames[1] + frames[3] + frames[4])
+        self.assertEqual(got["ZTL"], frames[2] + frames[3] + frames[4])
+
+
+if __name__ == "__main__":
+    unittest.main()

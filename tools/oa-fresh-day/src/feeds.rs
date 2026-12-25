@@ -331,13 +331,14 @@ pub fn ocr_code(text: Option<&[u8]>) -> u8 {
         .map_or(9, |i| u8::try_from(i + 1).unwrap_or(9))
 }
 
-/// The STDDS TAIS records of the window that have a position inside the centre's box.
+/// The STDDS TAIS records of the window that have a position inside the box of each of `centres`,
+/// in the order of `centres`, from one reading of the files.
 pub fn stars_records(
     files: &[PathBuf],
     window: Window,
-    centre: Centre,
-) -> Result<(Vec<Stars>, ReadCounts, oa_stdds::Stats), String> {
-    let mut out = Vec::new();
+    centres: &[Centre],
+) -> Result<(Vec<Vec<Stars>>, ReadCounts, oa_stdds::Stats), String> {
+    let mut out = vec![Vec::new(); centres.len()];
     let (counts, stats) = read_stdds(
         files,
         window,
@@ -345,14 +346,14 @@ pub fn stars_records(
             let (Some(t), Some(lat), Some(lon)) = (r.mrt_time_ms, r.lat_e7, r.lon_e7) else {
                 return;
             };
-            if !centre.holds(lat, lon) {
+            if !centres.iter().any(|c| c.holds(lat, lon)) {
                 return;
             }
             let mut s4 = [0u8; 4];
             for (o, s) in s4.iter_mut().zip(src.iter()) {
                 *o = *s;
             }
-            out.push(Stars {
+            let record = Stars {
                 track: Track {
                     time_ms: t,
                     lat_e7: lat,
@@ -385,7 +386,12 @@ pub fn stars_records(
                     c
                 },
                 ocr: ocr_code(tag_text(text, "ocr")),
-            });
+            };
+            for (centre, of) in centres.iter().zip(out.iter_mut()) {
+                if centre.holds(lat, lon) {
+                    of.push(record);
+                }
+            }
         },
         &mut |_, _| {},
     )?;
@@ -579,11 +585,17 @@ pub struct AdsbTimes {
     pub any_s: Vec<i64>,
 }
 
-/// Reads the clip `path` (an OAF file of ADS-B frames) for the window of report time.
-pub fn adsb_times(path: &Path, window: Window) -> Result<AdsbTimes, String> {
+/// Reads the clip `path` (an OAF file of ADS-B frames) once for the window of report time, into one
+/// [`AdsbTimes`] for each of `areas`: of the reports inside the box, or of all of them when none.
+pub fn adsb_times(
+    path: &Path,
+    window: Window,
+    areas: &[Option<[i32; 4]>],
+) -> Result<Vec<AdsbTimes>, String> {
     let mut file = oa_sealed::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut out = AdsbTimes::default();
+    let mut out = vec![AdsbTimes::default(); areas.len()];
     let mut reports = oa_adsb::Reports::default();
+    let mut inside = Vec::new();
     oa_feed::stream::read_frames(&mut file, &mut |frame| {
         if frame.kind != Kind::Message
             || frame.recv_unix_ns >= window.to_ns
@@ -591,44 +603,65 @@ pub fn adsb_times(path: &Path, window: Window) -> Result<AdsbTimes, String> {
         {
             return;
         }
-        oa_adsb::reports_clear(&mut reports);
-        if oa_adsb::decode_payload(frame.payload, &mut reports).is_err() {
-            return;
-        }
-        for (i, (&icao, &t)) in reports.icao.iter().zip(reports.time_ns.iter()).enumerate() {
-            if !window.contains(t) {
-                continue;
-            }
-            let ms = t.div_euclid(1_000_000);
-            let sec = ms.div_euclid(1000);
-            if out.any_s.last().is_none_or(|l| *l < sec) {
-                out.any_s.push(sec);
-            }
-            out.all.entry(icao).or_default().push(ms);
-            let ground = reports
-                .flags
-                .get(i)
-                .is_some_and(|f| f & oa_adsb::F_GROUND != 0);
-            if ground {
-                out.ground.entry(icao).or_default().push(ms);
-            }
-            if let Some(g) = reports.gs_dkt.get(i).filter(|g| **g != oa_adsb::NONE_U16) {
-                out.gs.entry(icao).or_default().push((ms, *g));
-            }
-            if let Some(t) = reports
-                .track_ddeg
-                .get(i)
-                .filter(|t| **t != oa_adsb::NONE_U16 && **t < 3600)
-            {
-                out.trk.entry(icao).or_default().push((ms, *t));
-            }
-            if reports.squawk.get(i) == Some(&1200) {
-                out.vfr.entry(icao).or_default().push(ms);
-            }
+        for (area, of) in areas.iter().zip(out.iter_mut()) {
+            let payload = match area {
+                Some(area) => {
+                    inside.clear();
+                    inside.extend_from_slice(frame.payload);
+                    oa_adsb::cut_payload(&mut inside, *area);
+                    inside.as_slice()
+                }
+                None => frame.payload,
+            };
+            add_reports(of, payload, window, &mut reports);
         }
     })
     .map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(out)
+}
+
+/// The reports of one frame's payload that fall inside the window, added to `out`.
+fn add_reports(
+    out: &mut AdsbTimes,
+    payload: &[u8],
+    window: Window,
+    reports: &mut oa_adsb::Reports,
+) {
+    oa_adsb::reports_clear(reports);
+    if oa_adsb::decode_payload(payload, reports).is_err() {
+        return;
+    }
+    for (i, (&icao, &t)) in reports.icao.iter().zip(reports.time_ns.iter()).enumerate() {
+        if !window.contains(t) {
+            continue;
+        }
+        let ms = t.div_euclid(1_000_000);
+        let sec = ms.div_euclid(1000);
+        if out.any_s.last().is_none_or(|l| *l < sec) {
+            out.any_s.push(sec);
+        }
+        out.all.entry(icao).or_default().push(ms);
+        let ground = reports
+            .flags
+            .get(i)
+            .is_some_and(|f| f & oa_adsb::F_GROUND != 0);
+        if ground {
+            out.ground.entry(icao).or_default().push(ms);
+        }
+        if let Some(g) = reports.gs_dkt.get(i).filter(|g| **g != oa_adsb::NONE_U16) {
+            out.gs.entry(icao).or_default().push((ms, *g));
+        }
+        if let Some(t) = reports
+            .track_ddeg
+            .get(i)
+            .filter(|t| **t != oa_adsb::NONE_U16 && **t < 3600)
+        {
+            out.trk.entry(icao).or_default().push((ms, *t));
+        }
+        if reports.squawk.get(i) == Some(&1200) {
+            out.vfr.entry(icao).or_default().push(ms);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -745,5 +778,32 @@ mod tests {
             .figures
             .iter()
             .all(|f| !f.classes.contains_key(&out_of_order)));
+    }
+
+    // REQ: OA-MEAS-007
+    #[test]
+    fn a_frame_cut_to_a_center_gives_the_reports_inside_its_box_only() {
+        const AT_NS: i64 = 1_797_532_200_000_000_000;
+        let row = |icao: u32, lat_e7: i32| oa_adsb::Row {
+            time_ns: AT_NS,
+            icao,
+            lat_e7,
+            ..oa_adsb::ROW_EMPTY
+        };
+        let mut reports = oa_adsb::Reports::default();
+        oa_adsb::reports_push(&mut reports, &row(1, 300_000_000));
+        oa_adsb::reports_push(&mut reports, &row(2, 500_000_000));
+        let mut payload = Vec::new();
+        assert!(oa_adsb::encode_payload(&mut payload, &reports, 0, 2).is_ok());
+        let mut cut = payload.clone();
+        oa_adsb::cut_payload(&mut cut, [265_000_000, 353_556_000, -1, 1]);
+        let window = Window {
+            from_ns: AT_NS,
+            to_ns: AT_NS + 1_000_000_000,
+        };
+        let mut got = AdsbTimes::default();
+        add_reports(&mut got, &cut, window, &mut reports);
+        assert_eq!(got.all.keys().collect::<Vec<_>>(), [&1]);
+        assert_eq!(got.any_s, [AT_NS / 1_000_000_000]);
     }
 }

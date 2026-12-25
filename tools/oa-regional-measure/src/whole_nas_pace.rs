@@ -43,6 +43,9 @@ pub struct RealAdaptation {
     pub centre: Centre,
     /// Scope centre latitude and longitude in 1e-7 degree, and the range in whole nautical miles.
     pub view: (i32, i32, u32),
+    /// Whether the ADS-B reports outside the centre's box are dropped as the clip is read, so that
+    /// a clip of a wider area is run as one cut to the box.
+    pub cut: bool,
 }
 
 /// The Jacksonville Center scope: centred on the middle of the area, wide enough for all of it.
@@ -61,7 +64,13 @@ impl RealAdaptation {
             snapshot,
             centre,
             view,
+            cut: false,
         }
+    }
+
+    /// The box the reports are cut to, when the run cuts them.
+    pub fn area(&self) -> Option<[i32; 4]> {
+        self.cut.then(|| self.centre.area())
     }
 
     /// The snapshot's model and hash ([`load_model`]); a package of another centre is refused.

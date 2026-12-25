@@ -134,11 +134,11 @@ mod trace;
 
 pub use archive::{printable, scan_archive, scan_archive_counted, ScanEnd, ScanError, ScanResult};
 pub use frames::{
-    decode_payload, decode_payload_lenient, decode_payload_lenient_with_dropped, encode_payload,
-    frame_ranges, payload_record_count, PayloadCounts, PayloadError, DEFAULT_FRAME_MS,
-    LEGACY_MAX_ROWS, LEGACY_PAYLOAD_MAGIC, LEGACY_RECORD_LEN, MAX_FRAME_MS, MAX_ROWS_PER_FRAME,
-    MIN_FRAME_MS, PAYLOAD_HEADER_LEN, PAYLOAD_MAGIC, PREVIOUS_PAYLOAD_MAGIC, RECORD_LEN,
-    TIME_MAX_NS, TIME_MIN_NS,
+    cut_payload, decode_payload, decode_payload_lenient, decode_payload_lenient_with_dropped,
+    encode_payload, frame_ranges, payload_record_count, PayloadCounts, PayloadError,
+    DEFAULT_FRAME_MS, LEGACY_MAX_ROWS, LEGACY_PAYLOAD_MAGIC, LEGACY_RECORD_LEN, MAX_FRAME_MS,
+    MAX_ROWS_PER_FRAME, MIN_FRAME_MS, PAYLOAD_HEADER_LEN, PAYLOAD_MAGIC, PREVIOUS_PAYLOAD_MAGIC,
+    RECORD_LEN, TIME_MAX_NS, TIME_MIN_NS,
 };
 pub use oa_adsb_model::{
     category_ceiling_kt, category_hard_cap_kt, category_is_reserved, category_observe, is_jump,

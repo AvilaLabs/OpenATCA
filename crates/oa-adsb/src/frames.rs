@@ -361,6 +361,34 @@ fn parse_header(bytes: &[u8]) -> Result<(bool, usize, usize), PayloadError> {
     Ok((legacy, count, rec_len))
 }
 
+/// Drops from a payload the records outside `[lat_min, lat_max, lon_min, lon_max]` (1e-7 degree,
+/// edges included), as a clip cut to that box holds them. A payload whose header does not parse is
+/// left as it is, for the decoder to refuse.
+pub fn cut_payload(payload: &mut Vec<u8>, area: [i32; 4]) {
+    let Ok((_, count, rec_len)) = parse_header(payload) else {
+        return;
+    };
+    let [lat_min, lat_max, lon_min, lon_max] = area;
+    let mut kept = 0u32;
+    let mut end = PAYLOAD_HEADER_LEN;
+    for i in 0..count {
+        let at = PAYLOAD_HEADER_LEN + i * rec_len;
+        let (Some(lat), Some(lon)) = (rd(payload, at + 4), rd(payload, at + 8)) else {
+            return;
+        };
+        let (lat, lon) = (i32::from_le_bytes(lat), i32::from_le_bytes(lon));
+        if (lat_min..=lat_max).contains(&lat) && (lon_min..=lon_max).contains(&lon) {
+            payload.copy_within(at..at + rec_len, end);
+            end += rec_len;
+            kept += 1;
+        }
+    }
+    payload.truncate(end);
+    if let Some(field) = payload.get_mut(8..12) {
+        field.copy_from_slice(&kept.to_le_bytes());
+    }
+}
+
 /// Validates a payload header and exact row envelope without decoding records. Callers can use
 /// the count to charge a finite row budget before entering the per-record decode loop.
 pub fn payload_record_count(bytes: &[u8]) -> Result<usize, PayloadError> {

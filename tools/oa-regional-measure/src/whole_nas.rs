@@ -1407,12 +1407,12 @@ pub fn run_whole_nas_days_with_plans(
     let tally = std::cell::RefCell::new(crate::whole_nas_plans::PlanTally::default());
     let other_owner = std::cell::Cell::new(0u64);
     let mut run = run_whole_nas_events_marked(config, |sink, input_end| {
-        let days = u64::try_from(clips.len()).unwrap_or(u64::MAX);
         stream_normalized_events_days_marked(
             &inputs,
             window_ns,
             centre,
-            days,
+            u64::try_from(clips.len()).unwrap_or(u64::MAX),
+            config.real.as_ref().and_then(RealAdaptation::area),
             |mut event, _provenance, texts| {
                 let owner_change = matches!(
                     event.kind,
