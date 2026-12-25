@@ -4,9 +4,8 @@
 //! independent agreement.
 
 use crate::feeds::Eram;
-use crate::shadow::{
-    callsign, unit_sector, Basis, Class, Difference, Figure, Ours, Report, Table, CENTRE,
-};
+use crate::shadow::{callsign, unit_sector, Basis, Class, Difference, Figure, Ours, Report, Table};
+use crate::shadow_unfed::unfed_class;
 use std::collections::BTreeMap;
 
 /// The record has this long after a message to show what it says.
@@ -16,8 +15,8 @@ const AGAIN_MS: i64 = 60_000;
 /// An offer this long before a completion is the offer of it.
 const OFFERED_BEFORE_MS: i64 = 600_000;
 
-fn is_offer(m: &Eram) -> bool {
-    m.centre == CENTRE
+fn is_offer(m: &Eram, own: [u8; 4]) -> bool {
+    m.centre == own
         && matches!(
             m.handoff_event,
             oa_fixm::HANDOFF_INITIATION | oa_fixm::HANDOFF_UPDATE
@@ -45,11 +44,30 @@ fn again(seen: &mut Vec<(String, i64)>, unit: &str, t_ms: i64) -> bool {
     again
 }
 
-fn miss(report: &mut Report, fig: &mut Figure, m: &Eram, unit: &str) {
-    fig.differ(Class::Unexplained);
+/// A run's session starts cold in the middle of the traffic: what it misses this long after its
+/// first update is counted apart too.
+const COLD_MS: i64 = 900_000;
+
+/// Counts and lists one the record never showed, of the flight `msgs` as `lines` holds it.
+fn miss(
+    report: &mut Report,
+    fig: &mut Figure,
+    (msgs, ours): (&[&Eram], &Table),
+    m: &Eram,
+    unit: &str,
+    cold: &mut u64,
+) {
+    let held = !span(ours.lines_of(m.gufi), m.recv_ms).is_empty();
+    let class = unfed_class(msgs, m, held, ours, report).unwrap_or(Class::Unexplained);
+    fig.differ(class);
+    *cold += u64::from(
+        report
+            .updates_ms
+            .is_some_and(|(first, _)| m.recv_ms < first + COLD_MS),
+    );
     report.list(Difference {
         output: fig.output,
-        class: Class::Unexplained,
+        class,
         time_ms: m.recv_ms,
         key: format!("{:032x} {}", m.gufi, callsign(&m.callsign)),
         detail: format!("event {} unit {unit}", m.handoff_event),
@@ -70,12 +88,14 @@ pub(crate) fn lost_handoffs(
         "handoff offers the center published, shown by our record within 30 s",
         Basis::Consistency,
     );
+    let own = report.centre.feed_code();
     let mut unseen_offer = 0u64;
+    let (mut cold_done, mut cold_offers) = (0u64, 0u64);
     for (gufi, msgs) in flights {
         let lines = ours.lines_of(*gufi);
         let (mut completed, mut offered) = (Vec::new(), Vec::new());
         for (i, m) in msgs.iter().enumerate() {
-            if is_offer(m) {
+            if is_offer(m, own) {
                 let Some(unit) = m.receiving.map(|u| unit_sector(&u)) else {
                     continue;
                 };
@@ -89,7 +109,14 @@ pub(crate) fn lost_handoffs(
                 {
                     offers.agree += 1;
                 } else {
-                    miss(report, &mut offers, m, &unit);
+                    miss(
+                        report,
+                        &mut offers,
+                        (msgs, ours),
+                        m,
+                        &unit,
+                        &mut cold_offers,
+                    );
                 }
                 continue;
             }
@@ -100,7 +127,7 @@ pub(crate) fn lost_handoffs(
             let Some(unit) = m.accepting.map(|u| unit_sector(&u)) else {
                 continue;
             };
-            if !completes || m.centre != CENTRE || again(&mut completed, &unit, m.recv_ms) {
+            if !completes || m.centre != own || again(&mut completed, &unit, m.recv_ms) {
                 continue;
             }
             done.compared += 1;
@@ -110,10 +137,10 @@ pub(crate) fn lost_handoffs(
             }) {
                 done.agree += 1;
             } else {
-                miss(report, &mut done, m, &unit);
+                miss(report, &mut done, (msgs, ours), m, &unit, &mut cold_done);
             }
             let published = msgs.iter().take(i).any(|p| {
-                is_offer(p)
+                is_offer(p, own)
                     && p.receiving.map(|u| unit_sector(&u)).as_ref() == Some(&unit)
                     && m.recv_ms - p.recv_ms < OFFERED_BEFORE_MS
             });
@@ -129,5 +156,8 @@ pub(crate) fn lost_handoffs(
         "completed handoffs whose published offer our record never showed",
         unseen_offer,
     ));
+    let first = "not shown in the first 15 minutes of the run";
+    done.other.push((first, cold_done));
+    offers.other.push((first, cold_offers));
     report.figures.extend([done, offers]);
 }

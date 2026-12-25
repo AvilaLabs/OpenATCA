@@ -6,7 +6,8 @@
 //! (`scds-sfdps-20261124T000105Z-0001.oaf.gz`); a recording that ends before the window, or the
 //! next of which starts before it, is not opened. Every open goes through the sealed guard.
 
-use crate::stdds_extract::{source_files, GzRead, Track, BOX_LAT_E7, BOX_LON_E7};
+use crate::centre::Centre;
+use crate::stdds_extract::{source_files, GzRead, Track};
 use oa_feed::frame::Kind;
 use oa_fixm::{Events, Field};
 use oa_stdds::{new_stats, parse_message, Limits, Message, TaisRecord};
@@ -286,12 +287,7 @@ pub fn read_sfdps(
     Ok((counts, decoder.stats().clone()))
 }
 
-/// The ZJX box test the extract uses.
-pub fn in_box(lat: i32, lon: i32) -> bool {
-    (BOX_LAT_E7.0..=BOX_LAT_E7.1).contains(&lat) && (BOX_LON_E7.0..=BOX_LON_E7.1).contains(&lon)
-}
-
-/// One STDDS TAIS record in the ZJX box with the flight plan it carries. A7.2: cold struct.
+/// One STDDS TAIS record in a centre's box with the flight plan it carries. A7.2: cold struct.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stars {
     pub track: Track,
@@ -335,10 +331,11 @@ pub fn ocr_code(text: Option<&[u8]>) -> u8 {
         .map_or(9, |i| u8::try_from(i + 1).unwrap_or(9))
 }
 
-/// The STDDS TAIS records of the window that have a position inside the ZJX box.
+/// The STDDS TAIS records of the window that have a position inside the centre's box.
 pub fn stars_records(
     files: &[PathBuf],
     window: Window,
+    centre: Centre,
 ) -> Result<(Vec<Stars>, ReadCounts, oa_stdds::Stats), String> {
     let mut out = Vec::new();
     let (counts, stats) = read_stdds(
@@ -348,7 +345,7 @@ pub fn stars_records(
             let (Some(t), Some(lat), Some(lon)) = (r.mrt_time_ms, r.lat_e7, r.lon_e7) else {
                 return;
             };
-            if !in_box(lat, lon) {
+            if !centre.holds(lat, lon) {
                 return;
             }
             let mut s4 = [0u8; 4];

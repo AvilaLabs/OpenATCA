@@ -1143,7 +1143,9 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   another centre (the session keeps only its own), a callsign not in the SFDPS capture, a feed message older than one already received of the session's own centre's copy (the only copy it keeps), a field the decoder refused, an handoff event
   for which no offer naming the unit was published, an offer naming the unit that is in another centre's copy of the flight, a plan that carries no Mode S address in the feed, and an altitude form that is not
   compared. Of the session's own rules, with the driver's count of refusals as evidence in the report: a plan
-  completed, cancelled or dropped on first sight. A class is added only by an amendment of the page that names why it is about the input or a known limit.
+  completed, cancelled or dropped on first sight. Of the run itself: every message of the plan until then ended it and the
+  session held it only later, and a message received after the last update of the run, which the session was never fed.
+  A class is added only by an amendment of the page that names why it is about the input or a known limit.
   The handoff events are read as OA-FLT-088 says the record takes them. Two figures say
   what a sector would miss: the handoffs the session's center completed (an acceptance or a take of control in its own copy,
   one unit told again inside 60 s counted once) that the record did not show within 30 s as the acceptance or the new owner,
@@ -1154,6 +1156,13 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   (no ADS-B against unexplained), our tracks found in the reference (by address, by gate, class by code, cover by altitude band),
   another centre's flight counted apart and a flight the session lacks as a difference, an acceptance with no offer in
   the run, completed handoffs and offers the record never showed, a flight that ended on first sight at the sample, and an angle-only difference settled by the aircraft's own ADS-B track (by address; the arbiter's side counted).
+  A comparison is of one center (`--center`, one of the twenty en route centers of the 48 states, Jacksonville when none
+  is named): only that center's copy of the feed judges the record, and positions are taken inside that center's box.
+  The run takes the same flag and refuses a map package of another center. The two figures of what a sector would miss
+  also count apart what was missed in the first 15 minutes of the run, when a session that started cold in the traffic
+  holds less than one that ran on. `all_centres.py` beside the tool runs the centers one after another and prints one
+  table for the country; a run with the flight feed alone (`--no-traffic`) says so in that table's heading. Tests: a center by name and its codes, the
+  report of another center, the refused package and the refused name.
 
 - **OA-MEAS-008** Each figure of the shadow comparison says on what basis it was made. `independent`: the reference is
   not an input of the session (STDDS records with `adsb` false against our tracks; the STARS association of a plan

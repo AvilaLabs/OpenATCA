@@ -52,8 +52,8 @@ use crate::whole_nas_commands::{chain_safety, CommandConfig, Commands, CommandsR
 use crate::whole_nas_driver::flight_driver_lines;
 use crate::whole_nas_frames::{FrameRow, FrameWriter, FramesConfig, FramesReport};
 use crate::whole_nas_pace::{
-    final_text, hour_line, load_model, margins_rows, parallel_pairs, refused_pair,
-    sample_margin_ns, Pacer, RealAdaptation, HOUR_HEADER, HOUR_UPDATES, MARGINS_HEADER,
+    final_text, hour_line, margins_rows, parallel_pairs, refused_pair, sample_margin_ns, Pacer,
+    RealAdaptation, HOUR_HEADER, HOUR_UPDATES, MARGINS_HEADER,
 };
 use crate::whole_nas_record::DayRecorder;
 use crate::whole_nas_writer::RecordWriter;
@@ -69,8 +69,6 @@ const MAX_WARNING_KINDS: usize = 24;
 const WARNING_KEY_CHARS: usize = 160;
 /// The centre code the clip is normalized and run under, as the other clip runs do.
 const CENTRE: [u8; 4] = *b"ZAU1";
-/// The centre code of a run on a real adaptation snapshot (the Jacksonville Center view).
-const REAL_CENTRE: [u8; 4] = *b"ZJX1";
 /// The scope's size in pixels.
 pub const FRAME_SIZE: (u32, u32) = (1920, 1080);
 /// The 99th percentile of an update may be at most this: half of the one-second update, the
@@ -215,16 +213,13 @@ pub fn whole_nas_runtime_with_pairs(
     profile.reclaim_current_route_by_key = true;
     profile.surveillance.frame_width = size.0;
     profile.surveillance.frame_height = size.1;
-    let (facility, centre_code) = if real.is_some() {
-        ("ZJX", REAL_CENTRE)
-    } else {
-        ("ZAU", CENTRE)
-    };
+    let (facility, centre_code) =
+        real.map_or(("ZAU", CENTRE), |r| (r.centre.id, r.centre.session_code()));
     let (model, snapshot_sha256, view, mut pairs) = match real {
         // A real adaptation: the snapshot's own model and hash, the scope view the run names,
         // and the parallel pairs its landing thresholds hold (row w2-66).
         Some(real) => {
-            let (model, sha) = load_model(&real.snapshot)?;
+            let (model, sha) = real.load()?;
             let pairs = parallel_pairs(&model);
             let (lat, lon, range) = real.view;
             let view = SurveillanceConfig {
@@ -250,7 +245,7 @@ pub fn whole_nas_runtime_with_pairs(
     // named on the error stream; the rest start the monitor.
     let (mut runtime, pairs_used) = loop {
         let text = if real.is_some() {
-            final_text(&pairs)
+            final_text(facility, &pairs)
         } else {
             synthetic_final_adaptation()
         };
@@ -1342,9 +1337,8 @@ pub fn run_whole_nas_file(config: &WholeNasConfig, clip: &Path) -> Result<WholeN
     run_whole_nas_file_with_plans(config, clip, &[], None)
 }
 
-/// The centre code SFDPS gives the flights of Jacksonville Center, and of Chicago Center for a
-/// synthetic run, whose runtime is ZAU1.
-const FLIGHT_CENTRE_ZJX: [u8; 4] = *b"ZJX\0";
+/// The centre code SFDPS gives the flights of Chicago Center, for a synthetic run, whose runtime
+/// is ZAU1.
 const FLIGHT_CENTRE_ZAU: [u8; 4] = *b"ZAU\0";
 
 /// Whether an event goes on to the runtime: a flight event of the centre `flight_centre` is kept
@@ -1404,11 +1398,12 @@ pub fn run_whole_nas_days_with_plans(
         source: RecordingSource::Sfdps,
         path: path.clone(),
     }));
-    let (centre, flight_centre) = if config.real.is_some() {
-        (REAL_CENTRE, FLIGHT_CENTRE_ZJX)
-    } else {
-        (CENTRE, FLIGHT_CENTRE_ZAU)
-    };
+    let (centre, flight_centre) = config
+        .real
+        .as_ref()
+        .map_or((CENTRE, FLIGHT_CENTRE_ZAU), |r| {
+            (r.centre.session_code(), r.centre.feed_code())
+        });
     let tally = std::cell::RefCell::new(crate::whole_nas_plans::PlanTally::default());
     let other_owner = std::cell::Cell::new(0u64);
     let mut run = run_whole_nas_events_marked(config, |sink, input_end| {
@@ -2216,13 +2211,13 @@ mod tests {
         };
         let (own, other) = (*b"ZJX\0", *b"ZAU\0");
         let mut a = flight(own);
-        assert!(keep_own_flight(&mut a, own, REAL_CENTRE));
-        assert_eq!(a.centre, REAL_CENTRE);
+        assert!(keep_own_flight(&mut a, own, *b"ZJX1"));
+        assert_eq!(a.centre, *b"ZJX1");
         let mut b = flight(other);
-        assert!(!keep_own_flight(&mut b, own, REAL_CENTRE));
+        assert!(!keep_own_flight(&mut b, own, *b"ZJX1"));
         let mut c = base;
         c.centre = other;
-        assert!(keep_own_flight(&mut c, own, REAL_CENTRE));
+        assert!(keep_own_flight(&mut c, own, *b"ZJX1"));
         assert_eq!(c.centre, other, "a surveillance event is not recoded");
     }
 

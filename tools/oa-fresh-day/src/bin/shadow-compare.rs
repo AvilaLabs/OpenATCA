@@ -1,11 +1,13 @@
 //! `shadow-compare --run DIR --adsb CLIP --out NEWDIR [--stdds-capture DIR | --stdds-extract DIR]
-//! [--sfdps DIR]`: the shadow comparison of a recorded hour (row w5-03, docs/design/SHADOW_COMPARISON.md).
+//! [--sfdps DIR] [--center ID]`: the shadow comparison of a recorded hour (row w5-03,
+//! docs/design/SHADOW_COMPARISON.md). `--center` is the center the run was of, ZJX when not given.
 //!
 //! `DIR` is the record a whole-NAS run wrote with `--record DIR --grade-files` (`tracks-*.bin.gz`,
 //! `flights.tsv`, `alerts.tsv`), `CLIP` the ADS-B cut it replayed, `--stdds-capture` the capture
 //! folder of STDDS (or a folder of its `.oaf.gz` files), `--stdds-extract` a compact extract of the
 //! day (tracks only: no flight plan fields, so no flight-data comparison against STARS), `--sfdps`
 //! the capture folder of SFDPS. The window is the time the run covered. Needs OPENATCA_DATA.
+use oa_fresh_day::centre::Centre;
 use oa_fresh_day::feeds::{
     adsb_times, eram_rows, recordings_for, sfdps_text_gufis, stars_records, AdsbTimes, Stars,
     Window,
@@ -27,15 +29,18 @@ struct Args {
     capture: Option<PathBuf>,
     extract: Option<PathBuf>,
     sfdps: Option<PathBuf>,
+    /// The centre the run was of.
+    centre: Centre,
     /// Print the messages and our lines of these flights (GUFIs in hex) and stop.
     trace: Vec<u128>,
 }
 
 fn parse() -> Result<Args, String> {
-    let usage = "usage: shadow-compare --run DIR --adsb CLIP --out NEWDIR [--stdds-capture DIR | --stdds-extract DIR] [--sfdps DIR]";
+    let usage = "usage: shadow-compare --run DIR --adsb CLIP --out NEWDIR [--stdds-capture DIR | --stdds-extract DIR] [--sfdps DIR] [--center ID]";
     let (mut run, mut adsb, mut out) = (None, None, None);
     let (mut capture, mut extract, mut sfdps) = (None, None, None);
     let mut trace: Vec<u128> = Vec::new();
+    let mut centre = Centre::default();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let v = args.next().map(PathBuf::from);
@@ -46,6 +51,9 @@ fn parse() -> Result<Args, String> {
             "--stdds-capture" => capture = v,
             "--stdds-extract" => extract = v,
             "--sfdps" => sfdps = v,
+            "--center" => {
+                centre = Centre::named(v.as_deref().and_then(Path::to_str).unwrap_or(""))?
+            }
             "--trace" => {
                 trace = v
                     .and_then(|p| p.to_str().map(str::to_string))
@@ -67,6 +75,7 @@ fn parse() -> Result<Args, String> {
             capture,
             extract,
             sfdps,
+            centre,
             trace,
         }),
         _ => Err(usage.to_string()),
@@ -192,7 +201,7 @@ fn compare_sfdps(
             .iter()
             .filter_map(|r| {
                 let (t, lat, lon, alt) = r.position?;
-                if !oa_fresh_day::feeds::in_box(lat, lon) || !(warm_ms..w1).contains(&t) {
+                if !report.centre.holds(lat, lon) || !(warm_ms..w1).contains(&t) {
                     return None;
                 }
                 Some(Track {
@@ -247,7 +256,11 @@ fn run(a: &Args) -> Result<(), String> {
         to_ns: last.0.saturating_add(1_000_000_000),
     };
     let (w0, w1) = (window.from_ns / 1_000_000, window.to_ns / 1_000_000);
-    let mut report = Report::default();
+    let mut report = Report {
+        centre: a.centre,
+        updates_ms: Some((first.0 / 1_000_000, last.0 / 1_000_000)),
+        ..Report::default()
+    };
     report.notes.push(format!(
         "window {}..{} Unix s, {} updates, {} track-updates",
         window.from_ns / 1_000_000_000,
@@ -280,7 +293,7 @@ fn run(a: &Args) -> Result<(), String> {
     let mut flags = RefFlags::default();
     if let Some(dir) = &a.capture {
         let files = recordings_for(dir, window)?;
-        let (rows, counts, stats) = stars_records(&files, window)?;
+        let (rows, counts, stats) = stars_records(&files, window, a.centre)?;
         report.notes.push(format!(
             "STDDS capture: {} files, {} frames in the window, {} TAIS records in the box",
             files.len(),

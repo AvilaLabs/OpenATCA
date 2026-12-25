@@ -16,6 +16,7 @@
 
 use crate::whole_nas::{ms, spread, UpdateSample, WholeNasRun};
 use oa_airspace::model::{point_kind, str_or_empty, Model};
+use oa_fresh_day::centre::Centre;
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -34,16 +35,59 @@ pub const HOUR_UPDATES: usize = 3_600;
 const PAIR_VALUES: &str =
     "ntz_ft=2000,lookahead_ms=10000,update_ms=1000,min_separation_ft=3100,extension_m=16000";
 
-/// An adaptation snapshot to run on, and the scope's view. A7.2: cold struct.
+/// An adaptation snapshot to run on, its centre and the scope's view. A7.2: cold struct.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RealAdaptation {
     pub snapshot: PathBuf,
+    /// The centre whose copy of the flight feed the session takes; the snapshot must be its own.
+    pub centre: Centre,
     /// Scope centre latitude and longitude in 1e-7 degree, and the range in whole nautical miles.
     pub view: (i32, i32, u32),
 }
 
 /// The Jacksonville Center scope: centred on the middle of the area, wide enough for all of it.
 pub const ZJX_VIEW: (i32, i32, u32) = (310_000_000, -825_000_000, 330);
+
+impl RealAdaptation {
+    /// The run of `centre` on `snapshot`: Jacksonville Center with its own view, any other with
+    /// the view in the middle of its box, wide enough for the longer side.
+    pub fn new(snapshot: PathBuf, centre: Centre) -> Self {
+        let view = if centre == oa_fresh_day::centre::ZJX {
+            ZJX_VIEW
+        } else {
+            view_of(centre)
+        };
+        Self {
+            snapshot,
+            centre,
+            view,
+        }
+    }
+
+    /// The snapshot's model and hash ([`load_model`]); a package of another centre is refused.
+    pub fn load(&self) -> Result<(Model, [u8; 32]), String> {
+        let (model, sha) = load_model(&self.snapshot)?;
+        if model.meta.artcc != self.centre.id {
+            return Err(format!(
+                "{}: the map package is of {}, not of {}",
+                self.snapshot.display(),
+                model.meta.artcc,
+                self.centre.id
+            ));
+        }
+        Ok((model, sha))
+    }
+}
+
+fn view_of(centre: Centre) -> (i32, i32, u32) {
+    let mid = |(low, high): (i32, i32)| low + (high - low) / 2;
+    let (lat, lon) = (mid(centre.lat), mid(centre.lon));
+    let nm = |(low, high): (i32, i32)| f64::from(high - low) * 1e-7 * 60.0;
+    let width = nm(centre.lon) * (f64::from(lat) * 1e-7).to_radians().cos();
+    // Half the longer side, rounded up.
+    let range = (nm(centre.lat).max(width) / 2.0).ceil();
+    (lat, lon, range as u32)
+}
 
 /// The snapshot's model and the SHA-256 of its encoding in the current form, which is the identity
 /// the runtime checks (the file's own bytes may be an older encoding of the same model).
@@ -107,8 +151,8 @@ pub fn parallel_pairs(model: &Model) -> Vec<(String, String)> {
 }
 
 /// The final-monitor adaptation text for `pairs`, the first [`MAX_PAIRS`] of them.
-pub fn final_text(pairs: &[(String, String)]) -> String {
-    let mut text = String::from("OAFM-1\nfacility=ZJX\n");
+pub fn final_text(facility: &str, pairs: &[(String, String)]) -> String {
+    let mut text = format!("OAFM-1\nfacility={facility}\n");
     for (airport, number) in pairs.iter().take(MAX_PAIRS) {
         text.push_str(&format!(
             "pair={airport},{number}L,{number}R,{PAIR_VALUES}\n"
@@ -281,6 +325,7 @@ pub fn report_lines(updates: &[UpdateSample]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
     use crate::stage_clock::STAGE_COUNT;
 
@@ -366,7 +411,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            final_text(&pairs),
+            final_text("ZJX", &pairs),
             format!(
                 "OAFM-1\nfacility=ZJX\npair=KAAA,17L,17R,{PAIR_VALUES}\npair=KBBB,08L,08R,{PAIR_VALUES}\n"
             )
@@ -375,10 +420,32 @@ mod tests {
 
     // REQ: OA-REG-097
     #[test]
+    fn a_run_is_of_one_centre_and_refuses_another_centres_map_package() {
+        let zau = Centre::named("ZAU").unwrap();
+        let dir = std::env::temp_dir().join(format!("oa-package-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("zau.snap");
+        let model = crate::whole_nas::synthetic_runway_model();
+        std::fs::write(&path, oa_airspace::core::snapshot::encode(&model).unwrap()).unwrap();
+        assert!(RealAdaptation::new(path.clone(), zau).load().is_ok());
+        let zjx = RealAdaptation::new(path, Centre::default());
+        assert!(zjx.load().unwrap_err().contains("is of ZAU, not of ZJX"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        // Jacksonville keeps its view; another centre's is in the middle of its box.
+        assert_eq!(zjx.view, ZJX_VIEW);
+        let (lat, lon, range) = view_of(zau);
+        assert!(zau.holds(lat, lon));
+        // The box is wider than high: 9.92 degrees of longitude at 42.1 north, 220.7 nautical
+        // miles either side.
+        assert_eq!(range, 221);
+    }
+
+    // REQ: OA-REG-097
+    #[test]
     fn at_most_eight_pairs_are_named_and_a_refusal_names_its_pair() {
         let many: Vec<(String, String)> =
             (0..12).map(|n| (format!("K{n:03}"), "09".into())).collect();
-        assert_eq!(final_text(&many).matches("pair=").count(), MAX_PAIRS);
+        assert_eq!(final_text("ZJX", &many).matches("pair=").count(), MAX_PAIRS);
         assert_eq!(
             refused_pair(
                 "final-monitor pair KBOW 09L/09R refused: the final courses are closer than the minimum separation"

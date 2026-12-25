@@ -622,6 +622,7 @@ dependencies = [
  "oa-display-stream",
  "oa-feed",
  "oa-flight",
+ "oa-fresh-day",
  "oa-geo",
  "oa-hold",
  "oa-malloc-tune",

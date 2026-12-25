@@ -85,6 +85,8 @@ between reports), outside radar cover (a 1 degree cell with fewer than 100 refer
 | altitude form not compared | an at-fix altitude, which the record does not hold as a number | a known limit of this tool |
 | reference track angle off the aircraft's own | the aircraft's own ADS-B track (within 5 s) is more than 15 degrees from the reference angle and within 15 degrees of ours, the speeds agree, position agrees, and the record has our track's address | the aircraft's own report is independent of both trackers; the address is required because a record set against the nearest track has no aircraft of its own, and the arbiter would be ours by construction |
 | plan completed, cancelled or dropped on first sight | every ZJX message of a flight not held ends the plan; applied to the held-flight figure and to each sample of such a flight | the table refuses `complete`, `cancel`, `drop` for a flight it does not hold (277 drops, 14 completions, 5 cancellations on 12 Dec) |
+| every message of the plan until then ended it, and the session held it only later | the session did not hold the flight where it was read, held it later, and every message of the own copy up to this one completes, cancels or drops the plan | there is no plan to end until a later message opens one |
+| received after the last update of the run | the message was received at or after the run's last update | the session was never fed it |
 
 The first look at the differences of the 24 Nov hour changed this list three times (the zero record, the ceiling and
 the zero assigned altitude). This pass changed it again, at the coordinator's review and after the traces below: the
@@ -100,7 +102,7 @@ the controlling unit of the feed) and added the aircraft's own track angle.
 1. `regional-scale-load --whole-nas --daily ... --record RUN --grade-files` runs the session unpaced on an unsealed hour
    and writes the tracks, the alert episodes and, new in this row, `flights.tsv` (the session's flight table, a line when
    a compared field changes; OA-MEAS-006).
-2. `shadow-compare --run RUN --adsb CLIP [--stdds-capture DIR | --stdds-extract DIR] [--sfdps DIR] --out NEW` reads the
+2. `shadow-compare --run RUN --adsb CLIP [--stdds-capture DIR | --stdds-extract DIR] [--sfdps DIR] [--center ID] --out NEW` reads the
    recordings of the same window through the sealed guard and writes `report.txt` (a figure per output) and
    `differences.tsv` (each difference with class and detail). The output holds FAA data and stays out of the repository.
 

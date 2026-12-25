@@ -10,10 +10,12 @@
 //! (row w2-67).
 
 pub mod census;
+pub mod centre;
 pub mod day_compare;
 pub mod feeds;
 pub mod grade;
 pub mod shadow;
 mod shadow_lost;
+mod shadow_unfed;
 pub mod stdds_extract;
 pub mod tracks_file;

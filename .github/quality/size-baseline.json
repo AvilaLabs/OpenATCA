@@ -47,7 +47,6 @@
     "crates/openatca-core-ffi/src/ffi.rs": 3104,
     "tools/oa-adapt/src/manifest.rs": 2688,
     "tools/oa-certification/src/lib.rs": 4354,
-    "tools/oa-fresh-day/src/shadow.rs": 2457,
     "tools/oa-node-check/src/machine/mod.rs": 3072,
     "tools/oa-node-check/src/sim/check.rs": 2271,
     "tools/oa-node-check/tests/machine.rs": 6799,
@@ -58,7 +57,7 @@
     "tools/oa-regional-input/src/recordings_stream.rs": 4850,
     "tools/oa-regional-measure/src/scale_clip.rs": 2033,
     "tools/oa-regional-measure/src/scale_nuisance.rs": 2368,
-    "tools/oa-regional-measure/src/whole_nas.rs": 3197,
+    "tools/oa-regional-measure/src/whole_nas.rs": 3192,
     "tools/oa-regional-session/src/adsb_check.rs": 2318,
     "tools/oa-regional-session/src/alert_control.rs": 2865,
     "tools/oa-regional-session/src/cli.rs": 5152,
@@ -88,5 +87,5 @@
     "tools/oa-trace/tests/classcheck.rs": 4918,
     "validation/oa-cov-check/tests/calibration.rs": 2091
   },
-  "rust_lines": 1046924
+  "rust_lines": 1047262
 }

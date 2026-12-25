@@ -226,6 +226,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-fresh-day"
+version = "0.0.1"
+dependencies = [
+ "oa-adsb",
+ "oa-deflate",
+ "oa-feed",
+ "oa-fixm",
+ "oa-flight",
+ "oa-math",
+ "oa-replay",
+ "oa-sealed",
+ "oa-sha256",
+ "oa-stdds",
+ "oa-xml",
+ "oa-zip",
+]
+
+[[package]]
 name = "oa-geo"
 version = "0.0.1"
 dependencies = [
@@ -367,6 +385,7 @@ dependencies = [
  "oa-display-stream",
  "oa-feed",
  "oa-flight",
+ "oa-fresh-day",
  "oa-geo",
  "oa-hold",
  "oa-malloc-tune",
@@ -544,6 +563,14 @@ name = "oa-sha256-ni"
 version = "0.0.1"
 dependencies = [
  "oa-sha256",
+]
+
+[[package]]
+name = "oa-stdds"
+version = "0.0.1"
+dependencies = [
+ "oa-time-window",
+ "oa-xml",
 ]
 
 [[package]]

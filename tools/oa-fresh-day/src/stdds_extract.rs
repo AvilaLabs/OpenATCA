@@ -27,8 +27,8 @@ use std::path::{Path, PathBuf};
 pub const RECORD_LEN: usize = 48;
 /// The ZJX box, 1e-7 degree: the Jacksonville area with half a degree of margin (the box of the
 /// adsb.lol cut: 26.5000 to 35.3556 N, 88.5250 to 76.2794 W).
-pub const BOX_LAT_E7: (i32, i32) = (265_000_000, 353_556_000);
-pub const BOX_LON_E7: (i32, i32) = (-885_250_000, -762_794_000);
+pub const BOX_LAT_E7: (i32, i32) = crate::centre::ZJX.lat;
+pub const BOX_LON_E7: (i32, i32) = crate::centre::ZJX.lon;
 const NONE_I32: i32 = i32::MIN;
 const NONE_U32: u32 = u32::MAX;
 const NONE_U16: u16 = u16::MAX;

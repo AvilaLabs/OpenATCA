@@ -35,6 +35,8 @@ oa-asterix = { path = "../../crates/oa-asterix" }
 oa-track = { path = "../../crates/oa-track" }
 oa-flight = { path = "../../crates/oa-flight" }
 oa-regional-input = { path = "../oa-regional-input" }
+# The centres a whole-NAS run can be of, shared with the comparator.
+oa-fresh-day = { path = "../oa-fresh-day" }
 oa-sha256-ni = { path = "../../crates/oa-sha256-ni" }
 oa-malloc-tune = { path = "../../crates/oa-malloc-tune" }
 oa-runway = { path = "../../crates/oa-runway" }
