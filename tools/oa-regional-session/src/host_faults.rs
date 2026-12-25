@@ -19,6 +19,9 @@ use std::sync::OnceLock;
 
 use crate::entry_audit::Stamp;
 
+mod state;
+pub(crate) use state::{host_faults_decode, host_faults_encode};
+
 std::thread_local! {
     static THREAD_FRAME_TIME: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }

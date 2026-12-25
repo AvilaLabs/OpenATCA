@@ -3,9 +3,8 @@
 
 use super::*;
 use crate::runtime::{
-    regional_code_readout, regional_enable_code_bank, regional_enable_holds,
-    regional_enable_sectors, regional_new_with_profile, regional_step, RegionalFrame,
-    DEFAULT_REGIONAL_RUN_PROFILE,
+    regional_code_readout, regional_enable_code_bank, regional_new_with_profile, regional_step,
+    RegionalFrame, DEFAULT_REGIONAL_RUN_PROFILE,
 };
 use crate::surveillance::SurveillanceConfig;
 use crate::ReceiptBatch;
@@ -335,19 +334,7 @@ type Give = fn(&mut RegionalRuntime);
 // REQ: OA-REG-152
 #[test]
 fn a_session_with_a_part_not_yet_written_is_refused_by_its_name() {
-    let parts: [(&str, Give); 4] = [
-        ("holds", |r| {
-            let limits = oa_hold::Config {
-                efc_warn_ns: 600 * S,
-                max_efc_ahead_ns: 7200 * S,
-            };
-            regional_enable_holds(r, limits).unwrap();
-        }),
-        ("sectors", |r| {
-            let text = b"sector SECTOR1\nposition POSA\nassign SECTOR1 POSA\n";
-            let sectors = crate::sectors::parse_config(text).unwrap();
-            regional_enable_sectors(r, &sectors).unwrap();
-        }),
+    let parts: [(&str, Give); 2] = [
         ("neighbours", |r| {
             let own = crate::interfacility::Facility::new(*b"KZAU", &["ZAU"]).unwrap();
             let start = crate::interfacility::NeighbourInput::Start {

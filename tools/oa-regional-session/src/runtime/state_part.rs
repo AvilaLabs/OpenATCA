@@ -13,9 +13,15 @@ use crate::route::state::{
 };
 use crate::state_column::{column_decode, column_encode};
 use entry_state::{entry_state_decode, entry_state_encode, waiting_encode};
+use other_state::{other_state_bytes, other_state_decode};
+use plan_state::{plan_state_bytes, plan_state_decode};
 
 #[path = "entry_state.rs"]
 mod entry_state;
+#[path = "other_state.rs"]
+mod other_state;
+#[path = "plan_state.rs"]
+mod plan_state;
 
 #[derive(Clone, Copy)]
 pub(super) struct KnownFlight {
@@ -90,8 +96,9 @@ pub(crate) fn flight_state_encode(
         last_automation: _,
         entry_stamp: _,
         neighbours,
-        holds,
-        sectors,
+        // `plan_state`.
+        holds: _,
+        sectors: _,
         code_bank_sha256,
         next_generation,
         profile,
@@ -99,31 +106,10 @@ pub(crate) fn flight_state_encode(
         flights_not_taken,
         stale_offer,
         ownership_flight,
-        // Given to the run again: the adaptation, its files and the settings.
-        model: _,
-        adaptation_sha256: _,
-        issued_manifest_sha256: _,
-        package_approval: _,
-        session_namespace: _,
-        entry_rule: _,
+        // `other_state`; the probe's legs are what it writes of the workspace.
         session: _,
-        sua_sha256: _,
-        terrain_volumes_sha256: _,
-        sua_volumes: _,
-        sua_not_loaded: _,
-        cutoff_budget: _,
-        unaudited_entries_ok: _,
-        // Surveillance and the alert nets: parts of their own.
-        surveillance: _,
-        crda: _,
-        mci: _,
-        wake: _,
-        final_monitor: _,
-        final_monitor_display: _,
-        // Not flight data, and not written by this part.
         failed: _,
         quarantine_queue: _,
-        entry_audit: _,
         log_stopped: _,
         log_on_disk: _,
         log_behind: _,
@@ -137,18 +123,43 @@ pub(crate) fn flight_state_encode(
         rejected_rows_unlisted: _,
         pending_row_first: _,
         pending_row_count: _,
-        // Built again by the next frame.
-        frame_buffers: _,
-        #[cfg(test)]
-            test_fail_view_build: _,
         probe_workspace: _,
+        // Given to the run again: the adaptation, its files and the settings.
+        model: _,
+        adaptation_sha256: _,
+        issued_manifest_sha256: _,
+        package_approval: _,
+        session_namespace: _,
+        entry_rule: _,
+        sua_sha256: _,
+        terrain_volumes_sha256: _,
+        sua_volumes: _,
+        sua_not_loaded: _,
+        cutoff_budget: _,
+        unaudited_entries_ok: _,
+        // The tracker's and the surveillance's parts (OA-REG-150, OA-REG-155), which refuse runway
+        // pairing by name; the pairs of `crda` are that pairing's.
+        surveillance: _,
+        crda: _,
+        // The alert nets' part (OA-REG-153).
+        mci: _,
+        wake: _,
+        final_monitor: _,
+        final_monitor_display: _,
+        // The state file's, a later piece: the entry chain's position, as the quarantine queue's
+        // release chain's is.
+        entry_audit: _,
+        // The presentation's part (OA-REG-154).
+        presentation: _,
+        // The next cutoff's `regional_step` empties or fills these before it reads them. Before
+        // that cutoff a tag entry and an emergency mark see no join in `frame_buffers`.
+        frame_buffers: _,
         cutoff_events: _,
         spare_frame: _,
-        presentation: _,
+        #[cfg(test)]
+            test_fail_view_build: _,
     } = runtime;
     for (has, name) in [
-        (holds.is_some(), "holds"),
-        (sectors.is_some(), "sectors"),
         (neighbours.is_some(), "neighbours"),
         (!nam_flights.holds_nothing(), "NAM peer session"),
     ] {
@@ -157,6 +168,8 @@ pub(crate) fn flight_state_encode(
         }
     }
     let waiting = waiting_encode(runtime)?;
+    let plans = plan_state_bytes(runtime)?;
+    let other = other_state_bytes(runtime)?;
     enc.raw(centre);
     enc.usize(profile.max_flights);
     enc.bool(code_bank_sha256.is_some());
@@ -186,6 +199,8 @@ pub(crate) fn flight_state_encode(
         enc.u64(gone_in_frame.unwrap_or(0));
     }
     entry_state_encode(runtime, waiting, enc);
+    enc.raw(&plans.bytes);
+    enc.raw(&other.bytes);
     Ok(())
 }
 
@@ -243,7 +258,9 @@ pub(crate) fn flight_state_decode(
     } else {
         None
     };
-    entry_state_decode(runtime, dec)
+    entry_state_decode(runtime, dec)?;
+    plan_state_decode(runtime, dec)?;
+    other_state_decode(runtime, dec)
 }
 
 #[cfg(test)]

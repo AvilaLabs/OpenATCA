@@ -22,9 +22,13 @@
 //! design-rate envelope of 10,000 decisions/s for 15 years, even a reason bit set on every input
 //! receives fewer than 4.3e13 increments; checked `u64` counters retain ample margin. This is a
 //! sizing rationale, not a measured input-rate claim. Input validation is constant work; accounting
-//! examines at most nine reason bits. All capacities and bounds are checked before mutation. There
-//! is no allocator; its only dependency supplies plain audit event/receipt values. Durable log
+//! examines at most nine reason bits. All capacities and bounds are checked before mutation. Only the
+//! writer of the state (OA-REG-152) allocates; the dependencies supply plain audit event/receipt
+//! values and the fields of those bytes. Durable log
 //! access stays in the shell and occurs before a receipt-gated queue release.
+
+mod state;
+pub use state::{queue_state_decode, queue_state_encode};
 
 /// Maximum queued events per independent input class; a manual-triage backlog, not traffic storage.
 pub const MAX_PENDING_PER_SOURCE: usize = 128;

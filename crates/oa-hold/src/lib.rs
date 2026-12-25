@@ -16,8 +16,8 @@
 //!
 //! Identifiers have the form `oa-sector-plan` uses: a flight is a `u64` handle, a fix is eight
 //! bytes and an all-zero fix is "not stated" there and is not accepted here. Times are
-//! nanoseconds in an `i64`. Nothing here allocates, reads a clock or a file, uses a float, or
-//! panics on any input.
+//! nanoseconds in an `i64`. Only the writer of the state (OA-REG-152) allocates; nothing here
+//! reads a clock or a file, uses a float, or panics on any input.
 
 // The width of `usize` is fixed by construction: no 32-bit build of the core (B10).
 #[cfg(not(target_pointer_width = "64"))]
@@ -26,7 +26,7 @@ compile_error!("the core crates support 64-bit targets only, so that usize is 64
 mod list;
 mod table;
 
-pub use table::HoldTable;
+pub use table::{hold_table_decode, hold_table_encode, HoldTable};
 
 /// The most holds in one table. Our own limit, not an FAA value. A hold is one record of about
 /// eighty bytes, so the table is about eighty kilobytes. Work per call is at most

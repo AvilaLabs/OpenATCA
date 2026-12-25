@@ -8,6 +8,9 @@
 use crate::hold_fix_time::FixTime;
 use oa_hold::{Efc, FixId, Hold};
 
+mod state;
+pub(crate) use state::{hold_watch_decode, hold_watch_encode};
+
 /// The 5 minutes of JO 7110.65BB, paragraph 4-6-1.
 const NEAR_NS: i64 = 300_000_000_000;
 const MINUTE_NS: i64 = 60_000_000_000;

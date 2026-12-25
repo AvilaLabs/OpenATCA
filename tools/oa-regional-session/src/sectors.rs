@@ -35,6 +35,9 @@ use oa_sector_plan::{
 };
 use std::fmt::Write as _;
 
+mod state;
+pub(crate) use state::{sector_session_decode, sector_session_encode};
+
 /// The reason every command gets when the run gave no sector config.
 pub const NOT_CONFIGURED: &str = "sectors not configured; start with a sector config";
 

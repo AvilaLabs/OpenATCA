@@ -210,4 +210,4 @@ pub(super) fn entry_state_decode(
 
 #[cfg(test)]
 #[path = "entry_state_tests.rs"]
-mod tests;
+pub(in crate::runtime::state_part) mod tests;

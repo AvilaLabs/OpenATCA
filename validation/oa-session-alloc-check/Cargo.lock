@@ -222,6 +222,9 @@ dependencies = [
 [[package]]
 name = "oa-hold"
 version = "0.0.1"
+dependencies = [
+ "oa-field-codec",
+]
 
 [[package]]
 name = "oa-ieee"
@@ -304,6 +307,7 @@ name = "oa-quarantine"
 version = "0.0.1"
 dependencies = [
  "oa-audit-core",
+ "oa-field-codec",
 ]
 
 [[package]]
@@ -483,6 +487,9 @@ dependencies = [
 [[package]]
 name = "oa-sector-plan"
 version = "0.0.1"
+dependencies = [
+ "oa-field-codec",
+]
 
 [[package]]
 name = "oa-session-alloc-check"

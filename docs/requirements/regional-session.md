@@ -1189,15 +1189,26 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     mode; the profile a sign-in or view command changed; the clock readings for the next entry record. The reader's
     run has the same controller registry and has deferred its entries as the writer's had, so that a waiting entry is
     answered once.
+  - **Written of holds and sectors.** The table of holds with its version and counts, the flight each hold's number
+    stands for, and the watch of each time to its fix; the sector assignments and the ones before, their version and
+    counts, the handoffs remembered and the position the console is. The reader's run has given the same hold limits
+    and the same sector config, or neither.
+  - **Written of the rest.** The quarantine queue with its counts, the rows set aside and their strip line, the refusals
+    over a full receipt group, the probe's unevaluated pairs, the phase totals and the last cutoff's audit counts, what
+    the log and the host said, the console text, the session's mode and whether it failed, and the leg the probe gave
+    each flight. The reader's run has chosen the same mode.
   - **Not written.** What the run gives again: the configuration, the adaptation, the codes the bank's file allows, the
     route names and variations of the adaptation. The three indexes of the flight table are rebuilt from the flights,
     and the table must pass its own audit.
-  - **Refused at writing**, by name, with nothing written: a session with holds, sectors, neighbours (or an entry to a
-    neighbour that waits), or anything received from a NAM peer. They are not written yet.
+  - **Refused at writing**, by name, with nothing written: a session with neighbours (or an entry to a neighbour that
+    waits), or anything received from a NAM peer. They are not written yet.
   - **Refused at reading**, by field name: a configuration, centre, code bank or adaptation snapshot that is not the
     reader's, a count over its table, a slot twice on the free stack, two flights with one key, a table that fails its
     audit, a code held twice or not in the bank, a registry that is not the reader's, a holder the registry does not
-    name or who holds two positions, waiting entries out of ticket order, a table or outbox over its bound, and bytes
+    name or who holds two positions, waiting entries out of ticket order, holds or sectors where the reader has none
+    or the reverse, other hold limits or another sector config, holds or their numbers out of order, a sector held by
+    a position not in the config, another mode, a quarantine ring or event that does not fit, more rows set aside or
+    a longer console text than the session keeps, more probe legs than it probes flights, a table or outbox over its bound, and bytes
     that end inside a field.
   - **Caller.** `regional-scale-load --recovery` writes the flight data of the run after its last cutoff, reads it into
     a new runtime and writes it again, and reports `flight_state_bytes` and `flight_state_ms`. Two encodings that differ
@@ -1206,15 +1217,19 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     their own, so the file that holds them has to check both. A NAM peer session that has been configured and has
     received nothing is not seen by this writer, which reads the runtime alone. The entry chain's position and digest
     are not in the bytes: the file that holds them has to carry them, and the reader's chain has to be at them. The
-    scope's brightness, range and profile are the surveillance's and are not set by these bytes.
-  - **Not written yet.** These bytes are not the whole session. Surveillance, the alerts, the counts of input faults,
-    the rows set aside, the quarantine queue, the probe's counts, the host's notices and the training mode are not in
-    them.
+    scope's brightness, range and profile are the surveillance's and are not set by these bytes. The joins of the last
+    frame are not in them, so a tag entry or an emergency mark made after reading and before the first cutoff sees
+    none; nor is the last probe's list of special use volumes, which the next cycle makes. The quarantine queue's
+    release chain is the file's to carry, as the entry chain is.
+  - **Other parts.** These bytes are not the whole session. The tracker, the alerts and the presentation are parts of
+    their own (OA-REG-150, OA-REG-153, OA-REG-154); the rest of surveillance is not written yet.
   - **Source.** Ours.
   - **Tests.** `crates/oa-flight/src/state_tests.rs`, `tools/oa-regional-session/src/runtime/state_tests.rs`,
     `src/runtime/entry_state_tests.rs`, `src/entry_pending/state_tests.rs`,
     `crates/oa-relief/src/core/signin/state_tests.rs`, `crates/oa-display/src/core/interaction/state_tests.rs`,
-    `src/scale_recovery_tests.rs`.
+    `src/runtime/plan_state_tests.rs`, `crates/oa-hold/src/table/state_tests.rs`,
+    `crates/oa-sector-plan/src/table/state_tests.rs`, `src/runtime/other_state_tests.rs`,
+    `crates/oa-quarantine/src/state_tests.rs`, `src/scale_recovery_tests.rs`.
 - **OA-REG-153** The state of the alert nets is read back as nets that raise in every later cycle the
   alerts, events and counts the written ones raise. It is the second part of a session state.
   - **Written.** Conflict alert: its open alerts, the altitudes of the last cycle, the times of the last two cycles, the
@@ -1278,7 +1293,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     state until it is under them again, and has only the replay of its log. The bytes carry no
     version, profile or digest; the state file that holds them has to check those. What the display's draw of a frame
     holds, from which the engine's own report is made, is not written: until the first draw after a read there is
-    none. The rest of the surveillance, the runtime and the flights are not written.
+    none. The tracker, the flights and the alerts are parts of their own (OA-REG-150, OA-REG-152, OA-REG-153).
   - **Source.** Ours.
   - **Tests.** `tools/oa-regional-session/src/presentation_state_tests.rs`, `src/scale_recovery_tests.rs`.
 - **OA-REG-105** A session with radar fusion (OA-REG-098) checks each ADS-B position against the radar's plots of the

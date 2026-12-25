@@ -23,6 +23,9 @@ use oa_display::interaction::{Intent, TargetView};
 use oa_pilot_sim::{Clearance, Fix, Pilot, Sector};
 use std::fmt::Write as _;
 
+mod state;
+pub(crate) use state::{session_state_decode, session_state_encode};
+
 /// A session is live or in training; chosen at the start, never changed while it runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SessionMode {

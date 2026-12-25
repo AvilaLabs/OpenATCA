@@ -1,10 +1,13 @@
 //! The table of holds and the operations on it.
 
 use crate::list::{write_due, write_stack};
+
+mod state;
 use crate::{
     AuditOp, AuditRecord, Config, ConfigError, Counts, Due, Efc, FixId, Hold, HoldEntry,
     HoldRecord, Leg, Refusal, StackEntry, Turn, MAX_CONFIG_NS, MAX_HOLDS,
 };
+pub use state::{hold_table_decode, hold_table_encode};
 
 /// The holds, one per flight, with their versions.
 ///

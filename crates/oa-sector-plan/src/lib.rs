@@ -17,7 +17,8 @@
 //! Identifiers have the form of the owner field of `oa-flight` (eight bytes: unit, sector); an
 //! all-zero identifier is "not stated" there and is not accepted here.
 //!
-//! Nothing here allocates, reads a clock or a file, or panics on any input. The capacities
+//! Only the writer of the state (OA-REG-152) allocates; nothing here reads a clock or a file, or
+//! panics on any input. The capacities
 //! below are our own limits, not FAA values.
 
 // The width of `usize` is fixed by construction: no 32-bit build of the core (B10).
@@ -27,7 +28,7 @@ compile_error!("the core crates support 64-bit targets only, so that usize is 64
 mod decide;
 mod table;
 
-pub use table::SectorPlan;
+pub use table::{sector_plan_decode, sector_plan_encode, SectorPlan};
 
 /// The most basic sectors. Our own limit.
 pub const MAX_SECTORS: usize = 128;

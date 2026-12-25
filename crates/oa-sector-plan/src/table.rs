@@ -1,10 +1,13 @@
 //! The registered sectors and positions, the current configuration and the change itself.
 
 use crate::decide::{decide, Decision, View};
+
+mod state;
 use crate::{
     Applied, Assignment, AuditRecord, Change, Counts, FlightRecord, HandoffFlag, PlanItem,
     PositionId, Refusal, SectorId, SectorMove, MAX_FLIGHTS, MAX_POSITIONS, MAX_SECTORS,
 };
+pub use state::{sector_plan_decode, sector_plan_encode};
 
 /// The sectors, the positions and the configuration, with a version.
 ///

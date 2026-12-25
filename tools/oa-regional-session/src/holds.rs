@@ -31,6 +31,9 @@ use oa_hold::{
 };
 use std::fmt::Write as _;
 
+mod state;
+pub(crate) use state::{hold_session_decode, hold_session_encode};
+
 /// The reason every command gets when the run gave no limits.
 pub const NOT_CONFIGURED: &str =
     "hold limits not configured; start with --hold-efc-warn-s and --hold-max-efc-ahead-s";

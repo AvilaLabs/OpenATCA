@@ -12,3 +12,7 @@ workspace = true
 [package.metadata.openatca]
 class = "core"
 role = "product"
+
+[dependencies]
+# The state is written and read with the fixed fields of the input log.
+oa-field-codec = { path = "../oa-field-codec" }

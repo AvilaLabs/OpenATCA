@@ -22,7 +22,7 @@ const ALPHA: [u8; 8] = *b"ALPHA\0\0\0";
 const BRAVO: [u8; 8] = *b"BRAVO\0\0\0";
 
 /// A session as a run makes it: its controllers, its chain and its deferral.
-fn runtime() -> RegionalRuntime {
+pub(in crate::runtime::state_part) fn runtime() -> RegionalRuntime {
     let model = crate::cli::synthetic_model().unwrap();
     let bytes = oa_airspace::core::snapshot::encode(&model).unwrap();
     let view = SurveillanceConfig {
@@ -47,7 +47,7 @@ fn runtime() -> RegionalRuntime {
 }
 
 /// One cutoff at `second` with the flight-data rows `bodies`, and a position when `seen`.
-fn step(
+pub(in crate::runtime::state_part) fn step(
     runtime: &mut RegionalRuntime,
     second: i64,
     seen: bool,
@@ -103,7 +103,7 @@ fn sign_in(controller: [u8; 8]) -> SignInRequest {
 
 /// Writes what is queued onto the chain and lets every recorded entry take effect, saying what
 /// each came to.
-fn settle(runtime: &mut RegionalRuntime) -> Vec<String> {
+pub(in crate::runtime::state_part) fn settle(runtime: &mut RegionalRuntime) -> Vec<String> {
     let mut said = Vec::new();
     loop {
         let records = runtime.pending_entries.as_ref().unwrap().outbox_len();
@@ -159,13 +159,16 @@ fn original() -> RegionalRuntime {
     runtime
 }
 
-fn written(runtime: &RegionalRuntime) -> Vec<u8> {
+pub(in crate::runtime::state_part) fn written(runtime: &RegionalRuntime) -> Vec<u8> {
     let mut enc = Enc::new();
     flight_state_encode(runtime, &mut enc).unwrap();
     enc.bytes
 }
 
-fn read(into: &mut RegionalRuntime, bytes: &[u8]) -> Result<(), CodecError> {
+pub(in crate::runtime::state_part) fn read(
+    into: &mut RegionalRuntime,
+    bytes: &[u8],
+) -> Result<(), CodecError> {
     let mut dec = Dec::new(bytes);
     flight_state_decode(into, &mut dec)?;
     dec.finish()
