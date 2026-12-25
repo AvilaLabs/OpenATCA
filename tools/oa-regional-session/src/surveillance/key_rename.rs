@@ -8,6 +8,8 @@
 //! first cycle, under the new key, where it would otherwise end and begin again as a second.
 //! Every change is written to the audit record of the session ([`KeyRenames`]).
 
+mod bytes;
+
 use super::Surveillance;
 use oa_safety::inhibit::ControlChanges;
 use oa_track::fusion::AdoptRecord;

@@ -26,6 +26,8 @@
 //! Next step: when such figures are cited, add a class column to the site table and one profile
 //! per class here.
 
+mod bytes;
+
 use crate::adsb_check::ClockSays;
 use crate::primary_paths::Targets;
 use oa_display::core::safety::FeedStatus;

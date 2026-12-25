@@ -63,7 +63,7 @@ use oa_track::registration::RegState;
 use oa_track::{Measurement, M_HAS_VEL, M_LOW_QUALITY, NONE_I32, NO_ADDR};
 
 use crate::interference::{Area, AreaKind, GridCounts, Interference};
-
+pub(crate) mod bytes;
 /// Aircraft the verdict table and the table of newest reports hold. The library's measured size
 /// (a full table: `crates/oa-adsb-check/tests/measure.rs`).
 pub const TABLE_SIZE: usize = 12_288;

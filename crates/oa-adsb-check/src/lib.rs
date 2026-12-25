@@ -713,6 +713,43 @@ impl<const N: usize> CheckTable<N> {
         }
     }
 
+    /// Every entry as it is held, in the order of addresses: the address, the time of the last
+    /// result, the results and how many of them there are. A state writes these and the counts.
+    pub fn rows(&self) -> impl Iterator<Item = (u32, u64, u16, u8)> + '_ {
+        let live = self.slots.iter().take(self.len);
+        live.map(|slot| (slot.address, slot.last_ns, slot.bits, slot.held))
+    }
+
+    /// Empties the table and gives it the counts `counts`, before its entries are put back with
+    /// [`CheckTable::restore_row`].
+    pub fn restart(&mut self, counts: RefusalCounts) {
+        self.slots = [EMPTY_SLOT; N];
+        self.len = 0;
+        self.counts = counts;
+    }
+
+    /// Puts back an entry [`CheckTable::rows`] gave, after those of lower addresses. False, and
+    /// nothing is put back, for one out of that order, for one more than the table holds and for
+    /// more results than an entry keeps.
+    pub fn restore_row(&mut self, (address, last_ns, bits, held): (u32, u64, u16, u8)) -> bool {
+        let before = self.len.checked_sub(1).and_then(|i| self.slots.get(i));
+        let ordered = before.is_none_or(|slot| slot.address < address);
+        let Some(slot) = self.slots.get_mut(self.len) else {
+            return false;
+        };
+        if !ordered || u32::from(held) > u16::BITS {
+            return false;
+        }
+        *slot = Slot {
+            address,
+            last_ns,
+            bits,
+            held,
+        };
+        self.len += 1;
+        true
+    }
+
     /// The number of aircraft held.
     pub fn len(&self) -> usize {
         self.len

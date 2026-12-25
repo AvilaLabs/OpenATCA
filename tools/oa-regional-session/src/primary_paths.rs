@@ -1,6 +1,8 @@
 //! Paths in the primary returns the radar fusion left (OA-TRK-492), in a session run with
 //! `--primary-paths`. Nothing here is drawn and no alert net reads it.
 
+mod bytes;
+
 use std::collections::VecDeque;
 use std::path::Path;
 

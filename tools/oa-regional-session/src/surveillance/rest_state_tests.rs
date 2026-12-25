@@ -420,16 +420,7 @@ fn an_intruder_pair_open_across_the_state_keeps_when_it_was_first_seen() {
 // REQ: OA-REG-155
 #[test]
 fn a_kind_of_state_not_written_yet_is_refused_by_name() {
-    let sites = format!(
-        "{}\n1\t0\tA\t40.50000\t-87.80000\t30.0\t5\t200\t0.000\t0.00000\n",
-        crate::radar_input::SITES_HEADER
-    );
-    let sites = crate::radar_input::parse_sites(sites.as_bytes()).unwrap();
     let written = bytes(&Box::new(bare()));
-    refused_as("radar", &written, &|s| {
-        let options = crate::radar_fusion::RadarFusionOptions::new(false);
-        surveillance_attach_radar(s, &sites, [7; 32], options).unwrap();
-    });
     refused_as("weather", &written, &|s| {
         let setup = crate::weather::WeatherSetup::new(oa_wx::Mode::EnRoute);
         surveillance_enable_weather(s, setup).unwrap();

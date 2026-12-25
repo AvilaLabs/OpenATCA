@@ -2,6 +2,8 @@
 //! bytes (OA-REG-155). A session that holds a kind of state not written yet is refused by its
 //! name, so that nothing is left out in silence.
 
+mod radar;
+
 use super::ground_records::{CausalOrder, GroundCausality, GroundEvidence};
 use super::*;
 use crate::separation_mode::state::{separation_decode, separation_encode, separation_over};
@@ -37,7 +39,7 @@ fn every_field_is_decided(s: &Surveillance) {
         notice_flight_table: _, presentation: _, presentation_drawn: _, map_labels_yielded: _,
         data_blocks_not_placed: _, data_blocks_decluttered: _, ownership_clipped: _,
         probe_banner: _, ctl: _, sua: _, scope_sectors: _, pointout_pending: _,
-        pointout_unrecorded: _,
+        pointout_unrecorded: _, adsb_check: _, key_renames: _,
         // Of the profile, the brightness and the viewing profile, which a sign-in or a view
         // command changes; the rest of it is the run's own. Of the scope, the centre and range;
         // the rest of it is built again, below.
@@ -54,7 +56,7 @@ fn every_field_is_decided(s: &Surveillance) {
         control: _, separation: _, ca_run: _,
         // Made again from track_callsigns as it is read.
         scope_callsigns: _,
-        // Another part's: the tracker (without radar).
+        // Written here with radar (`radar`); without, the tracker part's.
         tracks: _,
         // Another part's: the alert nets. The wake cues drawn are set again before each frame.
         msaw: _, wake: _,
@@ -82,8 +84,7 @@ fn every_field_is_decided(s: &Surveillance) {
         // Set by the runtime before each redraw of the controls.
         ownership: _,
         // Refused by name ([`refused`]).
-        failed: _, key_renames: _, adsb_check: _, weather: _, weather_input: _, crda: _,
-        neighbours: _,
+        failed: _, weather: _, weather_input: _, crda: _, neighbours: _,
         #[cfg(test)] test_hidden_rows: _,
         #[cfg(test)] test_keep_all_rows: _,
         #[cfg(test)] test_force_data_blocks: _,
@@ -95,10 +96,6 @@ fn every_field_is_decided(s: &Surveillance) {
 /// The first kind of state `s` holds that no part writes yet, by name.
 fn refused(s: &Surveillance) -> Option<&'static str> {
     [
-        (
-            "radar",
-            s.tracks.radar().is_some() || s.adsb_check.is_some(),
-        ),
         ("weather", s.weather.is_some()),
         ("runway pairing", s.crda.is_some()),
         ("neighbour", !s.neighbours.is_empty()),
@@ -125,7 +122,7 @@ pub(crate) fn rest_state_encode(s: &Surveillance, enc: &mut Enc) -> Result<(), &
     minimum_encode(s, enc);
     track_control_encode(&s.control, enc);
     separation_encode(&s.separation, enc);
-    Ok(())
+    radar::radar_encode(s, enc)
 }
 
 /// Reads into `s`, new for the run's configuration and given the run's files and settings, what
@@ -142,7 +139,8 @@ pub(crate) fn rest_state_decode(s: &mut Surveillance, dec: &mut Dec<'_>) -> Resu
     places_decode(s, dec)?;
     minimum_decode(s, dec)?;
     track_control_decode(&mut s.control, dec)?;
-    separation_decode(&mut s.separation, dec)
+    separation_decode(&mut s.separation, dec)?;
+    radar::radar_decode(s, dec)
 }
 
 /// The feeds, the counts of the input and the frame's clock.

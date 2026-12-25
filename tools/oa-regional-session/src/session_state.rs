@@ -21,7 +21,7 @@ use crate::surveillance::tracks::{tracker_part_decode, tracker_part_encode};
 
 const MAGIC: [u8; 8] = *b"OASTATE1";
 /// Changed by hand with any change of the bytes a state is written in.
-pub(crate) const STATE_VERSION: u16 = 4;
+pub(crate) const STATE_VERSION: u16 = 5;
 /// The magic and the length of the whole, ahead of the rest.
 const FRONT: usize = 16;
 const DIGEST: usize = 32;
@@ -544,6 +544,10 @@ pub(crate) fn decode(
 #[cfg(test)]
 #[path = "session_state_proof_tests.rs"]
 mod proof_tests;
+
+#[cfg(test)]
+#[path = "session_state_radar_tests.rs"]
+mod radar_tests;
 
 #[cfg(test)]
 #[path = "session_state_tests.rs"]

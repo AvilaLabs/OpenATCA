@@ -11,6 +11,8 @@
 //! constant). Nothing allocates after [`Interference::new`]: the cells and the area list are
 //! reserved there, and what does not fit is counted.
 
+mod bytes;
+
 use std::cmp::Ordering;
 
 /// Cell size, 1e-7 degree: 0.5 degree of latitude and of longitude, about 30 NM north-south and

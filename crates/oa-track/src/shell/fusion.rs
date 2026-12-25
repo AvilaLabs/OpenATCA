@@ -14772,7 +14772,7 @@ mod tests {
     }
 }
 mod bytes;
-pub use bytes::{fusion_decode, fusion_encode};
+pub use bytes::{fusion_decode, fusion_encode, fusion_held, FusionHeld};
 mod ground_hold;
 pub use ground_hold::{fusion_advance, fusion_advance_with_ground};
 mod check_events;

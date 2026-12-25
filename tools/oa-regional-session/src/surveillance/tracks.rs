@@ -56,10 +56,12 @@ impl Tracks {
     }
 }
 
-/// Appends the session's own tracker (OA-REG-150). With radar there is none.
+/// Appends the session's own tracker (OA-REG-150). With radar there is none: the fusion's is
+/// written with the rest of the radars' state.
 pub(crate) fn tracker_part_encode(s: &Surveillance, enc: &mut Enc) -> Result<(), &'static str> {
-    let own = s.tracks.own().ok_or("radar")?;
-    tracker_encode(own, enc);
+    if let Some(own) = s.tracks.own() {
+        tracker_encode(own, enc);
+    }
     Ok(())
 }
 
@@ -68,8 +70,9 @@ pub(crate) fn tracker_part_decode(
     s: &mut Surveillance,
     dec: &mut Dec<'_>,
 ) -> Result<(), CodecError> {
-    let own = s.tracks.own_mut().ok_or(CodecError::BadValue("radar"))?;
-    let read = tracker_decode(tracker_config(own), dec)?;
-    *own = read;
+    if let Some(own) = s.tracks.own_mut() {
+        let read = tracker_decode(tracker_config(own), dec)?;
+        *own = read;
+    }
     Ok(())
 }

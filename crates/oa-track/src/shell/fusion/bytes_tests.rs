@@ -283,6 +283,30 @@ fn a_table_over_the_readers_bound_is_refused_by_the_writer() {
     }
 }
 
+// A radar number past the sites, or a way past a set's, would be an index out of range later.
+// REQ: OA-REG-158
+#[test]
+fn a_number_past_the_sites_or_the_ways_is_refused_by_name() {
+    type Change = fn(&mut Fusion);
+    let cases: [(&str, Change); 4] = [
+        ("fusion.cand_radar", |f| f.cands[0].radar = 3),
+        ("fusion.cand_radar", |f| f.cands[0].n = 5),
+        ("fusion.track_radar", |f| f.tracks[0].radar = 3),
+        ("fusion.seen_way", |f| {
+            f.seen_plots.next[0] = SEEN_WAYS as u8
+        }),
+    ];
+    for (field, change) in cases {
+        let mut f = written_at_30_s();
+        change(&mut f);
+        assert_eq!(
+            read(&mut fusion(), &bytes(&f)),
+            Err(CodecError::BadValue(field)),
+            "{field}"
+        );
+    }
+}
+
 /// A part read from `bytes` and written again gives those bytes.
 fn same_again<T>(
     part: &mut T,

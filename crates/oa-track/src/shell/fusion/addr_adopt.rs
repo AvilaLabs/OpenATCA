@@ -116,6 +116,11 @@ impl AdoptState {
         Ok(())
     }
 
+    /// The pairs followed now, none yet taken.
+    pub(super) fn waiting(&self) -> usize {
+        self.pairs.len()
+    }
+
     pub(super) fn read(&mut self, dec: &mut Dec<'_>) -> Result<(), CodecError> {
         read_list(&mut self.pairs, ADOPT_PAIRS_MAX, "fusion.adopt_pairs", dec)?;
         read_list(

@@ -700,6 +700,30 @@ fn evidence_slots() -> usize {
     SPLIT_EVIDENCE_MAX.saturating_mul(2)
 }
 
+/// What a fusion holds that is still under way, as counts: what a test of its state must have cut
+/// through.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FusionHeld {
+    pub pending_reports: usize,
+    pub pending_plots: usize,
+    pub split_records: usize,
+    pub rejected_runs: usize,
+    pub adoption_pairs: usize,
+    pub code_records: usize,
+}
+
+/// The counts of [`FusionHeld`].
+pub fn fusion_held(f: &Fusion) -> FusionHeld {
+    FusionHeld {
+        pending_reports: f.pend_adsb.len(),
+        pending_plots: f.pend_plots.len(),
+        split_records: f.split.as_ref().map_or(0, |s| s.table.len()),
+        rejected_runs: f.split.as_ref().map_or(0, |s| s.evidence.len()),
+        adoption_pairs: f.adopt.as_ref().map_or(0, |a| a.waiting()),
+        code_records: f.codes.len(),
+    }
+}
+
 /// Reads what [`fusion_encode`] wrote into `f`, made with the same configuration and sites and
 /// set the same way (code separation, radar split, address adoption, time alignment, records).
 ///
@@ -771,7 +795,13 @@ fn read_tables(f: &mut Fusion, dec: &mut Dec<'_>) -> Result<(), CodecError> {
     }
     read_over(&mut f.seen_plots.slots, "fusion.seen_plots", dec)?;
     read_over(&mut f.seen_plots.keys, "fusion.seen_plots", dec)?;
-    read_over(&mut f.seen_plots.next, "fusion.seen_plots", dec)
+    read_over(&mut f.seen_plots.next, "fusion.seen_plots", dec)?;
+    let ways = f
+        .seen_plots
+        .next
+        .iter()
+        .all(|&way| usize::from(way) < SEEN_WAYS);
+    refuse_unless(ways, "fusion.seen_way")
 }
 
 fn read_tracks(f: &mut Fusion, dec: &mut Dec<'_>) -> Result<(), CodecError> {
@@ -790,7 +820,13 @@ fn read_tracks(f: &mut Fusion, dec: &mut Dec<'_>) -> Result<(), CodecError> {
     }
     read_list(&mut f.cands, MAX_CANDIDATES, "fusion.cands", dec)?;
     let max = f.track_rec_max;
-    read_list(&mut f.tracks, max, "fusion.radar_tracks", dec)
+    read_list(&mut f.tracks, max, "fusion.radar_tracks", dec)?;
+    let sites = f.sites.len();
+    let known = |radar: u16| usize::from(radar) < sites;
+    let whole = |c: &Cand| known(c.radar) && usize::from(c.n) <= c.meas.len();
+    refuse_unless(f.cands.iter().all(whole), "fusion.cand_radar")?;
+    let known = f.tracks.iter().all(|t| known(t.radar));
+    refuse_unless(known, "fusion.track_radar")
 }
 
 fn read_records(f: &mut Fusion, dec: &mut Dec<'_>) -> Result<(), CodecError> {

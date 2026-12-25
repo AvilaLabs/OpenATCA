@@ -1006,7 +1006,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     whole log: it writes its own files from that one on, and lists the files before them (OA-REG-156, An earlier part), which stay where they
     are. Its audit chains are copied as far as the state has them, their tails checked against it. A state that cannot be taken, for any reason,
     costs the runtime it was read into: it is said (`refused`, the file number and why, also a state ahead of the log), then the state before it
-    is tried, then the log's first record. A session with no state (radar, weather, a runway pairing, neighbours, a NAM peer) follows from the
+    is tried, then the log's first record. A session with no state (weather, a runway pairing, neighbours, a NAM peer) follows from the
     start and says so once. It says where it began: `from`, the file and the records it did not apply.
   - **From file to file.** Where the live log goes on in a new file (OA-REG-076) the standby goes on in it, and so does its own log. If the live engine could not make the file it stays in
     the old one and the standby reads on there; its own log may then have a file more, and the same records. The end marks are looked for beside the first file.
@@ -1378,7 +1378,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Not written.** What the run's files and settings give again; what a frame or the drawing of a frame builds again
     before it reads it; measurements no frame reads (the rate histograms, conflict alert onsets). The presentation
     (OA-REG-154) and the alert nets (OA-REG-153) are parts of their own.
-  - **Refused**, by name, with nothing written: a session with radar fusion, weather, a runway pairing or a
+  - **Refused**, by name, with nothing written: a session with weather, a runway pairing or a
     neighbour; a failed session; and one holding more radar feed states than a site table has sites (4,096).
   - **Refused by a reader**, by name: another area file, or one where the writer had none or the reverse; another
     conflict-alert preset or default volume; other separation settings; radars other than the ones it has; and a
@@ -1434,7 +1434,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **An old state.** When the newest is older than two file intervals (600 s of the session), a host notice of class
     11 in the log puts `SESSION STATE n MIN OLD - A RESTART WILL BE SLOW - REPORT TO TECHNICIAN` (kind 24, subject 10,
     message 885) on the strip, again as the minutes change, and takes it off when there is a newer one.
-  - **A session no state holds** (radar, weather, a runway pairing, neighbours) is asked at its first frame, says once
+  - **A session no state holds** (weather, a runway pairing, neighbours) is asked at its first frame, says once
     on the error stream that it writes none, with the part's name, and shows no line of an old state.
   - **An earlier part.** A log that begins from a state in file N has, beside its own files, `<log>.before`: for each run of files it did not
     write, the first and last number, the path of that log, and the digest of the record behind its last file, which the header of the file
@@ -1494,23 +1494,29 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     waiting, the tables of keys, codes, scans and plots already seen, the radar-split and address-adoption tables, the
     time alignment, the candidates, the radar-only track records, the counters, and the logs and records a run turns
     on. Every type is taken apart with no `..`.
+  - **Written by a session with radar fusion** (OA-REG-098), with the rest of its state: the SHA-256 of its site table
+    and its radar options, the fusion, the watch of each radar's losses and clock, the counts, the paths in the primary
+    returns, the position check (its verdict table, the newest report of each aircraft, the radars' registration and
+    clocks, its areas and counts) and the record of the key changes, which holds at most 1,024 changes however long the
+    session runs and counts the rest. A restart and a standby of the session begin from such a state.
   - **Not written.** The configuration, which the reader is given, and what a call clears or fills before it reads it.
   - **Refused**, by field name: a size that is not the one the reader's configuration gives or that is over a table's
     bound, a registration made for another scan period, calibrations judged on another threshold near a radar than the
     reader's run sets, a radar of another sensor number or period, another configuration or setting of the run (code
     separation, radar split, address adoption, time alignment, a record's room), a slot or a link outside the table, an
-    unknown tag, and bytes that end inside a field. The writer refuses a table over the reader's bound. A refused read
+    unknown tag, a radar number past the sites or a way past a set's, another site table or radar options, and bytes
+    that end inside a field. The writer refuses a table over the reader's bound. A refused read
     leaves the fusion partly read, to be thrown away.
-  - **Compared, not the whole of a radar.** A radar's place and error figures are not in the state: the reader is
-    given the same ones.
-  - **Limits.** As OA-REG-150: nothing is put on disk and nothing resumes from these bytes. No session writes them yet:
-    a session with radar still has no state.
+  - **The radars' places** are not written: the site table's digest is, and the setup record of the state names it too,
+    so a state read with another site file is refused.
+  - **Limits.** The radar periods of the paths in the primary returns are not held against the reader's.
   - **Source.** Ours.
   - **Tests.** `crates/oa-track/src/core/registration/bytes.rs`, `crates/oa-track/src/core/code_conflict/bytes.rs`,
     `crates/oa-track/src/core/radar_split/bytes.rs`, `crates/oa-track/src/core/fixed_map/bytes.rs`,
     `crates/oa-track/src/shell/fusion/bytes_tests.rs`,
     `crates/oa-track/src/core/primary/bytes.rs`, `crates/oa-track/src/core/wam/bytes.rs`,
-    `crates/oa-track/src/core/cat048/bytes.rs`.
+    `crates/oa-track/src/core/cat048/bytes.rs`, `tools/oa-regional-session/src/session_state_radar_tests.rs`,
+    `crates/oa-adsb-check/tests/restore.rs`.
 - **OA-REG-105** A session with radar fusion (OA-REG-098) checks each ADS-B position against the radar's plots of the
   same aircraft (`oa-adsb-check`, OA-TRK-425 to 428) and publishes what it found. The check describes only: it changes
   no track, report, alert or digest of the tracks, and with neither `--radar-fusion` nor a fusion attached it does not

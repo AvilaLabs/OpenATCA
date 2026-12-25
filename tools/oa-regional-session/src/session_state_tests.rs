@@ -197,10 +197,10 @@ fn a_state_that_is_not_this_sessions_is_refused_by_name_and_changes_nothing() {
 // REQ: OA-REG-156
 #[test]
 fn the_bytes_of_a_fixed_state_have_not_moved_without_the_version() {
-    assert_eq!(STATE_VERSION, 4);
+    assert_eq!(STATE_VERSION, 5);
     let digest = oa_sha256::to_hex(&oa_sha256::sha256(&state_of(&chained().runtime)));
     assert_eq!(
-        digest, "c4890fb42fdfb897b84d3cf633beb6be5499c758c76a1e58003186a47796ee32",
+        digest, "9860de43a7d83824276a30aada8e1e22d05de4f82c3fc1824c16597e1800ae9e",
         "the bytes of a state moved: see above"
     );
 }
