@@ -333,6 +333,13 @@ RADAR<TAB>receipt_ns<TAB>sac<TAB>sic<TAB><lower-case hex of one CAT048 block hol
   then radar rows by SAC, SIC and file order. `--no-adsb` leaves out every `SURVEILLANCE` row;
   `normalized.tsv` is unchanged.
 
+## Going on after a restart
+
+A served session whose engines are gone, as after a loss of power, is gone on with from its log:
+`regional-scale-load --supervise DIR` on the same folder and with the same feed, or `--serve LOG --resume OLD`
+for one engine. It begins at the newest state of the log, and the first frame says how long the picture
+was absent. A session that was closed is not gone on with (OA-REG-109).
+
 ## Operated recorded-session console
 
 `oa-regional-console` is an explicit single-thread operator for normalized recorded replay. It

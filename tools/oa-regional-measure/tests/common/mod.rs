@@ -188,6 +188,25 @@ impl Session {
         })
     }
 
+    /// Kills the supervisor and every engine, as a loss of power does, and waits until they are gone.
+    pub fn lose_power(&mut self) {
+        self.supervisor.child.kill().unwrap();
+        self.supervisor.child.wait().unwrap();
+        while let Some(Ok(line)) = self.supervisor.lines.next() {
+            self.note(&line);
+        }
+        // The newest first, so that no standby goes on.
+        for engine in self.engines.iter().rev() {
+            signal("-KILL", engine);
+        }
+        let begun = std::time::Instant::now();
+        while self.engines.iter().any(|engine| signal("-0", engine)) {
+            assert!(begun.elapsed().as_secs() < 20, "an engine lives");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        self.engines.clear();
+    }
+
     /// Waits until engine `number` says it has a cutoff of the engine before it, and reads the last
     /// frame that engine makes after `strike`: its second and when it was made.
     pub fn struck(&mut self, number: usize, strike: &str) -> (i64, i64) {

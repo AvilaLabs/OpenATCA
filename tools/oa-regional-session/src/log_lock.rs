@@ -108,6 +108,50 @@ impl Watch {
     }
 }
 
+/// The lock of `log`, for a restart from it: held by the one returned for as long as it is, so no
+/// engine writes the log and no other restart or standby goes on from it. A log that another went on
+/// from is refused, with that log's name.
+pub(crate) fn take_up(log: &Path) -> Result<Watch, String> {
+    let mut held = Watch::new(log)?;
+    let gone = held
+        .engine_gone()
+        .map_err(|error| format!("lock {}: {error}", log.display()))?;
+    if !gone {
+        return Err(format!("{}: another engine has this log", log.display()));
+    }
+    match successor(log)? {
+        Some(next) => Err(format!(
+            "{}: another log went on from it: {next}",
+            log.display()
+        )),
+        None => Ok(held),
+    }
+}
+
+/// The log that went on from `log`, if its name is taken. A name whose maker ended before it wrote
+/// the line is taken off: the caller holds the lock of `log`.
+fn successor(log: &Path) -> Result<Option<String>, String> {
+    let path = successor_path(log);
+    let next = went_on_to(log)?;
+    if next.is_none() && path.exists() {
+        std::fs::remove_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    }
+    Ok(next)
+}
+
+/// The log that went on from `log`, as its successor name says; none while the line is not whole.
+pub fn went_on_to(log: &Path) -> Result<Option<String>, String> {
+    let path = successor_path(log);
+    let line = match oa_sealed::read(&path) {
+        Ok(line) => String::from_utf8_lossy(&line).into_owned(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    let named = line.strip_suffix('\n');
+    let next = named.and_then(|line| line.strip_prefix("successor\t"));
+    Ok(next.map(str::to_owned))
+}
+
 /// Marks the standby whose log is `own` as the one that goes on from `log`. The caller holds the lock
 /// of `log`. The name is made once, so of two standbys one is refused.
 pub(crate) fn succeed(log: &Path, own: &Path) -> Result<(), String> {

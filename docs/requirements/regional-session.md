@@ -469,7 +469,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     not what the file before it gives, a file missing before a later one, and a later file given alone are refused by
     name. A log whose last file is not there is refused as one cut short is. After a crash the next file may be there
     without the record that names it, or may go on from the last whole record of a torn file: both are read on. A log in
-    one file is read as before. The restart (`resume`) reads every file, to the last whole record.
+    one file is read as before. A restart reads from the file of the state it begins from
+    on (OA-REG-109), and one with no state every file, to the last whole record.
   - **From a later file.** A standby that begins from a state (OA-REG-137) reads from that state's file on, checking its header against it. Its
     own log has no file before that one: `<log>.before` says which log has them (OA-REG-156, An earlier part), and every reader asks it for the
     path of a file by its number.
@@ -1025,11 +1026,14 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     A standby that is in step to the end and has a feed of its own (OA-REG-139) makes `<log>.successor`, which names its own log. The name is made once: a second standby is refused, at the same time
     or later, and so is a new log under the old one's name. A standby that is not in step leaves the name to one that is, and one
     with no feed says that the engine is gone and that it has none to go on with, and leaves it too.
+  - **A restart** (OA-REG-109) takes the lock of the log it restarts from, and takes the successor name as a standby does, once its own log
+    holds the whole rebuild. A name already taken refuses it and says which log went on. A name a process died while writing, with no
+    end of line, is removed by the next restart, under the lock.
   - **Limits.** The lock holds between programs on one machine. A log with no lock file is not followed. A log that rolls into chunks has no lock, since no standby
     reads one. After an abort, a panic among them, the system writes its core dump first, and the lock is held until it has: 0.9 s and
     1.2 s on the two machines measured, for a process of 93 MB. The core file is kept at that price.
   - **Source.** Ours.
-  - **Tests.** `src/standby_tests.rs`, `tests/os_faults.rs`.
+  - **Tests.** `src/standby_tests.rs`, `src/standby_restart_tests.rs`, `src/input_log_resume_tests.rs`, `tests/os_faults.rs`.
 - **OA-REG-139** The standby goes on with the session when the live engine is gone, on one machine. `regional-scale-load --standby LOG DIR
   --feed-from UNIX_S` hears the same feed as the live engine, `--serve LOG --feed-from UNIX_S`, and from its first cutoff on it makes the frames the live
   engine would have made: tracks, flags, open alerts and lists equal those of an uninterrupted session at every cutoff (`standby::stand_by`).
@@ -1084,6 +1088,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 - **OA-REG-140** A supervisor keeps a session served by two engines on one machine: `regional-scale-load --supervise DIR --feed-from UNIX_S` starts one that serves and one that
   stands by (OA-REG-139), and after each switch a new one that stands by for the next. Each engine has its log in a folder of its own, `DIR/<number>`,
   and all offer their frames at the one path of `--displays` (OA-DIF-056).
+  - **A session whose engines are gone**, as after a loss of power, is gone on with when the supervisor is started on its folder again
+    (OA-REG-109, The program). The first engine serves from the newest log of the succession, in the next folder.
   - **An engine that is gone** needs nothing from it: the standby goes on by the lock (OA-REG-138).
   - **An engine that hangs** keeps its log, so the supervisor ends its process once it has said no frame for 2.5 s (`SILENT`), and the standby goes on. It does so only when the standby is
     in step: the standby has said in the last second that it holds the last cutoff the engine showed. With none in step the engine is left as it is, the supervisor says
@@ -1451,7 +1457,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **The last frame.** Which plans each track was joined to, and the flight each track carried, are a part too: a
     tag entry and an emergency mark made before the first cutoff after a read are answered and recorded as in a
     session that never stopped.
-  - **Limits.** A standby resumes from these bytes (OA-REG-137); a restart does not yet. A session with radar,
+  - **Limits.** A standby (OA-REG-137) and a restart (OA-REG-109) resume from these bytes. A session with radar,
     neighbours, a NAM peer, weather or a runway pairing is refused by name.
   - **Source.** Ours.
   - **Tests.** `tools/oa-regional-session/src/session_state_tests.rs`, `src/session_state_proof_tests.rs`,
@@ -2659,7 +2665,17 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   is given as the most it can have been absent, `PICTURE ABSENT UP TO {s.t} S`, or as `UNKNOWN S` when the wall clock was
   stepped back as well. A build from before class 4 refuses the record by name. When the new log stops while the session is rebuilt it is told that too
   (`Resumed::new_log_stop`).
-  - **From its start.** A restart still applies the whole log: only a standby begins from a state (OA-REG-137).
+  - **The old log.** A restart takes the old log's lock and holds it while it runs, so it is refused while an engine has that log, one that
+    only hangs included, and no two restarts of one log run at once (OA-REG-138). A log with no lock file is not restarted from.
+  - **From a state.** A restart begins at the newest usable state of the old log (OA-REG-156), as a standby does (`resume_from_state`): a
+    state refused is said, the one before it is tried, then the first record. A state with less than 20 s of cutoffs behind it is passed
+    over, so that the answers carried to the displays are those of a restart from the first record. Only the files from the state's own
+    on are read and applied; the counts of records and of cut bytes are those of the session, and the line in `.recovery` says from which
+    file the reading began. The files before are not read, so a restart does not verify them: only a replay does.
+  - **A restart that ends.** It can be made again from the same old log wherever it ended, until it has taken the successor name, which
+    it does last, when its own log holds the whole rebuild on its disk. From then on the old log is refused with the name of the new
+    one, which is restarted from. `.recovery` of an earlier try is kept: the next is `.recovery.1`, and so on. Each try needs a new
+    place for its log.
   - **What does not stand.** What the old run said of itself and of its host (the log behind, a late frame, the host on
     battery) is cleared by a record at the end of the rebuild when it stood at the end of the log, since the new engine's
     own watches begin with nothing raised. They raise it again when it is so of the new engine.
@@ -2676,6 +2692,18 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Its width.** The number is 64 bits on the wire. Frames at one a second use it up in 5 x 10^11 years, and restarts at one a
     second, each 2^20 and the time since the last, in 5 x 10^5 years. Past 2^64 - 1 it goes on from 0, and a display takes the
     lower number for a new frame.
+  - **The program.** `regional-scale-load --serve LOG --feed-from UNIX_S --resume OLD` goes on in LOG with the session of the log OLD, with
+    the displays and the console as `--serve` has them (`served_again::serve_again`). LOG is in another folder than OLD. A session that
+    was closed is not gone on with. It says `resumed`, with the records and cutoffs, the file it began from, the wall clock and the
+    milliseconds the states, the recovery and the log took. `--supervise DIR` does the same by itself when DIR holds a session that was
+    not closed: from the newest log of the succession, followed by the successor names, so never from a log that has one. An engine of
+    that session that is still there refuses it. The feed is given as before: its cutoffs that fell due while nothing ran are not given again.
+    Tests: `tools/oa-regional-measure/tests/serving_cli.rs`.
+  - **Limit: the time it takes.** The log behind the state is stepped again, up to a file's 300 s of cutoffs, so the time does not grow
+    with the age of the session, and is long. Measured on the recorded hour with displays on a GitHub runner, killed at 303, 1,190 and
+    3,290 s: 49 to 50 s from the start of the process to the first frame, the states 0.2 s of it and the recovery 0.3 s, the rest the 290
+    to 300 cutoffs behind the state (at 303 s, from the first record). No limit is claimed. Measurement:
+    `serving_drill.rs` (`the_time_a_restart_takes`).
   - **Limit.** Two engines that go on from one log at the same time can give one number to two frames. An engine started
     without the log of the one before numbers its frames from 1.
   - **Limit: conflict alerts after a gap.** When the reports of the time between the engines are missing, a pair can be in alert
@@ -2688,6 +2716,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     `host_faults_tests.rs` (`a_frame_after_a_restart_is_numbered_past_every_frame_shown_before_it`),
     `input_log_recover_tests.rs` (`the_first_frame_after_a_restart_is_new_to_a_display_when_the_log_lost_the_last_one_shown`),
     `input_log_recover_tests.rs` (`what_the_old_engine_said_of_itself_does_not_stand_after_a_resume`),
+    `standby_restart_tests.rs`, `input_log_resume_tests.rs`, `entry_chain_torn_tests.rs`
+    (`a_row_that_waits_when_the_state_is_taken_is_settled_as_from_the_first_record`),
     `entry_slow_disk_tests.rs` (`a_session_rebuilt_on_a_slow_disk_has_its_whole_log_on_disk_before_it_goes_on`),
     `tools/oa-display-kit-reference/tests/os_faults.rs` (`a_frame_number_that_steps_by_a_million_changes_nothing_a_display_shows`),
     `tests/os_faults.rs` (`kill_9_of_the_engine_and_a_restart_from_its_log_reach_the_state_digest_of_an_uninterrupted_run`,

@@ -46,14 +46,14 @@ const HELD_CUTOFFS: usize = 20;
 const LONGEST_SILENT: Duration = Duration::from_secs(1);
 
 #[path = "standby_state.rs"]
-mod state;
+pub(crate) mod state;
 use state::{Begun, Wanted};
 
 /// The standby's own log, in its directory.
 pub const LOG_FILE: &str = "session.oalog";
 
 /// Why a session is not gone on with by a standby that takes entries.
-const NO_ENTRIES: &str =
+pub(crate) const NO_ENTRIES: &str =
     "the live session takes no entries and this standby does; REPORT TO TECHNICIAN";
 
 /// How the live log ended.
@@ -428,7 +428,7 @@ fn follow_out(
     let files = FileSet::of(log).map_err(|e| format!("guarded input: {e}"))?;
     let (mut said, mut begun) = (Vec::new(), None);
     if let Some(wanted) = wanted {
-        begun = state::newest(wanted, &files, &mut said)?;
+        begun = state::newest(wanted, &files, &mut said, &|_| Ok(()))?;
     }
     let (mut number, mut start, mut state) = (0, None, None);
     if let Some(begun) = begun {

@@ -1,6 +1,7 @@
-//! Where a standby begins (OA-REG-137, OA-REG-156): at the newest state of the live log that verifies
-//! and is of that log's file, or at the log's first record. The files before that one stay in the live
-//! log's folder and are listed beside the standby's, so that its log is still whole. Shell (B1, B3, B7).
+//! Where a standby and a restart begin (OA-REG-137, OA-REG-109, OA-REG-156): at the newest state of
+//! the log that verifies and is of that log's file, or at the log's first record. The files before
+//! that one stay in that log's folder and are listed beside the new one, so that it is still whole.
+//! Shell (B1, B3, B7).
 
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -11,31 +12,42 @@ use crate::input_log_set::{head_in, FileSet, NextHeader};
 use crate::runtime::state::session::{decode, Beside, Position};
 use crate::runtime::{regional_adaptation_sha256, RegionalRuntime};
 
-/// What a standby is given to begin from a state.
-pub(super) struct Wanted<'a> {
+/// What a standby or a restart is given to begin from a state.
+pub(crate) struct Wanted<'a> {
     /// The live log, and the standby's own in its new directory.
-    pub(super) log: &'a Path,
-    pub(super) own: &'a Path,
+    pub(crate) log: &'a Path,
+    pub(crate) own: &'a Path,
     /// Makes the standby's directory, if it is not made yet.
-    pub(super) dir: &'a dyn Fn() -> Result<(), String>,
+    pub(crate) dir: &'a dyn Fn() -> Result<(), String>,
     /// A runtime built as the live session's was, new each time: one that a state has failed in is
     /// not used again.
-    pub(super) fresh: &'a dyn Fn() -> Result<Box<RegionalRuntime>, String>,
+    pub(crate) fresh: &'a dyn Fn() -> Result<Box<RegionalRuntime>, String>,
     /// The files of the standby's own audit chains.
-    pub(super) side: &'a dyn Fn() -> InputSide,
+    pub(crate) side: &'a dyn Fn() -> InputSide,
     /// The entry audit chain of the live engine.
-    pub(super) chain: &'a Path,
+    pub(crate) chain: &'a Path,
 }
 
 /// A session read from a state: the file it is followed from, and what stands beside it.
-pub(super) struct Begun {
+pub(crate) struct Begun {
     /// Boxed, as it is wherever it is moved: a runtime is large for a thread's stack.
-    pub(super) runtime: Box<RegionalRuntime>,
-    pub(super) side: InputSide,
-    pub(super) beside: Beside,
-    pub(super) header: NextHeader,
+    pub(crate) runtime: Box<RegionalRuntime>,
+    pub(crate) side: InputSide,
+    pub(crate) beside: Beside,
+    pub(crate) header: NextHeader,
     /// Where the state was read.
-    pub(super) state: PathBuf,
+    pub(crate) state: PathBuf,
+}
+
+/// Whether the session read from a state is one the caller can begin from; why not is said as a
+/// refusal of the state.
+pub(crate) type Fits<'a> = &'a dyn Fn(&Begun) -> Result<(), String>;
+
+/// The number of the last file of the log `files` is of. The files a list names are of the log
+/// whether their folder is there or not.
+pub(crate) fn last_file(files: &FileSet) -> u32 {
+    let held = (files.own_from().max(1)..).take_while(|number| files.file(*number).exists());
+    held.last().unwrap_or(files.own_from().saturating_sub(1))
 }
 
 /// Adds `line` to what the standby says of where it began, and says it now.
@@ -47,14 +59,13 @@ fn say(said: &mut Vec<String>, line: String) {
 /// The session at the newest state that can be taken, with the standby's files ready for it; `None`
 /// when the log has none, and the standby follows it from its first record. Every state refused is
 /// said. An error is a fault of the standby's own directory or build.
-pub(super) fn newest(
+pub(crate) fn newest(
     wanted: &Wanted<'_>,
     files: &FileSet,
     said: &mut Vec<String>,
+    fits: Fits<'_>,
 ) -> Result<Option<Box<Begun>>, String> {
-    // The files a list names are of the log whether their folder is there or not.
-    let held = (files.own_from().max(1)..).take_while(|number| files.file(*number).exists());
-    let last = held.last().unwrap_or(files.own_from().saturating_sub(1));
+    let last = last_file(files);
     let past = last.saturating_add(1);
     if last >= files.own_from() && files.state(past).exists() {
         say(said, format!("refused\t{past}\tits file is not there"));
@@ -63,7 +74,7 @@ pub(super) fn newest(
         if !files.state(number).exists() {
             continue;
         }
-        match take(wanted, files, number)? {
+        match take(wanted, files, number, fits)? {
             Ok(begun) => {
                 eprintln!("beginning from the state of file {number}");
                 return Ok(Some(begun));
@@ -83,6 +94,7 @@ fn take(
     wanted: &Wanted<'_>,
     files: &FileSet,
     number: u32,
+    fits: Fits<'_>,
 ) -> Result<Result<Box<Begun>, String>, String> {
     let mut runtime = (wanted.fresh)()?;
     let adaptation = regional_adaptation_sha256(&runtime);
@@ -94,6 +106,15 @@ fn take(
     let Some(header) = header else {
         return Ok(Err("its file has no header of this log".to_owned()));
     };
+    // Its input is simulated (OA-TRN-008): no state of it is taken, and no older one either.
+    if header.training {
+        return Err(crate::training::refused_link(
+            crate::training::SessionMode::Training,
+            &crate::training::Link::Node {
+                name: &wanted.log.display().to_string(),
+            },
+        ));
+    }
     let state = files.state(number);
     let bytes = match oa_sealed::read(&state) {
         Ok(bytes) => bytes,
@@ -114,9 +135,19 @@ fn take(
     if beside.carried.records != header.sequence {
         return Ok(Err("its count of records is not the log's".to_owned()));
     }
+    let begun = Begun {
+        runtime,
+        side,
+        beside,
+        header,
+        state,
+    };
+    if let Err(why) = fits(&begun) {
+        return Ok(Err(why));
+    }
     (wanted.dir)()?;
     let mut made = Vec::new();
-    let ready = own_files(wanted, (&runtime, &side), &mut made).and_then(|()| {
+    let ready = own_files(wanted, (&begun.runtime, &begun.side), &mut made).and_then(|()| {
         let listed = files.list_for(wanted.own, number, header.previous);
         listed.map_err(|why| format!("the list of the files before {number}: {why}"))
     });
@@ -126,13 +157,7 @@ fn take(
         }
         return Ok(Err(why));
     }
-    Ok(Ok(Box::new(Begun {
-        runtime,
-        side,
-        beside,
-        header,
-        state,
-    })))
+    Ok(Ok(Box::new(begun)))
 }
 
 /// Gives the standby's directory the chains as far as the state has them. What it makes is added to

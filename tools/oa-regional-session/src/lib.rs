@@ -178,6 +178,7 @@ pub mod sectors;
 #[cfg(test)]
 mod sectors_tests;
 pub mod separation_mode;
+pub mod served_again;
 pub mod session_change;
 pub mod session_rules;
 pub mod signin;

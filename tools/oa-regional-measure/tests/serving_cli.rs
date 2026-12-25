@@ -6,7 +6,7 @@ mod common;
 
 use common::{now, Engine, Frame, Session, SMALL};
 use oa_regional_measure::serving::served_runtime;
-use oa_regional_session::host_faults::CLASS_SUPERVISOR;
+use oa_regional_session::host_faults::{CLASS_RESTARTED, CLASS_SUPERVISOR};
 use oa_regional_session::input_log::{LogInput, StreamReader};
 use oa_regional_session::input_log_file::open_log;
 use oa_regional_session::runtime::regional_adaptation_sha256;
@@ -203,5 +203,57 @@ fn a_supervised_session_goes_on_by_its_standby_past_a_hang_a_kill_an_order_and_t
         std::thread::sleep(Duration::from_millis(100));
     }
     drop(session);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: the first engine is killed and its standby goes on. Then the supervisor and both engines are
+// killed, as when the machine loses its power, and the supervisor is started again on the same folder
+// with the same feed. A new engine goes on with the session from the log of the newest, the second's, its
+// first frame is of a later cutoff than any shown, its log holds every cutoff of that one and says how
+// long the picture was absent, and a standby follows it.
+// REQ: OA-REG-109, OA-REG-140
+#[test]
+fn a_supervisor_started_again_goes_on_with_the_session_that_was_not_closed() {
+    let dir = std::env::temp_dir().join(format!("oa-supervised-again-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut session = Session::start(&dir, &[], &SMALL, LONG);
+    session.struck(1, "-KILL");
+    session.until(|cells| (cells[0] == "2" && cells[1] == "follows").then_some(()));
+    let (shown, _) = session.frame_of(1);
+    session.lose_power();
+    let old = steps(&dir.join("1").join("session.oalog"));
+    let from = session.from.to_string();
+    let mut again = Session::start_from(&dir, &[], &SMALL, from, LONG);
+    let (second, _) = again.frame_of(3);
+    assert!(second > shown, "{second} {shown}");
+    again.until(|cells| (cells[0] == "4" && cells[1] == "follows").then_some(()));
+    let log = dir.join("3").join("session.oalog");
+    let now = steps(&log);
+    assert!(now.starts_with(&old), "{old:?} {now:?}");
+    assert!(now.windows(2).all(|pair| pair[1] > pair[0]), "{now:?}");
+    let adaptation = adaptation();
+    let mut records = StreamReader::new(open_log(&log).unwrap(), &adaptation).unwrap();
+    let mut said = false;
+    while let Ok(Some((_, input))) = records.next_record() {
+        said |= matches!(input, LogInput::HostNotice { class, .. } if class == CLASS_RESTARTED);
+    }
+    assert!(said, "the absence is not said");
+    drop(again);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: a session whose feed has ended is closed. A supervisor started again on its folder ends
+// with an error and starts no engine.
+// REQ: OA-REG-109
+#[test]
+fn a_session_that_was_closed_is_not_gone_on_with() {
+    let dir = std::env::temp_dir().join(format!("oa-supervised-closed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut session = Session::start(&dir, &[], &SMALL, "8");
+    while session.supervisor.line("engine").is_some() {}
+    assert_eq!(session.supervisor.child.wait().unwrap().code(), Some(0));
+    let mut again = Session::start(&dir, &[], &SMALL, "8");
+    assert_eq!(again.supervisor.line("engine"), None);
+    assert_eq!(again.supervisor.child.wait().unwrap().code(), Some(1));
     let _ = std::fs::remove_dir_all(&dir);
 }

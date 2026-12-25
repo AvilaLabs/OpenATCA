@@ -23,7 +23,7 @@ use std::collections::VecDeque;
 /// The requests kept: far more than the positions of a facility make in the window.
 pub(crate) const ROOM: usize = 256;
 /// The span of the log whose requests are answered again, by the receipt times of its cutoffs.
-const WINDOW_NS: i64 = 20_000_000_000;
+pub(crate) const WINDOW_NS: i64 = 20_000_000_000;
 
 pub(crate) const REFUSED_NOT_KEPT: &str =
     "REFUSED BEFORE THE SWITCH - REASON NOT KEPT - ENTER IT AGAIN IF STILL WANTED";

@@ -696,3 +696,70 @@ fn the_time_with_no_standby_grows_with_the_session() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Takes away the states of the logs under `dir`, so that a restart reads from the first record.
+fn without_states(dir: &Path) {
+    for folder in std::fs::read_dir(dir).unwrap() {
+        for file in std::fs::read_dir(folder.unwrap().path()).unwrap() {
+            let path = file.unwrap().path();
+            if path.extension().is_some_and(|end| end == "state") {
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+    }
+}
+
+// The time a restart takes at 5, 20 and 55 minutes of session, from the start of the new process to its
+// first frame, with the parts the restart says, and at 5 minutes also from the first record. The first
+// cutoffs come five a second; then the supervisor and both engines are killed and the supervisor is
+// started again on its folder.
+#[test]
+#[ignore = "a measurement of about half an hour; run in release"]
+fn the_time_a_restart_takes() {
+    const FAST_MS: u32 = 200;
+    let (dir, _) = scratch("restart");
+    let (clip, _) = drill_clip(&dir);
+    let cases: &[(u32, bool)] = match std::env::var_os("OA_DRILL_CLIP") {
+        Some(_) => &[(303, false), (303, true), (1_190, false), (3_290, false)],
+        None => &[(60, false), (60, true)],
+    };
+    for &(age, from_first) in cases {
+        let (folder, _) = scratch(&format!("restart-{age}-{from_first}"));
+        let path = folder.join("s.sock").to_str().unwrap().to_owned();
+        let (clip, fast, cutoffs) = (clip.to_str().unwrap(), FAST_MS.to_string(), age.to_string());
+        let more = [
+            "--displays",
+            &path,
+            "--feed-clip",
+            clip,
+            "0",
+            "--feed-fast",
+            &fast,
+            &cutoffs,
+        ];
+        let from = (wall_ms() / 1_000 + 10).to_string();
+        let engines = folder.join("engines");
+        let last = LAST.to_string();
+        let mut live = Session::start_from(&engines, &more, &VARIANT, from.clone(), &last);
+        let (first, _) = live.frame_of(0);
+        while live.frame_of(0).0 < first + i64::from(age) {}
+        live.lose_power();
+        if from_first {
+            without_states(&engines);
+        }
+        let started = wall_ms();
+        let mut again = Session::start_from(&engines, &more, &VARIANT, from, &last);
+        let (number, said) = again.until(|cells| match cells {
+            [number, "resumed", said @ ..] => Some((number.to_string(), said.join("\t"))),
+            _ => None,
+        });
+        let (_, made) = again.frame_of(number.parse().unwrap());
+        say!(
+            "restart\tage {age} s\tfrom the first record {from_first}\tfirst frame {} ms\tstarted {started}\t{said}",
+            made - started
+        );
+        again.lose_power();
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

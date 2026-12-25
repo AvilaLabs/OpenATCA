@@ -866,6 +866,11 @@ impl FileLog {
         self.note_stop();
     }
 
+    /// The name of this log.
+    pub(crate) fn path(&self) -> Option<&Path> {
+        self.evidence.log.as_deref()
+    }
+
     /// Where and why logging stopped, if it did.
     pub fn stop(&self) -> Option<&LogStop> {
         self.session.stop()

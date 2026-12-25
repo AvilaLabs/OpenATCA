@@ -74,6 +74,7 @@ fn run(dir: &Path, files: u32, more: u32) -> (Vec<String>, PathBuf) {
             left = Some(more);
         }
         if left == Some(0) {
+            std::fs::write(crate::log_lock::lock_path(&crashed), "").unwrap();
             for number in 0..=files {
                 std::fs::copy(numbered(&path, number), numbered(&crashed, number)).unwrap();
             }
@@ -210,4 +211,61 @@ fn a_notice_left_standing_by_the_old_log_is_taken_off_at_the_restart() {
     assert!(!says(&second));
     let _ = log.finish();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Restarts from `old` into the new log `new` of `dir`.
+fn restarted(dir: &Path, old: &Path, new: &str) -> Result<Resumed, String> {
+    let mut runtime = runtime();
+    let log = new_log(&dir.join(new), &runtime);
+    resume(old, None, log, &mut runtime).map(|(log, resumed)| {
+        assert_eq!(log.finish().stop, None);
+        resumed
+    })
+}
+
+// Derivation: the engine only hangs, so it has its log still: a restart from it would make a second
+// engine of one session.
+// REQ: OA-REG-138, OA-REG-109
+#[test]
+fn restart_is_refused_while_an_engine_has_the_log() {
+    let dir = scratch("restart-held");
+    let path = dir.join("run.oalog");
+    let mut runtime = runtime();
+    let mut log = new_log(&path, &runtime);
+    step(&mut runtime, &mut log, 1);
+    let why = restarted(&dir, &path, "again.oalog").unwrap_err();
+    assert!(why.contains("another engine has this log"), "{why}");
+    assert!(log.finish().stop.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: a standby took the successor name of the log and goes on with the session.
+// REQ: OA-REG-138, OA-REG-109
+#[test]
+fn restart_is_refused_when_another_log_went_on_and_names_it() {
+    let dir = scratch("restart-succeeded");
+    let (_, crashed) = run(&dir, 1, 3);
+    let other = dir.join("standby").join("session.oalog");
+    crate::log_lock::succeed(&crashed, &other).unwrap();
+    let why = restarted(&dir, &crashed, "again.oalog").unwrap_err();
+    assert!(why.contains(other.to_str().unwrap()), "{why}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: a restart that ended after it wrote its recovery line left that file. The next one is
+// made all the same, and keeps it.
+// REQ: OA-REG-109
+#[test]
+fn restart_is_made_again_after_one_that_ended_behind_its_recovery_line() {
+    let dir = scratch("restart-again");
+    let (_, crashed) = run(&dir, 1, 3);
+    let line = PathBuf::from(format!("{}.recovery", crashed.display()));
+    std::fs::write(&line, "an earlier try\n").unwrap();
+    restarted(&dir, &crashed, "again.oalog").unwrap();
+    assert_eq!(bytes_of(&line), "an earlier try\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn bytes_of(path: &Path) -> String {
+    String::from_utf8(oa_sealed::read(path).unwrap()).unwrap()
 }

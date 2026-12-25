@@ -6,10 +6,16 @@
 //! its log, so it is ended here, by its process and only when a standby in step is there to go on. When
 //! this program is gone both engines go on.
 //!
+//! On a folder that holds a session that was not closed, as one whose machine lost its power, the first
+//! engine goes on with it from the newest log of the succession (OA-REG-109). An engine of it that is
+//! still there has the log, and the start is refused.
+//!
 //! What it says: `engine`, the number, `serves` or `stands by` and the process; each line of an engine
 //! after its number; and what it does. It takes the word `switch`, an operator's order.
 
 use crate::serving::{NO_STANDBY, STANDBY};
+use oa_regional_session::input_log_file::durable_path;
+use oa_regional_session::log_lock::went_on_to;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
@@ -79,6 +85,17 @@ enum Event {
     Order,
 }
 
+/// What an engine is started for, with the number of the engine whose log it goes on from.
+#[derive(Clone, Copy, Debug)]
+enum Of {
+    /// A new session.
+    New,
+    /// To serve a session whose engines are gone.
+    Again(usize),
+    /// To stand by for the engine that serves.
+    Standby(usize),
+}
+
 /// An engine it started. Dropping it does not end the process.
 struct Engine {
     number: usize,
@@ -103,25 +120,67 @@ impl Supervised<'_> {
         self.dir.join(number.to_string())
     }
 
-    /// Starts engine `number`: with `live` it stands by for the engine of that number, without it serves.
-    fn start(
-        &self,
-        number: usize,
-        live: Option<usize>,
-        events: &Sender<Event>,
-    ) -> Result<Engine, String> {
+    /// The number of the newest log of the session in the folder: the first one's successors followed
+    /// to the end. None for a folder that holds no session.
+    fn newest(&self) -> Result<Option<usize>, String> {
+        if !self.log(0).is_file() {
+            return Ok(None);
+        }
+        let mut number = 0;
+        while let Some(next) = went_on_to(&self.log(number))? {
+            // By the folder's name alone: the path was written as some other program saw it.
+            let folder = Path::new(&next).parent().and_then(Path::file_name);
+            let after = folder.and_then(|name| name.to_str()?.parse().ok());
+            number = after.filter(|after| *after > number).ok_or_else(|| {
+                let log = self.log(number);
+                format!("{}: the session went on in {next}", log.display())
+            })?;
+        }
+        Ok(Some(number))
+    }
+
+    /// Makes the folder for a new session, or finds in it the session to go on with.
+    fn open(&self) -> Result<(usize, Of), String> {
+        let failed = |e: std::io::Error| format!("{}: {e}", self.dir.display());
+        let made = std::fs::create_dir(self.dir);
+        let Err(why) = made else {
+            return Ok((0, Of::New));
+        };
+        if why.kind() != std::io::ErrorKind::AlreadyExists {
+            return Err(failed(why));
+        }
+        let Some(last) = self.newest()? else {
+            return Err(failed(why));
+        };
+        let log = self.log(last);
+        if durable_path(&log).exists() {
+            return Err(format!("{}: the session was closed", log.display()));
+        }
+        // Past every folder there is: an engine that did not come to serve has left one too.
+        let mut highest = last;
+        // seal-allow: the names in the folder this program keeps; nothing in them is read
+        for entry in std::fs::read_dir(self.dir).map_err(failed)? {
+            let name = entry.map_err(failed)?.file_name();
+            let number = name.to_str().and_then(|name| name.parse().ok());
+            highest = highest.max(number.unwrap_or(0));
+        }
+        Ok((highest + 1, Of::Again(last)))
+    }
+
+    /// Starts engine `number` for `of`.
+    fn start(&self, number: usize, of: Of, events: &Sender<Event>) -> Result<Engine, String> {
         let program = std::env::current_exe().map_err(|error| format!("this program: {error}"))?;
         // seal-allow: starts this program again as an engine; its options are this program's own
         let mut command = Command::new(program);
-        match live {
-            None => {
-                let folder = self.folder(number);
-                std::fs::create_dir(folder).map_err(|e| format!("the log's folder: {e}"))?;
-                command.arg("--serve").arg(self.log(number));
-            }
-            Some(live) => {
-                command.arg("--standby").arg(self.log(live));
-                command.arg(self.folder(number));
+        if let Of::Standby(live) = of {
+            command.arg("--standby").arg(self.log(live));
+            command.arg(self.folder(number));
+        } else {
+            let folder = self.folder(number);
+            std::fs::create_dir(folder).map_err(|e| format!("the log's folder: {e}"))?;
+            command.arg("--serve").arg(self.log(number));
+            if let Of::Again(last) = of {
+                command.arg("--resume").arg(self.log(last));
             }
         }
         let mut child = command
@@ -140,10 +199,10 @@ impl Supervised<'_> {
             }
             let _ = events.send(Event::Ended(number));
         });
-        let role = if live.is_none() {
-            "serves"
-        } else {
+        let role = if let Of::Standby(_) = of {
             "stands by"
+        } else {
+            "serves"
         };
         println!("engine\t{number}\t{role}\t{}", child.id());
         Ok(Engine {
@@ -155,7 +214,7 @@ impl Supervised<'_> {
 
     /// Runs the session until its feed ends, or until it has no engine left.
     pub fn run(&self) -> Result<ExitCode, String> {
-        std::fs::create_dir(self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
+        let (first, of) = self.open()?;
         let (send, events) = channel();
         let orders = send.clone();
         std::thread::spawn(move || {
@@ -166,14 +225,15 @@ impl Supervised<'_> {
                 }
             }
         });
-        let live = self.start(0, None, &send)?;
+        let live = self.start(first, of, &send)?;
         let mut kept = Kept {
             of: self,
             send,
             live: Some(live),
             standby: None,
             started: Instant::now(),
-            next: 1,
+            standbys: 0,
+            next: first + 1,
             order: None,
             told_silent: false,
             covered: Instant::now(),
@@ -192,6 +252,7 @@ struct Kept<'a> {
     standby: Option<Engine>,
     /// When the last standby was started, and the number of the next.
     started: Instant,
+    standbys: usize,
     next: usize,
     /// When an operator ordered a switch that has not begun.
     order: Option<Instant>,
@@ -246,6 +307,10 @@ impl Kept<'_> {
         let at = Instant::now();
         let sight = Some(Sight { second, at });
         if let Some(live) = self.live.as_mut().filter(|live| live.number == number) {
+            // One gone on with from a log is long in coming to its first frame.
+            if live.last.is_none() {
+                (self.covered, self.told_cover) = (at, None);
+            }
             live.last = sight;
             self.told_silent = false;
         } else if let Some(mut standby) = self.standby.take_if(|standby| standby.number == number) {
@@ -296,13 +361,16 @@ impl Kept<'_> {
     /// Starts a standby for an engine that has made a frame, so that its log is there to follow.
     fn start_standby(&mut self) -> Result<(), String> {
         let serving = self.live.as_ref().is_some_and(|live| live.last.is_some());
-        let again = self.next > 1 && self.started.elapsed() < START_AGAIN;
+        let again = self.standbys > 0 && self.started.elapsed() < START_AGAIN;
         if !serving || self.standby.is_some() || again {
             return Ok(());
         }
         self.started = Instant::now();
-        let live = self.live.as_ref().map(|live| live.number);
-        self.standby = Some(self.of.start(self.next, live, &self.send)?);
+        let Some(live) = self.live.as_ref().map(|live| live.number) else {
+            return Ok(());
+        };
+        self.standby = Some(self.of.start(self.next, Of::Standby(live), &self.send)?);
+        self.standbys += 1;
         self.next += 1;
         Ok(())
     }

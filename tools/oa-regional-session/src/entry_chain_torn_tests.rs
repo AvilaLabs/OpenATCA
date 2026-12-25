@@ -217,6 +217,7 @@ fn the_record_of_a_waiting_entry_is_on_the_chains_of_both_engines_or_on_neither(
         let dir = scratch(&format!("carry-{name}"));
         let (log_path, old_chain) = (dir.join("run.log"), dir.join("old-audit.log"));
         std::fs::write(&log_path, log).unwrap();
+        std::fs::write(crate::log_lock::lock_path(&log_path), "").unwrap();
         if let Some(chain) = chain {
             std::fs::write(&old_chain, chain).unwrap();
         }
@@ -333,6 +334,7 @@ fn a_restart_given_a_chain_that_holds_records_is_refused_and_one_torn_in_its_fir
         let again = scratch(&format!("resume-used-{name}"));
         let old = again.join("run.log");
         std::fs::write(&old, bytes_of(&dir.join("run.log"))).unwrap();
+        std::fs::write(crate::log_lock::lock_path(&old), "").unwrap();
         let chain = again.join("entry-audit.log");
         std::fs::write(&chain, &whole[..length]).unwrap();
         let mut rt = runtime();
@@ -355,6 +357,117 @@ fn a_restart_given_a_chain_that_holds_records_is_refused_and_one_torn_in_its_fir
             (_, other) => panic!("{name}: {:?}", other.map(|(_, resumed)| resumed)),
         }
         let _ = std::fs::remove_dir_all(again);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Copies the files of the log and its chain in `from` to the new folder `to`, as a killed engine
+/// leaves them.
+fn left_in(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir(to).unwrap();
+    // seal-allow: lists the test's own temp folder
+    for entry in std::fs::read_dir(from).unwrap() {
+        let name = entry.unwrap().file_name();
+        // seal-allow: test copies a file it wrote in its temp dir
+        std::fs::copy(from.join(&name), to.join(&name)).unwrap();
+    }
+}
+
+// Derivation: an entry's row waits for its chain record when the state is taken: the file that begins
+// there is made, and the state written, only when the record is. The engine dies 25 s of cutoffs later,
+// with the chain whole or its last record cut short. A restart from that state settles the row as one
+// from the first record does: the same records carried or lost, the same chain byte for byte.
+// REQ: OA-REG-156, OA-REG-109, OA-REG-116
+#[test]
+fn a_row_that_waits_when_the_state_is_taken_is_settled_as_from_the_first_record() {
+    let mut live = Live::start("state-waits", None, None, &[]);
+    live.refused_commands(1);
+    live.settle(Duration::from_secs(5));
+    until_flushed(&mut live);
+    let held = crate::step_io::arm_held_after(&live.dir, "audit-write", 0);
+    live.enter(SECOND);
+    live.log.go_on_at_frame_out();
+    live.log.apply(&mut live.rt, &LogInput::GoesOn);
+    assert!(!regional_pending_entries(&live.rt).unwrap().is_empty());
+    held.release();
+    until_flushed(&mut live);
+    let state = crate::input_log_file::state_path(&live.dir.join("run.log"), 1);
+    // The state is handed over at a frame's end behind the file's making.
+    for _ in 0..25 {
+        live.step(SECOND, Vec::new());
+        live.log.frame_out(&mut live.rt);
+    }
+    let until = Instant::now() + GATE_WAIT;
+    while !state.exists() {
+        live.log.frame_out(&mut live.rt);
+        assert!(
+            Instant::now() < until,
+            "the state: {:?}, stop {:?}",
+            live.log.states_for_test(),
+            live.log.session.stop()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    live.wait_until_durable();
+    let whole = scratch("state-waits-whole").join("old");
+    left_in(&live.dir, &whole);
+    let cut = scratch("state-waits-cut").join("old");
+    left_in(&whole, &cut);
+    let mut chain = bytes_of(&cut.join("entry-audit.log"));
+    chain.truncate(chain.len() - 9);
+    std::fs::write(cut.join("entry-audit.log"), chain).unwrap();
+    let (_, dir) = live.finish();
+    for old in [whole, cut] {
+        let came = [true, false].map(|from_state| {
+            let own = scratch(&format!("state-waits-{from_state}"));
+            let mut side = InputSide::in_dir(&own);
+            side.entry_audit_path = Some(own.join("entry-audit.log"));
+            let side = move || InputSide {
+                entry_audit_path: side.entry_audit_path.clone(),
+                quarantine_audit_path: side.quarantine_audit_path.clone(),
+                ..InputSide::none()
+            };
+            let mut rt = runtime();
+            let path = own.join("run.log");
+            let (old_log, old_chain) = (old.join("run.log"), old.join("entry-audit.log"));
+            let fresh = || Ok(runtime());
+            let (log, resumed) = if from_state {
+                let new = crate::input_log_recover::NewLog {
+                    path: &path,
+                    side: &side,
+                    fresh: &fresh,
+                };
+                crate::input_log_recover::resume_from_state(
+                    &old_log,
+                    Some(&old_chain),
+                    &new,
+                    &mut rt,
+                )
+                .unwrap()
+            } else {
+                let adaptation = crate::runtime::regional_adaptation_sha256(&rt);
+                let mut log = FileLog::create(&path, adaptation).unwrap();
+                *log.side_mut() = side();
+                crate::input_log_recover::resume(&old_log, Some(&old_chain), log, &mut rt).unwrap()
+            };
+            assert_eq!(resumed.from.map(|from| from.0), from_state.then_some(1));
+            assert!(log.finish().stop.is_none());
+            // Only so that the same log can be taken up a second time.
+            std::fs::remove_file(crate::log_lock::successor_path(&old_log)).unwrap();
+            let carried = (
+                resumed.chain.records,
+                resumed.chain.unknown,
+                resumed.chain.fault,
+            );
+            let pending = regional_pending_entries(&rt).unwrap().len();
+            let chain = bytes_of(&own.join("entry-audit.log"));
+            (resumed.records, carried, pending, chain)
+        });
+        assert!(
+            came[0] == came[1],
+            "{:?}",
+            (&came[0].1, &came[1].1, came[0].2, came[1].2)
+        );
     }
     let _ = std::fs::remove_dir_all(dir);
 }

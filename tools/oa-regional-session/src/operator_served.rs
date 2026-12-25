@@ -68,7 +68,7 @@ pub struct Console<'a> {
 const HOLDER_SILENT: Duration = Duration::from_secs(5);
 
 /// What is told of each cutoff.
-type Shown<'a> = &'a mut dyn FnMut(&RegionalRuntime, &Applied);
+pub(crate) type Shown<'a> = &'a mut dyn FnMut(&RegionalRuntime, &Applied);
 
 impl<'a> Console<'a> {
     /// The entries of the session of `runtime`, which was made from `model` and has had no input. With the
@@ -113,12 +113,7 @@ impl<'a> Console<'a> {
         shown: Shown<'_>,
         cover: &dyn Fn() -> Option<Cover>,
     ) -> Result<(u64, LogSummary), String> {
-        let mut next = |wait| match feed.recv_timeout(wait) {
-            _ if closed.load(Ordering::Acquire) => Next::Ended,
-            Ok(batch) => Next::Cutoff(batch),
-            Err(RecvTimeoutError::Timeout) => Next::NotYet,
-            Err(RecvTimeoutError::Disconnected) => Next::Ended,
-        };
+        let mut next = next_of(feed, closed);
         self.begin(runtime, log)?.run(&mut next, shown, cover)
     }
 
@@ -152,12 +147,26 @@ impl<'a> Console<'a> {
         drive_log(&mut log, true)?;
         let mut side = InputSide::none();
         side.entry_audit_path = Some(own_dir.join(ENTRY_AUDIT_FILE));
+        let log_path = log.path().map(Path::to_path_buf);
         let mut runner = SessionRunner::over(runtime, own_dir, (Some(log), side), Instant::now());
-        runner.log_path = Some(own_dir.join(crate::standby::LOG_FILE));
+        runner.log_path = log_path;
         runner.signin = self.signin.as_ref().map(SignInConsole::new);
         runner.next_sequence = at.sequences;
         runner.next_action = at.entries;
         Ok(Served::new(runner, self.take))
+    }
+}
+
+/// The cutoffs of `feed` as a served session takes them, until it ends or `closed` is set.
+pub(crate) fn next_of<'a>(
+    feed: Receiver<ReceiptBatch>,
+    closed: &'a AtomicBool,
+) -> impl FnMut(Duration) -> Next + 'a {
+    move |wait| match feed.recv_timeout(wait) {
+        _ if closed.load(Ordering::Acquire) => Next::Ended,
+        Ok(batch) => Next::Cutoff(batch),
+        Err(RecvTimeoutError::Timeout) => Next::NotYet,
+        Err(RecvTimeoutError::Disconnected) => Next::Ended,
     }
 }
 

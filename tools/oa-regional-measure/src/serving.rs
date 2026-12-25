@@ -2,7 +2,8 @@
 //!
 //! Two processes on one machine hear the same feed: the synthetic load, or with `--feed-clip FILE S` a
 //! recorded clip from its second S ([`crate::serving_feed`]), one cutoff a second of the wall clock, on
-//! the conflict alert preset of the switch drill. `--serve LOG` steps it and logs it. `--standby LOG DIR` follows that log, and with
+//! the conflict alert preset of the switch drill. `--serve LOG` steps it and logs it; with `--resume OLD` it goes on with the session
+//! of the log OLD, whose engine is gone. `--standby LOG DIR` follows that log, and with
 //! `--feed-from` hears the feed as well and goes on when the first process is gone.
 //!
 //! Each says one line for a frame it has made, with the wall clock when it was made: `frame`, its number,
@@ -26,10 +27,12 @@ use oa_regional_session::commands::read_stamp;
 use oa_regional_session::host_faults::{Cover, HostWatch};
 use oa_regional_session::input_log::{Applied, Evidence};
 use oa_regional_session::input_log_file::FileLog;
+use oa_regional_session::input_log_recover::Resumed;
 use oa_regional_session::operator::served::{Console, FromDisplay, Said};
 use oa_regional_session::runtime::{regional_adaptation_sha256, RegionalRuntime};
 use oa_regional_session::scale_load::{LoadSpec, LoadVariant};
 use oa_regional_session::scale_run::{centre_for, new_runtime_with_ca_preset, profile_for};
+use oa_regional_session::served_again::{serve_again, Again, Run};
 use oa_regional_session::standby::{serve, stand_by_from_state, Own};
 use oa_regional_session::ReceiptBatch;
 use std::io::Write;
@@ -60,6 +63,8 @@ pub(crate) const NO_STANDBY: &str = "no standby";
 pub struct ServingArgs {
     /// Serve a session and log it here.
     serve: Option<PathBuf>,
+    /// The log of an engine that is gone, whose session this one goes on with (OA-REG-109).
+    resume: Option<PathBuf>,
     /// The standby (OA-REG-137): follow this live log, with a log of its own in this new directory.
     standby: Option<(PathBuf, PathBuf)>,
     /// Keep a session served by two engines, with their files in this new directory (OA-REG-140).
@@ -92,6 +97,7 @@ impl ServingArgs {
         };
         match flag {
             "--serve" => self.serve = Some(path()?),
+            "--resume" => self.resume = Some(path()?),
             "--displays" => self.displays = Some(path()?),
             "--controllers" => self.controllers = Some(path()?),
             "--supervised" => self.supervised = true,
@@ -137,7 +143,12 @@ impl ServingArgs {
             self.supervised(dir, load, last, render)
         } else if let Some(log) = &self.serve {
             let feed = feed().ok_or_else(|| "--serve needs --feed-from".to_owned());
-            feed.and_then(|feed| self.serve_session(load, render, log, feed))
+            feed.and_then(|feed| match &self.resume {
+                Some(old) => self.resumed_session(load, render, (old, log), feed),
+                None => self.serve_session(load, render, log, feed),
+            })
+        } else if self.resume.is_some() {
+            Err("--resume needs --serve".to_owned())
         } else {
             let (log, own_dir) = self.standby.as_ref()?;
             self.standby(load, render, log, own_dir, feed())
@@ -208,6 +219,46 @@ impl ServingArgs {
         Ok(ExitCode::from(u8::from(summary.stop.is_some())))
     }
 
+    /// Goes on with the session of the log `old` in the log `path` (OA-REG-109).
+    fn resumed_session(
+        &self,
+        load: LoadSpec,
+        render: bool,
+        (old, path): (&Path, &Path),
+        feed: Receiver<ReceiptBatch>,
+    ) -> Result<ExitCode, String> {
+        let displays = self.displays.as_deref();
+        let offer = Offer::start(displays)?;
+        let mut take = |to: &mut Vec<FromDisplay>| said(&offer, to);
+        let mut first = served_runtime(load.variant, render)?;
+        let console = self.console(&mut first, &mut take)?;
+        drop(first);
+        let (told, says) = (Told::listen(self.supervised), Says::new());
+        says.line(where_line(displays));
+        let fresh = || served_runtime(load.variant, render);
+        let again = Again {
+            old,
+            log: path,
+            fresh: &fresh,
+        };
+        let cover = || self.supervised.then(|| told.cover());
+        let mut shown =
+            |runtime: &RegionalRuntime, applied: &Applied| says.shown(&offer, runtime, applied);
+        let mut resumed = |resumed: &Resumed| says.line(resumed_lines(resumed));
+        let run = Run {
+            feed,
+            closed: &told.close,
+            resumed: &mut resumed,
+            shown: &mut shown,
+            cover: &cover,
+        };
+        let served = serve_again(&again, console, run);
+        let (_, summary) = served.map_err(|why| format!("resume: {why}"))?;
+        let displays = offer.end();
+        says.end(format!("{displays}\n{}", summary.line()));
+        Ok(ExitCode::from(u8::from(summary.stop.is_some())))
+    }
+
     /// Follows a session, and serves it when it has become this process's own.
     fn standby(
         &self,
@@ -273,6 +324,9 @@ impl ServingArgs {
         render: bool,
     ) -> Result<ExitCode, String> {
         let from = self.feed_from.ok_or("--supervise needs --feed-from")?;
+        if self.resume.is_some() {
+            return Err("--supervise finds the log to go on from itself".into());
+        }
         let mut options = Vec::new();
         for (name, value) in [
             ("--feed-from", from.to_string()),
@@ -453,6 +507,28 @@ impl Told {
                 || (supervisor && !self.no_standby.load(Ordering::Acquire)),
         }
     }
+}
+
+/// What a restart came to, in lines.
+fn resumed_lines(resumed: &Resumed) -> String {
+    let file = resumed.from.map_or(0, |(file, _)| file);
+    let took = resumed.took;
+    let mut lines = format!(
+        "resumed\trecords {}\tcutoffs {}\tfrom file {file}\tat {}\tms state {} recovery {} log {}",
+        resumed.records,
+        resumed.cutoffs,
+        read_stamp().wall_ms,
+        took.state.as_millis(),
+        took.recovery.as_millis(),
+        took.log.as_millis()
+    );
+    for line in &resumed.said {
+        lines.push_str(&format!("\n{line}"));
+    }
+    if let Some(why) = &resumed.chain.fault {
+        lines.push_str(&format!("\nchain not carried\t{why}"));
+    }
+    lines
 }
 
 fn frame_line(runtime: &RegionalRuntime, applied: &Applied) -> String {

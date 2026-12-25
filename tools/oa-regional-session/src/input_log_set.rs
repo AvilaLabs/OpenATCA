@@ -160,21 +160,29 @@ pub struct LogFiles {
     files: FileSet,
     number: u32,
     current: OneFile,
+    /// The file it began with.
+    from: u32,
 }
 
 impl LogFiles {
     pub(crate) fn open(log: &Path) -> io::Result<Self> {
-        let files = FileSet::of(log)?;
+        Self::open_from(FileSet::of(log)?, 0)
+    }
+
+    /// The files from `number` on of the log `files` is of.
+    pub(crate) fn open_from(files: FileSet, number: u32) -> io::Result<Self> {
         Ok(Self {
-            current: open_at(&files, 0)?,
-            number: 0,
+            current: open_at(&files, number)?,
+            number,
+            from: number,
             files,
         })
     }
 
-    /// The bytes of every file of the log.
+    /// The bytes of every file it reads.
     pub(crate) fn total_bytes(&self) -> io::Result<u64> {
-        let sizes = files_in(self.files.clone()).map(|file| file.map(|(_, _, bytes)| bytes));
+        let files = files_in(self.files.clone(), self.from);
+        let sizes = files.map(|file| file.map(|(_, _, bytes)| bytes));
         sizes.sum()
     }
 }
@@ -237,11 +245,11 @@ pub(crate) fn files_of(log: &Path) -> impl Iterator<Item = io::Result<(PathBuf, 
     };
     unread
         .into_iter()
-        .chain(files.into_iter().flat_map(files_in))
+        .chain(files.into_iter().flat_map(|files| files_in(files, 0)))
 }
 
-fn files_in(files: FileSet) -> impl Iterator<Item = io::Result<(PathBuf, File, u64)>> {
-    (0..).map_while(move |number| {
+fn files_in(files: FileSet, from: u32) -> impl Iterator<Item = io::Result<(PathBuf, File, u64)>> {
+    (from..).map_while(move |number| {
         let path = files.file(number);
         match there(oa_sealed::open_regular(&path)) {
             Ok(None) => files.missing(number).map(Err),

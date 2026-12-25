@@ -1,0 +1,243 @@
+//! A restart that begins from the newest state of the old log (OA-REG-109, OA-REG-156).
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use super::*;
+use crate::input_log::InputSide;
+use crate::input_log_recover::{resume, resume_from_state, NewLog, Resumed};
+use crate::log_lock::successor_path;
+
+/// Restarts from `old` into a new log in the new directory `own`, from the newest state.
+fn from_state(old: &Path, own: &Path) -> Result<(FileLog, Resumed), String> {
+    std::fs::create_dir(own).unwrap();
+    let side = || InputSide::in_dir(own);
+    let fresh = || Ok(runtime(LoadVariant::Conus));
+    let new = NewLog {
+        path: &own.join(LOG_FILE),
+        side: &side,
+        fresh: &fresh,
+    };
+    resume_from_state(old, None, &new, &mut runtime(LoadVariant::Conus))
+}
+
+/// The same from the first record.
+fn from_the_start(old: &Path, own: &Path) -> (FileLog, Resumed) {
+    std::fs::create_dir(own).unwrap();
+    let mut runtime = runtime(LoadVariant::Conus);
+    let adaptation = regional_adaptation_sha256(&runtime);
+    let mut log = FileLog::create(&own.join(LOG_FILE), adaptation).unwrap();
+    *log.side_mut() = InputSide::in_dir(own);
+    resume(old, None, log, &mut runtime).unwrap()
+}
+
+/// A log whose newest state, of file 2, has `seconds` of cutoffs behind it, its engine gone.
+fn gone(dir: &Path, seconds: u32) -> PathBuf {
+    let mut live = in_three_files(dir, None);
+    if seconds > 0 {
+        live.step(601 + seconds);
+        // One more, so that a torn last record leaves those seconds behind the state.
+        live.step(602 + seconds);
+    }
+    live.log.finish();
+    live.path
+}
+
+/// What two restarts of one log came to.
+fn came_to(resumed: &Resumed) -> (u64, u64, Option<[u8; 32]>, u64) {
+    (
+        resumed.records,
+        resumed.cutoffs,
+        resumed.last_state,
+        resumed.cut_bytes,
+    )
+}
+
+// Derivation: a restart from the state of file 2, with the last file whole or torn, comes to the
+// records, cutoffs and state digest of a restart from the first record, having read and applied only
+// what is from that file on. Its log, with the list of the files before, replays from its first
+// record.
+// REQ: OA-REG-109, OA-REG-156
+#[test]
+fn a_restart_from_a_state_is_the_restart_from_the_first_record() {
+    for torn in [false, true] {
+        let (dir, _) = written(&format!("standby-restart-same-{torn}"));
+        let old = gone(&dir, 30);
+        if torn {
+            let last = FileSet::of(&old).unwrap().file(2);
+            // seal-allow: test cuts the end of a file it wrote in its temp dir
+            let file = std::fs::OpenOptions::new().write(true).open(last).unwrap();
+            file.set_len(file.metadata().unwrap().len() - 17).unwrap();
+        }
+        let (log, state) = from_state(&old, &dir.join("state")).unwrap();
+        assert_eq!(state.from.map(|from| from.0), Some(2), "{:?}", state.said);
+        assert!(state.said.is_empty(), "{:?}", state.said);
+        assert_eq!(state.cut_bytes > 0, torn);
+        assert_eq!(state.new_log_stop, None);
+        assert!(log.finish().stop.is_none());
+        let line = String::from_utf8(bytes_of(dir.join("live.oalog.recovery")).unwrap()).unwrap();
+        assert!(line.ends_with("\tfrom file 2\n"), "{line}");
+        // Only so that the same log can be taken up a second time.
+        std::fs::remove_file(successor_path(&old)).unwrap();
+        let (log, start) = from_the_start(&old, &dir.join("start"));
+        assert!(log.finish().stop.is_none());
+        assert_eq!(start.from, None);
+        assert_eq!(came_to(&state), came_to(&start));
+        assert!(dir.join("live.oalog.recovery.1").exists());
+        replays_from_its_first_file(&dir.join("state").join(LOG_FILE), &dir.join("again"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+// Derivation: the state of file 2 has 1 s of cutoffs behind it, less than the answers carried to the
+// displays reach back, so the state before it is taken and it is said.
+// REQ: OA-REG-156, OA-REG-139
+#[test]
+fn a_restart_takes_no_state_with_less_behind_it_than_the_answers_reach_back() {
+    let (dir, _) = written("standby-restart-young");
+    let old = gone(&dir, 0);
+    let (log, resumed) = from_state(&old, &dir.join("own")).unwrap();
+    assert_eq!(resumed.from.map(|from| from.0), Some(1));
+    let said = &resumed.said;
+    assert!(
+        said.len() == 1 && said[0].starts_with("refused\t2\tless than 20 s"),
+        "{said:?}"
+    );
+    assert!(log.finish().stop.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: the log restarted from is that of a standby that took over from a state, so its first
+// files are another folder's and it names them. Both restarts read through that list.
+// REQ: OA-REG-156, OA-REG-109
+#[test]
+fn a_log_that_lists_another_folder_is_restarted_from() {
+    let (dir, _) = written("standby-restart-listed");
+    let live = in_three_files(&dir, None);
+    live.log.finish();
+    let (one, _) = switched(&dir, &live.path, &live.load, (1..=605).chain([630, 631]));
+    assert_eq!(one.from.map(|from| from.0), Some(2));
+    let b = dir.join("standby").join(LOG_FILE);
+    assert!(before_path(&b).exists());
+    let (log, state) = from_state(&b, &dir.join("state")).unwrap();
+    assert!(state.from.is_some(), "{:?}", state.said);
+    assert!(log.finish().stop.is_none());
+    replays_from_its_first_file(&dir.join("state").join(LOG_FILE), &dir.join("again"));
+    std::fs::remove_file(successor_path(&b)).unwrap();
+    let (log, start) = from_the_start(&b, &dir.join("start"));
+    assert!(log.finish().stop.is_none());
+    assert_eq!(came_to(&state), came_to(&start));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: the restart ends at each step in turn, as a killed process would. Before it takes the
+// successor name, the same old log is restarted from again. From there on the old log is refused with
+// the new one's name, and the new one, which holds the whole rebuild, is restarted from. Each time
+// one session goes on with every record of the old one, once.
+// REQ: OA-REG-109, OA-REG-138
+#[test]
+fn a_restart_ended_at_any_step_is_made_again() {
+    let (dir, _) = written("standby-restart-ended");
+    let old = gone(&dir, 30);
+    let steps = [
+        ("restart-recovered", false),
+        ("before-name", false),
+        ("restart-rebuilt", false),
+        ("restart-named", true),
+        ("state-create", true),
+    ];
+    let (mut old, mut records) = (old, 0);
+    for (step, named) in steps {
+        let own = dir.join(step);
+        crate::step_io::set_call_hook(
+            &own,
+            std::sync::Arc::new(move |label: &str| assert!(label != step, "ended at {step}")),
+        );
+        let (from, into) = (old.clone(), own.clone());
+        let ended = std::thread::spawn(move || from_state(&from, &into).map(drop));
+        // The state is brought by a thread of its own: its end leaves the restart standing.
+        assert_eq!(ended.join().is_err(), step != "state-create", "{step}");
+        let new = own.join(LOG_FILE);
+        assert_eq!(successor_path(&old).exists(), named, "{step}");
+        if named {
+            let why = from_state(&old, &dir.join(format!("{step}-old"))).map(drop);
+            assert!(why.unwrap_err().contains(new.to_str().unwrap()), "{step}");
+        }
+        let from = if named { &new } else { &old };
+        let (log, resumed) = from_state(from, &dir.join(format!("{step}-again"))).unwrap();
+        assert!(log.finish().stop.is_none(), "{step}");
+        assert!(resumed.records >= records, "{step}");
+        records = resumed.records;
+        if named {
+            old = dir.join(format!("{step}-again")).join(LOG_FILE);
+        } else {
+            std::fs::remove_file(successor_path(&old)).unwrap();
+        }
+    }
+    replays_from_its_first_file(&old, &dir.join("again"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: a training session's log has states too. Neither a restart nor a standby begins from
+// one: its input is simulated. Its first file gone to another folder changes nothing of that.
+// REQ: OA-TRN-008, OA-REG-156
+#[test]
+fn a_training_log_is_refused_though_it_has_states() {
+    let (dir, _) = written("standby-restart-training");
+    let mut live = Live::new(&dir);
+    live.log.apply(&mut live.runtime, &LogInput::Training);
+    live.log.sync_beside_step();
+    live.log.go_on_at_frame_out();
+    for second in [1, 2] {
+        live.step(second);
+    }
+    live.log.apply(&mut live.runtime, &LogInput::GoesOn);
+    there(&state_path(&live.path, 1));
+    live.step(30);
+    live.log.finish();
+    let fresh = || Ok(runtime(LoadVariant::Conus));
+    let first = runtime(LoadVariant::Conus);
+    let own = dir.join("standby");
+    let why = stand_by_from_state(first, &fresh, &live.path, &own, None, None).map(drop);
+    let why = why.unwrap_err();
+    assert!(why.contains("TRAINING"), "{why}");
+    std::fs::rename(&live.path, dir.join("aside")).unwrap();
+    let why = from_state(&live.path, &dir.join("own"))
+        .map(drop)
+        .unwrap_err();
+    assert!(
+        why.starts_with("A LIVE SESSION REFUSES SIMULATED INPUT: "),
+        "{why}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: the first file is made unreadable behind the state: a byte in its middle is changed. A
+// restart from the state does not read it and goes on; one from the first record cannot.
+// REQ: OA-REG-109
+#[test]
+fn a_restart_from_a_state_does_not_read_the_files_before_it() {
+    let (dir, _) = written("standby-restart-unread");
+    let old = gone(&dir, 30);
+    let mut bytes = bytes_of(&old).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 1;
+    std::fs::write(&old, bytes).unwrap();
+    let (log, resumed) = from_state(&old, &dir.join("state")).unwrap();
+    assert_eq!(
+        resumed.from.map(|from| from.0),
+        Some(2),
+        "{:?}",
+        resumed.said
+    );
+    assert!(log.finish().stop.is_none());
+    std::fs::remove_file(successor_path(&old)).unwrap();
+    std::fs::remove_dir_all(dir.join("state")).unwrap();
+    let own = dir.join("start");
+    std::fs::create_dir(&own).unwrap();
+    let mut runtime = runtime(LoadVariant::Conus);
+    let adaptation = regional_adaptation_sha256(&runtime);
+    let log = FileLog::create(&own.join(LOG_FILE), adaptation).unwrap();
+    let whole = resume(&old, None, log, &mut runtime);
+    let records = whole.as_ref().map(|(_, resumed)| resumed.records);
+    assert!(!records.is_ok_and(|records| records >= resumed.records));
+    let _ = std::fs::remove_dir_all(&dir);
+}

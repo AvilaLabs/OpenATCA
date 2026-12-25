@@ -8,13 +8,19 @@
 //! end of the last.
 
 use crate::host_faults::{flag_and_minutes_decode, flag_and_minutes_encode};
-use crate::input_log::{LogFault, StreamReader};
+use crate::input_log::{InputSide, LogFault, LogInput, StreamReader};
 use crate::input_log_codec::{decode_stamp, encode_stamp};
-use crate::input_log_set::LogSource;
+use crate::input_log_file::{fault_text, FileLog};
+use crate::input_log_set::{head_in, FileSet, LogFiles, LogSource, NextHeader};
+use crate::operator::ENTRY_AUDIT_FILE;
+use crate::runtime::{regional_adaptation_sha256, RegionalRuntime};
+use crate::standby::state::{last_file, newest, Begun, Wanted};
 use crate::switch_answers::Answers;
 use oa_field_codec::{CodecError, Dec, Enc};
+use std::cell::{Cell, RefCell};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// What a log holds up to its last whole record.
 // A7.2: cold struct, size guard waived; one per recovery.
@@ -30,29 +36,54 @@ pub struct LogRecovery {
     pub tail: [u8; 32],
     /// Why the bytes after the last whole record are cut, if any are.
     pub fault: Option<String>,
+    /// The number of the file read first. The files before it were not read, and the bytes are those
+    /// from this file on.
+    pub from: u32,
+    /// The receipt time of the last cutoff read.
+    pub last_receipt_ns: Option<i64>,
 }
 
 impl LogRecovery {
     /// The line that states where the log was recovered to: its durable watermark.
     pub fn line(&self) -> String {
-        format!(
+        let mut line = format!(
             "recovered\t{}\t{}\t{}\t{}",
             self.records,
             self.whole_bytes,
             self.cut_bytes,
             oa_sha256::to_hex(&self.tail)
-        )
+        );
+        if self.from > 0 {
+            line.push_str(&format!("\tfrom file {}", self.from));
+        }
+        line
     }
 }
 
 /// Reads `source` (a whole log, `total` bytes long in all its files) and returns the prefix that verifies. `Err`
 /// when the header is not a log's (nothing to recover) or the source cannot be read.
 pub fn recover_prefix<R: LogSource>(source: R, total: u64) -> Result<LogRecovery, LogFault> {
-    let mut reader = StreamReader::for_any(source)?;
-    let mut records = 0u64;
+    read_whole(StreamReader::for_any(source)?, total, (0, 0))
+}
+
+/// Reads what `reader` has, which begins with file `from` of its log, whose first record is that
+/// log's record `records`.
+fn read_whole<R: LogSource>(
+    mut reader: StreamReader<R>,
+    total: u64,
+    (from, mut records): (u32, u64),
+) -> Result<LogRecovery, LogFault> {
+    let mut last_receipt_ns = None;
     let fault = loop {
         match reader.next_record() {
-            Ok(Some(_)) => records += 1,
+            Ok(Some((_, input))) => {
+                records += 1;
+                if let LogInput::Step { batch, .. } | LogInput::StepPerformance { batch, .. } =
+                    input
+                {
+                    last_receipt_ns = Some(batch.receipt_ns);
+                }
+            }
             Ok(None) => break None,
             // Neither a record out of its place nor a whole record of a later program is a torn end to
             // cut off: the log is refused.
@@ -72,6 +103,8 @@ pub fn recover_prefix<R: LogSource>(source: R, total: u64) -> Result<LogRecovery
         cut_bytes: total.saturating_sub(whole_bytes),
         tail: reader.tail(),
         fault,
+        from,
+        last_receipt_ns,
     })
 }
 
@@ -100,6 +133,26 @@ pub struct Resumed {
     /// Why the old run ended, when it ended by a panic: the line its panic hook wrote beside its
     /// log (`host_faults::install_panic_abort`).
     pub panic: Option<String>,
+    /// The file and the first record it began from, when it began from a state: the records before
+    /// were not applied again.
+    pub from: Option<(u32, u64)>,
+    /// What was said of the states it refused, or that there was none.
+    pub said: Vec<String>,
+    /// How long it took.
+    pub took: Took,
+    /// How far the old console was with its events and entries.
+    pub(crate) console: ConsoleAt,
+}
+
+/// The parts of the time a restart took.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Took {
+    /// Recovering the old log.
+    pub recovery: Duration,
+    /// Reading the states, the taken one and any refused.
+    pub state: Duration,
+    /// Applying the records of the log and writing them to the new one.
+    pub log: Duration,
 }
 
 /// What of an old log is applied to a session and written to its new log.
@@ -145,7 +198,7 @@ impl Carried {
     ) {
         use crate::host_faults::CLASS_SUPERVISOR;
         use crate::host_faults::{CLASS_LATE, CLASS_NEXT_FILE, CLASS_STANDBY, CLASS_STATE_OLD};
-        use crate::input_log::{Evidence, LogInput};
+        use crate::input_log::Evidence;
         self.records += 1;
         match input {
             LogInput::Step { stamp, batch } | LogInput::StepPerformance { stamp, batch, .. } => {
@@ -265,7 +318,7 @@ pub(crate) fn apply_records<R: LogSource>(
     (carried, answers): (&mut Carried, &mut Answers),
     each: &mut dyn FnMut(&Carried),
 ) -> Result<Option<LogFault>, String> {
-    use crate::input_log::{Evidence, LogInput};
+    use crate::input_log::Evidence;
     // The old run's inputs follow the rule its log names, or the old one if it names none. A session
     // begun from a state has the rule already.
     if carried.records == 0 {
@@ -306,7 +359,6 @@ pub(crate) fn begin_own_run(
 ) -> Result<(), String> {
     use crate::host_faults::CLASS_SUPERVISOR;
     use crate::host_faults::{CLASS_LATE, CLASS_NEXT_FILE, CLASS_STANDBY, CLASS_STATE_OLD};
-    use crate::input_log::LogInput;
     let over = |class| LogInput::HostNotice { class, value: 0 };
     // What the old engine last said of itself, of its cover and of its host's power is not said of this
     // one, whose own watches begin with nothing raised and would never clear it.
@@ -368,52 +420,256 @@ pub(crate) fn begin_own_run(
 ///
 /// `old_chain` is the entry audit chain of that run, for a run that had one: a record it holds and its
 /// log does not is carried to the new chain, which is the file `log` was given.
+///
+/// The old log is held all the while (OA-REG-138): a log that an engine still has, or that another
+/// went on from, is refused. Its successor name is taken last, when the new log has the whole rebuild
+/// on disk, so a restart that ends before then can be made again from the same log.
 pub fn resume(
     old: &Path,
     old_chain: Option<&Path>,
-    mut log: crate::input_log_file::FileLog,
-    runtime: &mut crate::runtime::RegionalRuntime,
-) -> Result<(crate::input_log_file::FileLog, Resumed), String> {
+    log: FileLog,
+    runtime: &mut RegionalRuntime,
+) -> Result<(FileLog, Resumed), String> {
     crate::runtime::package_approval::regional_may_go_on(runtime)?;
-    // The restart is of a live run: the log of a training run is simulated input (OA-TRN-008),
-    // refused before anything is written beside it.
-    let mut head = Vec::with_capacity(crate::training::LOG_HEAD_BYTES);
-    crate::input_log_file::open_log(old)?
-        .take(crate::training::LOG_HEAD_BYTES as u64)
-        .read_to_end(&mut head)
-        .map_err(|error| format!("read the head of the log: {error}"))?;
-    if crate::training::log_head_is_training(&head) {
-        return Err(crate::training::refused_link(
-            crate::training::SessionMode::Live,
-            &crate::training::Link::Input {
-                source: crate::training::InputSource::Simulated,
-                name: &old.display().to_string(),
-            },
-        ));
+    let _held = crate::log_lock::take_up(old)?;
+    let files = FileSet::of(old).map_err(|error| format!("guarded input: {error}"))?;
+    refuse_training_log(old, &files)?;
+    let began = Instant::now();
+    let mut start = Start::whole(recover_log_file(old)?);
+    start.took.recovery = began.elapsed();
+    go_on(old, old_chain, log, runtime, start)
+}
+
+/// What a restart is given to make its new log from a state (OA-REG-156).
+pub struct NewLog<'a> {
+    /// The new log, which is not there yet, in a folder that is.
+    pub path: &'a Path,
+    /// The files of the new log's own audit chains.
+    pub side: &'a dyn Fn() -> InputSide,
+    /// Another runtime as the old session's was built, new each time: one for each state read.
+    pub fresh: &'a dyn Fn() -> Result<RegionalRuntime, String>,
+}
+
+/// As [`resume`], but from the newest state of the old log that can be taken (OA-REG-156), as a
+/// standby chooses it: only the records from that state's file on are read and applied, and the new
+/// log lists the files before it. The state is taken only if the log holds cutoffs of 20 s or more
+/// behind it, or the answers carried to the displays would not be those of a restart from the first
+/// record. With no state to take, `runtime` is rebuilt from the first record.
+pub fn resume_from_state(
+    old: &Path,
+    old_chain: Option<&Path>,
+    new: &NewLog<'_>,
+    runtime: &mut RegionalRuntime,
+) -> Result<(FileLog, Resumed), String> {
+    crate::runtime::package_approval::regional_may_go_on(runtime)?;
+    let _held = crate::log_lock::take_up(old)?;
+    let files = FileSet::of(old).map_err(|error| format!("guarded input: {error}"))?;
+    refuse_training_log(old, &files)?;
+    let adaptation = regional_adaptation_sha256(runtime);
+    let chain = old_chain.map_or_else(|| old.with_file_name(ENTRY_AUDIT_FILE), Path::to_path_buf);
+    let fresh = || (new.fresh)().map(Box::new);
+    let wanted = Wanted {
+        log: old,
+        own: new.path,
+        dir: &|| Ok(()),
+        fresh: &fresh,
+        side: new.side,
+        chain: &chain,
+    };
+    let read = RefCell::new(None);
+    // What is behind the state is recovered before it is taken: it says how old the state is.
+    let spent = Cell::new(Duration::ZERO);
+    let fits = |begun: &Begun| {
+        let at_recovery = Instant::now();
+        let recovery = recover_from(&files, &adaptation, &begun.header)?;
+        spent.set(spent.get() + at_recovery.elapsed());
+        let at = begun.beside.carried.last_receipt_ns;
+        let young = at.zip(recovery.last_receipt_ns.or(at));
+        if young
+            .is_some_and(|(at, last)| last.saturating_sub(at) < crate::switch_answers::WINDOW_NS)
+        {
+            return Err("less than 20 s of cutoffs behind it, for the answers carried".to_owned());
+        }
+        *read.borrow_mut() = Some(recovery);
+        Ok(())
+    };
+    let mut said = Vec::new();
+    let began = Instant::now();
+    let begun = newest(&wanted, &files, &mut said, &fits)?;
+    let mut took = Took {
+        recovery: spent.get(),
+        state: began.elapsed().saturating_sub(spent.get()),
+        log: Duration::ZERO,
+    };
+    let (mut log, mut start) = match begun.zip(read.take()) {
+        Some((begun, recovery)) => {
+            write_recovery(old, &recovery)?;
+            let Begun {
+                runtime: at_state,
+                side,
+                beside,
+                header,
+                state,
+            } = *begun;
+            *runtime = *at_state;
+            let mut log = FileLog::create_later(new.path, adaptation, &header)?;
+            *log.side_mut() = side;
+            let start = Start {
+                carried: beside.carried,
+                recovery,
+                header: Some(header),
+                state: Some(state),
+                said: Vec::new(),
+                took,
+            };
+            log.restore(beside);
+            (log, start)
+        }
+        None => {
+            let mut log = FileLog::create(new.path, adaptation)?;
+            *log.side_mut() = (new.side)();
+            let at_recovery = Instant::now();
+            let mut start = Start::whole(recover_log_file(old)?);
+            took.recovery += at_recovery.elapsed();
+            start.took = took;
+            (log, start)
+        }
+    };
+    start.said = said;
+    // As a standby does, it has the states of the files that begin in the rebuild.
+    log.go_on_in_new_files();
+    log.go_on_at_frame_out();
+    go_on(old, old_chain, log, runtime, start)
+}
+
+/// Where a restart begins.
+struct Start {
+    carried: Carried,
+    recovery: LogRecovery,
+    /// The header of the file of the state, and where the state was read.
+    header: Option<NextHeader>,
+    state: Option<PathBuf>,
+    said: Vec<String>,
+    took: Took,
+}
+
+impl Start {
+    /// At the first record of `old`.
+    fn whole(recovery: LogRecovery) -> Self {
+        Self {
+            carried: Carried::default(),
+            recovery,
+            header: None,
+            state: None,
+            said: Vec::new(),
+            took: Took::default(),
+        }
     }
-    let recovery = recover_log_file(old)?;
-    let adaptation = crate::runtime::regional_adaptation_sha256(runtime);
-    let source = crate::input_log_file::open_log(old)?;
-    let mut reader = StreamReader::new(source, &adaptation)
-        .map_err(|fault| crate::input_log_file::fault_text(&fault))?;
+}
+
+/// The restart is of a live run: the log of a training run is simulated input (OA-TRN-008), refused
+/// before anything is written beside it. The newest file that says its mode says it, so a log whose
+/// first file is in another folder needs that folder for nothing here.
+fn refuse_training_log(old: &Path, files: &FileSet) -> Result<(), String> {
+    for number in (0..=last_file(files)).rev() {
+        let head = head_in(files, number).map_err(|error| format!("guarded input: {error}"))?;
+        let Some(head) = head.filter(|head| head.len() >= crate::training::LOG_HEAD_BYTES) else {
+            continue;
+        };
+        if crate::training::log_head_is_training(&head) {
+            return Err(crate::training::refused_link(
+                crate::training::SessionMode::Live,
+                &crate::training::Link::Input {
+                    source: crate::training::InputSource::Simulated,
+                    name: &old.display().to_string(),
+                },
+            ));
+        }
+        return Ok(());
+    }
+    Ok(())
+}
+
+/// The files of the log from the one `header` is of, and a reader of them.
+fn reader_from(
+    files: &FileSet,
+    adaptation: &[u8; 32],
+    header: &NextHeader,
+) -> Result<(StreamReader<LogFiles>, u64), String> {
+    let failed = |error: std::io::Error| format!("guarded input: {error}");
+    let source = LogFiles::open_from(files.clone(), header.file).map_err(failed)?;
+    let total = source.total_bytes().map_err(failed)?;
+    let reader = StreamReader::from_file(source, adaptation, header);
+    Ok((reader.map_err(|fault| fault_text(&fault))?, total))
+}
+
+/// Recovers the log from the file `header` is of. Its records count from the log's first.
+fn recover_from(
+    files: &FileSet,
+    adaptation: &[u8; 32],
+    header: &NextHeader,
+) -> Result<LogRecovery, String> {
+    let (reader, total) = reader_from(files, adaptation, header)?;
+    read_whole(reader, total, (header.file, header.sequence)).map_err(|fault| fault_text(&fault))
+}
+
+/// Applies what is left of the old log from `start`, ends the rebuild as this run's and takes the old
+/// log's successor name.
+fn go_on(
+    old: &Path,
+    old_chain: Option<&Path>,
+    mut log: FileLog,
+    runtime: &mut RegionalRuntime,
+    start: Start,
+) -> Result<(FileLog, Resumed), String> {
+    let Start {
+        mut carried,
+        recovery,
+        header,
+        state,
+        said,
+        mut took,
+    } = start;
+    let began = Instant::now();
+    let own = log.path().map(Path::to_path_buf);
+    let own = own.ok_or("the new log has no name")?;
+    let at = |label| crate::step_io::stall_point(&own, label);
+    at("restart-recovered");
+    let adaptation = regional_adaptation_sha256(runtime);
+    let files = FileSet::of(old).map_err(|error| format!("guarded input: {error}"))?;
+    let mut reader = match &header {
+        Some(header) => reader_from(&files, &adaptation, header)?.0,
+        None => {
+            let source = crate::input_log_file::open_log(old)?;
+            StreamReader::new(source, &adaptation).map_err(|fault| fault_text(&fault))?
+        }
+    };
     // Nobody is at a session that is being rebuilt: its new log waits for the disk, and is whole.
     log.begin_rebuild();
-    let (mut carried, mut answers) = (Carried::default(), Answers::default());
+    let mut answers = Answers::default();
     let reached = (&mut carried, &mut answers);
     let fault = apply_records(&mut reader, &mut log, runtime, reached, &mut |_| ())?;
     // The log ends where the recovery found its last whole record, in the same torn record if in one.
     if carried.records != recovery.records {
         let held = format!("the log held {} records and now", recovery.records);
-        let ends = fault.map_or_else(String::new, |fault| {
-            crate::input_log_file::fault_text(&fault)
-        });
+        let ends = fault.map_or_else(String::new, |fault| fault_text(&fault));
         return Err(format!("{held} {}; {ends}", carried.records));
     }
     begin_own_run(&mut log, runtime, &carried)?;
     log.end_rebuild();
+    took.log = began.elapsed();
+    at("restart-rebuilt");
     let chain = carry_chain(old_chain, runtime);
     runtime.carry_answers(answers.finish());
     let new_log_stop = log.stop().cloned();
+    // One that stopped holds a part of the session: the next restart is from the old log again.
+    if new_log_stop.is_none() {
+        crate::log_lock::succeed(old, &own)?;
+        at("restart-named");
+        if let Some((header, state)) = header.zip(state) {
+            log.bring_state(state, header.file);
+        }
+    }
     Ok((
         log,
         Resumed {
@@ -426,6 +682,10 @@ pub fn resume(
             new_log_stop,
             chain,
             panic: panic_reason(old),
+            from: header.map(|header| (header.file, header.sequence)),
+            said,
+            took,
+            console: carried.console,
         },
     ))
 }
@@ -461,7 +721,8 @@ fn panic_reason(old: &Path) -> Option<String> {
 }
 
 /// Recovers the log at `path`, in all its files, and writes the line that states the watermark to
-/// `<path>.recovery`, a new file. The log itself is left as the crash left it.
+/// `<path>.recovery`, a new file: one an earlier restart left is kept, and this one takes the next
+/// free number. The log itself is left as the crash left it.
 pub fn recover_log_file(path: &Path) -> Result<LogRecovery, String> {
     let files = crate::input_log_file::open_log(path)?;
     let total = files
@@ -469,11 +730,22 @@ pub fn recover_log_file(path: &Path) -> Result<LogRecovery, String> {
         .map_err(|error| format!("guarded input: {error}"))?;
     let recovery =
         recover_prefix(files, total).map_err(|fault| crate::input_log_file::fault_text(&fault))?;
-    let mut line = crate::input_log_file::create_new(&beside(path, "recovery"))?;
+    write_recovery(path, &recovery)?;
+    Ok(recovery)
+}
+
+fn write_recovery(path: &Path, recovery: &LogRecovery) -> Result<(), String> {
+    let first = beside(path, "recovery");
+    let mut name = first.clone();
+    let mut number = 1u32;
+    while name.exists() {
+        name = beside(&first, &number.to_string());
+        number = number.saturating_add(1);
+    }
+    let mut line = crate::input_log_file::create_new(&name)?;
     writeln!(line, "{}", recovery.line())
         .and_then(|()| line.sync_all())
-        .map_err(|error| format!("write the recovery line: {error}"))?;
-    Ok(recovery)
+        .map_err(|error| format!("write the recovery line: {error}"))
 }
 
 fn beside(path: &Path, extension: &str) -> PathBuf {

@@ -564,3 +564,6 @@ fn a_state_that_cannot_be_taken_is_said_and_the_one_before_it_taken() {
     said_is(&said, &["no state to begin from"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[path = "standby_restart_tests.rs"]
+mod restart;

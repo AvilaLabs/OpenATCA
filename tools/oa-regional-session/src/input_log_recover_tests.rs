@@ -162,6 +162,7 @@ fn a_whole_record_of_a_kind_not_known_refuses_the_log_and_is_not_cut() {
     );
     let later = dir.join("later.oalog");
     std::fs::write(&later, &bytes).unwrap();
+    std::fs::write(crate::log_lock::lock_path(&later), "").unwrap();
     let mut runtime = runtime();
     let adaptation = regional_adaptation_sha256(&runtime);
     let new = FileLog::create(&dir.join("new.oalog"), adaptation).unwrap();
