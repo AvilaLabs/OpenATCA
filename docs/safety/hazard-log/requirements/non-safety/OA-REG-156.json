@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-156",
+  "function": "session_state_bytes",
+  "rationale": "No program writes or reads a state yet: the bytes are made and read in memory only, and nothing a controller is shown depends on them.",
+  "register_clause": "The whole state of a session is written as bytes and read into a session of the same run, which then does in every later cutoff what the written one does."
+}

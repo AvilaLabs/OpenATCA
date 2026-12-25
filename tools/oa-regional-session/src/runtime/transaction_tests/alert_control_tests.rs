@@ -34,7 +34,7 @@ const AREA_AROUND_PAIR_01: [(i32, i32); 4] = [
 
 pub(in crate::runtime) struct Fixture {
     pub(in crate::runtime) runtime: RegionalRuntime,
-    audit: AlertControlAudit,
+    pub(in crate::runtime) audit: AlertControlAudit,
     dir: std::path::PathBuf,
 }
 

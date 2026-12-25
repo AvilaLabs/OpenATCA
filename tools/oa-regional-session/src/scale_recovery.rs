@@ -11,9 +11,7 @@ use crate::entry_audit::Stamp;
 use crate::input_log::LogInput;
 use crate::input_log_file::{evidence_path, open_log, FileLog};
 use crate::runtime::presentation_state::{presentation_state_decode, presentation_state_encode};
-use crate::runtime::state::{
-    alert_part_name, encode_alert_state, rewrite_alert_state, ALERT_PARTS,
-};
+use crate::runtime::state::{alert_part_name, encode_alert_state, read_alert_state, ALERT_PARTS};
 use crate::runtime::state_part::{flight_state_decode, flight_state_encode};
 use crate::runtime::{regional_adaptation_sha256, RegionalRuntime};
 use crate::scale_load::{LoadVariant, ScaleLoad};
@@ -70,7 +68,7 @@ pub struct AlertNets {
     pub same: bool,
 }
 
-fn alert_nets(runtime: &RegionalRuntime) -> Result<AlertNets, String> {
+fn alert_nets(runtime: &RegionalRuntime, into: &mut RegionalRuntime) -> Result<AlertNets, String> {
     let mut nets = AlertNets {
         bytes: [0; ALERT_PARTS],
         encode_ns: 0,
@@ -83,9 +81,14 @@ fn alert_nets(runtime: &RegionalRuntime) -> Result<AlertNets, String> {
         encode_alert_state(runtime, part, &mut written);
         nets.encode_ns = nets.encode_ns.saturating_add(elapsed_ns(before));
         let before = Instant::now();
-        let again = rewrite_alert_state(runtime, part, &written.bytes)?;
+        let mut dec = Dec::new(&written.bytes);
+        read_alert_state(into, part, &mut dec)
+            .and_then(|()| dec.finish())
+            .map_err(|e| format!("{} state: {}", alert_part_name(part), e.text()))?;
         nets.decode_ns = nets.decode_ns.saturating_add(elapsed_ns(before));
-        nets.same &= again == written.bytes;
+        let mut again = Enc::new();
+        encode_alert_state(into, part, &mut again);
+        nets.same &= again.bytes == written.bytes;
         *bytes = u64::try_from(written.bytes.len()).unwrap_or(u64::MAX);
     }
     Ok(nets)
@@ -251,7 +254,7 @@ impl AlertNets {
 }
 
 /// `ns` as milliseconds with three decimals.
-fn millis_text(ns: u64) -> String {
+pub(crate) fn millis_text(ns: u64) -> String {
     format!("{}.{:03}", ns / 1_000_000, ns % 1_000_000 / 1_000)
 }
 
@@ -415,7 +418,14 @@ pub fn record(config: &RunConfig, log: &Path) -> Result<Recorded, String> {
                 false,
             )?,
         )?,
-        alerts: alert_nets(&runtime)?,
+        alerts: alert_nets(
+            &runtime,
+            &mut new_runtime(
+                centre_for(config.load.variant),
+                profile_for(config.render),
+                false,
+            )?,
+        )?,
         rest: rest_state(
             &runtime,
             &mut new_runtime(

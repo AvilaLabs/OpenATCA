@@ -226,6 +226,16 @@ pub fn queue_new_with_audit_checkpoint(checkpoint: oa_audit_core::Checkpoint) ->
     }
 }
 
+/// The position of the release audit chain that the next release is judged against.
+pub fn queue_release_checkpoint(queue: &QuarantineQueue) -> oa_audit_core::Checkpoint {
+    queue.release_audit_checkpoint
+}
+
+/// Gives a queue read back from its bytes the position its release chain had.
+pub fn queue_set_release_checkpoint(queue: &mut QuarantineQueue, at: oa_audit_core::Checkpoint) {
+    queue.release_audit_checkpoint = at;
+}
+
 fn validated_event(outcome: InputOutcome) -> Result<Option<QuarantineEvent>, QuarantineError> {
     if outcome.identity.source_instance == 0 || outcome.identity.item_id == 0 {
         return Err(QuarantineError::InvalidIdentity);

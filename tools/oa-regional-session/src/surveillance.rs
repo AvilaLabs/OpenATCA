@@ -71,7 +71,7 @@ use strip_notices::strip_notice_parts;
 pub(crate) use strip_notices::{
     set_flight_table_notice, surveillance_has_strip_notices, surveillance_strip_notices,
 };
-mod tracks;
+pub(crate) mod tracks;
 use crate::session::is_phase_candidate;
 use fused_notes::note_fused_frame;
 #[cfg(test)]

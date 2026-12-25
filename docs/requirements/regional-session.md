@@ -1368,6 +1368,38 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Tests.** `tools/oa-regional-session/src/surveillance/rest_state_tests.rs`, `src/scale_recovery_tests.rs`,
     `crates/oa-display/src/core/ctl_tools.rs`, `crates/oa-msaw/src/own_rate.rs`,
     `tools/oa-regional-session/src/surveillance/rest_state_entry_tests.rs`, `src/track_control_state_tests.rs`.
+- **OA-REG-156** The whole state of a session is written as bytes and read into a session of the same run, which then
+  does in every later cutoff what the written one does. A standby or a restart that begins from it replays the log
+  only from there on.
+  - **Head.** The magic `OASTATE1`, the length of the whole, the state version, the session rules number, the
+    adaptation, the digest of an issued package's manifest, the training mode and the log position (file number, next
+    sequence, chain digest of the record before it). A test holds the digest of a fixed state: the version is raised
+    by hand with any change of the bytes (`tools/oa-regional-session/src/session_state.rs`, `encode`).
+  - **Beside the parts.** The setup records, as the log holds them: those that put into a new runtime what the run
+    was given and no part writes. One match over every input kind, with no catch-all, judges them. Then what the
+    session knows of an old log it was rebuilt from, the lag the strip last showed, and the positions of the
+    quarantine chain, of the entry chain and of the quarantine queue's release chain.
+  - **Parts.** Each with its name and length: the tracker (OA-REG-150), the rest of the surveillance (OA-REG-155), the
+    alert nets (OA-REG-153), the flights and controller entries (OA-REG-152) and the presentation (OA-REG-154). The
+    SHA-256 of all before ends the state. What the writer takes, a reader of the same profile takes.
+  - **Refused** by the reader, by name: torn, altered, another version, rules number, adaptation, package or mode, a
+    position the log does not have, a setup record the run refuses, and a part by its name and field. The digest is
+    checked before anything is decoded, and nothing of the session is touched before the head, the digest and the
+    position are accepted. A session that refuses a later setup record or a part is not to be used.
+  - **The draw.** In a run that draws its scope the reader draws the frame it read, on which a redraw and a
+    display's report are made.
+  - **Refused** by the writer, by name: a session that has failed, whatever a part does not write, a NAM peer
+    session, and a table over its bound.
+  - **Caller.** `regional-scale-load --state-at CUTOFF` runs the synthetic load to that cutoff, writes the state,
+    reads it into a new runtime and writes it again, and prints the size, the times to write, hash and read it and the
+    resident memory before and at the peak. Two states that differ exit 1. No limit is enforced on any figure.
+  - **Limits.** Nothing is put on disk and nothing resumes from these bytes yet. A session with radar, neighbours, a
+    NAM peer, weather or a runway pairing is refused by name. The joins
+    of the last frame are not written: until the first cutoff after a read a tag entry and an emergency mark see none,
+    so a session that goes on from a state takes no controller entry before that cutoff. Nothing enforces this yet.
+  - **Source.** Ours.
+  - **Tests.** `tools/oa-regional-session/src/session_state_tests.rs`, `src/session_state_proof_tests.rs`,
+    `src/scale_state_tests.rs`.
 - **OA-REG-105** A session with radar fusion (OA-REG-098) checks each ADS-B position against the radar's plots of the
   same aircraft (`oa-adsb-check`, OA-TRK-425 to 428) and publishes what it found. The check describes only: it changes
   no track, report, alert or digest of the tracks, and with neither `--radar-fusion` nor a fusion attached it does not

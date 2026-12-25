@@ -169,10 +169,10 @@ fn a_mismatch_exits_nonzero() {
 #[test]
 fn every_part_of_a_session_reads_back_as_the_same_bytes() {
     let new = |msaw| new_runtime(centre_for(LoadVariant::Conus), profile_for(false), msaw).unwrap();
-    let with_msaw = alert_nets(&new(true)).unwrap();
+    let with_msaw = alert_nets(&new(true), &mut new(true)).unwrap();
     assert!(with_msaw.same);
     let mut runtime = new(false);
-    let nets = alert_nets(&runtime).unwrap();
+    let nets = alert_nets(&runtime, &mut new(false)).unwrap();
     assert!(nets.same && nets.bytes.iter().all(|&bytes| bytes > 0));
     // Part 7 holds more than the word that terrain warning is off.
     assert!(with_msaw.bytes[7] > nets.bytes[7]);
@@ -186,7 +186,9 @@ fn every_part_of_a_session_reads_back_as_the_same_bytes() {
     };
     crate::surveillance::surveillance_enable_route_conform(&mut runtime.surveillance, setup)
         .unwrap();
-    let with_route = alert_nets(&runtime).unwrap();
+    let mut into = new(false);
+    crate::surveillance::surveillance_enable_route_conform(&mut into.surveillance, setup).unwrap();
+    let with_route = alert_nets(&runtime, &mut into).unwrap();
     assert!(with_route.same && with_route.bytes[6] > nets.bytes[6]);
 }
 

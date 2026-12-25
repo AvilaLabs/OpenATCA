@@ -8,7 +8,7 @@ use crate::msaw_bridge::{
     regional_msaw_state_encode, RegionalMsaw,
 };
 use crate::route_conform::RouteConform;
-use oa_field_codec::{refuse_unless, Dec, Enc};
+use oa_field_codec::{refuse_unless, CodecError, Dec, Enc};
 use oa_safety::inhibit::{inhibit_table_decode, inhibit_table_encode};
 use oa_safety::net::{state_table_decode, state_table_encode, state_table_new};
 
@@ -60,86 +60,74 @@ pub(crate) fn encode(s: &Surveillance, part: usize, enc: &mut Enc) {
     }
 }
 
-/// Reads part `part` as [`encode`] wrote it from `s`, into tables made as the session makes them
-/// for its configuration, and writes what was read again.
-pub(crate) fn rewrite(s: &Surveillance, part: usize, bytes: &[u8]) -> Result<Vec<u8>, String> {
-    let name = PARTS.get(part).copied().unwrap_or("alert");
-    let refused = |e: oa_field_codec::CodecError| format!("{name} state: {}", e.text());
-    let mut dec = Dec::new(bytes);
-    let mut again = Enc::new();
+/// Reads part `part` as [`encode`] wrote it into `s`, a surveillance of the same configuration:
+/// each table is made as the session makes it, and takes the place of the one held. A refusal
+/// leaves that part of `s` not to be used.
+pub(crate) fn decode(
+    s: &mut Surveillance,
+    part: usize,
+    dec: &mut Dec<'_>,
+) -> Result<(), CodecError> {
+    let refused = |field: &'static str| move |_| CodecError::BadValue(field);
     match part {
         0 => {
-            let ca = oa_ca::ca_decode(&oa_ca::ca_config(&s.ca), &mut dec).map_err(refused)?;
-            let mut alerts = alert_log_new(s.alerts.capacity).map_err(str::to_owned)?;
-            oa_ca::alert_log_decode(&mut alerts, &mut dec).map_err(refused)?;
-            let mut events = event_log_new(s.events.capacity).map_err(str::to_owned)?;
-            oa_ca::event_log_decode(&mut events, &mut dec).map_err(refused)?;
-            oa_ca::ca_encode(&ca, &mut again);
-            oa_ca::alert_log_encode(&alerts, &mut again);
-            oa_ca::event_log_encode(&events, &mut again);
+            let ca = oa_ca::ca_decode(&oa_ca::ca_config(&s.ca), dec)?;
+            let mut alerts =
+                alert_log_new(s.alerts.capacity).map_err(refused("alerts.capacity"))?;
+            oa_ca::alert_log_decode(&mut alerts, dec)?;
+            let mut events =
+                event_log_new(s.events.capacity).map_err(refused("events.capacity"))?;
+            oa_ca::event_log_decode(&mut events, dec)?;
+            (s.ca, s.alerts, s.events) = (ca, alerts, events);
         }
         1 => {
-            let mut states = state_table_for(s.msaw.as_ref())?;
-            state_table_decode(&mut states, &mut dec).map_err(refused)?;
-            state_table_encode(&states, &mut again);
+            let mut states =
+                state_table_for(s.msaw.as_ref()).map_err(|_| CodecError::BadValue("states"))?;
+            state_table_decode(&mut states, dec)?;
+            s.states = states;
         }
         2 => {
             let mut inhibits = Box::new(inhibits_new());
-            inhibit_table_decode(&mut inhibits, &mut dec).map_err(refused)?;
-            inhibit_table_encode(&inhibits, &mut again);
+            inhibit_table_decode(&mut inhibits, dec)?;
+            s.inhibits = inhibits;
         }
         3 => {
             let mut ended = Box::new(crate::alert_control::EndedControls::new());
-            ended_decode(&mut ended, &mut dec).map_err(refused)?;
-            ended_encode(&ended, &mut again);
+            ended_decode(&mut ended, dec)?;
+            s.ended_controls = ended;
         }
-        4 => {
-            let marks = emergency_table_decode(&mut dec).map_err(refused)?;
-            emergency_table_encode(&marks, &mut again);
-        }
+        4 => s.emergency_marks = emergency_table_decode(dec)?,
         5 => {
             let (mut conform, mut raised) = (BTreeMap::new(), BTreeMap::new());
-            let mut ground = GroundRule {
-                col: Vec::new(),
-                alt_on_ground: 0,
-                alt_alerts_raised: 0,
-            };
             let max = s.profile.max_tracks;
-            level_bust_decode(max, &mut conform, &mut raised, &mut ground, &mut dec)
-                .map_err(refused)?;
-            level_bust_encode(&conform, &raised, &ground, &mut again);
+            level_bust_decode(max, &mut conform, &mut raised, &mut s.ground, dec)?;
+            (s.alt_conform, s.alt_raised) = (conform, raised);
         }
         6 => {
             let held = s.route_conform.as_deref().map(RouteConform::setup);
-            let configured = dec.bool().map_err(refused)?;
-            refuse_unless(configured == held.is_some(), "route.configured").map_err(refused)?;
-            let route = held
+            let configured = dec.bool()?;
+            refuse_unless(configured == held.is_some(), "route.configured")?;
+            let max = s.profile.max_tracks;
+            s.route_conform = held
                 .map(|setup| {
-                    let mut route =
-                        RouteConform::new(setup, s.profile.max_tracks).map_err(|e| e.text())?;
-                    route.decode(&mut dec).map_err(refused)?;
-                    Ok::<_, String>(route)
+                    let mut route = RouteConform::new(setup, max)
+                        .map_err(|_| CodecError::BadValue("route.setup"))?;
+                    route.decode(dec)?;
+                    Ok::<_, CodecError>(Box::new(route))
                 })
                 .transpose()?;
-            route_encode(route.as_ref(), &mut again);
         }
         _ => {
-            let configured = dec.bool().map_err(refused)?;
-            refuse_unless(configured == s.msaw.is_some(), "msaw.configured").map_err(refused)?;
-            let service = s
-                .msaw
-                .as_ref()
-                .map(|held| {
-                    let mut service = msaw_clone(held)?;
-                    regional_msaw_state_decode(&mut service, &mut dec).map_err(refused)?;
-                    Ok::<_, String>(service)
-                })
-                .transpose()?;
-            msaw_encode(service.as_ref(), &mut again);
+            let configured = dec.bool()?;
+            refuse_unless(configured == s.msaw.is_some(), "msaw.configured")?;
+            if let Some(held) = &s.msaw {
+                let mut service = msaw_clone(held).map_err(|_| CodecError::BadValue("msaw"))?;
+                regional_msaw_state_decode(&mut service, dec)?;
+                s.msaw = Some(service);
+            }
         }
     }
-    dec.finish().map_err(refused)?;
-    Ok(again.bytes)
+    Ok(())
 }
 
 /// Whether the run has route conformance, then what it holds.

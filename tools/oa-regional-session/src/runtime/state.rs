@@ -7,6 +7,9 @@ use crate::surveillance::alert_state;
 use crate::wake_session::WakeSession;
 use oa_field_codec::{refuse_unless, CodecError, Dec, Enc};
 
+#[path = "../session_state.rs"]
+pub(crate) mod session;
+
 /// A deep copy of the runtime as the session stages it before a cutoff: every table the runtime
 /// holds, so a copy fed the inputs the original is fed next reaches the same state. A node's
 /// snapshot is this copy (docs/NODE_NETWORK.md section 6).
@@ -41,53 +44,39 @@ pub(crate) fn encode_alert_state(runtime: &RegionalRuntime, part: usize, enc: &m
     }
 }
 
-/// Reads part `part` as [`encode_alert_state`] wrote it from `runtime`, into tables made as the
-/// session makes them for its configuration, and writes what was read again.
-pub(crate) fn rewrite_alert_state(
-    runtime: &RegionalRuntime,
+/// Reads part `part` as [`encode_alert_state`] wrote it into `into`, a runtime of the same
+/// configuration. A refusal leaves that net of `into` not to be used.
+pub(crate) fn read_alert_state(
+    into: &mut RegionalRuntime,
     part: usize,
-    bytes: &[u8],
-) -> Result<Vec<u8>, String> {
+    dec: &mut Dec<'_>,
+) -> Result<(), CodecError> {
     let Some(of_runtime) = part.checked_sub(alert_state::PARTS.len()) else {
-        return alert_state::rewrite(&runtime.surveillance, part, bytes);
+        return alert_state::decode(&mut into.surveillance, part, dec);
     };
-    let name = alert_part_name(part);
-    let refused = |e: CodecError| format!("{name} state: {}", e.text());
-    let mut dec = Dec::new(bytes);
-    let mut again = Enc::new();
-    let configured = dec.bool().map_err(refused)?;
+    let configured = dec.bool()?;
     match of_runtime {
         0 => {
-            let mut monitor = runtime.final_monitor.checkpoint()?;
-            refuse_unless(
-                configured == monitor.is_configured(),
-                "final_monitor.configured",
-            )
-            .map_err(refused)?;
+            let held = into.final_monitor.is_configured();
+            refuse_unless(configured == held, "final_monitor.configured")?;
             if configured {
-                monitor.decode(&mut dec).map_err(refused)?;
+                into.final_monitor.decode(dec)?;
             }
-            final_monitor_encode(&monitor, &mut again);
         }
         1 => {
-            let mut mci = runtime.mci.clone();
-            refuse_unless(configured == mci.is_some(), "mci.configured").map_err(refused)?;
-            if let Some(mci) = &mut mci {
-                mci.decode(&mut dec).map_err(refused)?;
+            refuse_unless(configured == into.mci.is_some(), "mci.configured")?;
+            if let Some(mci) = &mut into.mci {
+                mci.decode(dec)?;
             }
-            mci_encode(mci.as_deref(), &mut again);
         }
         _ => {
-            let mut wake = runtime.wake.clone();
-            refuse_unless(configured == wake.is_some(), "wake.configured").map_err(refused)?;
-            if let Some(wake) = &mut wake {
-                wake.decode(&mut dec).map_err(refused)?;
+            refuse_unless(configured == into.wake.is_some(), "wake.configured")?;
+            if let Some(wake) = &mut into.wake {
+                wake.decode(dec)?;
             }
-            wake_encode(wake.as_deref(), &mut again);
         }
     }
-    dec.finish().map_err(refused)?;
-    Ok(again.bytes)
+    Ok(())
 }
 
 /// Whether the run has a final monitor, then what it holds.

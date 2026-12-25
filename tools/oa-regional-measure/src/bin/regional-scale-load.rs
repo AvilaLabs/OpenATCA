@@ -23,11 +23,12 @@ use oa_regional_session::scale_recovery;
 use oa_regional_session::scale_run::{
     report, run, run_default_profile, run_with_report, RunConfig,
 };
+use oa_regional_session::scale_state;
 use oa_regional_session::stage_clock;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--spare-rebuild LOG [--live] [--lines FILE] [--render]] [--supervise DIR --feed-from UNIX_S [--feed-fast MS CUTOFFS] [--feed-clip FILE FROM_S] [--displays SOCKET [--controllers FILE]] [--render]] [--serve LOG --feed-from UNIX_S [--feed-fast MS CUTOFFS] [--feed-clip FILE FROM_S] [--displays SOCKET [--controllers FILE]] [--render]] [--standby LOG DIR [--feed-from UNIX_S [--feed-fast MS CUTOFFS] [--feed-clip FILE FROM_S] [--displays SOCKET [--controllers FILE]]] [--render]] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO | --inject-tracker-drop FROM,TO,EVERY | --inject-output-failure FROM,TO] [--tag-audit | --tag-audit-strict] [--report-display] [--alert-dump DIR [--alert-rates]] [--ca-preset FILE|synthetic]] | regional-scale-load --whole-nas --clip FILE [--gate] [--memory] [--keep-background-cache] [--msaw-inputs MANIFEST] [--frames-dir DIR [--frames-every N] [--frames-view operational|post]] [--pace] [--snapshot FILE] [--record DIR [--commands DIR [--command-seed N]]] [--safety-digest] [--grade-files [--open-alerts]] [--then FILE ...] [--receive-window START,END] [--memory-series] [--source-interval-ms N] [--daily] [--out DIR] [--from S] [--to S] [--size WxH] [--progress]";
+const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--state-at CUTOFF] [--spare-rebuild LOG [--live] [--lines FILE] [--render]] [--supervise DIR --feed-from UNIX_S [--feed-fast MS CUTOFFS] [--feed-clip FILE FROM_S] [--displays SOCKET [--controllers FILE]] [--render]] [--serve LOG --feed-from UNIX_S [--feed-fast MS CUTOFFS] [--feed-clip FILE FROM_S] [--displays SOCKET [--controllers FILE]] [--render]] [--standby LOG DIR [--feed-from UNIX_S [--feed-fast MS CUTOFFS] [--feed-clip FILE FROM_S] [--displays SOCKET [--controllers FILE]]] [--render]] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO | --inject-tracker-drop FROM,TO,EVERY | --inject-output-failure FROM,TO] [--tag-audit | --tag-audit-strict] [--report-display] [--alert-dump DIR [--alert-rates]] [--ca-preset FILE|synthetic]] | regional-scale-load --whole-nas --clip FILE [--gate] [--memory] [--keep-background-cache] [--msaw-inputs MANIFEST] [--frames-dir DIR [--frames-every N] [--frames-view operational|post]] [--pace] [--snapshot FILE] [--record DIR [--commands DIR [--command-seed N]]] [--safety-digest] [--grade-files [--open-alerts]] [--then FILE ...] [--receive-window START,END] [--memory-series] [--source-interval-ms N] [--daily] [--out DIR] [--from S] [--to S] [--size WxH] [--progress]";
 
 struct Args {
     variants: Vec<LoadVariant>,
@@ -51,6 +52,8 @@ struct Args {
     keep: bool,
     /// The replay child of `--recovery`: replays this log and prints its result.
     recovery_replay: Option<PathBuf>,
+    /// Measure the session's state at this cutoff (the first variant only).
+    state_at: Option<u32>,
     /// The spare node (OA-REG-104): rebuild from this log, which may still be being written.
     spare_rebuild: Option<PathBuf>,
     /// The log of `--spare-rebuild` is still being written: its torn last record is cut.
@@ -175,6 +178,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         recovery: None,
         keep: false,
         recovery_replay: None,
+        state_at: None,
         spare_rebuild: None,
         serving: ServingArgs::default(),
         live: false,
@@ -228,6 +232,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--keep" => out.keep = true,
             "--recovery" => out.recovery = Some(path(args.next())?),
             "--recovery-replay" => out.recovery_replay = Some(path(args.next())?),
+            "--state-at" => out.state_at = Some(number(args.next())?),
             "--spare-rebuild" => out.spare_rebuild = Some(path(args.next())?),
             "--live" => out.live = true,
             "--lines" => out.lines = Some(path(args.next())?),
@@ -320,6 +325,28 @@ fn spare_rebuild(args: &Args, log: &Path, started: std::time::Instant) -> ExitCo
         }
         Err(reason) => {
             eprintln!("spare rebuild MISMATCH: {reason}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// `--state-at CUTOFF`: what the session's state costs there; exit 1 when it is not read back.
+fn state_cost(load: LoadSpec, render: bool, cutoffs: u32) -> ExitCode {
+    let config = RunConfig {
+        load,
+        seconds: cutoffs,
+        warmup_s: 0,
+        render,
+        msaw: false,
+        ca_reference: false,
+    };
+    match scale_state::state_at(&config, cutoffs) {
+        Ok(cost) => {
+            println!("{}", cost.text());
+            ExitCode::from(u8::from(!cost.same))
+        }
+        Err(reason) => {
+            eprintln!("run failed: {reason}");
             ExitCode::from(1)
         }
     }
@@ -617,6 +644,9 @@ fn recovery_modes(args: &Args, started: std::time::Instant) -> Option<ExitCode> 
         aircraft: args.aircraft,
         variant: args.variants.first().copied().unwrap_or(LoadVariant::Conus),
     };
+    if let Some(cutoffs) = args.state_at {
+        return Some(state_cost(load, args.render, cutoffs));
+    }
     if let Some(code) = args.serving.run(load, args.seconds, args.render) {
         return Some(code);
     }

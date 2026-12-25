@@ -17,7 +17,7 @@ use crate::runtime::{OwnershipFlight, RegionalRuntime};
 const ACKNOWLEDGED: u32 = 0x00ac_0000;
 const SOUNDING: u32 = 0x00ac_0002;
 /// The last cutoff before the state is written.
-pub(crate) const WRITTEN_AT: i64 = 8;
+pub(in crate::runtime) const WRITTEN_AT: i64 = 8;
 const S: i64 = 1_000_000_000;
 const LATE: &str = "COMMAND 9 RECORDING LATE, OVER 10 S, NOT ACCEPTED";
 
@@ -33,7 +33,7 @@ pub(in crate::runtime) fn enter(f: &mut Fixture, second: i64, request: AlertCont
     regional_ca_control(&mut f.runtime, &command).expect("command is accepted");
 }
 
-pub(crate) fn follow(runtime: &mut RegionalRuntime, ident: [u8; 8]) {
+pub(in crate::runtime) fn follow(runtime: &mut RegionalRuntime, ident: [u8; 8]) {
     runtime.ownership_flight = Some(OwnershipFlight {
         gufi: 7,
         ident,
@@ -42,7 +42,7 @@ pub(crate) fn follow(runtime: &mut RegionalRuntime, ident: [u8; 8]) {
 }
 
 /// A display's report of the frame just sent, and what the engine makes of taking it.
-pub(crate) fn report(runtime: &mut RegionalRuntime) -> Vec<u8> {
+pub(in crate::runtime) fn report(runtime: &mut RegionalRuntime) -> Vec<u8> {
     let (bytes, _) = regional_display_report(runtime, 1, 5_000_000).expect("a report");
     bytes.to_vec()
 }
@@ -91,7 +91,7 @@ fn read(runtime: &mut RegionalRuntime, bytes: &[u8]) -> Result<(), CodecError> {
 }
 
 #[track_caller]
-pub(crate) fn same_frame(a: &RegionalRuntime, b: &RegionalRuntime) {
+pub(in crate::runtime) fn same_frame(a: &RegionalRuntime, b: &RegionalRuntime) {
     assert_eq!(a.presentation_bytes(), b.presentation_bytes());
     assert_eq!(a.presentation_digest(), b.presentation_digest());
 }
@@ -320,7 +320,7 @@ fn every_form_of_the_ownership_line_is_read_back() {
 
 /// A presentation grown past the first room of the frame, the alert starts and the sounds, as a
 /// busy session's is.
-pub(crate) fn grow(runtime: &mut RegionalRuntime) {
+pub(in crate::runtime) fn grow(runtime: &mut RegionalRuntime) {
     let p = runtime.presentation.as_deref_mut().expect("a presentation");
     let room = p.bytes.capacity();
     let alert = p.frame.alerts[0];

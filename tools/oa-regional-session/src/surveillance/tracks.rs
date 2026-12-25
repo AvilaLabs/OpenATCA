@@ -1,7 +1,10 @@
 //! What holds the tracks of a session: its own tracker or, with radar, the fusion (OA-REG-098).
 
+use super::Surveillance;
 use crate::radar_fusion::SessionRadar;
+use oa_field_codec::{CodecError, Dec, Enc};
 use oa_track::Tracker;
+use oa_track_core::{tracker_config, tracker_decode, tracker_encode};
 
 /// One of the two, never both: a session with radar has no tracker of its own that a caller could
 /// ask by mistake and be told of no track.
@@ -51,4 +54,22 @@ impl Tracks {
             Tracks::Fused(radar) => Some(radar),
         }
     }
+}
+
+/// Appends the session's own tracker (OA-REG-150). With radar there is none.
+pub(crate) fn tracker_part_encode(s: &Surveillance, enc: &mut Enc) -> Result<(), &'static str> {
+    let own = s.tracks.own().ok_or("radar")?;
+    tracker_encode(own, enc);
+    Ok(())
+}
+
+/// Reads what [`tracker_part_encode`] wrote, as a tracker of the same configuration.
+pub(crate) fn tracker_part_decode(
+    s: &mut Surveillance,
+    dec: &mut Dec<'_>,
+) -> Result<(), CodecError> {
+    let own = s.tracks.own_mut().ok_or(CodecError::BadValue("radar"))?;
+    let read = tracker_decode(tracker_config(own), dec)?;
+    *own = read;
+    Ok(())
 }

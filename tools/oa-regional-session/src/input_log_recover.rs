@@ -8,8 +8,10 @@
 //! end of the last.
 
 use crate::input_log::{LogFault, StreamReader};
+use crate::input_log_codec::{decode_stamp, encode_stamp};
 use crate::input_log_set::LogSource;
 use crate::switch_answers::Answers;
+use oa_field_codec::{CodecError, Dec, Enc};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -141,6 +143,65 @@ impl ConsoleAt {
             }
         }
     }
+}
+
+/// Appends `carried` (OA-REG-156). It is taken apart with no `..`, so that what a session rebuilt
+/// from the start knows of its old log, one rebuilt from a state knows too.
+pub(crate) fn carried_encode(carried: &Carried, enc: &mut Enc) {
+    let Carried {
+        records,
+        cutoffs,
+        last_stamp,
+        last_state,
+        last_receipt_ns,
+        next_file,
+        late,
+        on_battery,
+        no_supervisor,
+        no_standby,
+        console,
+    } = *carried;
+    let ConsoleAt { sequences, entries } = console;
+    enc.u64(records);
+    enc.u64(cutoffs);
+    enc.bool(last_stamp.is_some());
+    encode_stamp(enc, last_stamp.unwrap_or_default());
+    enc.bool(last_state.is_some());
+    enc.raw(&last_state.unwrap_or_default());
+    enc.bool(last_receipt_ns.is_some());
+    enc.i64(last_receipt_ns.unwrap_or(0));
+    for flag in [next_file, late, on_battery, no_supervisor, no_standby] {
+        enc.bool(flag);
+    }
+    for sequence in sequences {
+        enc.u64(sequence);
+    }
+    enc.u64(entries);
+}
+
+/// Reads what [`carried_encode`] wrote.
+pub(crate) fn carried_decode(dec: &mut Dec<'_>) -> Result<Carried, CodecError> {
+    let records = dec.u64()?;
+    let cutoffs = dec.u64()?;
+    let stamp = (dec.bool()?, decode_stamp(dec)?);
+    let state = (dec.bool()?, dec.arr()?);
+    let receipt = (dec.bool()?, dec.i64()?);
+    Ok(Carried {
+        records,
+        cutoffs,
+        last_stamp: stamp.0.then_some(stamp.1),
+        last_state: state.0.then_some(state.1),
+        last_receipt_ns: receipt.0.then_some(receipt.1),
+        next_file: dec.bool()?,
+        late: dec.bool()?,
+        on_battery: dec.bool()?,
+        no_supervisor: dec.bool()?,
+        no_standby: dec.bool()?,
+        console: ConsoleAt {
+            sequences: dec.u64s()?,
+            entries: dec.u64()?,
+        },
+    })
 }
 
 /// Applies every record `reader` has to `runtime` and writes it to `log`, counting in `carried`.

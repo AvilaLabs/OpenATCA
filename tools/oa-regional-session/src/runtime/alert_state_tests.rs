@@ -39,6 +39,12 @@ fn written(runtime: &RegionalRuntime, part: usize) -> Vec<u8> {
     enc.bytes
 }
 
+fn read(into: &mut RegionalRuntime, part: usize, bytes: &[u8]) -> Result<(), CodecError> {
+    let mut dec = Dec::new(bytes);
+    read_alert_state(into, part, &mut dec)?;
+    dec.finish()
+}
+
 // Derivation: each net's part begins with the word that the net is attached, so the bytes of a
 // session with every net are refused by a session with none, part by part, and longer than its.
 // REQ: OA-REG-153
@@ -46,11 +52,12 @@ fn written(runtime: &RegionalRuntime, part: usize) -> Vec<u8> {
 fn a_session_with_every_net_attached_has_a_state() {
     let runtime = every_net();
     let centre = centre_for(LoadVariant::Conus);
-    let bare = new_runtime(centre, profile_for(false), false).unwrap();
+    let mut bare = new_runtime(centre, profile_for(false), false).unwrap();
+    let mut into = every_net();
     for part in 0..ALERT_PARTS {
         let bytes = written(&runtime, part);
-        let again = rewrite_alert_state(&runtime, part, &bytes).unwrap();
-        assert!(again == bytes, "{}", alert_part_name(part));
+        read(&mut into, part, &bytes).unwrap();
+        assert!(written(&into, part) == bytes, "{}", alert_part_name(part));
     }
     let nets = [
         ("route_conformance", "route.configured"),
@@ -64,7 +71,7 @@ fn a_session_with_every_net_attached_has_a_state() {
         assert_eq!(alert_part_name(part), name);
         let bytes = written(&runtime, part);
         assert!(bytes.len() > written(&bare, part).len(), "{name}");
-        let refused = rewrite_alert_state(&bare, part, &bytes).unwrap_err();
+        let refused = read(&mut bare, part, &bytes).unwrap_err().text();
         assert!(refused.contains(field), "{refused}");
     }
 }
