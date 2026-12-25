@@ -15,6 +15,11 @@ const ANSWER_WINDOWS: usize = 2 * PULL_BATCH + 2;
 impl<E: Engine> Machine<E> {
     /// Asks every peer for what it holds of the window and this node does not.
     pub(super) fn ask_for_summaries(&mut self, window: u64) {
+        self.ask_summaries_of(window, u64::MAX);
+    }
+
+    /// Asks the peers of `members` (a bit each) the same.
+    pub(super) fn ask_summaries_of(&mut self, window: u64, members: u64) {
         if !self.may_give(self.cfg.id, window) {
             return;
         }
@@ -26,7 +31,7 @@ impl<E: Engine> Machine<E> {
             Some((member, Some(signed.summary.inputs)))
         };
         let held: Vec<_> = (0..self.cfg.members).filter_map(of_member).collect();
-        for to in self.peers() {
+        for to in self.peers().into_iter().filter(|p| members >> p & 1 == 1) {
             let held = held.clone();
             self.send(to, Message::SummariesAsk { window, held });
         }
@@ -52,7 +57,7 @@ impl<E: Engine> Machine<E> {
         if !self.holds(window) {
             // As for a summary that old (`on_summary`).
             if window.saturating_add(DEEP_MARGIN) < self.normal_horizon() {
-                self.log_asks.want(from, [window]);
+                self.log_asks.want_of(from, from, window);
             }
             return;
         }

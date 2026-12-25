@@ -10,9 +10,9 @@
 
 use oa_node_check::machine::store::frames;
 use oa_node_check::machine::Bugs;
-use oa_node_check::machine::{frame_compared, Alone, LaneKind, Notice, TAG_UNAUDITED};
+use oa_node_check::machine::{frame_compared, Alone, LaneKind, Notice, Phase, TAG_UNAUDITED};
 use oa_node_check::sim::after_faults::{answers_wait_ms, live_lane_differences, live_marks};
-use oa_node_check::sim::check::{check, nominal_ready_ms, REQUIRED_WINDOWS};
+use oa_node_check::sim::check::{check, nominal_ready_ms, trust_due_ms, REQUIRED_WINDOWS};
 use oa_node_check::sim::plan::{Fault, Plan, POWER_LEFT_S, WHOLE_RUN};
 use oa_node_check::sim::plan::{Flip, STOP_MS};
 use oa_node_check::sim::run::{run_plan, run_seed, Outcome};
@@ -1050,4 +1050,76 @@ fn a_naming_is_due_from_the_end_of_a_power_fault_that_outlasts_the_other_faults(
         .map(|f| f.check)
         .collect();
     assert!(again.contains('b'), "{again}");
+}
+
+/// The record without the word of the node that it is trusted.
+fn never_trusted(outcome: &Outcome, node: usize) -> oa_node_check::sim::world::Record {
+    let trusted =
+        |n: &usize, notice: &Notice| *n == node && *notice == Notice::Phase(Phase::Trusted);
+    let mut record = outcome.record.clone();
+    let said = record.notices.iter();
+    assert!(said.clone().any(|(_, n, notice)| trusted(n, notice)));
+    record.notices.retain(|(_, n, notice)| !trusted(n, notice));
+    record
+}
+
+// REQ: OA-NOD-020
+#[test]
+fn a_restarted_node_held_by_battery_or_late_frames_is_due_its_trust_after_its_catch_up() {
+    // Derivation: node 1 crashes at 20 s and is back at 23 s. With nothing more it is due its trust
+    // `TRUST_MS` (80 s) later, at 103 s. On battery from 40 to 60 s its lane takes no step; the last
+    // window ready before 60 s is the 9th (at 55 s), it is adopted after 60 s and inside the bound of
+    // check (s), 60 s and 7 s more (13 windows at 2 a tick), and the node is due 80 s after that
+    // adoption: between 140 and 207 s, before the end of the feed (220 s). It is trusted in the run,
+    // and the same record without its word that it is trusted fails the check: a node that never
+    // comes back to being trusted is still found. With late frames from 63 to 170 s as well it is due
+    // 80 s after it has adopted the last window ready before their end, so after 250 s, past the end
+    // of the feed, and the record without its word passes check (f). On battery to the
+    // end of the run it is never due.
+    let held = |to| Fault::Power {
+        node: NODE,
+        from: 40_000,
+        to,
+    };
+    let late = Fault::Late {
+        node: NODE,
+        from: 63_000,
+        to: 170_000,
+    };
+    let scenario = ToyScenario { seed: 21, crowd: 0 };
+    let rate = (scenario.first_window(), 2);
+    let never = |f: &oa_node_check::sim::check::Failure| {
+        f.check == 'f' && f.text.contains("was not trusted by the end")
+    };
+    let short = plan(vec![crash(NODE, 20_000), held(60_000)]);
+    let outcome = run(&short);
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    let restarts = &outcome.record.restarts;
+    let restarted = restarts.iter().find(|(n, _)| *n == NODE).unwrap().1;
+    assert!((23_000..24_000).contains(&restarted), "{restarts:?}");
+    assert_eq!(
+        trust_due_ms(&plan(Vec::new()), &outcome.record, rate, (NODE, restarted)),
+        Some(restarted + 80_000)
+    );
+    let adopted = outcome.record.adopts[&(NODE, first_window() + 8)];
+    assert!((60_000..=127_000).contains(&adopted), "{adopted}");
+    let due = trust_due_ms(&short, &outcome.record, rate, (NODE, restarted));
+    assert_eq!(due, Some(adopted + 80_000));
+    let (failures, _) = check(&scenario, &short, &never_trusted(&outcome, NODE));
+    assert!(failures.iter().any(never), "{failures:?}");
+
+    let long = plan(vec![crash(NODE, 20_000), held(60_000), late]);
+    let outcome = run(&long);
+    let due = trust_due_ms(&long, &outcome.record, rate, (NODE, restarted));
+    assert!(due.is_some_and(|due| due >= 250_000), "{due:?}");
+    let mut record = outcome.record.clone();
+    record
+        .notices
+        .retain(|(_, n, notice)| *n != NODE || *notice != Notice::Phase(Phase::Trusted));
+    let (failures, _) = check(&scenario, &long, &record);
+    assert!(!failures.iter().any(never), "{failures:?}");
+
+    let alone = plan(vec![crash(NODE, 20_000), held(WHOLE_RUN)]);
+    let due = trust_due_ms(&alone, &outcome.record, rate, (NODE, restarted));
+    assert_eq!(due, None);
 }

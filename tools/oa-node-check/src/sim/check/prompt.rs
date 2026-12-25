@@ -1,7 +1,7 @@
 //! Check (o): a replay does not hold the first lane up (shell).
 
 use super::*;
-use crate::machine::{budget_episode_ticks, REQUEST_LEAVES};
+use crate::machine::{budget_episode_ticks, REQUEST_LEAVES, SUMMARY_AHEAD_WINDOWS};
 
 /// How long past the time it would have without a replay a healthy node may take to adopt a
 /// window while one of its replays goes on in the second lane, in virtual ms: three ticks (ask
@@ -62,6 +62,14 @@ pub(super) fn replay_spans(record: &Record, node: usize) -> Vec<(u64, u64)> {
 /// adoption of the one before, [`REQUEST_LEAVES`] of them a tick. Each full ask counts a tick here;
 /// the last one, for the rest, is the ask `PROMPT_MS` has room for. None of these is waited for
 /// longer than `ABSENT_NS`, as a member that says nothing.
+///
+/// A node that is behind takes a window in hand when it comes to it, and not when the window is
+/// ready. It freezes its own summary of the `keep` windows from the one it adopts next, and the
+/// wait for a member counts from there (`Machine::freeze`): so from the adoption of the window
+/// `keep` before, when that is after the window is ready. And it keeps a summary of a peer only
+/// for a window up to `SUMMARY_AHEAD_WINDOWS` past the one it is on (OA-NOD-028): one that came
+/// before is asked for again when the node comes to the window, and is in when the node first
+/// holds it, as that of a member out of its budget is.
 fn expected_adoption_ms(
     plan: &Plan,
     record: &Record,
@@ -70,7 +78,14 @@ fn expected_adoption_ms(
     window: u64,
     ready: u64,
 ) -> u64 {
-    let absent = ready + ABSENT_NS / 1_000_000;
+    let adopted = |back: u64| {
+        window
+            .checked_sub(back)
+            .and_then(|w| record.adopts.get(&(node, w)))
+    };
+    let in_hand = adopted(keep).map_or(ready, |came| ready.max(*came));
+    let absent = in_hand + ABSENT_NS / 1_000_000;
+    let ahead = |at: u64| adopted(SUMMARY_AHEAD_WINDOWS + 1).is_some_and(|came| *came > at);
     let partial = plan.faults.iter().any(|fault| {
         matches!(fault, Fault::PartialReports { node: m, from, to }
             if *m != node && *from <= ready && *to >= ready.saturating_sub(5_000))
@@ -89,7 +104,7 @@ fn expected_adoption_ms(
             .map(|(_, time)| *time)
             .min();
         let first = match first {
-            Some(at) if out_of_budget(record, keep, node, m, at.min(absent)) => {
+            Some(at) if ahead(at) || out_of_budget(record, keep, node, m, at.min(absent)) => {
                 record.kept.get(&(node, m, window)).copied()
             }
             _ => first,
@@ -154,7 +169,8 @@ fn out_of_budget(record: &Record, keep: u64, node: usize, member: usize, t: u64)
 }
 
 /// (o): while a replay goes on in the second lane, a healthy node adopts each window within
-/// `PROMPT_MS` of when it would have without one (`expected_adoption_ms`). A window in a
+/// `PROMPT_MS` of when it would have without one (`expected_adoption_ms`), or of the adoption of
+/// the window before it when that is later. A window in a
 /// disturbance is left out, as in (m), and so is one at a node that is down or has a slow disk or
 /// feed.
 pub(super) fn check_o(
@@ -170,18 +186,16 @@ pub(super) fn check_o(
         if spans.is_empty() {
             continue;
         }
-        // When the last window skipped or held back before this one was adopted. The comparison
-        // lane adopts in order, so no window behind it can be adopted sooner; how long it may
-        // take is check (s)'s.
+        // When the window before this one was adopted. The comparison lane adopts in order, so no
+        // window behind it can be adopted sooner; how long that one may take is asked of it, here
+        // or, of one skipped or held back, by check (s).
         let mut ahead = 0;
         for w in first..first + required_windows(plan) {
             let ready = nominal_ready_ms(first, w);
             let expected = expected_adoption_ms(plan, record, (f.members, keep), *h, w, ready);
             let by = expected + PROMPT_MS;
             let start = expected.max(ahead);
-            if held_back(plan, *h, ready) {
-                ahead = ahead.max(record.adopts.get(&(*h, w)).copied().unwrap_or(0));
-            }
+            ahead = ahead.max(record.adopts.get(&(*h, w)).copied().unwrap_or(0));
             if !spans.iter().any(|(from, to)| *from < by && *to > ready)
                 || disturbed(plan, ready.saturating_sub(5_000), by)
             {

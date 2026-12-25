@@ -45,6 +45,9 @@
 use super::audit::AUDIT_HOLD_TICKS;
 use super::*;
 
+/// The windows a node asks about in a tick for summaries that made it read its log.
+const GIVEN_ASKS: usize = 2;
+
 /// How often a node with its log shut tells a peer again that it does not read for it.
 const WAIT_AGAIN_TICKS: u64 = 10;
 
@@ -64,12 +67,21 @@ pub(super) struct LogAsks {
     /// The signed headers of the summaries of windows that left memory (`keep_heads`), by window
     /// and member: what a search compares when the log is not read for its peer.
     pub(super) kept: BTreeMap<(u64, usize), SignedHeader>,
+    /// The members whose summary of a window came while the node did not hold the window and read
+    /// its log for it: each is asked for its summary while the block is held (`ask_given`).
+    given: BTreeMap<u64, u64>,
 }
 
 impl LogAsks {
     /// `from` asked about windows older than memory that the node does not hold.
     pub(super) fn want(&mut self, from: usize, windows: impl IntoIterator<Item = u64>) {
         self.wanted.entry(from).or_default().extend(windows);
+    }
+
+    /// The same for a window that a summary of `member` came for.
+    pub(super) fn want_of(&mut self, from: usize, member: usize, window: u64) {
+        self.want(from, [window]);
+        *self.given.entry(window).or_insert(0) |= 1 << member;
     }
 }
 
@@ -122,9 +134,32 @@ impl<E: Engine> Machine<E> {
             .fold(0, |mask, (member, _)| mask | 1 << member)
     }
 
+    /// Asks each member whose summary of an old window made the node read its log for that
+    /// summary, while the block is held: the summary that came was not kept, and the node asks
+    /// otherwise only for what a claim shows (`pull_summaries`), which a node whose lane is held
+    /// does not make. A member that then gives nothing has made the node read for nothing.
+    /// [`GIVEN_ASKS`] windows a tick, in turn and apart from the windows asked about for a claim,
+    /// which a member that gives many such summaries would else hold back.
+    fn ask_given(&mut self) {
+        let me = self.cfg.id;
+        let open = |(window, members): (&u64, &u64)| {
+            let lacked = members & self.needed_mask(*window) & !self.held_mask(*window);
+            let asks = lacked & !self.void_mask(*window) != 0
+                && self.block_held(self.block_of(*window))
+                && self.summaries.contains_key(&(*window, me));
+            asks.then_some(*window)
+        };
+        let windows: Vec<u64> = self.log_asks.given.iter().filter_map(open).collect();
+        for window in rotate(&windows, self.ticks, GIVEN_ASKS) {
+            let members = self.log_asks.given.get(&window).copied().unwrap_or(0);
+            self.ask_summaries_of(window, members);
+        }
+    }
+
     /// Reads the blocks of the log that are wanted, and drops them again when their time is up.
     pub(super) fn deep_step(&mut self) {
         self.repeat_waits();
+        self.ask_given();
         self.owed_from = (!self.owed.is_empty()).then(|| self.owed_from.unwrap_or(self.ticks));
         if self.deep.is_some_and(|until| self.ticks >= until) {
             self.deep = None;
@@ -133,6 +168,7 @@ impl<E: Engine> Machine<E> {
             self.settle_blame();
             // Windows a proof made void that the read did not get the node to go back over (the
             // reports of a window were not all held, say): they are tried again once, not for ever.
+            // One whose proof the read brought is owed again as the block is let go (`prune`).
             if self.deep_gain > self.deep_gain_at_read.0 {
                 self.owed_futile = 0;
             } else if !self.owed.is_empty() {
@@ -158,6 +194,9 @@ impl<E: Engine> Machine<E> {
         let room = !blocks.is_empty() && (blocks.len() as u64) < SESSION_BLOCKS;
         self.tell_waits(waiting, room, &blocks);
         self.log_asks.wanted.clear();
+        let given = std::mem::take(&mut self.log_asks.given);
+        let read = |(w, _): &(u64, u64)| blocks.contains(&self.block_of(*w));
+        self.log_asks.given = given.into_iter().filter(read).collect();
         if blocks.is_empty() {
             return;
         }

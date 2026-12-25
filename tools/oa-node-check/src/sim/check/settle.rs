@@ -3,11 +3,12 @@
 //! After a disturbance they have [`heal_bound_ms`]. A difference in windows that left memory is settled
 //! only while both nodes have their logs open. A read of the log that a disturbance left empty costs
 //! the node a wait before the next (OA-NOD-023), and the nodes have [`settle_ms`] from the end of that wait
-//! ([`waits_until`]), as they have from the first arrival of a value of such a window that a liar
-//! kept back (`late_until`). Each check asks when the last of the times that bear on it is over, in
-//! the run gone on with when that is past the end of the run.
+//! ([`waits_until`]), as they have from when a node could first take a value of such a window that a
+//! liar kept back (`late_until`, `could_take`). Each check asks when the last of the times that bear
+//! on it is over, in the run gone on with when that is past the end of the run.
 
 use super::*;
+use crate::machine::DEEP_MARGIN;
 use crate::sim::after_faults::{disturbance_over, heal_bound_ms};
 
 /// When the last wait is over that a read of its log, which a disturbance left empty, cost one of
@@ -184,7 +185,8 @@ pub fn settle_ms(t: u64, replay: u64) -> u64 {
 /// The time by which the healthy nodes hold one record, when every window they hold apart at `t` had
 /// a value of a liar come to one of them late, after it had left that node's memory, and the time a node
 /// has for the last such value (`settle_ms`) is not over at `t`. A value comes when it is in a
-/// form a node may take (`takeable_at`), as in check (m). None when they hold a window apart for
+/// form a node may take (`takeable_at`), as in check (m), and the time counts from when that node
+/// could take it (`could_take`). None when they hold a window apart for
 /// which that is not so. A window whose set changed in the last tick counts as apart: the checkpoint
 /// of it is sent after a sync, for which a tick is more than enough.
 fn late_until(
@@ -202,6 +204,10 @@ fn late_until(
         // The first time each value of a liar for the window reached a healthy node in a form it may
         // take, and the node.
         let mut firsts: BTreeMap<(usize, [u8; 32], u32), (u64, usize)> = BTreeMap::new();
+        let left = |(at, node): &(u64, usize)| {
+            let gone = record.adopts.get(&(*node, w + keep));
+            gone.is_some_and(|gone| gone <= at)
+        };
         for (key, at) in &record.arrivals {
             let (member, window, inputs, count, node) = key;
             if *window != w || !f.liars.contains(member) || !healthy.contains(node) {
@@ -215,20 +221,31 @@ fn late_until(
             }
         }
         let late = firsts
-            .into_values()
-            .filter(|(at, node)| {
-                *at <= t
-                    && record
-                        .adopts
-                        .get(&(*node, w + keep))
-                        .is_some_and(|left| left <= at)
-            })
-            .map(|(at, _)| at + settle_ms(at, replay))
+            .into_iter()
+            .filter(|(_, first)| left(first))
+            .map(|((member, ..), (at, node))| could_take(record, keep, (node, member, w), at))
+            .filter(|from| *from <= t)
+            .map(|from| from + settle_ms(from, replay))
             .max()
             .filter(|bound| *bound >= t)?;
         until = until.max(Some(late));
     }
     until
+}
+
+/// When a node could take a value of `member` for window `w` that first came to it at `at`, after the
+/// window had left its memory. A summary of a window that left memory less than `DEEP_MARGIN`
+/// windows before is neither kept nor read for (OA-NOD-023: two nodes may differ by that much in
+/// what they hold), so the node can take the value only when it is given again: when it first
+/// holds a summary of the member for the window after `at`. For an older window the log is read
+/// when the value comes, and so is it for one never held after: the time counts from `at`.
+fn could_take(record: &Record, keep: u64, (node, member, w): (usize, usize, u64), at: u64) -> u64 {
+    let came = |window: u64| record.adopts.get(&(node, window)).is_some_and(|t| *t <= at);
+    let kept = record.kept.get(&(node, member, w)).copied();
+    match kept.filter(|kept| *kept > at) {
+        Some(kept) if !came(w + keep + DEEP_MARGIN) => kept,
+        _ => at,
+    }
 }
 
 /// (i) at `until`, the time a wait or a value that came late gives the nodes, in the run gone on with:

@@ -2370,7 +2370,7 @@ impl<E: Engine> Machine<E> {
             // Older than memory by more than the windows two nodes may differ by: the log is read,
             // and the question asked again after.
             if window.saturating_add(DEEP_MARGIN) < self.normal_horizon() {
-                self.log_asks.want(from, [window]);
+                self.log_asks.want_of(from, member, window);
             }
             return;
         }

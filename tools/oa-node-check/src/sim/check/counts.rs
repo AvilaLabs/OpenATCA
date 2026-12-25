@@ -64,6 +64,18 @@ impl Claims<'_> {
         })
     }
 
+    /// When the wrong claim `p` of `member` counts at `node` beside the node's own claim of the window:
+    /// never, as if it had not come, when the member had given two that contradict before the node
+    /// adopted the window. The node then holds the proof, leaves the member out of the count and names
+    /// it for that and not for a compute fault (OA-NOD-030).
+    pub(super) fn held_against(&self, node: usize, member: usize, window: u64, p: &Pub) -> Counted {
+        let adopted = self.record.adopts.get(&(node, window)).copied();
+        match self.counted(node, member, window, |b, c| *b == p.body && *c == p.cover) {
+            Counted::From(_, until) if adopted.is_some_and(|own| until <= own) => Counted::NotCome,
+            counted => counted,
+        }
+    }
+
     /// Whether `node` keeps a claim of `window` that comes at `at`: the window has not left its memory,
     /// and is no more than twice the windows it keeps, and `DEEP_MARGIN`, ahead of the one it
     /// adopts next, which only that of a node held back is (`Machine::window_ceiling`).

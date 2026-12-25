@@ -236,6 +236,36 @@ fn check_r_asks_for_the_same_record_and_not_only_for_the_same_sets() {
         .contains("hold different members or reports of window"));
 }
 
+/// The record with another value of node 1 for `window` that reached nodes 0 and 2 at `came` (and, a
+/// summary every node refuses, in a form to take at `refused`), which node 0 took in at `held` and
+/// has said no checkpoint with.
+fn with_late_value(
+    clean: &Record,
+    window: u64,
+    (came, refused): (u64, Option<Option<u64>>),
+    held: u64,
+) -> Record {
+    let mut record = clean.clone();
+    for node in [0, 2] {
+        let value = (1, window, [7; 32], 3, node);
+        record.arrivals.insert(value, came);
+        if let Some(taken) = refused {
+            record.over_cap.insert(value, taken);
+        }
+    }
+    let other = *record.held_sets[&(0, window + 1)].last().unwrap();
+    let sets = record.held_sets.get_mut(&(0, window)).unwrap();
+    let whole = sets.last().unwrap().1;
+    assert_ne!(other.1, whole);
+    *sets = vec![other, (held, whole)];
+    for ((node, ..), published) in &mut record.published {
+        for checkpoint in published.iter_mut().filter(|_| *node == 0) {
+            checkpoint.body.inputs = [9; 32];
+        }
+    }
+    record
+}
+
 // REQ: OA-NOD-020
 #[test]
 fn check_i_counts_a_late_value_from_when_a_node_may_take_it_and_gives_its_checkpoint_a_tick() {
@@ -270,26 +300,58 @@ fn check_i_counts_a_late_value_from_when_a_node_may_take_it_and_gives_its_checkp
         (11_000, Some(None), in_time, None),
         (11_000, None, in_time, None),
     ] {
-        let mut record = clean.record.clone();
+        let record = with_late_value(&clean.record, window, (came, refused), held);
+        let (failures, stats) = check(&scenario, &plan, &record);
+        let case = format!("came at {came}, {refused:?}, held at {held}");
+        assert_eq!(failed(&failures, 'i'), until.is_none(), "{case}");
+        assert_eq!(stats.settle_later, until.unwrap_or(0), "{case}");
+    }
+}
+
+// REQ: OA-NOD-020, OA-NOD-023
+#[test]
+fn check_i_counts_a_value_that_came_inside_the_margin_from_when_the_node_holds_it() {
+    // Derivation: the record of the test above. A value of node 1 for the third window reaches nodes 0
+    // and 2 one second after the window left their memory (the adoption of the ninth window), so
+    // within `DEEP_MARGIN` (2) windows of it: a node neither keeps such a summary nor reads its log
+    // for it, and can take the value only when it is given again. (1) The nodes first hold a
+    // summary of node 1 for the window at 226 s: they have `settle_ms` from there, to 366 s, as for a
+    // value that came then. (2) They never hold one after it came, or (3) it came a second after the
+    // eleventh window was adopted, when the log is read for it: the time counts from when it came,
+    // is long over at the end of the run, and the check fails. Counted from the arrival in (1) too,
+    // a node whose frames are late for a minute after it gave the summary has no time at all.
+    let plan = Plan {
+        seed: 7,
+        members: 4,
+        faults: vec![Fault::TwoSummaries {
+            node: 1,
+            from: 5_000,
+            to: 40_000,
+        }],
+    };
+    let scenario = scenario(&plan);
+    let clean = run_plan(&plan, Bugs::none()).unwrap();
+    let window = scenario.first_window() + 2;
+    let adopted = |back: u64| [0, 2].map(|node| clean.record.adopts[&(node, window + back)]);
+    let (left, past) = (adopted(6), adopted(8));
+    let inside = left[0].max(left[1]) + 1_000;
+    let outside = past[0].max(past[1]) + 1_000;
+    assert!(inside < past[0].min(past[1]), "{left:?} {past:?}");
+    let in_time = END_MS - TICK_MS / 2;
+    for (came, kept, until) in [
+        (inside, Some(226_000), Some(366_000)),
+        (inside, None, None),
+        (outside, Some(226_000), None),
+    ] {
+        let mut record = with_late_value(&clean.record, window, (came, None), in_time);
         for node in [0, 2] {
-            let value = (1, window, [7; 32], 3, node);
-            record.arrivals.insert(value, came);
-            if let Some(taken) = refused {
-                record.over_cap.insert(value, taken);
-            }
-        }
-        let other = *record.held_sets[&(0, window + 1)].last().unwrap();
-        let sets = record.held_sets.get_mut(&(0, window)).unwrap();
-        let whole = sets.last().unwrap().1;
-        assert_ne!(other.1, whole);
-        *sets = vec![other, (held, whole)];
-        for ((node, ..), published) in &mut record.published {
-            for checkpoint in published.iter_mut().filter(|_| *node == 0) {
-                checkpoint.body.inputs = [9; 32];
+            record.kept.remove(&(node, 1, window));
+            if let Some(kept) = kept {
+                record.kept.insert((node, 1, window), kept);
             }
         }
         let (failures, stats) = check(&scenario, &plan, &record);
-        let case = format!("came at {came}, {refused:?}, held at {held}");
+        let case = format!("came at {came}, kept at {kept:?}");
         assert_eq!(failed(&failures, 'i'), until.is_none(), "{case}");
         assert_eq!(stats.settle_later, until.unwrap_or(0), "{case}");
     }

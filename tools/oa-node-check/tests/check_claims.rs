@@ -6,10 +6,10 @@
     clippy::panic
 )]
 
-use oa_node_check::machine::{Bugs, Cell, Cover, LaneKind, Run, TICK_MS};
+use oa_node_check::machine::{Bugs, Cell, Cover, LaneKind, Notice, Run, TICK_MS};
 use oa_node_check::sim::check::{check, Failure};
 use oa_node_check::sim::plan::{Fault, Plan};
-use oa_node_check::sim::run::{run_plan, Outcome};
+use oa_node_check::sim::run::{run_plan, run_seed, Outcome};
 use oa_node_check::sim::toy::ToyScenario;
 use oa_node_check::sim::world::{Record, Scenario};
 
@@ -93,4 +93,49 @@ fn a_claim_a_node_lost_or_refused_as_too_far_ahead_is_not_one_it_counts() {
         let counted = |f: &Failure| f.check == 'b' && f.text.contains("counts.rs");
         assert!(failures.iter().any(counted), "seed {seed}: {failures:?}");
     }
+}
+
+// REQ: OA-NOD-030
+#[test]
+fn a_node_that_held_two_claims_of_a_member_before_it_adopted_the_window_is_not_to_name_a_compute_fault(
+) {
+    // Derivation: node 0 computes wrong and sends different claims to different peers, and node 2,
+    // cut from node 1, adopts the sixth window 10 ms after node 0's second claim of it came. It never holds
+    // its own claim beside one of node 0 that counts, so it says that the member gave two claims, and
+    // names no compute fault; the other three do. Were the second claim to come after node 2 had its own
+    // and those of two others, node 2 would have had to name it, and (b) fails.
+    let outcome = run_seed(50_806_833, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    let scenario = ToyScenario {
+        seed: outcome.plan.seed,
+        crowd: 0,
+    };
+    let window = scenario.first_window() + 5;
+    let said = |of: fn(&Notice) -> bool| {
+        let notices = outcome.record.notices.iter();
+        let mut nodes: Vec<usize> = notices
+            .filter(|(_, _, n)| of(n))
+            .map(|(_, n, _)| *n)
+            .collect();
+        nodes.sort_unstable();
+        nodes.dedup();
+        nodes
+    };
+    assert_eq!(
+        said(|n| matches!(n, Notice::Compute { member: 0, .. })),
+        vec![0, 1, 3]
+    );
+    assert!(said(|n| matches!(n, Notice::Equivocation { member: 0, .. })).contains(&2));
+    let own = outcome.record.adopts[&(2, window)];
+    let mut record = outcome.record.clone();
+    let of = (0, LaneKind::Compare, window);
+    let claims = record.received.get_mut(&of).unwrap();
+    claims.retain(|got| got.0 == 2);
+    claims.sort_by_key(|got| got.3);
+    assert!(claims[1].3 < own);
+    claims[1..].iter_mut().for_each(|got| got.3 = own + 1_000);
+    let (failures, _) = check(&scenario, &outcome.plan, &record);
+    assert!(failures
+        .iter()
+        .any(|f| f.check == 'b' && f.text.starts_with("n2 never named n0")));
 }

@@ -2,6 +2,7 @@
 //! send can take the event out of the plan, and the test then says so and not that all is well.
 
 use super::*;
+use oa_node_check::sim::check::PROMPT_MS;
 
 /// The planted bugs no seed is known to find by itself. `no-audit` is found by check (q)
 /// in the written plan of two nodes cut off from each other beside a member that equivocates;
@@ -156,11 +157,11 @@ fn a_window_that_left_memory_apart_is_settled_while_each_node_waits_for_the_log_
 fn healthy_nodes_agree_beside_a_member_that_forges_and_waits_for_claims_of_windows_it_lacks() {
     // Derivation: member 2 gives two summaries of every window, and its claims show windows it does
     // not have, so the others do not read their logs for it (`tests/open_log.rs` has the plan). With
-    // the feeds of 89 seeds of the 600 after the plan's own, two healthy nodes ended with different
-    // checkpoints (check (i)) while no header was kept; five of them here. With the headers kept
-    // all 600 pass.
+    // the feeds of 101 seeds of the 600 after the plan's own, two healthy nodes end with different
+    // checkpoints (check (i)) when no header is kept (the planted bug `no-kept`); five of them
+    // here. With the headers kept all 600 pass.
     let base = Plan::generate(37_009_319).without(&[0, 2, 3, 4, 5, 6, 9, 11]);
-    for feed in [7, 9, 25, 27, 143] {
+    for feed in [7, 28, 36, 40, 49] {
         let mut plan = base.clone();
         plan.seed += feed;
         let outcome = run_plan(&plan, Bugs::none()).unwrap();
@@ -415,4 +416,269 @@ fn a_flood_of_valid_summaries_in_a_run_that_keeps_forty_windows_does_not_keep_no
         *member == 2 && come.is_some_and(|come| come > at)
     });
     assert!(ahead, "no summary came more than 4 windows ahead");
+}
+
+/// Plan B of OA-NOD-059: the plan of a seed with node 1 on battery from 40 to 100 s and its frames
+/// late from 103 to 170 s.
+fn battery_then_late_frames(seed: u64) -> Plan {
+    let battery = Fault::Power {
+        node: 1,
+        from: 40_000,
+        to: 100_000,
+    };
+    let late = Fault::Late {
+        node: 1,
+        from: 103_000,
+        to: 170_000,
+    };
+    Plan::generate(seed).with(battery).with(late)
+}
+
+// REQ: OA-NOD-032
+#[test]
+fn a_node_whose_frames_are_late_blames_nobody_for_a_proof_it_has_not_gone_back_over() {
+    // Derivation: seed 1282 with battery and late frames at node 1. Member 4 gives two summaries of
+    // every window. Node 1 is back at 100 s, adopts four of the windows it skipped, and from 104 s
+    // is handed the proofs against member 4 for windows it holds in memory and adopted with the
+    // member. Its frames are late from 103 s, so it goes back over none of them before 170 s. It
+    // then began a search with a healthy peer whose claim showed its members and another record, was
+    // answered with the proofs it held, and after three searches said that the peer's record was not
+    // what its summaries make. It begins no search now while such a proof waits; all pass.
+    let plan = battery_then_late_frames(1282);
+    assert!(plan.to_string().contains("two summaries n4 from 26449 ms"));
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    let record = &outcome.record;
+    let late = 103_000..170_000;
+    let proofs = record
+        .notices
+        .iter()
+        .filter_map(|(at, n, notice)| match notice {
+            Notice::Voided { member: 4, window } if *n == 1 && late.contains(at) => {
+                Some((*at, *window))
+            }
+            _ => None,
+        });
+    let adopted = |(at, w): &(u64, u64)| record.adopts.get(&(1, *w)).is_some_and(|t| t < at);
+    let waited: Vec<u64> = proofs.filter(adopted).map(|(_, w)| w).collect();
+    assert!(waited.len() >= 4, "{waited:?}");
+    for window in &waited {
+        let sets = record.held_sets.get(&(1, *window)).unwrap();
+        let void =
+            |held: &Option<(Cell, u64)>| held.is_some_and(|(cell, _)| cell.void >> 4 & 1 == 1);
+        let first = sets.iter().find(|(_, held)| void(held));
+        assert!(
+            first.is_none_or(|(at, _)| *at >= 170_000),
+            "{window}: {sets:?}"
+        );
+    }
+    let blames = |notice: &Notice| matches!(notice, Notice::Record { .. });
+    let blamed: Vec<_> = record.notices.iter().filter(|n| blames(&n.2)).collect();
+    assert!(blamed.is_empty(), "{blamed:?}");
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+}
+
+/// Whether check (o) fails for `window` at node 1 on the record with its adoption moved to `at`.
+fn late_at(seed: u64, plan: &Plan, record: &Record, window: u64, at: u64) -> bool {
+    let mut record = record.clone();
+    record.adopts.insert((1, window), at);
+    let (failures, _) = check(&ToyScenario { seed, crowd: 0 }, plan, &record);
+    let text = format!("n1 adopted window {window} at");
+    let mut found = failures.iter();
+    found.any(|f| f.check == 'o' && f.text.contains(&text))
+}
+
+// REQ: OA-NOD-021, OA-NOD-028
+#[test]
+fn a_node_that_catches_up_and_is_refused_a_summary_it_asks_again_is_held_to_the_end_of_the_wait() {
+    // Derivation: seed 643 with battery and late frames at node 1. Member 3 floods: its summary of
+    // window 34 reaches node 1 at 128 s, 52 s before the window is ready, while the node is held at
+    // window 10 and keeps no summary more than four windows ahead. The node catches up from 171 s at
+    // two windows a tick and takes the member's summaries of 20 windows in 10 s, of a bucket that
+    // holds 11 and fills one a window period: the member's budget is out at 178 s, its summary of
+    // window 34 is refused when the node asks again, and the node adopts the window without the
+    // member at 197 s, the end of the wait for a silent one, and holds the summary 6 s later. Check
+    // (o) took the arrival at 128 s for the time the node had the summary; it counts from when the
+    // node first held it (`tests/check_o.rs`), or from the end of the wait as here, and holds the
+    // node to `PROMPT_MS` from there and no more.
+    let plan = battery_then_late_frames(643);
+    assert!(plan.to_string().contains("flood n3 from 573 ms"));
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    let first = ToyScenario {
+        seed: 643,
+        crowd: 0,
+    }
+    .first_window();
+    let record = &outcome.record;
+    let window = first + 34;
+    let arrivals = record.arrivals.iter();
+    let of_member = arrivals.filter(|((m, w, _, _, to), _)| (*m, *w, *to) == (3, window, 1));
+    let came = of_member.map(|(_, at)| *at).min().unwrap();
+    let near = record.adopts[&(1, window - 5)];
+    assert!(came < 170_000 && near > 170_000, "{came} {near}");
+    let budget = |(at, n, notice): &(u64, usize, Notice)| {
+        *n == 1 && (170_000..near).contains(at) && *notice == Notice::Budget { member: 3 }
+    };
+    assert!(record.notices.iter().any(budget));
+    let (kept, adopted) = (record.kept[&(1, 3, window)], record.adopts[&(1, window)]);
+    let waited = nominal_ready_ms(first, window).max(record.adopts[&(1, window - 6)]) + 10_000;
+    assert!(
+        adopted == waited && waited < kept,
+        "{adopted} {kept} {waited}"
+    );
+    assert!(!late_at(643, &plan, record, window, waited + PROMPT_MS));
+    assert!(late_at(643, &plan, record, window, waited + PROMPT_MS + 1));
+}
+
+// REQ: OA-NOD-021
+#[test]
+fn a_node_that_catches_up_waits_for_a_member_from_when_it_comes_to_the_window() {
+    // Derivation: seed 1354 with battery and late frames at node 1. Member 2 is dead and member 0
+    // floods and lists reports it does not serve, so node 1 waits for it in every window as long as
+    // for a silent member. The wait counts from when the node froze its own summary, and it
+    // freezes those of the six windows from the one it adopts next: it adopts window 29 at 197 s,
+    // seven seconds after window 35 was ready, freezes window 35 then and adopts it at 207 s. Check
+    // (o) counted the wait from the readiness of the window; it counts from the later of that and
+    // the adoption of the window six before, and holds the node to `PROMPT_MS` from its end.
+    let plan = battery_then_late_frames(1354);
+    assert!(plan.to_string().contains("dead n2 from 16973 ms"));
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    let first = ToyScenario {
+        seed: 1354,
+        crowd: 0,
+    }
+    .first_window();
+    let record = &outcome.record;
+    let window = first + 35;
+    let near = record.adopts[&(1, window - 6)];
+    assert!(near > nominal_ready_ms(first, window), "{near}");
+    assert_eq!(record.adopts[&(1, window)], near + 10_000);
+    assert!(!late_at(
+        1354,
+        &plan,
+        record,
+        window,
+        near + 10_000 + PROMPT_MS
+    ));
+    assert!(late_at(
+        1354,
+        &plan,
+        record,
+        window,
+        near + 10_000 + PROMPT_MS + 1
+    ));
+}
+
+// REQ: OA-NOD-021
+#[test]
+fn a_window_queued_behind_one_that_waits_for_a_member_counts_from_the_adoption_of_that_one() {
+    // Derivation: seed 1354 with battery and late frames at node 1, the plan of the test above.
+    // Window 35 waits for member 0 to the end of the wait for a silent member and is adopted at
+    // 207 s. The node holds every summary of window 36 at 198.0 s and adopts it in the same step:
+    // the lane adopts in order. Check (o) counted a window from the one before it only when that
+    // one was skipped or held back; it does so for every window, and holds the node to `PROMPT_MS`
+    // from there.
+    let plan = battery_then_late_frames(1354);
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    let first = ToyScenario {
+        seed: 1354,
+        crowd: 0,
+    }
+    .first_window();
+    let record = &outcome.record;
+    let window = first + 36;
+    let before = record.adopts[&(1, window - 1)];
+    assert_eq!(record.adopts[&(1, window)], before);
+    let held = [0, 3].map(|m| record.kept[&(1, m, window)]);
+    assert!(held.iter().all(|at| at + PROMPT_MS < before), "{held:?}");
+    assert!(!late_at(1354, &plan, record, window, before + PROMPT_MS));
+    assert!(late_at(1354, &plan, record, window, before + PROMPT_MS + 1));
+}
+
+/// When a summary of node 1 for the window first came to the node.
+fn came_from_node_1(record: &Record, window: u64, node: usize) -> Option<u64> {
+    let arrivals = record.arrivals.iter();
+    let of = arrivals.filter(|((m, w, _, _, to), _)| (*m, *w, *to) == (1, window, node));
+    of.map(|(_, at)| *at).min()
+}
+
+// REQ: OA-NOD-023
+#[test]
+fn peers_that_read_their_logs_for_a_node_whose_frames_are_late_ask_it_for_its_summaries() {
+    // Derivation: seeds 803 and 976 with battery and late frames at node 1. In 803 the node crashes
+    // at 98.8 s and starts again at 105.2 s; in 976 it is cut off from the rest from 91.6 to 103.3
+    // s. Its frames are late from 103 s to 170 s: it freezes windows 6 onward and adopts none, so
+    // no checkpoint of it shows them. In 803 its summaries of windows 6 to 8 reach nodes 0 and 2
+    // at 105.2 s; in 976 it asks them about those windows. The windows left the peers' memory more
+    // than two windows before, so each reads its log, by 106 s. A node asked then only for what a
+    // claim shows: the read brought nothing, node 1 was told to wait 80 ticks past the 60 of the
+    // read, the next read came at 245 s, and the run ended at 250 s with the nodes apart. They ask
+    // node 1 now: each holds its summaries of the three windows within 5 s of its read (in 976 they
+    // first come then), and reads again 80 s after the first, when node 1 has caught up and its
+    // claims show the rest.
+    for seed in [803u64, 976] {
+        let plan = battery_then_late_frames(seed);
+        let outcome = run_plan(&plan, Bugs::none()).unwrap();
+        assert!(
+            outcome.failures.is_empty(),
+            "{seed}: {:?}",
+            outcome.failures
+        );
+        let first = ToyScenario { seed, crowd: 0 }.first_window();
+        let record = &outcome.record;
+        for node in [0, 2] {
+            let asked = record.reads_asked.iter();
+            let mut reads = asked.filter(|(at, n)| *n == node && *at > 103_000);
+            let read = reads.next().unwrap().0;
+            assert!(read < 107_000, "{seed} n{node}: {read}");
+            let came = came_from_node_1(record, first + 6, node).unwrap();
+            assert_eq!(came < read, seed == 803, "{seed} n{node}: {came} {read}");
+            for w in 6..9 {
+                let kept = record.kept[&(node, 1, first + w)];
+                let soon = (read..read + 5_000).contains(&kept);
+                assert!(soon, "{seed} n{node} w{w}: {kept} {read}");
+            }
+            let again = reads.next().unwrap().0;
+            assert!(again <= read + 81_000, "{seed} n{node}: {again}");
+        }
+    }
+}
+
+// REQ: OA-NOD-020, OA-NOD-023
+#[test]
+fn a_summary_that_came_while_its_window_was_neither_held_nor_read_for_is_held_when_given_again() {
+    // Derivation: seed 967 with battery and late frames at node 1, which gives partial reports.
+    // Back from battery at 100 s it gives its summaries of windows 6 to 11, which reach nodes 0, 2
+    // and 3 at 100.04 s. Window 10 left their memory 40 ms before, with the adoption of window 16,
+    // and is within `DEEP_MARGIN` (2) windows of it: its summary is neither kept nor read for, and
+    // node 1, whose frames are late from 103 s, shows it in no claim before 170 s. The nodes hold
+    // it only after that, more than 70 s after it came, and have gone back over the window by 247
+    // s, 3 s before the run ends. Should they be later, check (i) gives a value that came so its
+    // time from when a node holds it, not from its arrival (`tests/check_settle.rs`). With the
+    // planted bug `ask-listers-only`, which leaves nodes 0 and 2 with different members, the plan
+    // fails (i).
+    let plan = battery_then_late_frames(967);
+    assert!(plan.to_string().contains("partial reports n1 from 7166 ms"));
+    let outcome = run_plan(&plan, Bugs::none()).unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    let first = ToyScenario {
+        seed: 967,
+        crowd: 0,
+    }
+    .first_window();
+    let record = &outcome.record;
+    let window = first + 10;
+    for node in [0, 2, 3] {
+        let came = came_from_node_1(record, window, node).unwrap();
+        let left = record.adopts[&(node, window + 6)];
+        let past = record.adopts[&(node, window + 8)];
+        assert!(left <= came && came < past, "n{node}: {left} {came} {past}");
+        let kept = record.kept[&(node, 1, window)];
+        assert!(kept > 170_000, "n{node}: {kept}");
+    }
+    let planted = run_plan(&plan, Bugs::none().with(Bug::AskListersOnly)).unwrap();
+    let apart = |f: &Failure| f.check == 'i';
+    assert!(planted.failures.iter().any(apart), "{:?}", planted.failures);
 }

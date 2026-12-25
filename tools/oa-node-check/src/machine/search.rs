@@ -449,8 +449,19 @@ impl<E: Engine> Machine<E> {
             <= ticks
     }
 
+    /// Whether the node holds a proof against a member for a window in memory that it adopted and
+    /// has not gone back over. Its record there holds reports it knows to be void, so a search with
+    /// that record finds its own proof again, makes none, and would blame an honest peer. The
+    /// revision follows in the same tick unless late frames hold the lane's step (`step_held`); a
+    /// window older than memory is in `owed` until the node has read its log for it.
+    fn proof_waits(&self) -> bool {
+        let waits = |w: &u64| self.void_mask(*w) & !self.have(*w).void != 0;
+        self.stale.range(..self.next).any(waits)
+    }
+
     fn search_settled(&self) -> bool {
         self.owed.is_empty()
+            && !self.proof_waits()
             && !self.audit_goes_on()
             && !self.deep_reading
             && self.ticks >= self.replay_ready
@@ -458,7 +469,8 @@ impl<E: Engine> Machine<E> {
             && !self.halted()
     }
 
-    /// Begins a search if the node is settled (no revision is on its way), with the peer it
+    /// Begins a search if the node is settled (no revision is on its way, and no proof waits for
+    /// one), with the peer it
     /// searched with longest ago of those whose records differ from its own and that are not
     /// waiting, so that peers that never answer keep the node from an honest one for at most
     /// one search each.

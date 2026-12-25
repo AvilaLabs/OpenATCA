@@ -164,7 +164,7 @@ fn the_landing_gate_seeds_pass_every_check() {
         25_604_658, 26_006_358, 26_207_371, 26_304_473, 26_702_339, 26_709_258, 26_807_362,
         27_400_564, 28_611_365, 28_907_698, 29_307_895, 30_501_884, 31_306_605, 31_351_111,
         31_358_051, 21_903_495, 33_509_949, 34_012_459, 34_105_138, 34_111_920, 37_510_297,
-        42_201_179,
+        42_201_179, 50_806_833,
     ]);
     for seed in seeds {
         let outcome = run_seed(seed, Bugs::none()).unwrap();
@@ -1444,7 +1444,7 @@ fn a_summary_released_70_seconds_after_its_window_is_ready_passes_check_m_counte
 fn a_value_that_came_as_a_summary_no_node_takes_counts_from_its_header() {
     // Derivation: in seed 31358051 the second value of node 0 for the fourth window comes to the
     // healthy nodes at 16.0 s as a summary of 5,000 reports, where a window of the toy holds 64, and they
-    // refuse it. The header in the answer to an audit, at 197.2 s, is the first of it a node can
+    // refuse it. The header in the answer to an audit, at 194.2 s, is the first of it a node can
     // take, and check (m) counts from it. A value that came whole counts from when it came.
     let plan = Plan::generate(31_358_051).without(&[1, 4, 7, 11]);
     let first = ToyScenario {
@@ -1465,7 +1465,7 @@ fn a_value_that_came_as_a_summary_no_node_takes_counts_from_its_header() {
         .min();
     assert!(refused.is_some_and(|t| t < 17_000), "{refused:?}");
     let counted = last_new_value(&outcome.record, 0, w, &healthy);
-    assert!((197_000..198_000).contains(&counted), "{counted}");
+    assert!((194_000..195_000).contains(&counted), "{counted}");
 }
 
 // REQ: OA-NOD-020

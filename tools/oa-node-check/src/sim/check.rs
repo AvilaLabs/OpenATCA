@@ -13,7 +13,7 @@
 //! - (e) A node that sends different checkpoints to different peers is exposed once two healthy
 //!   receivers have both received one.
 //! - (f) A restarted node is not trusted before `SHADOW_MATCHES` matches in a row, and, with
-//!   nothing corrupted, is trusted by the end.
+//!   nothing corrupted, is trusted by the end when its time for that is over (`trust_due_ms`).
 //! - (g) Every healthy node adopts every window the feed makes ready within a stated bound after
 //!   the faults stop.
 //! - (h) With a member dead for the whole run, and in each side of a partition with at least two
@@ -57,6 +57,7 @@ mod counts;
 mod log_use;
 mod prompt;
 mod settle;
+mod trust;
 
 use super::after_faults::{check_n, check_power, disturbance};
 use super::plan::{Fault, Plan, STOP_MS, WHOLE_RUN};
@@ -79,6 +80,8 @@ use std::ops::Range;
 pub use prompt::PROMPT_MS;
 pub(super) use settle::waits_until;
 pub use settle::{check_i_later, settle_ms};
+use trust::not_trusted;
+pub use trust::{trust_due_ms, TRUST_MS};
 
 /// How long after the faults stop (or after a window is ready, if later) a healthy node may take
 /// to adopt it, in virtual milliseconds.
@@ -465,7 +468,11 @@ pub fn check<S: Scenario>(scenario: &S, plan: &Plan, record: &Record) -> (Vec<Fa
         &mut out,
         &mut stats,
     );
-    check_f(plan, &f, record, &mut out, &mut stats);
+    let rate = (
+        scenario.first_window(),
+        <S::E as Engine>::REPLAY_WINDOWS_PER_TICK,
+    );
+    check_f((plan, rate), &f, record, &mut out, &mut stats);
     check_g(
         scenario.first_window(),
         plan,
@@ -828,10 +835,10 @@ fn check_b_differences(
                 continue;
             };
             for (h, own) in &healthy {
-                let since = match claims.counted(*h, *m, w, |b, c| *b == p.body && *c == p.cover) {
+                let (since, until) = match claims.held_against(*h, *m, w, p) {
                     Counted::NotCome => continue,
-                    Counted::NotKept => None,
-                    Counted::From(since, _) => Some(since),
+                    Counted::NotKept => (None, 0),
+                    Counted::From(since, until) => (Some(since), until),
                 };
                 if own.body.state == p.body.state {
                     continue;
@@ -844,11 +851,11 @@ fn check_b_differences(
                     late.insert((*h, *m));
                     continue;
                 };
-                // The claims it holds of that window: its own, and those of the healthy nodes that it
-                // counts.
+                // The claims it holds of that window while the wrong one counts: its own, and those of
+                // the healthy nodes that it counts by then.
                 let holds = |n: usize| {
                     let its = claims.counted(*h, n, w, |b, _| same_claim(b, &own.body));
-                    matches!(its, Counted::From(..))
+                    matches!(its, Counted::From(from, _) if from < until)
                 };
                 let others = healthy.iter().filter(|(n, _)| n != h && holds(*n));
                 let mine = 1 + others.count();
@@ -1303,17 +1310,13 @@ fn reads_of(record: &Record, node: usize) -> impl Iterator<Item = u64> + '_ {
         .map(|(t, _, _)| *t)
 }
 
-/// Whether a restarted node read its log for nothing so late that the next read, and then the
-/// matches of `SHADOW_MATCHES` windows, run past the end of the feed.
-fn waiting_on_a_read(plan: &Plan, record: &Record, node: usize, restarted: u64) -> bool {
-    reads_of(record, node).any(|t| {
-        t >= restarted
-            && t + REREAD_MS + u64::from(SHADOW_MATCHES) * 5_000 + 15_000 > FEED_END_MS
-            && empty_read(plan, record, node, t)
-    })
-}
-
-fn check_f(plan: &Plan, f: &Facts, record: &Record, out: &mut Vec<Failure>, stats: &mut Stats) {
+fn check_f(
+    (plan, rate): (&Plan, (u64, u64)),
+    f: &Facts,
+    record: &Record,
+    out: &mut Vec<Failure>,
+    stats: &mut Stats,
+) {
     for (node, restarted) in &record.restarts {
         // The run that began at this restart ends at the node's next restart, if it crashes again.
         let ends = record
@@ -1329,24 +1332,7 @@ fn check_f(plan: &Plan, f: &Facts, record: &Record, out: &mut Vec<Failure>, stat
             continue;
         }
         let Some((trusted_at, _, _)) = trusted else {
-            if f.corrupt.is_empty()
-                && f.liars.is_empty()
-                && f.damaged.is_empty()
-                && f.dead.is_empty()
-                && *restarted + 80_000 < FEED_END_MS
-            {
-                if waiting_on_a_read(plan, record, *node, *restarted) {
-                    stats.excused += 1;
-                } else {
-                    fail(
-                        out,
-                        'f',
-                        format!(
-                            "n{node} restarted at {restarted} ms and was not trusted by the end"
-                        ),
-                    );
-                }
-            }
+            not_trusted((plan, f), record, rate, (*node, *restarted), out, stats);
             continue;
         };
         // The run that began at this restart: a crash after the trust can take a window the node

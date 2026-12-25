@@ -156,7 +156,10 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   has nothing to name from (OA-NOD-030). A healthy node that so held two claims of the same inputs with two members behind
   each, and neither with more than half, has said a split of that window, unless it named a member in it (a claim passed on by
   another gave it the majority: seed 30,000,992). A member that had given it two claims of the window that contradict is
-  not counted from then on, since the node holds the proof and leaves it out too (OA-NOD-030). What others published and it did not have
+  not counted from then on, since the node holds the proof and leaves it out too (OA-NOD-030). So it is with the
+  naming: a node is to name the member when it held the wrong claim, its own, and enough others against it at one time
+  before the second claim came, and one that had both claims before it adopted the window says that the member gave
+  two (seed 50,806,833). What others published and it did not have
   in time is not counted (seed 27,400,564: two wrong claims alike, and the second right one from a node cut off
   until the window had left memory). Which claims a node counts, and from when until when, is one rule for the split, the
   wrong claim and those it differs from (`sim/check/counts.rs`): a claim that reached the node while the window
@@ -172,7 +175,15 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   10 s while both have the window in memory; the run summary prints how many never met in time, which check (q) holds to
   the audit of OA-NOD-040 to 046 (OA-NOD-025, L11);
   (f) a restarted node is not trusted before twelve consecutive matches (the run that trusted it is the one counted,
-  not the windows it adopted after), and is trusted by the end; one whose read of its log in a disturbance brought
+  not the windows it adopted after), and is trusted by the end if the time it has for that was over when the feed
+  ended: `TRUST_MS` (80 s: twelve windows of 5 s, and 20 s) after the restart, or, when battery or late frames hold
+  its comparison lane before that, `TRUST_MS` after it has adopted the last window that was ready before they ended
+  (check (s) bounds that adoption, OA-NOD-054, and the bound stands in for one never made). A match needs a window
+  that the node and two peers hold, and a peer holds its last `keep` windows: the windows skipped match nothing, the
+  count begins again behind them, and the node is then where one that has just restarted is. With battery from 40 to
+  100 s and late frames from 103 to 170 s that adoption is after 170 s and the node is due after 250 s, when the feed
+  has ended (220 s): 9 of 29 seeds failed the check for that alone. A node held to the end of the run is not asked.
+  One whose read of its log in a disturbance brought
   nothing, so that the next, `REREAD_MS` later, leaves too little of the run for twelve matches, is counted and not
   failed; a match counts by the checkpoint the node held when it counted it, sent or not (seed 19,806,642
   crashed 4 ms after its twelfth match, before the sync that lets the twelfth checkpoint be sent; in seed 23,303,639 a
@@ -185,7 +196,12 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   window they all still hold in memory (a node that adopted one window more has dropped one more). Two causes give the
   nodes more time, both for windows that have left memory and are in the logs only. A liar may give a value of such a
   window near the end of the run: the time counts from its first arrival at any of them, in a form a node may take, as
-  in (m). And a node may read its log while it cannot talk with another healthy node at any time of the read, which
+  in (m); or, when it came to that node within `DEEP_MARGIN` (2) windows of the window leaving its memory, where a
+  summary is neither kept nor read for (OA-NOD-023), from when the node first holds a summary of the member for the
+  window, since it cannot take the value before it is given again (seed 967 with battery and late frames at the
+  liar: its summary of window 10 came 40 ms after the window left memory and was held only after 170 s, when the
+  liar's frames were in time and its claims showed the window). A value that came
+  when the log is read for it, or that the node never held after, counts from its arrival. And a node may read its log while it cannot talk with another healthy node at any time of the read, which
   costs it a wait before the next (OA-NOD-023): the time counts from the end of that wait. A read that brings nothing
   with the links up gives no time. From then the nodes have `settle_ms`: a session that has just begun and the wait
   after it (80 ticks), the 10 s they wait for the reports, two replays of all the windows there are, three ticks and
@@ -252,7 +268,17 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   17,904 ms, which the bound allows for. Counted from the window
   being ready the longest is 82,073 ms (seed 3542: a flood and dripped summaries released after 101 s).
   (o) while a replay goes on in the second lane a healthy node adopts each window within `PROMPT_MS` (4 s) of when
-  it would have without one (the readiness of the window and the wait for absent members, and for a member the plan
+  it would have without one (the readiness of the window and the wait for absent members; a node that is behind
+  takes a window in hand when it comes to it and not when the window is ready: it freezes its own summary of the
+  `keep` windows from the one it adopts next, so the wait for a member counts from the adoption of the window `keep`
+  before when that is later than the readiness, and it keeps a peer's summary only up to `SUMMARY_AHEAD_WINDOWS`
+  past the one it is on (OA-NOD-028), so a summary that came before that counts from when the node first holds it:
+  with battery from 40 to 100 s and late frames from 103 to 170 s at seeds 643, 847, 1187, 1332 and 1354 the node
+  caught up beside a member that floods, emptied that member's bucket with the windows of the catch-up, and adopted
+  4.0 to 9 s after the time the check had taken from an arrival 50 s before the window was ready; the lane adopts in
+  order, so every window counts from the adoption of the one before it when that is later, which the check did only
+  for a window skipped or held back: at seed 33 a window whose summaries were in at 178.8 s was adopted at 185.8 s
+  in the step that adopted the one before it, which had waited for a member; and for a member the plan
   has list reports it does not serve, the whole `ABSENT_NS`, which the node waits with or without a replay: seed
   26,009,631 adopted 6 s after readiness in windows before any replay as in those during one; for a member that ran
   out of its byte budget at the node, the time the node first holds its summary, since those that come before the
@@ -367,7 +393,13 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   that wait (`ABSENT_NS`) and 3 ticks; so a session reads at most `SESSION_READS` (44) blocks, and goes back to a
   block it let go when a proof wants it again. Before, a session went through the blocks in one direction only, and
   a proof for a window behind the ones it held waited for the next session: in seed 24,016,791 a proof for window 4
-  waited from 165 s to 222 s and held back every search meanwhile. It keeps what they hold (summaries, proofs that a member is void,
+  waited from 165 s to 222 s and held back every search meanwhile. A summary that comes for such a window is not
+  kept as it comes, since the window is not held, and the node asks otherwise only for what a claim shows; so while
+  it holds the block it asks the member whose summary came, or that asked about the window and so has one, for that
+  summary: `GIVEN_ASKS` (2) windows a tick, apart from its other questions. A node whose frames are late adopts
+  nothing and makes no claim: in seeds 803 and 976 with battery and late frames its peers read their logs for it at
+  105 s, asked nobody, held it to the wait of a read that brought nothing, and read again at 245 s, 5 s before the
+  end of the run. A member that gives nothing when it is asked has made the node read for nothing, as before. It keeps what they hold (summaries, proofs that a member is void,
   adopted sets), asks for the summaries and reports it lacks and the proofs it lacks, goes back to the first window
   that changes (the snapshot of OA-NOD-035 nearest before it) and adopts every window again by the same rule, so
   both sides of a long partition end at the same union. A replay loads the blocks it is about to adopt, at most
@@ -738,7 +770,13 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   nobody asks for a summary that every cover already has. One search, whatever the age of the window, finds where two
   records differ. A node begins it with a peer whose claim shows its members and another record (inputs, size or
   root) for `SEARCH_AFTER_TICKS` (3), that it has heard in the last `SEARCH_STEP_TICKS` (10), when it is settled (no
-  revision on its way, no window it owes one of, not reading its log); one search at a time, with one peer.
+  revision on its way, no window it owes one of, no proof it holds and has not gone back over, not reading its
+  log); one search at a time, with one peer. A node goes back over a window in memory in the tick the proof comes,
+  unless late frames hold the step of its comparison lane (OA-NOD-052), and then for as long as they last: its record
+  of the window still holds reports it knows to be void, a search with that record would be answered with the proof
+  it holds, make none, and after three times say that an honest peer's record is not what its summaries make
+  (found with battery from 40 to 100 s and late frames from 103 to 170 s at seeds 994, 1172, 1197, 1282 and 1491:
+  check (a)). So it begins no search until it has gone back over the window.
   (1) Narrow: the node keeps what its record held at each window it adopted (a point: size, root and inputs,
   72 bytes, 1,244,160 bytes a day, in memory, rebuilt by the replay of a restart) and asks the peer for its own at up
   to `PROBE_WINDOWS` (64) windows spread between the last window known to agree and the one the claim says differs,
@@ -1061,7 +1099,7 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   (also where fewer than two nodes are healthy) and published in order within the bound of check (n) after the return,
   and every window held by late frames is adopted within that bound of their end. Checks (g) and (h) excuse a late
   adoption only of a window ready before such a span ended and not yet overdue (`CUT_OFF_LAG_MS`) when it began;
-  check (o) counts from the adoption of the last such window where that is later. A node the plan has on battery is
+  check (o) counts from the adoption of the window before, whichever it is, where that is later. A node the plan has on battery is
   not recorded as given what reaches it, whatever it says of itself; late frames also owe publication within the
   bound; in every run no node adopts more windows for one event than the replay rate, nor, once it has shed work, from
   one tick to the next, as the simulator counts them; for every window skipped on battery each healthy
@@ -1124,18 +1162,38 @@ network, no key and no signature exists yet, and nothing here is shown to a cont
   lacks (seed 37009319 without its faults 0, 2, 3, 4, 5, 6, 9 and 11), two healthy nodes ended with different
   checkpoints (check (i)) with the feeds of 89 of the 600 seeds after it while no header was kept, and of none with
   them (the same file has five);
-  (B, open, to be cured before a node serves anyone) 20 of 29 runs that failed among 1,500 with battery from 40 to 100 s and late frames from 103 to 170 s at node 1,
-  none of them for the cause of A (the same 20 fail with and without the kept headers). (a), 5: the node back from
-  battery takes the proof against a member for a window older than its memory and does not go back over the window
-  while its frames are late; its search with a healthy peer is answered with the proof it holds, finds nothing new,
-  and it says the peer's record is not what its summaries make (`Notice::Record`). (f), 9: the node, which also
-  crashed and restarted, catches up 23 to 27 windows from 170 s, loses the matches it had during the catch-up and has
-  8 to 11 of the 12 it needs when the feed ends at 220 s; in two of them it is still behind then and check (i) fails
-  too. (o), 5: a new window is adopted 4.0 to 7 s after the node had every summary while it adopts the windows it
-  skipped, where 4 s are allowed; a member floods in each. (i), 1: two healthy nodes hold different members in the
-  newest window at the end, with the node on battery giving partial reports. The causes are read from the runs' notices
-  and not followed into the code.
-  Tests: `tests/power.rs`, `tests/sim_power.rs`.
+  (B, the four causes of the 20 closed, one run open for a fifth, to be closed before a node serves anyone) 20 of
+  29 runs that failed among 1,500 with battery from 40 to 100 s and late frames from 103 to 170 s at node 1, none of
+  them for the cause of A; 1 fails now. (a), 5, a fault of the machine, cured (OA-NOD-032): the node back from battery was
+  handed proofs against a member for windows in its memory that it had adopted with the member, could not go back
+  over them while its frames were late, searched with a healthy peer with the record it knew to be wrong, was
+  answered with the proofs it held and said the peer's record was not what its summaries make (`Notice::Record`); a
+  node that holds such a proof begins no search. 15 failed after it. (f), 9, a bound never derived for a node held
+  back: the node, which also crashed and restarted, adopts what it skipped from 170 s, matches nothing of the
+  windows its peers no longer hold, and has 8 to 11 of its 12 matches when the feed ends at 220 s; check (f) gave it
+  80 s from the restart and gives it 80 s from the adoption of the last window skipped (OA-NOD-020). 8 failed after
+  it. (o), 5, a bound never derived for a node that is behind: check (o) took a window to be in hand when it was
+  ready, and the node has it in hand when it comes to it (OA-NOD-020); what held the windows was the wait for a member
+  that floods, whose budget the catch-up had emptied (OA-NOD-028), and no work of the catch-up. 3 failed after it.
+  (i), 3 (seeds 803, 967 and 976; the first and the last were counted under (f), which they failed as well):
+  healthy nodes held different members of windows older than memory when the run ended at 250 s. In 803 and 976, a
+  fault of the machine, cured (OA-NOD-023): the peers read their logs at 105 s for the node whose frames were late,
+  asked it nothing, since it adopts nothing and no claim of it showed the windows, held it to the wait of a read that
+  brought nothing, and took its summaries from 245 s; they ask it while they hold the block and have them 1 to 2 s
+  after the read. In 967, a bound never derived: the summary of the node (which lies, with partial reports) for a
+  window that had left its peers' memory 40 ms before was neither kept nor read for (`DEEP_MARGIN`), and check (i)
+  gave the nodes their time from that arrival; it gives it from when a node holds the summary (OA-NOD-020). The
+  nodes of this run hold the summary from 201 s and one record at 247 s, 3 s before its end, so the run passes
+  without that time as well. 1 fails after it, seed 1275, for a cause that is none of the four and is open: a member floods, the catch-up empties its
+  budget at node 1 (OA-NOD-028), and while window 35 is in the node's memory, from 195 to 217 s, the member's summary
+  of it (61 reports, the largest it gave) is offered every tick and refused every tick, because the bucket gains a
+  fifth of a full summary a tick and the member's smaller summaries of the windows after it take what is there
+  first. The nodes hold different members of the window (checks (m) and (i)) until it has left memory and the log is
+  read for it, and hold one record at 264 s in the run gone on with. The seed passed before the peers asked; the
+  questions charge nothing at node 1 (its bucket for old windows stays full), and what they change in this run is
+  not established.
+  Tests: `tests/power.rs`, `tests/sim_power.rs`, `tests/sim/events.rs`, `tests/machine/search_held.rs`,
+  `tests/machine/summaries.rs`, `tests/check_settle.rs`.
 - **OA-NOD-060** A window adopted while the node catches up names as missing only members not heard since its return.
   Tests: `tests/power.rs`.
 
