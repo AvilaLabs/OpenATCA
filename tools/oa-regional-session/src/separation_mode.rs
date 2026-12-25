@@ -40,18 +40,18 @@ use oa_display::core::safety::{FeedState, FeedStatus};
 use oa_display::core::text::{text_new, text_push_str, TextBuf};
 use oa_geo::{wgs84, LatLon};
 use oa_track::applied::{AppliedReport, AppliedSource, ReportedAltitude, TrackChange};
-use oa_track::fusion_params::KEY_RADAR_BASE;
 use oa_track::params::{ALT_BASE_SIGMA_FT, ALT_GATE_SIGMAS};
-use oa_track::source_contract::ReportKind;
+use oa_track::{fusion_params::KEY_RADAR_BASE, radar::NONE_ALT, source_contract::ReportKind};
 
 #[path = "separation_range.rs"]
 mod range;
+#[path = "separation_state.rs"]
+pub(crate) mod state;
 
 use crate::radar_fusion::count_name;
 use crate::radar_input::{
     feed_state, RadarKind, RadarReport, RadarSites, SensorFeed, RADAR_TIME_WINDOW_NS,
 };
-use oa_track::radar::NONE_ALT;
 
 /// 1 NM, metres.
 const NM_M: f64 = 1852.0;

@@ -1333,18 +1333,30 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     between two cutoffs and the redraws counted; the controller's lines, rings and looks; the status of the special
     use areas; the position's sectors and the open point-outs; the open emergencies and flight status a command reads;
     the mode C intruder pairs open, each with when it was first seen; what the session knows of its rules; the
-    scope's brightness, viewing profile, centre and range. Floats by their bits.
+    scope's brightness, viewing profile, centre and range; the place each data block had in the last frame. Floats
+    by their bits.
+  - **Written of the track entries.** The marks, start points, manual tags, tag points, releases, coast tracks and
+    their points, the aircraft acquired, the counts, and of each area whether it is on. The areas are the run's file,
+    named by its digest.
+  - **Written of the separation mode.** Each address's radar and ADS-B records, the late plots, the plots given and
+    not yet applied, the radars of the site table with their feed states and north markers, the mode's clock, its
+    counts and the lists of the last classified frame. The preset's digest, the default volume and the settings are
+    written to be held against the reader's.
   - **Not written.** What the run's files and settings give again; what a frame or the drawing of a frame builds again
     before it reads it; measurements no frame reads (the rate histograms, conflict alert onsets). The presentation
     (OA-REG-154) and the alert nets (OA-REG-153) are parts of their own.
-  - **Refused**, by name, with nothing written: a session with radar, weather, a runway pairing, a neighbour, a
-    separation minimum below 5 NM (so a session on such a facility preset has no state yet), or track entries (manual
-    tags, coast tracks, releases, auto-acquisition areas); and a failed session.
-  - **Limits.** The altitude table has no size limit, so its length is bounded only by the bytes there are. Only the
-    load measurement writes and reads these bytes, in memory; no session resumes from them.
+  - **Refused**, by name, with nothing written: a session with radar fusion, weather, a runway pairing or a
+    neighbour; a failed session; and one holding more radar feed states than a site table has sites (4,096).
+  - **Refused by a reader**, by name: another area file, or one where the writer had none or the reverse; another
+    conflict-alert preset or default volume; other separation settings; radars other than the ones it has; and a
+    table over its bound, or out of the order its search needs.
+  - **Limits.** The altitude table has no size limit, so its length is bounded only by the bytes there are. The order
+    of start points, tag points, releases and coast tracks, which is the order they were entered in, is taken as
+    written. Only the load measurement writes and reads these bytes, in memory; no session resumes from them.
   - **Source.** Ours.
   - **Tests.** `tools/oa-regional-session/src/surveillance/rest_state_tests.rs`, `src/scale_recovery_tests.rs`,
-    `crates/oa-display/src/core/ctl_tools.rs`, `crates/oa-msaw/src/own_rate.rs`.
+    `crates/oa-display/src/core/ctl_tools.rs`, `crates/oa-msaw/src/own_rate.rs`,
+    `tools/oa-regional-session/src/surveillance/rest_state_entry_tests.rs`, `src/track_control_state_tests.rs`.
 - **OA-REG-105** A session with radar fusion (OA-REG-098) checks each ADS-B position against the radar's plots of the
   same aircraft (`oa-adsb-check`, OA-TRK-425 to 428) and publishes what it found. The check describes only: it changes
   no track, report, alert or digest of the tracks, and with neither `--radar-fusion` nor a fusion attached it does not

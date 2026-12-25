@@ -7,6 +7,9 @@ use crate::sua::{SuaArea, SuaSet, SuaStatus};
 use oa_display::core::ctl_tools::CtlKind;
 use oa_track_core::{tracker_config, tracker_decode, tracker_encode};
 
+#[path = "rest_state_entry_tests.rs"]
+mod entries;
+
 const A: u32 = 0x10_0001;
 const B: u32 = 0x10_0002;
 const C: u32 = 0x10_0003;
@@ -120,10 +123,19 @@ fn reports(second: i64) -> Vec<(u32, EventKind)> {
 }
 
 fn cutoff(s: &mut Surveillance, second: i64) -> SurveillanceFrame {
+    cutoff_with(s, second, None)
+}
+
+/// [`cutoff`] with one report more.
+fn cutoff_with(
+    s: &mut Surveillance,
+    second: i64,
+    more: Option<(u32, EventKind)>,
+) -> SurveillanceFrame {
     let time = second * SECOND_NS;
     surveillance_begin(s, time).unwrap();
     let mut sequence = u64::try_from(second).unwrap() * 100;
-    for (address, kind) in reports(second) {
+    for (address, kind) in reports(second).into_iter().chain(more) {
         sequence += 1;
         let event = event(second, sequence, address, kind);
         surveillance_event(s, &event).unwrap();
@@ -413,11 +425,7 @@ fn a_kind_of_state_not_written_yet_is_refused_by_name() {
         crate::radar_input::SITES_HEADER
     );
     let sites = crate::radar_input::parse_sites(sites.as_bytes()).unwrap();
-    let areas = "AREA NORTH 40.9,-87.1 40.9,-86.9 41.1,-86.9 41.1,-87.1\n";
-    let areas = crate::track_control::parse_file(areas.as_bytes()).unwrap();
     let written = bytes(&Box::new(bare()));
-    let preset = crate::runtime::test_ca_preset_bytes(5556, 1000);
-    let parsed = oa_ca::ca_preset_parse(&preset, "ZAU").unwrap();
     refused_as("radar", &written, &|s| {
         let options = crate::radar_fusion::RadarFusionOptions::new(false);
         surveillance_attach_radar(s, &sites, [7; 32], options).unwrap();
@@ -431,16 +439,4 @@ fn a_kind_of_state_not_written_yet_is_refused_by_name() {
     });
     refused_as("neighbour", &written, &|s| s.neighbours.lost.push(*b"ZKC1"));
     refused_as("failed", &written, &|s| s.failed = true);
-    refused_as("track entries", &written, &|s| {
-        s.control.install_areas(&areas, 4).unwrap();
-    });
-    refused_as("separation below 5 NM", &written, &|s| {
-        *s = surveillance_new_with_profile_and_ca(
-            crate::cli::synthetic_model().unwrap(),
-            view(),
-            DEFAULT_SURVEILLANCE_PROFILE,
-            Some((&parsed, oa_sha256::sha256(&preset))),
-        )
-        .unwrap();
-    });
 }

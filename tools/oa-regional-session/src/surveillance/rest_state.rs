@@ -4,10 +4,12 @@
 
 use super::ground_records::{CausalOrder, GroundCausality, GroundEvidence};
 use super::*;
+use crate::separation_mode::state::{separation_decode, separation_encode, separation_over};
 use crate::state_column::{
     column_decode, column_encode, map_decode, map_encode, option_decode, option_encode,
     text_decode, text_encode, MAX_STRIP_TEXT,
 };
+use crate::track_control::state::{track_control_decode, track_control_encode, track_control_over};
 use crate::track_counts::{lost_decode, lost_encode};
 use oa_display::core::ctl_tools::{ctl_entry, Anchor, CtlCommand, CtlTools, MAX_QUICK};
 use oa_field_codec::{refuse_unless, CodecError, Dec, Enc};
@@ -40,12 +42,16 @@ fn every_field_is_decided(s: &Surveillance) {
         // command changes; the rest of it is the run's own. Of the scope, the centre and range;
         // the rest of it is built again, below.
         profile: _, scope: _,
+        // Of the block layout, the place each block had in the last frame, which the next frame
+        // keeps while it is clear; the rest of it is of one pass.
+        block_grid: _,
         // Of the view, what the next frame or set_mark_view does not set again before a command
         // reads it: the open emergencies and the flights' status. The intruder pairs open, each
         // with when it was first seen, which the next frame keeps.
         controls_view: _,
-        // Of the mode, without a reduced minimum: the rules the log has shown.
-        separation: _,
+        // The track entries (their own file), and the separation mode's evidence and rules (its
+        // own file, and `controls_encode`).
+        control: _, separation: _, ca_run: _,
         // Made again from track_callsigns as it is read.
         scope_callsigns: _,
         // Another part's: the tracker (without radar).
@@ -58,7 +64,7 @@ fn every_field_is_decided(s: &Surveillance) {
         frame_unshown: _, published: _, standalone: _,
         // The run's own: from its files and settings, given to it again.
         alert_policy: _, sizes: _, msaw_marker_budget: _, first_reports_enabled: _,
-        keep_withheld_rows: _, tracker_drop_after_ns: _, ca_run: _,
+        keep_withheld_rows: _, tracker_drop_after_ns: _,
         defer_published_draw: _, defer_raster_to_controls: _, redraw_check: _, defer_digests: _,
         // The run's own measurements, which no frame reads.
         rate_stats: _, ca_onsets: _,
@@ -66,7 +72,7 @@ fn every_field_is_decided(s: &Surveillance) {
         drain: _,
         // Built by surveillance_draw_published from the presentation frame, before a redraw of
         // the controls or the next frame draws on them.
-        display_scratch: _, traffic_blocks: _, block_grid: _, overlay_base: _,
+        display_scratch: _, traffic_blocks: _, overlay_base: _,
         priority_text_start: _, symbol_only_targets: _, scene_scratch: _,
         // Filled by build_current_frame_rows before the frame reads them.
         frame_scratch: _, frame_index: _, spare_rows: _, withheld_rows: _, withheld_held: _,
@@ -77,7 +83,7 @@ fn every_field_is_decided(s: &Surveillance) {
         ownership: _,
         // Refused by name ([`refused`]).
         failed: _, key_renames: _, adsb_check: _, weather: _, weather_input: _, crda: _,
-        neighbours: _, control: _,
+        neighbours: _,
         #[cfg(test)] test_hidden_rows: _,
         #[cfg(test)] test_keep_all_rows: _,
         #[cfg(test)] test_force_data_blocks: _,
@@ -97,8 +103,6 @@ fn refused(s: &Surveillance) -> Option<&'static str> {
         ("runway pairing", s.crda.is_some()),
         ("neighbour", !s.neighbours.is_empty()),
         ("failed", s.failed),
-        ("separation below 5 NM", s.separation.reduced_minimum()),
-        ("track entries", !s.control.is_untouched()),
     ]
     .into_iter()
     .find_map(|(name, held)| held.then_some(name))
@@ -108,7 +112,8 @@ fn refused(s: &Surveillance) -> Option<&'static str> {
 /// and then nothing is appended.
 pub(crate) fn rest_state_encode(s: &Surveillance, enc: &mut Enc) -> Result<(), &'static str> {
     every_field_is_decided(s);
-    if let Some(name) = refused(s) {
+    let over = || track_control_over(&s.control).or_else(|| separation_over(&s.separation));
+    if let Some(name) = refused(s).or_else(over) {
         return Err(name);
     }
     inputs_encode(s, enc);
@@ -116,6 +121,10 @@ pub(crate) fn rest_state_encode(s: &Surveillance, enc: &mut Enc) -> Result<(), &
     strip_encode(s, enc);
     controls_encode(s, enc);
     scope_encode(s, enc);
+    places_encode(s, enc);
+    minimum_encode(s, enc);
+    track_control_encode(&s.control, enc);
+    separation_encode(&s.separation, enc);
     Ok(())
 }
 
@@ -129,7 +138,11 @@ pub(crate) fn rest_state_decode(s: &mut Surveillance, dec: &mut Dec<'_>) -> Resu
     aircraft_decode(s, dec)?;
     strip_decode(s, dec)?;
     controls_decode(s, dec)?;
-    scope_decode(s, dec)
+    scope_decode(s, dec)?;
+    places_decode(s, dec)?;
+    minimum_decode(s, dec)?;
+    track_control_decode(&mut s.control, dec)?;
+    separation_decode(&mut s.separation, dec)
 }
 
 /// The feeds, the counts of the input and the frame's clock.
@@ -702,6 +715,49 @@ fn controls_decode(s: &mut Surveillance, dec: &mut Dec<'_>) -> Result<(), CodecE
         long_gap: dec.bool()?,
     };
     Ok(())
+}
+
+/// The place each data block had in the last frame, by address.
+fn places_encode(s: &Surveillance, enc: &mut Enc) {
+    column_encode(enc, &s.block_grid.prev_places, |e, (address, place)| {
+        e.u32(address);
+        e.u8(place);
+    });
+}
+
+fn places_decode(s: &mut Surveillance, dec: &mut Dec<'_>) -> Result<(), CodecError> {
+    let max = s.profile.max_tracks;
+    let places = &mut s.block_grid.prev_places;
+    column_decode(dec, places, 0..=max, "block_places", |d| {
+        Ok((d.u32()?, d.u8()?))
+    })?;
+    refuse_unless(
+        places.windows(2).all(|p| matches!(p, [a, b] if a.0 < b.0)),
+        "block_places",
+    )
+}
+
+/// The conflict-alert minimum the session runs: the preset's digest and the default volume.
+fn minimum_encode(s: &Surveillance, enc: &mut Enc) {
+    option_encode(enc, s.ca_run.preset_sha256, |e, digest| e.raw(&digest));
+    enc.f64(s.ca_run.default_h_m);
+    enc.f64(s.ca_run.default_v_ft);
+}
+
+/// Refuses a reader run with another minimum than the writer's.
+fn minimum_decode(s: &Surveillance, dec: &mut Dec<'_>) -> Result<(), CodecError> {
+    let preset = option_decode(dec, |d| d.arr::<32>())?;
+    let h_m = dec.f64()?;
+    let v_ft = dec.f64()?;
+    let ran = (
+        s.ca_run.preset_sha256,
+        s.ca_run.default_h_m.to_bits(),
+        s.ca_run.default_v_ft.to_bits(),
+    );
+    refuse_unless(
+        (preset, h_m.to_bits(), v_ft.to_bits()) == ran,
+        "separation minimum",
+    )
 }
 
 /// The scope's settings a controller may keep (OA-FLT-066).

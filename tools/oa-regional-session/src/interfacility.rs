@@ -33,8 +33,7 @@
 //! ([`Interfacility::settle_handoff`]); a restated or refused operation does not end it, and a
 //! difference that outlives the controller's word is told again.
 //!
-//! No flight plan is put in the table from here: a neighbour's plan confirms a flight the table has,
-//! and any other is refused.
+//! A neighbour's flight plan confirms a flight the table has; any other is refused.
 //!
 //! The table's answer is the answer: an operation it refuses, by its adapter or by the table
 //! itself, is counted, told to our controller and never acknowledged to the neighbour as done.
@@ -58,14 +57,13 @@ mod units;
 
 use self::check::Check;
 pub use self::edge::{Edge, MAX_FRAMES_A_STEP, MAX_WAITING};
-pub use self::local_wire::LocalWire;
-pub use self::logged::{NeighbourInput, Neighbours};
 pub use self::neighbour_entry::{NeighbourAction, NeighbourCommand, NeighbourOp};
 pub use self::notices::{ControllerNotice, MAX_NOTICES};
 pub use self::own_run::PeerLink;
 pub use self::plan::Crossing;
 use self::point_out::End;
 pub use self::units::{unit8, ConfigError, Facility, FeedCode};
+pub use self::{local_wire::LocalWire, logged::NeighbourInput, logged::Neighbours};
 use crate::flight::{
     flight_apply_event, flight_last_receipt_ns, flight_pointouts, flight_pointouts_set,
     flight_record, FlightDriver,

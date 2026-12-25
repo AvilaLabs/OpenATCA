@@ -64,6 +64,9 @@ pub const COAST_MAX_SPEED_KT: u32 = 700;
 /// The most minutes a release time, a hold's delay or a void time may name (a day).
 pub const MAX_RELEASE_MINUTES: u32 = 1_440;
 
+#[path = "track_control_state.rs"]
+pub(crate) mod state;
+
 const DROPPED: u8 = 1;
 const SUSPENDED: u8 = 2;
 const FREED: u8 = 4;
@@ -849,18 +852,6 @@ impl TrackControl {
             && self.areas.is_empty()
             && self.tags.is_empty()
             && self.tag_points.is_empty()
-    }
-
-    /// Whether the table holds what a new one holds: no entry, release, coast or area, and nothing
-    /// counted.
-    pub(crate) fn is_untouched(&self) -> bool {
-        self.idle()
-            && self.points.is_empty()
-            && self.releases.is_empty()
-            && self.coasts.is_empty()
-            && self.coast_points.is_empty()
-            && self.areas_sha256.is_none()
-            && self.counts == ControlCounts::default()
     }
 
     /// Loads the areas of a file, all on, with room to tag `capacity` aircraft. Once.
