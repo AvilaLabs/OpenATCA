@@ -19,7 +19,7 @@ use oa_regional_measure::whole_nas::{
     run_whole_nas_events, run_whole_nas_file, WholeNasConfig, FRAME_SIZE,
 };
 use oa_regional_measure::whole_nas_commands::{CommandConfig, EVERY_S};
-use oa_regional_measure::whole_nas_pace::{RealAdaptation, ZJX_VIEW};
+use oa_regional_measure::whole_nas_pace::RealAdaptation;
 use oa_regional_session::parse_event_line;
 use oa_regional_session::recordings_stream::NormalizedStreamSummary;
 use oa_regional_session::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
@@ -118,11 +118,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
 
 fn config(args: &Args) -> WholeNasConfig {
     WholeNasConfig {
-        real: args.snapshot.as_ref().map(|snapshot| RealAdaptation {
-            snapshot: snapshot.clone(),
-            view: ZJX_VIEW,
-            cut: false,
-        }),
+        real: args
+            .snapshot
+            .as_ref()
+            .map(|snapshot| RealAdaptation::new(snapshot.clone(), Default::default())),
         pace: args.pace,
         record: Some(args.out.clone()),
         commands: args.commands.then(|| CommandConfig {
