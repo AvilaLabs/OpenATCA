@@ -179,9 +179,9 @@ const ALLOWED: &[(&str, &str, usize, When, &str)] = &[
     (
         "log_stop.rs",
         "refuse_stale",
-        1,
+        2,
         When::Start,
-        "the look for another log's stop file, before the log is created",
+        "the guard's word on the path and the look for another log's stop file, before the log is created",
     ),
     (
         "log_stop.rs",
