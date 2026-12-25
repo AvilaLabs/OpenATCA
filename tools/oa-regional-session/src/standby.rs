@@ -229,6 +229,7 @@ pub fn serve(
         if let Some(frame) = applied.frame {
             crate::runtime::regional_reclaim(runtime, *frame);
         }
+        log.frame_out(runtime);
         cutoffs += 1;
     }
     cutoffs
@@ -414,6 +415,7 @@ fn follow_out(
     let mut copy = copy(adaptation)?;
     // As long as it follows it goes on where the live log does, and from then on when it is due.
     copy.go_on_in_new_files();
+    copy.go_on_at_frame_out();
     copy.begin_rebuild();
     let weather = crate::weather::WeatherReplay::new(crate::weather::store_of(log));
     crate::runtime::regional_replay_weather(runtime, Some(weather.clone()));

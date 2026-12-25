@@ -170,6 +170,13 @@ const ALLOWED: &[(&str, &str, usize, When, &str)] = &[
         "the sync of the old evidence file as the next is begun, on the log writer's thread",
     ),
     (
+        "input_log_state_file.rs",
+        "put",
+        8,
+        When::Helper,
+        "the state beside a log's file, written, synced, linked to its name and its folder synced, on the state's own thread",
+    ),
+    (
         "log_stop.rs",
         "write_stop",
         4,
@@ -408,7 +415,7 @@ const CALLS: &[&str] = &[
     "writeln!(evidence",
 ];
 
-const FILES: [&str; 10] = [
+const FILES: [&str; 11] = [
     "operator.rs",
     "operator_terminal.rs",
     "operator_frames.rs",
@@ -417,6 +424,7 @@ const FILES: [&str; 10] = [
     "input_log_file.rs",
     "input_log_identity.rs",
     "input_log_next.rs",
+    "input_log_state_file.rs",
     "log_stop.rs",
     "signin.rs",
 ];

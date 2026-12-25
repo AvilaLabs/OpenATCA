@@ -10055,6 +10055,21 @@ technician = true
 why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
 
 [[message]]
+id = "MSG-885"
+text = " MIN OLD - A RESTART WILL BE SLOW - REPORT TO TECHNICIAN"
+template = "SESSION STATE {minutes} MIN OLD - A RESTART WILL BE SLOW - REPORT TO TECHNICIAN"
+condition = "no state of the session has been written for more than two of the input log's file intervals (600 s of the session): a write failed, was skipped while the one before was still being written, or the next file of the log could not be made; the text gives the age and stands until a state is written"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/host_faults.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
 id = "MSG-703"
 text = " - REPORT TO TECHNICIAN"
 template = "START REFUSED: CANNOT RESERVE {bytes} BYTES FOR {tracks} TRACKS, ONLY {given} WERE GIVEN ({limit}) - REPORT TO TECHNICIAN"

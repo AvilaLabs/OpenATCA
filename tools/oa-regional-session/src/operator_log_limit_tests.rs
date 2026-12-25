@@ -3,6 +3,7 @@
 //! console text over its own bound. This shows, through the real operated session with an input
 //! log, what each kind of line does at 128, 129 and 1,024 bytes (OA-REG-078).
 
+use super::begin::console_log;
 use super::*;
 use crate::session_rules::PRESENT;
 

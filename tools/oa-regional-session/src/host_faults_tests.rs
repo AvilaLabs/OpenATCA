@@ -284,11 +284,11 @@ fn a_class_this_version_does_not_know_is_refused_by_name() {
     let mut held = HostFaults::default();
     let error = held
         .apply(HostNotice {
-            class: 11,
+            class: 12,
             value: 1,
         })
         .unwrap_err();
-    assert_eq!(error, "host notice of unknown class 11");
+    assert_eq!(error, "host notice of unknown class 12");
     assert!(!held.any());
 }
 
@@ -517,4 +517,37 @@ fn the_frames_too_long_to_send_are_counted_for_the_displays() {
     assert_eq!(said(&mut held, 2 * NOTICE_SHOWN_NS - 1), words(2));
     assert!(said(&mut held, 2 * NOTICE_SHOWN_NS).is_empty());
     assert!(!held.any());
+}
+
+// Derivation: the newest state of a session is 12 minutes old, then there is a new one. The line
+// gives the age and stands until then. Written as bytes and read back it is the same, and with no
+// line the bytes are those of the notices without it.
+// REQ: OA-REG-156
+#[test]
+fn an_old_state_is_said_with_its_age_until_there_is_a_new_one() {
+    let mut held = HostFaults::default();
+    let bytes = |faults: &HostFaults| {
+        let mut enc = oa_field_codec::Enc::new();
+        host_faults_encode(faults, &mut enc);
+        enc.bytes
+    };
+    let none = bytes(&held);
+    let notice = |value| HostNotice {
+        class: CLASS_STATE_OLD,
+        value,
+    };
+    held.apply(notice(12)).unwrap();
+    let (subject, text) = held.standing(0)[10].clone().unwrap();
+    assert_eq!(subject, SUBJECT_STATE_OLD);
+    assert_eq!(
+        text,
+        "SESSION STATE 12 MIN OLD - A RESTART WILL BE SLOW - REPORT TO TECHNICIAN"
+    );
+    assert!(held.any());
+    let written = bytes(&held);
+    let read = host_faults_decode(&mut oa_field_codec::Dec::new(&written)).unwrap();
+    assert_eq!(read, held);
+    held.apply(notice(0)).unwrap();
+    assert!(held.standing(0)[10].is_none() && !held.any());
+    assert_eq!(bytes(&held), none);
 }

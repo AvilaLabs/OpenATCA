@@ -164,12 +164,20 @@ pub(super) struct Files {
     /// Whether this log goes on in a new file of itself. One that does not still does where a record
     /// given to it says so.
     on: bool,
+    /// Whether the caller calls [`FileLog::frame_out`].
+    framed: bool,
+    /// A file is due and waits for the frame: the records and bytes in the old one when it fell due.
+    due: Option<(u64, u64)>,
     /// Where the writer leaves what came of a file.
     made: Arc<Mutex<Option<Made>>>,
     /// A record that the log goes on was written and what came of it is not known.
     asked: bool,
     /// The session's time of the first second in the file, or since the last try.
     since_ns: Option<i64>,
+    /// The number of the last file known to be made.
+    number: u32,
+    /// The states written beside the files.
+    states: States,
     /// The records and bytes in the file, as of the last try.
     held: (u64, u64),
     /// Why the last try failed.
@@ -192,6 +200,28 @@ impl FileLog {
     /// is full. Called before the first input.
     pub fn go_on_in_new_files(&mut self) {
         self.files.on = true;
+    }
+
+    /// Says that the caller calls [`FileLog::frame_out`] when the frame of a cutoff has left: a file
+    /// that is due is then begun there, and not inside the cutoff. Called before the first input.
+    pub(crate) fn go_on_at_frame_out(&mut self) {
+        self.files.framed = true;
+    }
+
+    /// The frame of the last cutoff has left, or there is nobody for it to go to: a file that is due
+    /// is begun, and the state it begins with is taken (OA-REG-156).
+    pub(crate) fn frame_out(&mut self, runtime: &mut RegionalRuntime) {
+        if !self.files.framed {
+            return;
+        }
+        self.look_for_state(runtime);
+        if self.files.due.is_some() && self.session.stop().is_none() {
+            let began = self.session.begin_input();
+            let _ = self.apply_input(runtime, &LogInput::GoesOn, false);
+            let state = self.take_state(runtime, self.files.number.saturating_add(1));
+            self.file_begins(state);
+            self.session.end_input(began);
+        }
     }
 
     /// Why the log could not go on in a new file at the last try; `None` when it could.
@@ -236,7 +266,10 @@ impl FileLog {
         let made = lock(&self.files.made).take()?;
         self.files.asked = false;
         self.files.failing = match made {
-            Made::WentOn(_) => None,
+            Made::WentOn(number) => {
+                self.files.number = number;
+                None
+            }
             Made::Not(why) => {
                 self.session.log_mut().stay_in_file(self.files.held);
                 Some(why)
@@ -280,24 +313,41 @@ impl FileLog {
         }
     }
 
-    /// Behind an input: writes the record that the log goes on when it is due, and has the evidence go
-    /// with it. An input that is that record, from a log this one follows, is taken the same way.
+    /// Behind an input: has the log go on in a new file when it is due. For a caller that calls
+    /// [`FileLog::frame_out`] it is only marked due, unless it is due again with no frame out since:
+    /// then it is begun at once, before the file is full. An input that is the record that the log
+    /// goes on, from a log this one follows, begins the file here.
     pub(super) fn go_on_if_due(&mut self, runtime: &mut RegionalRuntime, input: &LogInput) {
-        if !matches!(input, LogInput::GoesOn) {
-            if !self.next_is_due(input) {
-                return;
-            }
-            let _ = self.apply_input(runtime, &LogInput::GoesOn, false);
-        } else {
+        if matches!(input, LogInput::GoesOn) {
             // The file holds the session from the next cutoff on.
             self.files.since_ns = None;
+            self.file_begins(None);
+        } else if self.next_is_due(input) {
+            if self.files.framed && self.files.due.is_none() {
+                let (records, _, bytes, _) = self.session.fill();
+                self.files.due = Some((records, bytes));
+            } else {
+                self.go_on(runtime);
+            }
         }
+    }
+
+    /// Writes the record that the log goes on, and has the evidence go with it.
+    fn go_on(&mut self, runtime: &mut RegionalRuntime) {
+        let _ = self.apply_input(runtime, &LogInput::GoesOn, false);
+        self.file_begins(None);
+    }
+
+    /// Behind the record that the log goes on: asks for the next file, with `state` to be written
+    /// beside it if it is made.
+    fn file_begins(&mut self, state: Option<Going>) {
+        self.files.due = None;
         if self.session.stop().is_some() {
             return;
         }
         self.files.held = self.session.log_mut().begin_file();
         self.files.asked = true;
-        self.evidence_goes_on();
+        self.evidence_goes_on(state);
     }
 
     fn next_is_due(&mut self, input: &LogInput) -> bool {
@@ -309,11 +359,13 @@ impl FileLog {
             return false;
         }
         let (records, max_records, bytes, max_bytes) = self.session.fill();
-        let (tried_records, tried_bytes) = match self.files.failing {
-            Some(_) => self.files.held,
-            None => (0, 0),
+        let (tried_records, tried_bytes) = match (self.files.due, &self.files.failing) {
+            (Some(at), _) => at,
+            (None, Some(_)) => self.files.held,
+            (None, None) => (0, 0),
         };
-        // Half of what is left: a file that a failed try left half full is not tried at every cutoff.
+        // Half of what is left: a file that a failed try left half full is not tried at every cutoff,
+        // and one still due is due again before it is full.
         let half = |used: u64, tried: u64, most: u64| {
             used.saturating_sub(tried) >= most.saturating_sub(tried) / 2
         };
@@ -326,17 +378,21 @@ impl FileLog {
         due
     }
 
-    /// The lines of the records after this one go to the evidence of the next file, if it was made.
-    fn evidence_goes_on(&mut self) {
+    /// The lines of the records after this one go to the evidence of the next file, if it was made,
+    /// and `state` goes to be written. A file that was not made has no state.
+    fn evidence_goes_on(&mut self, mut state: Option<Going>) {
         let file = Arc::clone(&self.evidence.file);
         let made = Arc::clone(&self.files.made);
         let log = self.evidence.log.clone();
         let abandoned = self.session.writer_abandoned();
         let job = Box::new(move || {
-            let next = match (&*lock(&made), log) {
-                (Some(Made::WentOn(number)), Some(log)) => numbered(&log, *number),
+            let (number, next) = match (&*lock(&made), log) {
+                (Some(Made::WentOn(number)), Some(log)) => (*number, numbered(&log, *number)),
                 _ => return Ok(()),
             };
+            if let Some(state) = state.take() {
+                state.hand_over(number);
+            }
             let Some(mut out) = lock_unless_held(&file, abandoned) else {
                 return Err(io::Error::other("the evidence file is held"));
             };
@@ -357,3 +413,8 @@ impl FileLog {
 #[cfg(test)]
 #[path = "input_log_next_tests.rs"]
 mod tests;
+
+#[path = "input_log_state_file.rs"]
+mod state;
+pub(crate) use state::state_path;
+use state::{Going, States};

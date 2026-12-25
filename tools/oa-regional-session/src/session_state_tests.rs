@@ -101,10 +101,10 @@ fn the_setup_records_are_kept_and_applied_to_a_new_session() {
     let done = Evidence::Done(String::new());
     let mut beside = Beside::default();
     for input in [&rules, &separation, &LogInput::Console("RNG 40".to_owned())] {
-        beside.setup.note(input, &done).expect("kept");
+        beside.setup.note(input, &done);
     }
     let refused = Evidence::Refused(String::new());
-    beside.setup.note(&separation, &refused).expect("nothing");
+    beside.setup.note(&separation, &refused);
     assert_eq!(beside.setup.count, 2);
     // The written session has taken them: the state holds what they made, as well as them.
     let mut written = chained();
@@ -120,7 +120,7 @@ fn the_setup_records_are_kept_and_applied_to_a_new_session() {
         crate::session_rules::PRESENT
     );
     let bank = LogInput::CodeBank { sha256: [7; 32] };
-    beside.setup.note(&bank, &done).expect("kept");
+    beside.setup.note(&bank, &done);
     let taken = state_with(&chained().runtime, &beside);
     assert!(matches!(
         load(&mut chained().runtime, &taken),
@@ -148,7 +148,7 @@ fn a_session_with_no_state_to_give_is_refused_by_name() {
 fn resealed(state: &[u8], at: usize, value: u8) -> Vec<u8> {
     let mut body = state[..state.len() - DIGEST].to_vec();
     body[at] = value;
-    sealed(body)
+    seal(body)
 }
 
 // Derivation: each row spoils one thing and is refused by its name, and the session is as it was.

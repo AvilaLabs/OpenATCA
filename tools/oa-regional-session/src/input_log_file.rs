@@ -638,6 +638,8 @@ pub struct FileLog {
     session: SessionLog<Sink>,
     evidence: EvidenceOut,
     files: Files,
+    /// What a state of the session holds beside its runtime (OA-REG-156).
+    beside: crate::runtime::state::session::Beside,
     /// The evidence line for a stop is written once, when the stop is first seen.
     stop_written: bool,
     /// The stop as it was when it was first seen, and the file beside the log that states it.
@@ -782,6 +784,7 @@ impl FileLog {
             session,
             evidence: EvidenceOut::new(evidence, log),
             files: Files::new(made),
+            beside: Default::default(),
             stop_written: false,
             note: None,
             stop_file: StopFile::new(stop_path),
@@ -938,14 +941,10 @@ impl FileLog {
         // The lines that wait come first, so the evidence stays in the order of the records.
         self.settle(runtime);
         let began = self.session.begin_input();
-        let mut record = self.session.log().records();
+        let record = self.session.log().records();
         let resolved = self.session.settle_entries(runtime);
         self.session.end_input(began);
-        for notice in self.session.take_notice_evidence() {
-            self.settle(runtime);
-            self.write_evidence(record, &notice);
-            record = record.saturating_add(1);
-        }
+        self.write_notices(runtime, record);
         self.note_stop();
         resolved
     }
@@ -1055,6 +1054,7 @@ impl FileLog {
     ) -> Applied {
         let began = self.session.begin_input();
         self.learn_next(runtime, input);
+        self.learn_state(runtime, input);
         let applied = self.apply_input(runtime, input, allow_deferral);
         self.go_on_if_due(runtime, input);
         self.session.end_input(began);
@@ -1090,17 +1090,14 @@ impl FileLog {
         let mut applied = self.session.apply_live(runtime, input);
         let _ = regional_defer_digests(runtime, false);
         // A "log behind" record the cutoff was preceded by comes first, with its own line.
-        let mut record = record;
-        for notice in self.session.take_notice_evidence() {
-            self.settle(runtime);
-            self.write_evidence(record, &notice);
-            record = record.saturating_add(1);
-        }
+        let record = self.write_notices(runtime, record);
         if self.session.log().syncs() > syncs && self.session.stop().is_none() {
             self.synced = record.saturating_add(1);
         }
         // The record is in the log (its evidence belongs beside it) unless the append failed.
         if self.session.log().records() > record {
+            self.beside.carried.note(input, &applied.evidence);
+            self.beside.setup.note(input, &applied.evidence);
             if deferrable
                 && regional_held_digests(runtime) > held
                 && matches!(applied.evidence, Evidence::Control(_))
@@ -1129,6 +1126,19 @@ impl FileLog {
         }
         self.note_stop();
         applied
+    }
+
+    /// Writes the line of each record the log added by itself, the first of them `record`, and
+    /// returns the number of the record after them.
+    fn write_notices(&mut self, runtime: &mut RegionalRuntime, mut record: u64) -> u64 {
+        for notice in self.session.take_notice_evidence() {
+            // Counted like any record; none of them says anything a state keeps.
+            self.beside.carried.records += 1;
+            self.settle(runtime);
+            self.write_evidence(record, &notice);
+            record = record.saturating_add(1);
+        }
+        record
     }
 
     fn write_evidence(&mut self, record: u64, evidence: &Evidence) {
@@ -1620,13 +1630,20 @@ pub fn durable_path(log: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Every file the run of a log that closed leaves under the log's name, those it went on in too.
+/// Every file the run of a log that closed leaves under the log's name, those it went on in too and
+/// the states they begin with.
 pub fn log_files(log: &Path) -> Vec<PathBuf> {
     let later = (1..).map(|number| crate::input_log_set::numbered(log, number));
     let mut files = vec![durable_path(log), crate::log_lock::lock_path(log)];
     for file in std::iter::once(log.to_owned()).chain(later.take_while(|file| file.exists())) {
         files.extend([evidence_path(&file), file]);
     }
+    // A later file has a state or none, whatever the ones before it have.
+    let held = (1..).take_while(|number| crate::input_log_set::numbered(log, *number).exists());
+    files.extend(
+        held.map(|number| state_path(log, number))
+            .filter(|p| p.exists()),
+    );
     files
 }
 
@@ -1929,6 +1946,7 @@ fn differs(record: usize, live: &str, replayed: &str) -> String {
 
 #[path = "input_log_next.rs"]
 mod next;
+pub(crate) use next::state_path;
 use next::{Files, PlainFile};
 
 #[cfg(test)]

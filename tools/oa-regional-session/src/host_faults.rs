@@ -20,7 +20,9 @@ use std::sync::OnceLock;
 use crate::entry_audit::Stamp;
 
 mod state;
-pub(crate) use state::{host_faults_decode, host_faults_encode};
+pub(crate) use state::{
+    flag_and_minutes_decode, flag_and_minutes_encode, host_faults_decode, host_faults_encode,
+};
 
 std::thread_local! {
     static THREAD_FRAME_TIME: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
@@ -116,6 +118,9 @@ const NUMBER_STEP: i64 = 1 << 20;
 /// The log could not go on in a new file (value 1), or can again (0). Until it can, the file it is in
 /// goes on, to its limit.
 pub const CLASS_NEXT_FILE: u8 = 10;
+/// The newest state of the session is old: the value is its age in minutes, or 0 when there is a
+/// newer one. Until then a restart replays the log from that state or from its start.
+pub const CLASS_STATE_OLD: u8 = 11;
 
 /// `StatusRecord::subject` of the restart status of kind 24.
 pub const SUBJECT_RESTARTED: u8 = 0;
@@ -135,6 +140,8 @@ pub const SUBJECT_NEXT_FILE: u8 = 8;
 /// The status that frames were too long for a display to be sent. The session sees it in the frames it
 /// makes, so no record of the log gives it: a replay makes the same frames.
 pub const SUBJECT_TOO_LARGE: u8 = 9;
+/// The status that the newest state of the session is old.
+pub const SUBJECT_STATE_OLD: u8 = 10;
 
 /// How long a restart or a clock step notice stands, in engine (sensor) time. The notice is a
 /// one-time event; sixty seconds is the gap at which the tracker has dropped every track, so a
@@ -186,6 +193,8 @@ const CHAIN_AHEAD: &str =
     " AUDITED ENTRIES NOT IN FORCE AFTER THE ENGINE CHANGE - REPORT TO TECHNICIAN";
 /// MSG-841.
 const NEXT_FILE: &str = "INPUT LOG CANNOT START ITS NEXT FILE - REPORT TO TECHNICIAN";
+/// The end of MSG-885; the minutes come before it.
+const STATE_OLD_END: &str = " MIN OLD - A RESTART WILL BE SLOW - REPORT TO TECHNICIAN";
 
 /// The end of MSG-884; the count comes before it.
 const TOO_LARGE_END: &str = " PICTURES TOO LARGE TO SEND - REPORT TO TECHNICIAN";
@@ -225,6 +234,8 @@ pub struct HostFaults {
     number_past: u64,
     /// The log could not go on in a new file.
     next_file: bool,
+    /// The age in minutes of the newest state of the session, 0 while it is not old.
+    state_old: u64,
     /// The frames too long to be sent, and the engine time of the first frame that showed the newest
     /// count.
     too_large: Option<(u64, Option<i64>)>,
@@ -259,6 +270,7 @@ impl HostFaults {
                 self.number_past = self.number_past.wrapping_add(step);
             }
             CLASS_NEXT_FILE => self.next_file = notice.value != 0,
+            CLASS_STATE_OLD => self.state_old = u64::try_from(notice.value).unwrap_or(0),
             other => return Err(format!("host notice of unknown class {other}")),
         }
         Ok(())
@@ -283,8 +295,8 @@ impl HostFaults {
     /// stands. A restart, a clock step, a start without a standby, what a takeover lacks and the frames
     /// too long to send stand
     /// [`NOTICE_SHOWN_NS`] from the first frame that shows them; the others until they are cleared.
-    pub fn standing(&mut self, now_ns: i64) -> [Option<(u8, String)>; 10] {
-        let mut out = [const { None }; 10];
+    pub fn standing(&mut self, now_ns: i64) -> [Option<(u8, String)>; 11] {
+        let mut out = [const { None }; 11];
         if let Some((absent, at_most, from)) = self.restarted.as_mut() {
             let from = *from.get_or_insert(now_ns);
             if now_ns.saturating_sub(from) < NOTICE_SHOWN_NS {
@@ -349,6 +361,10 @@ impl HostFaults {
         if self.next_file {
             out[8] = Some((SUBJECT_NEXT_FILE, NEXT_FILE.to_owned()));
         }
+        if self.state_old > 0 {
+            let text = format!("SESSION STATE {}{STATE_OLD_END}", self.state_old);
+            out[10] = Some((SUBJECT_STATE_OLD, text));
+        }
         out
     }
 
@@ -361,6 +377,7 @@ impl HostFaults {
             || self.no_standby
             || self.without.is_some()
             || self.next_file
+            || self.state_old > 0
     }
 }
 

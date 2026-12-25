@@ -13,14 +13,14 @@ use crate::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
 use crate::scale_run::{centre_for, new_runtime, profile_for};
 use std::path::{Path, PathBuf};
 
-fn scratch(name: &str) -> PathBuf {
+pub(super) fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("oa-log-next-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
 
-fn runtime() -> RegionalRuntime {
+pub(super) fn runtime() -> RegionalRuntime {
     new_runtime(centre_for(LoadVariant::Conus), profile_for(true), false).unwrap()
 }
 
@@ -29,15 +29,15 @@ fn size(path: &Path) -> u64 {
 }
 
 /// A session whose log goes on in new files, each of at most `records` records.
-struct Run {
-    runtime: RegionalRuntime,
-    log: FileLog,
+pub(super) struct Run {
+    pub(super) runtime: RegionalRuntime,
+    pub(super) log: FileLog,
     load: ScaleLoad,
-    path: PathBuf,
+    pub(super) path: PathBuf,
 }
 
 impl Run {
-    fn new(dir: &Path, records: u64) -> Self {
+    pub(super) fn new(dir: &Path, records: u64) -> Self {
         let path = dir.join("run.oalog");
         let runtime = runtime();
         set_thread_limits(Some((records, u64::MAX)));
@@ -58,7 +58,7 @@ impl Run {
         }
     }
 
-    fn step(&mut self, second: u32) {
+    pub(super) fn step(&mut self, second: u32) {
         let input = LogInput::Step {
             batch: self.load.batch(second).unwrap(),
             stamp: crate::scale_recovery::second_stamp(second),
@@ -66,13 +66,13 @@ impl Run {
         self.log.apply(&mut self.runtime, &input);
     }
 
-    fn file(&self, number: u32) -> PathBuf {
+    pub(super) fn file(&self, number: u32) -> PathBuf {
         numbered(&self.path, number)
     }
 }
 
 /// The set at `path` holds every record of the run, and replays to its evidence.
-fn replays_whole(path: &Path, summary: &LogSummary) {
+pub(super) fn replays_whole(path: &Path, summary: &LogSummary) {
     let evidence = open_evidence(&evidence_path(path)).unwrap();
     let source = open_log(path).unwrap();
     let checked = replay_check(&mut runtime(), &mut InputSide::none(), source, evidence);
@@ -269,5 +269,80 @@ fn a_log_is_not_begun_where_later_files_of_another_are() {
         "{refused}"
     );
     assert!(!path.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: the second file is due at second 301. A log whose caller says when its frames leave
+// writes that it goes on there, and not inside the cutoff: the file is not made by the cutoff, and is
+// by the call. A redraw between the two is in the old file, so the new one begins behind the frame.
+// REQ: OA-REG-076, OA-REG-156
+#[test]
+fn a_file_due_waits_for_the_frame_of_its_cutoff() {
+    let dir = scratch("frame-out");
+    let mut run = Run::new(&dir, 1 << 20);
+    run.log.go_on_at_frame_out();
+    run.log.sync_beside_step();
+    for second in [1, 301] {
+        run.step(second);
+        assert!(!run.file(1).exists(), "second {second}");
+    }
+    run.log.apply(&mut run.runtime, &LogInput::ClearSelection);
+    assert!(!run.file(1).exists());
+    run.log.frame_out(&mut run.runtime);
+    assert!(run.file(1).exists());
+    // A second call has nothing to do.
+    run.log.frame_out(&mut run.runtime);
+    assert!(!run.file(2).exists());
+    let summary = run.log.finish();
+    assert_eq!(summary.records, 4);
+    replays_whole(&run.path, &summary);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: a file takes 40 records, and is due at 20. No frame is ever said to have left. It is due
+// again at half of what was left, 30, and goes on there without one: not at 20, and before it is full.
+// So 100 cutoffs are all logged. Without the second rule the log stops at its 40th record.
+// REQ: OA-REG-076
+#[test]
+fn a_file_near_its_limit_goes_on_with_no_frame_out() {
+    let dir = scratch("late-frame");
+    let mut run = Run::new(&dir, 40);
+    run.log.go_on_at_frame_out();
+    run.log.set_pacing(crate::durable_sync::Pacing::Unpaced);
+    run.log.set_behind_after_for_test(u64::MAX);
+    run.log.sync_beside_step();
+    for second in 1..=100 {
+        run.step(second);
+        if second == 25 {
+            assert!(!run.file(1).exists(), "due, and waiting for its frame");
+        }
+        if second == 35 {
+            assert!(run.file(1).exists(), "due again");
+        }
+    }
+    let summary = run.log.finish();
+    assert_eq!((&summary.stop, summary.unlogged), (&None, 0));
+    assert_eq!(summary.next_file_fault, None);
+    replays_whole(&run.path, &summary);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: a session that ends with a file due and no frame out wrote no record that it goes on:
+// its log is one file, whole, of the two cutoffs.
+// REQ: OA-REG-076
+#[test]
+fn a_log_closed_with_a_file_due_ends_in_the_old_one() {
+    let dir = scratch("due-closed");
+    let mut run = Run::new(&dir, 1 << 20);
+    run.log.go_on_at_frame_out();
+    run.log.sync_beside_step();
+    for second in [1, 301] {
+        run.step(second);
+    }
+    let next = run.file(1);
+    let summary = run.log.finish();
+    assert_eq!((summary.records, &summary.stop), (2, &None));
+    assert!(!next.exists());
+    replays_whole(&run.path, &summary);
     let _ = std::fs::remove_dir_all(&dir);
 }

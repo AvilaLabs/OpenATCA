@@ -7,6 +7,7 @@
 //! were cut. The files of the log are never changed, and one that goes on in later files is read to the
 //! end of the last.
 
+use crate::host_faults::{flag_and_minutes_decode, flag_and_minutes_encode};
 use crate::input_log::{LogFault, StreamReader};
 use crate::input_log_codec::{decode_stamp, encode_stamp};
 use crate::input_log_set::LogSource;
@@ -113,6 +114,8 @@ pub(crate) struct Carried {
     pub(crate) last_receipt_ns: Option<i64>,
     /// Whether the old engine last said that its log could not start its next file.
     next_file: bool,
+    /// The age in minutes it last gave for the newest state of its session, 0 for none.
+    state_old: u64,
     /// Whether it last said that its picture was late, and that its host ran on battery.
     late: bool,
     on_battery: bool,
@@ -130,6 +133,50 @@ pub(crate) struct ConsoleAt {
     pub(crate) sequences: [u64; 5],
     /// Entries made.
     pub(crate) entries: u64,
+}
+
+impl Carried {
+    /// Takes in one record of the log, `input`, applied with `evidence`. The live log calls it as it
+    /// writes, and a rebuild as it reads.
+    pub(crate) fn note(
+        &mut self,
+        input: &crate::input_log::LogInput,
+        evidence: &crate::input_log::Evidence,
+    ) {
+        use crate::host_faults::CLASS_SUPERVISOR;
+        use crate::host_faults::{CLASS_LATE, CLASS_NEXT_FILE, CLASS_STANDBY, CLASS_STATE_OLD};
+        use crate::input_log::{Evidence, LogInput};
+        self.records += 1;
+        match input {
+            LogInput::Step { stamp, batch } | LogInput::StepPerformance { stamp, batch, .. } => {
+                self.last_stamp = Some(*stamp);
+                self.last_receipt_ns = Some(batch.receipt_ns);
+                self.console.step(batch);
+                if let Evidence::Frame { state, .. } = evidence {
+                    self.cutoffs += 1;
+                    self.last_state = Some(*state);
+                }
+            }
+            LogInput::HostNotice { class, value } if *class == CLASS_LATE => {
+                self.late = crate::frame_work::late_standing(*value);
+            }
+            LogInput::HostNotice { class, value } if *class == CLASS_NEXT_FILE => {
+                self.next_file = *value != 0;
+            }
+            LogInput::HostNotice { class, value } if *class == CLASS_STATE_OLD => {
+                self.state_old = u64::try_from(*value).unwrap_or(0);
+            }
+            LogInput::HostNotice { class, value } if *class == CLASS_SUPERVISOR => {
+                self.no_supervisor = *value != 0;
+            }
+            LogInput::HostNotice { class, value } if *class == CLASS_STANDBY => {
+                self.no_standby = *value == 1;
+            }
+            LogInput::Power { on_mains, .. } => self.on_battery = !on_mains,
+            LogInput::EntryRequest(_) => self.console.entries += 1,
+            _ => {}
+        }
+    }
 }
 
 impl ConsoleAt {
@@ -155,6 +202,7 @@ pub(crate) fn carried_encode(carried: &Carried, enc: &mut Enc) {
         last_state,
         last_receipt_ns,
         next_file,
+        state_old,
         late,
         on_battery,
         no_supervisor,
@@ -170,7 +218,8 @@ pub(crate) fn carried_encode(carried: &Carried, enc: &mut Enc) {
     enc.raw(&last_state.unwrap_or_default());
     enc.bool(last_receipt_ns.is_some());
     enc.i64(last_receipt_ns.unwrap_or(0));
-    for flag in [next_file, late, on_battery, no_supervisor, no_standby] {
+    flag_and_minutes_encode(enc, next_file, state_old);
+    for flag in [late, on_battery, no_supervisor, no_standby] {
         enc.bool(flag);
     }
     for sequence in sequences {
@@ -186,13 +235,15 @@ pub(crate) fn carried_decode(dec: &mut Dec<'_>) -> Result<Carried, CodecError> {
     let stamp = (dec.bool()?, decode_stamp(dec)?);
     let state = (dec.bool()?, dec.arr()?);
     let receipt = (dec.bool()?, dec.i64()?);
+    let (next_file, state_old) = flag_and_minutes_decode(dec)?;
     Ok(Carried {
         records,
         cutoffs,
         last_stamp: stamp.0.then_some(stamp.1),
         last_state: state.0.then_some(state.1),
         last_receipt_ns: receipt.0.then_some(receipt.1),
-        next_file: dec.bool()?,
+        next_file,
+        state_old,
         late: dec.bool()?,
         on_battery: dec.bool()?,
         no_supervisor: dec.bool()?,
@@ -214,7 +265,6 @@ pub(crate) fn apply_records<R: LogSource>(
     (carried, answers): (&mut Carried, &mut Answers),
     each: &mut dyn FnMut(&Carried),
 ) -> Result<Option<LogFault>, String> {
-    use crate::host_faults::{CLASS_NEXT_FILE, CLASS_STANDBY, CLASS_SUPERVISOR};
     use crate::input_log::{Evidence, LogInput};
     // The old run's inputs follow the rule its log names, or the old one if it names none.
     crate::runtime::regional_set_entry_rule(runtime, crate::input_log_audit::EntryRule::Before);
@@ -226,7 +276,7 @@ pub(crate) fn apply_records<R: LogSource>(
         };
         // A record the old run refused is refused again, the same way: its evidence is the old one.
         let applied = log.apply(runtime, &input);
-        carried.records += 1;
+        carried.note(&input, &applied.evidence);
         answers.observe(&input, &applied);
         // What the record settled without saying so in its evidence.
         for (ticket, result) in crate::runtime::regional_take_display(runtime) {
@@ -236,34 +286,6 @@ pub(crate) fn apply_records<R: LogSource>(
         if let (LogInput::SetAudit { .. }, Evidence::Refused(reason)) = (&input, &applied.evidence)
         {
             return Err(reason.clone());
-        }
-        if let LogInput::Step { stamp, batch } | LogInput::StepPerformance { stamp, batch, .. } =
-            &input
-        {
-            carried.last_stamp = Some(*stamp);
-            carried.last_receipt_ns = Some(batch.receipt_ns);
-            carried.console.step(batch);
-            if let Evidence::Frame { state, .. } = &applied.evidence {
-                carried.cutoffs += 1;
-                carried.last_state = Some(*state);
-            }
-        }
-        match input {
-            LogInput::HostNotice { class, value } if class == crate::host_faults::CLASS_LATE => {
-                carried.late = crate::frame_work::late_standing(value);
-            }
-            LogInput::HostNotice { class, value } if class == CLASS_NEXT_FILE => {
-                carried.next_file = value != 0;
-            }
-            LogInput::HostNotice { class, value } if class == CLASS_SUPERVISOR => {
-                carried.no_supervisor = value != 0;
-            }
-            LogInput::HostNotice { class, value } if class == CLASS_STANDBY => {
-                carried.no_standby = value == 1;
-            }
-            LogInput::Power { on_mains, .. } => carried.on_battery = !on_mains,
-            LogInput::EntryRequest(_) => carried.console.entries += 1,
-            _ => {}
         }
         if let Some(frame) = applied.frame {
             crate::runtime::regional_reclaim(runtime, *frame);
@@ -279,7 +301,8 @@ pub(crate) fn begin_own_run(
     runtime: &mut crate::runtime::RegionalRuntime,
     carried: &Carried,
 ) -> Result<(), String> {
-    use crate::host_faults::{CLASS_LATE, CLASS_NEXT_FILE, CLASS_STANDBY, CLASS_SUPERVISOR};
+    use crate::host_faults::CLASS_SUPERVISOR;
+    use crate::host_faults::{CLASS_LATE, CLASS_NEXT_FILE, CLASS_STANDBY, CLASS_STATE_OLD};
     use crate::input_log::LogInput;
     let over = |class| LogInput::HostNotice { class, value: 0 };
     // What the old engine last said of itself, of its cover and of its host's power is not said of this
@@ -288,6 +311,7 @@ pub(crate) fn begin_own_run(
     let cleared = [
         (behind, LogInput::LogBehind { lag: 0 }),
         (carried.next_file, over(CLASS_NEXT_FILE)),
+        (carried.state_old > 0, over(CLASS_STATE_OLD)),
         (carried.late, over(CLASS_LATE)),
         (carried.no_supervisor, over(CLASS_SUPERVISOR)),
         (carried.no_standby, over(CLASS_STANDBY)),

@@ -5,6 +5,7 @@
 //! stood in for by [`SessionRunner::wait_pass`], which is the loop's pass without the device.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
+use super::begin::console_log;
 use super::log_limit_tests::run_line;
 use super::*;
 use crate::runtime::regional_pending_entries;

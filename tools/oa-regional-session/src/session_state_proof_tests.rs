@@ -65,7 +65,7 @@ impl Sessions {
         let mut first = None;
         for (f, beside) in &mut self.0 {
             let evidence = apply_input(&mut f.runtime, input).evidence;
-            beside.setup.note(input, &evidence).expect("kept");
+            beside.setup.note(input, &evidence);
             let said = format!("{evidence:?}");
             match &first {
                 None => first = Some(said),

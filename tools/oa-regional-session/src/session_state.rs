@@ -24,6 +24,9 @@ pub(crate) const STATE_VERSION: u16 = 1;
 /// The magic and the length of the whole, ahead of the rest.
 const FRONT: usize = 16;
 const DIGEST: usize = 32;
+/// The setup records kept, at the most. Each is small, a file being named by its digest, so only a
+/// setting changed some thousands of times reaches this; a session past it has no state.
+pub(crate) const SETUP_MAX_BYTES: usize = 1 << 20;
 
 /// Where in the log a state was taken.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -52,6 +55,8 @@ pub(crate) struct Setup {
     bytes: Vec<u8>,
     training: bool,
     nam: bool,
+    /// A record could not be kept, so these are not all of them.
+    over: bool,
 }
 
 /// Why a state is not taken.
@@ -200,17 +205,23 @@ fn is_setup(input: &LogInput) -> bool {
 
 impl Setup {
     /// Keeps `input`, applied with `evidence`, if it is a setup record. A refused one changed
-    /// nothing and is not kept. `Err` when the record cannot be written.
-    pub(crate) fn note(&mut self, input: &LogInput, evidence: &Evidence) -> Result<(), CodecError> {
-        if !is_setup(input) || matches!(evidence, Evidence::Refused(_)) {
-            return Ok(());
+    /// nothing and is not kept. One that cannot be kept leaves the session without a state.
+    pub(crate) fn note(&mut self, input: &LogInput, evidence: &Evidence) {
+        if self.over || !is_setup(input) || matches!(evidence, Evidence::Refused(_)) {
+            return;
         }
-        let (kind, body) = encode_input(input)?;
-        self.training |= matches!(input, LogInput::Training);
-        self.nam |= matches!(input, LogInput::NamPeer(_));
-        self.count = self.count.saturating_add(1);
-        record_put(&mut self.bytes, kind, &body);
-        Ok(())
+        match encode_input(input) {
+            Ok((kind, body)) if self.bytes.len().saturating_add(body.len()) < SETUP_MAX_BYTES => {
+                self.training |= matches!(input, LogInput::Training);
+                self.nam |= matches!(input, LogInput::NamPeer(_));
+                self.count = self.count.saturating_add(1);
+                record_put(&mut self.bytes, kind, &body);
+            }
+            _ => {
+                self.over = true;
+                self.bytes = Vec::new();
+            }
+        }
     }
 }
 
@@ -259,6 +270,17 @@ pub(crate) fn encode(
     beside: &Beside,
     position: Position,
 ) -> Result<Vec<u8>, String> {
+    encode_into(runtime, beside, position, Vec::new()).map(seal)
+}
+
+/// As [`encode`], into `bytes`, whose room is used again, and without the length and the digest:
+/// [`seal`] adds them, on the thread that writes the state.
+pub(crate) fn encode_into(
+    runtime: &RegionalRuntime,
+    beside: &Beside,
+    position: Position,
+    mut bytes: Vec<u8>,
+) -> Result<Vec<u8>, String> {
     // It would be read back as a failed session.
     if runtime.failed {
         return Err("failed session".to_owned());
@@ -266,7 +288,12 @@ pub(crate) fn encode(
     if beside.setup.nam {
         return Err("NAM peer session".to_owned());
     }
+    if beside.setup.over {
+        return Err("setup records over their bound".to_owned());
+    }
     let mut enc = Enc::new();
+    bytes.clear();
+    enc.bytes = bytes;
     enc.raw(&MAGIC);
     // The length of the whole, set below.
     enc.u64(0);
@@ -309,7 +336,7 @@ pub(crate) fn encode(
         let len = enc.bytes.len().saturating_sub(at.saturating_add(8));
         set_length(&mut enc.bytes, at, len);
     }
-    Ok(sealed(enc.bytes))
+    Ok(enc.bytes)
 }
 
 /// Draws the frame read, as the cutoff that made it did. A redraw of the controls, and a display's
@@ -336,7 +363,7 @@ fn set_length(bytes: &mut [u8], at: usize, length: usize) {
 }
 
 /// `bytes` with its length set and its digest behind it.
-fn sealed(mut bytes: Vec<u8>) -> Vec<u8> {
+pub(crate) fn seal(mut bytes: Vec<u8>) -> Vec<u8> {
     let length = bytes.len().saturating_add(DIGEST);
     set_length(&mut bytes, MAGIC.len(), length);
     let digest = oa_sha256::sha256(&bytes);

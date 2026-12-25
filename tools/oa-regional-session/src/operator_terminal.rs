@@ -133,6 +133,8 @@ impl Terminal {
     fn away_pass(&mut self, runner: &mut SessionRunner, keys: &mut dyn Keys) -> Result<(), String> {
         runner.service()?;
         runner.settle_digests()?;
+        // Nobody is at the picture: there is no frame to wait for.
+        runner.frame_out();
         if let Some(log) = runner.log.as_mut() {
             log.look_at_writer();
         }
@@ -182,6 +184,15 @@ impl Terminal {
             runner.notice_overlay("VT REACQUIRED; READY", runner.next_action, stamp)?;
         }
         Ok(())
+    }
+}
+
+impl SessionRunner {
+    /// The picture of the last cutoff has left the session: a log file that is due is begun.
+    pub(super) fn frame_out(&mut self) {
+        if let Some(log) = self.log.as_mut() {
+            log.frame_out(&mut self.runtime);
+        }
     }
 }
 

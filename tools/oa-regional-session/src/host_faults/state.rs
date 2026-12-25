@@ -29,6 +29,25 @@ fn pair_decode<'a, T>(
     option_decode(dec, |d| Ok((one(d)?, shown_decode(d)?)))
 }
 
+/// A flag and, beside it in the same byte, whether a count of minutes follows: with none the bytes
+/// are those of the flag alone.
+pub(crate) fn flag_and_minutes_encode(enc: &mut Enc, flag: bool, minutes: u64) {
+    enc.u8(u8::from(flag) | u8::from(minutes > 0) << 1);
+    if minutes > 0 {
+        enc.u64(minutes);
+    }
+}
+
+/// What [`flag_and_minutes_encode`] wrote.
+pub(crate) fn flag_and_minutes_decode(dec: &mut Dec<'_>) -> Result<(bool, u64), CodecError> {
+    let byte = dec.u8()?;
+    if byte > 3 {
+        return Err(CodecError::BadValue("flag"));
+    }
+    let minutes = if byte & 2 == 0 { 0 } else { dec.u64()? };
+    Ok((byte & 1 != 0, minutes))
+}
+
 /// Appends the notices.
 pub(crate) fn host_faults_encode(faults: &HostFaults, enc: &mut Enc) {
     let HostFaults {
@@ -42,6 +61,7 @@ pub(crate) fn host_faults_encode(faults: &HostFaults, enc: &mut Enc) {
         chain_left,
         number_past,
         next_file,
+        state_old,
         too_large,
     } = *faults;
     option_encode(enc, restarted, |e, (absent, at_most, shown)| {
@@ -57,23 +77,33 @@ pub(crate) fn host_faults_encode(faults: &HostFaults, enc: &mut Enc) {
     option_encode(enc, lacking, shown_encode);
     pair_encode(enc, chain_left, Enc::i64);
     enc.u64(number_past);
-    enc.bool(next_file);
+    flag_and_minutes_encode(enc, next_file, state_old);
     pair_encode(enc, too_large, Enc::u64);
 }
 
 /// The notices [`host_faults_encode`] wrote.
 pub(crate) fn host_faults_decode(dec: &mut Dec<'_>) -> Result<HostFaults, CodecError> {
+    let restarted = option_decode(dec, |d| Ok((d.i64()?, d.bool()?, shown_decode(d)?)))?;
+    let clock = pair_decode(dec, Dec::i64)?;
+    let late = option_decode(dec, Dec::u64)?;
+    let (no_supervisor, no_standby) = (dec.bool()?, dec.bool()?);
+    let without = option_decode(dec, shown_decode)?;
+    let lacking = option_decode(dec, shown_decode)?;
+    let chain_left = pair_decode(dec, Dec::i64)?;
+    let number_past = dec.u64()?;
+    let (next_file, state_old) = flag_and_minutes_decode(dec)?;
     Ok(HostFaults {
-        restarted: option_decode(dec, |d| Ok((d.i64()?, d.bool()?, shown_decode(d)?)))?,
-        clock: pair_decode(dec, Dec::i64)?,
-        late: option_decode(dec, Dec::u64)?,
-        no_supervisor: dec.bool()?,
-        no_standby: dec.bool()?,
-        without: option_decode(dec, shown_decode)?,
-        lacking: option_decode(dec, shown_decode)?,
-        chain_left: pair_decode(dec, Dec::i64)?,
-        number_past: dec.u64()?,
-        next_file: dec.bool()?,
+        restarted,
+        clock,
+        late,
+        no_supervisor,
+        no_standby,
+        without,
+        lacking,
+        chain_left,
+        number_past,
+        next_file,
+        state_old,
         too_large: pair_decode(dec, Dec::u64)?,
     })
 }

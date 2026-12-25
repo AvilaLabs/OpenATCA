@@ -1,12 +1,16 @@
 //! What is left of a log after a crash, and what a finished log says it made durable (OA-REG-078).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
-use crate::input_log::LogInput;
-use crate::input_log_file::{durable_path, evidence_path, FileLog, DURABLE_MARK};
-use crate::input_log_recover::{recover_log_file, recover_prefix};
+use crate::input_log::{LogInput, StreamReader};
+use crate::input_log_file::{durable_path, evidence_path, open_log, FileLog, DURABLE_MARK};
+use crate::input_log_recover::{
+    apply_records, carried_encode, recover_log_file, recover_prefix, Carried,
+};
+use crate::runtime::state::session::Setup;
 use crate::runtime::{regional_adaptation_sha256, RegionalRuntime};
 use crate::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
 use crate::scale_run::{centre_for, new_runtime, profile_for};
+use crate::switch_answers::Answers;
 use std::path::PathBuf;
 
 fn scratch(name: &str) -> PathBuf {
@@ -367,4 +371,76 @@ fn what_the_old_engine_said_of_itself_does_not_stand_after_a_resume() {
     crate::input_log::replay_log(&mut again, &read(&new)).unwrap();
     assert_eq!(said(&again), [""; 0]);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: the writer is held, so five steps have three "log behind" records beside them, which the
+// log adds by itself; then the engine says that its picture is late and its host on battery. What the
+// live log kept of all that is, byte for byte, what a rebuild reads from the log and what the rebuilt
+// log keeps. A record the live log left out, or a second rule for it, would move the count or a flag.
+// Its setup records are the one it was given.
+// REQ: OA-REG-156
+#[test]
+fn the_live_log_keeps_of_its_session_what_a_rebuild_reads() {
+    let dir = scratch("live-carried");
+    let path = dir.join("run.log");
+    let mut runtime = runtime();
+    let mut log = FileLog::create(&path, regional_adaptation_sha256(&runtime)).unwrap();
+    let setup = LogInput::SeparationSettings(Default::default());
+    let mut kept = Setup::default();
+    kept.note(&setup, &log.apply(&mut runtime, &setup).evidence);
+    let release = log.hold_writer_for_test();
+    let load = ScaleLoad::new(LoadSpec {
+        seed: 7,
+        aircraft: 50,
+        variant: LoadVariant::Conus,
+    });
+    for second in 1..=5 {
+        let input = LogInput::Step {
+            batch: load.batch(second).unwrap(),
+            stamp: crate::scale_recovery::second_stamp(second),
+        };
+        log.apply(&mut runtime, &input);
+    }
+    release.send(()).unwrap();
+    let late = LogInput::HostNotice {
+        class: crate::host_faults::CLASS_LATE,
+        value: 2,
+    };
+    let power = LogInput::Power {
+        on_mains: false,
+        runtime_left_s: 600,
+    };
+    let old = LogInput::HostNotice {
+        class: crate::host_faults::CLASS_STATE_OLD,
+        value: 12,
+    };
+    for input in [late, power, old] {
+        log.apply(&mut runtime, &input);
+    }
+    let live = encoded(&log.beside().carried);
+    assert_eq!(log.beside().setup, kept);
+    let records = log.beside().carried.records;
+    let summary = log.finish();
+    assert_eq!(records, summary.records);
+    assert_eq!(records, 1 + 5 + 3 + 3);
+
+    let mut fresh = self::runtime();
+    let adaptation = regional_adaptation_sha256(&fresh);
+    let mut reader = StreamReader::new(open_log(&path).unwrap(), &adaptation).unwrap();
+    let mut rebuilt = FileLog::create(&dir.join("new.log"), adaptation).unwrap();
+    rebuilt.begin_rebuild();
+    let (mut carried, mut answers) = (Carried::default(), Answers::default());
+    let reached = (&mut carried, &mut answers);
+    let fault = apply_records(&mut reader, &mut rebuilt, &mut fresh, reached, &mut |_| ());
+    assert_eq!(fault, Ok(None));
+    assert_eq!(encoded(&carried), live);
+    assert_eq!(encoded(&rebuilt.beside().carried), live);
+    assert_eq!(rebuilt.beside().setup, kept);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn encoded(carried: &Carried) -> Vec<u8> {
+    let mut enc = oa_field_codec::Enc::new();
+    carried_encode(carried, &mut enc);
+    enc.bytes
 }

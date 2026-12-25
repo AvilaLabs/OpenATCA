@@ -40,7 +40,8 @@ fn the_state_of_the_load_is_measured_and_read_back() {
 #[ignore = "a measurement of the national load; dispatch it in release"]
 fn the_state_at_the_national_load() {
     for aircraft in [7_000, 10_000] {
-        let cost = state_at(&config(aircraft), 60).unwrap();
+        // The first state of a session is taken behind its 301st cutoff.
+        let cost = state_at(&config(aircraft), 301).unwrap();
         let mut out = std::io::stderr().lock();
         writeln!(out, "{}", cost.text()).unwrap();
         assert!(cost.same);

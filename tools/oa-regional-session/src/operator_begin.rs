@@ -131,3 +131,23 @@ impl SessionRunner {
         }
     }
 }
+
+/// The input log of a console session. With a `person` at it (the device session, live or training)
+/// the picture comes before the log: a disk too slow for the log never makes a frame late, and past
+/// its bound the log stops and says so. A script has nobody at it, and its log waits for the disk.
+/// A log with no writer thread syncs beside the step, which would hold the picture for as long as the
+/// disk takes, so a session with a person at it does not start on one. Such a session also shows each
+/// frame, and begins a new file behind it ([`FileLog::frame_out`]).
+pub(super) fn console_log(
+    path: &Path,
+    model_sha: [u8; 32],
+    person: bool,
+) -> Result<FileLog, String> {
+    let mut log = FileLog::create(path, model_sha)?;
+    log.go_on_in_new_files();
+    if person {
+        log.go_on_at_frame_out();
+    }
+    drive_log(&mut log, person)?;
+    Ok(log)
+}

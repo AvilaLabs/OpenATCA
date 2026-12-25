@@ -475,6 +475,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     makes the file: under a name of its own with its whole header, synced, then linked to its number, then the folder
     synced, then the record in the old file, synced. The step waits for none of it. The limits of OA-REG-078 (2^24 records and
     2^32 bytes) are those of one file, so the length of a session is not limited by them.
+    A session that shows its frames (a console, and a standby's own log) begins a due file only when the cutoff's frame
+    has left, so what that cutoff still records is in the old file. Due again with no frame out (after another 300 s, or
+    half of what was then left), the file is begun at once.
   - **A next file that cannot be made.** The old file goes on, and from the next cutoff the strip says `INPUT LOG CANNOT START
     ITS NEXT FILE - REPORT TO TECHNICIAN` (kind 24, subject 8, message 841), by a `HostNotice` of class 10 in the log, so that
     a replay says it at the same frame. It is said at the first failed try, hours before the file is full, and until a try succeeds.
@@ -1380,6 +1383,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     was given and no part writes. One match over every input kind, with no catch-all, judges them. Then what the
     session knows of an old log it was rebuilt from, the lag the strip last showed, and the positions of the
     quarantine chain, of the entry chain and of the quarantine queue's release chain.
+  - **Kept as the log is written.** What the live log keeps of its session, and the setup records, are taken from
+    each record as it is written, by the same rule a rebuild reads them with. The setup records are kept up to 1 MiB.
   - **Parts.** Each with its name and length: the tracker (OA-REG-150), the rest of the surveillance (OA-REG-155), the
     alert nets (OA-REG-153), the flights and controller entries (OA-REG-152) and the presentation (OA-REG-154). The
     SHA-256 of all before ends the state. What the writer takes, a reader of the same profile takes.
@@ -1390,11 +1395,28 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **The draw.** In a run that draws its scope the reader draws the frame it read, on which a redraw and a
     display's report are made.
   - **Refused** by the writer, by name: a session that has failed, whatever a part does not write, a NAM peer
-    session, and a table over its bound.
+    session, setup records over 1 MiB, and a table over its bound.
   - **Caller.** `regional-scale-load --state-at CUTOFF` runs the synthetic load to that cutoff, writes the state,
     reads it into a new runtime and writes it again, and prints the size, the times to write, hash and read it and the
     resident memory before and at the peak. Two states that differ exit 1. No limit is enforced on any figure.
-  - **Limits.** Nothing is put on disk and nothing resumes from these bytes yet. A session with radar, neighbours, a
+  - **On disk.** A log that goes on in new files and whose session shows its frames has a state beside each later
+    file: `<log>.000007.state` is the session just before the first record of file 7, and its log position is what that
+    file's header says it follows. It is encoded when the frame of the cutoff behind which the log goes on has left, so
+    it is as old as the file and no second interval is kept. A thread of its own hashes it, writes it under another
+    name in pieces of 1 MiB with a sync after each, syncs, links it to its name and syncs the folder. That thread holds
+    nothing of the session or the log. One state is written at a time: a file that goes on while the last is being
+    written has none, and is counted. Nothing of a state goes into the log. A write that fails leaves no file of it, is
+    counted and said on the error stream, and the next file has its own. A file that could not be made, and one begun
+    at once for want of a frame, has no state.
+  - **An old state.** When the newest is older than two file intervals (600 s of the session), a host notice of class
+    11 in the log puts `SESSION STATE n MIN OLD - A RESTART WILL BE SLOW - REPORT TO TECHNICIAN` (kind 24, subject 10,
+    message 885) on the strip, again as the minutes change, and takes it off when there is a newer one.
+  - **A session no state holds** (radar, weather, a runway pairing, neighbours) is asked at its first frame, says once
+    on the error stream that it writes none, with the part's name, and shows no line of an old state.
+  - **Kept.** The engine deletes no state and no log file, so a day of a session stays on its disk whole. At the
+    synthetic load a day is 288 states of 17 MB at 7,000 aircraft and 24 MB at 10,000 (5 GB and 7 GB), beside a log
+    of about 29 GB and 41 GB.
+  - **Limits.** Nothing resumes from these bytes yet. A session with radar, neighbours, a
     NAM peer, weather or a runway pairing is refused by name. The joins
     of the last frame are not written: until the first cutoff after a read a tag entry and an emergency mark see none,
     so a session that goes on from a state takes no controller entry before that cutoff. Nothing enforces this yet.

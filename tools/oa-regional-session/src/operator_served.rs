@@ -212,6 +212,7 @@ impl<'a> Served<'a> {
                 Next::Cutoff(batch) => {
                     let applied = self.step(batch, cover())?;
                     shown(&self.runner.runtime, &applied);
+                    self.runner.frame_out();
                     cutoffs += 1;
                 }
                 Next::NotYet => {}

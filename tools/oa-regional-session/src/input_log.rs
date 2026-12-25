@@ -2144,7 +2144,7 @@ pub struct SessionLog<W: Write> {
     /// [`SessionLog::take_audit_ticket`]).
     audit_ticket: Option<u64>,
     /// The lag the "log behind" line shows now, as the log last recorded it.
-    behind_shown: Option<u32>,
+    pub(crate) behind_shown: Option<u32>,
     /// The evidence of the "log behind" record the last input was preceded by, for the caller that
     /// writes the evidence lines to take.
     notice_applied: Vec<Evidence>,
