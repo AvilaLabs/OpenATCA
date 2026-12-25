@@ -35,8 +35,10 @@
 use crate::alert_control::{AlertControlAudit, AUDIT_NOT_RECORDED, AUDIT_QUEUED};
 use crate::entry_held::{Append, Landing, Pass, Record, Sink};
 use crate::holds::clean;
+use crate::state_column::{option_decode, option_encode};
 use oa_airspace::core::model::{boundary_source, str_or_empty, stratum, time_code, Model};
 use oa_audit_core::{Action, Event};
+use oa_field_codec::{refuse_unless, CodecError, Dec, Enc};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
@@ -592,6 +594,61 @@ impl SuaSet {
             .binary_search_by(|a| a.id.cmp(id))
             .ok()
             .and_then(|i| self.areas.get(i))
+    }
+
+    /// Appends what the run and its controllers have set on each area (a session's state); the
+    /// areas themselves come from the run's files.
+    pub(crate) fn status_encode(&self, enc: &mut Enc) {
+        let SuaSet {
+            areas,
+            expire_minutes: _,
+        } = self;
+        enc.usize(areas.len());
+        for area in areas {
+            let SuaArea {
+                id,
+                name: _,
+                start: _,
+                status,
+                explicit,
+                rings: _,
+                volumes_left_out: _,
+                schedule: _,
+                from_schedule,
+                hold,
+            } = area;
+            enc.raw(id);
+            enc.u8(status.code());
+            enc.bool(*explicit);
+            enc.bool(*from_schedule);
+            option_encode(enc, *hold, |e, held| {
+                let SuaHold {
+                    until_ns,
+                    principal,
+                } = held;
+                e.i64(until_ns);
+                e.u64(principal);
+            });
+        }
+    }
+
+    /// Reads what [`SuaSet::status_encode`] wrote into the same areas.
+    pub(crate) fn status_decode(&mut self, dec: &mut Dec<'_>) -> Result<(), CodecError> {
+        refuse_unless(dec.usize()? == self.areas.len(), "sua.areas")?;
+        for area in &mut self.areas {
+            refuse_unless(dec.arr()? == area.id, "sua.areas")?;
+            area.status =
+                SuaStatus::from_code(dec.u8()?).ok_or(CodecError::BadValue("sua.status"))?;
+            area.explicit = dec.bool()?;
+            area.from_schedule = dec.bool()?;
+            area.hold = option_decode(dec, |d| {
+                Ok(SuaHold {
+                    until_ns: d.i64()?,
+                    principal: d.u64()?,
+                })
+            })?;
+        }
+        Ok(())
     }
 
     /// Sets an area's status; its status before, or why not.

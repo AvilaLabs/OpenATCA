@@ -21,7 +21,9 @@ use crate::input_log_codec::{
 use crate::input_log_codec_ext as ext;
 use crate::input_log_more::{get_prior, put_prior};
 use crate::signin::SignInReceipt;
-use crate::state_column::{column_decode, option_decode, option_encode, text_decode, text_encode};
+use crate::state_column::{
+    column_decode, option_decode, option_encode, text_decode, text_encode, MAX_ENTRY_TEXT,
+};
 use oa_relief::signin::{preferences_decode, preferences_encode};
 
 /// The one word a sign-in receipt names a setting with that the scope could not take.
@@ -120,7 +122,7 @@ fn dispatch_decode(dec: &mut Dec<'_>) -> Result<DispatchBody, CodecError> {
             prior: get_prior(dec)?.ok_or(CodecError::BadValue("pending_entries.prior"))?,
         },
         stamp: decode_stamp(dec)?,
-        preview: text_decode(dec)?,
+        preview: text_decode(dec, MAX_ENTRY_TEXT, "preview")?,
         new_value: get_prior(dec)?,
         effective: decode_intent(dec)?,
         cutoff_ms: dec.i64()?,
@@ -476,7 +478,7 @@ pub(crate) fn pending_decode(
         |d| {
             Ok(Notice {
                 ticket: d.u64()?,
-                text: text_decode(d)?,
+                text: text_decode(d, MAX_ENTRY_TEXT, "tally.text")?,
                 end: d.bool()?,
             })
         },
@@ -495,7 +497,7 @@ pub(crate) fn pending_decode(
         &mut pending.display.0,
         shown.clone(),
         "pending_entries.display",
-        |d| Ok((d.u64()?, text_decode(d)?)),
+        |d| Ok((d.u64()?, text_decode(d, MAX_ENTRY_TEXT, "tally.lines")?)),
     )?;
     let done = &mut pending.done.0;
     column_decode(dec, done, shown, "pending_entries.done", |d| {

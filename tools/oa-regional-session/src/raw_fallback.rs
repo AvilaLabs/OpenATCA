@@ -5,6 +5,9 @@
 //! and holds that decision until tracking has been healthy for [`RECOVERY_FRAMES`] frames in a
 //! row. The decision is made once per frame, so the frame that trips it is already drawn raw.
 
+use crate::state_column::{option_decode, option_encode};
+use crate::surveillance::RECOVERABLE_BUILD_ERRORS;
+use oa_field_codec::{CodecError, Dec, Enc};
 use oa_scope_replay::raw::RAW_STALE_CUTOFF_NS;
 
 /// Reports offered in a frame that the tracker neither took nor counted a reason for (nothing it
@@ -241,7 +244,328 @@ pub struct RawFallback {
     pub(crate) policies: Vec<oa_display::core::traffic::TrafficBlockPolicy>,
 }
 
+/// The causes in the order a state numbers them.
+const CAUSES: [RawFallbackCause; 7] = [
+    RawFallbackCause::AllReportsRefused,
+    RawFallbackCause::OutputStale,
+    RawFallbackCause::TrackerFault,
+    RawFallbackCause::ReportsDropped,
+    RawFallbackCause::OutputUnbuildable,
+    RawFallbackCause::Recovered,
+    RawFallbackCause::ModeChanged,
+];
+
+/// Appends a build error by its place in [`RECOVERABLE_BUILD_ERRORS`], the only fixed texts.
+fn error_encode(enc: &mut Enc, error: Option<&'static str>) {
+    option_encode(enc, error, |e, text| {
+        let at = RECOVERABLE_BUILD_ERRORS.iter().position(|t| *t == text);
+        e.usize(at.unwrap_or(RECOVERABLE_BUILD_ERRORS.len()));
+    });
+}
+
+fn error_decode(dec: &mut Dec<'_>) -> Result<Option<&'static str>, CodecError> {
+    option_decode(dec, |d| {
+        let at = d.usize()?;
+        let text = RECOVERABLE_BUILD_ERRORS.get(at).copied();
+        text.ok_or(CodecError::BadValue("raw.error"))
+    })
+}
+
+/// Appends the newest report of each address.
+fn obs_encode(obs: &[RawObs], enc: &mut Enc) {
+    enc.usize(obs.len());
+    for report in obs {
+        let RawObs {
+            addr,
+            t_ms,
+            lat_e7,
+            lon_e7,
+        } = *report;
+        enc.u32(addr);
+        enc.u32(t_ms);
+        enc.i32(lat_e7);
+        enc.i32(lon_e7);
+    }
+}
+
+/// Appends the changes of picture.
+fn log_encode(log: &[RawFallbackChange], enc: &mut Enc) {
+    enc.usize(log.len());
+    for change in log {
+        let RawFallbackChange {
+            time_ns,
+            frame,
+            to_raw,
+            cause,
+            error,
+        } = *change;
+        enc.i64(time_ns);
+        enc.u64(frame);
+        enc.bool(to_raw);
+        let at = CAUSES.iter().position(|c| *c == cause);
+        enc.usize(at.unwrap_or(CAUSES.len()));
+        error_encode(enc, error);
+    }
+}
+
+/// Reads what [`log_encode`] wrote.
+fn log_decode(log: &mut Vec<RawFallbackChange>, dec: &mut Dec<'_>) -> Result<(), CodecError> {
+    log.clear();
+    for _ in 0..dec.len(LOG_CAPACITY, "raw.log")? {
+        let (time_ns, frame, to_raw) = (dec.i64()?, dec.u64()?, dec.bool()?);
+        let cause = CAUSES.get(dec.usize()?).copied();
+        log.push(RawFallbackChange {
+            time_ns,
+            frame,
+            to_raw,
+            cause: cause.ok_or(CodecError::BadValue("raw.cause"))?,
+            error: error_decode(dec)?,
+        });
+    }
+    Ok(())
+}
+
+fn opt_ns_encode(enc: &mut Enc, ns: Option<i64>) {
+    option_encode(enc, ns, Enc::i64);
+}
+
+fn opt_ns_decode(dec: &mut Dec<'_>) -> Result<Option<i64>, CodecError> {
+    option_decode(dec, |d| d.i64())
+}
+
 impl RawFallback {
+    /// Appends the table and the decision (a session's state). Not written: the columns and the
+    /// block policies, which each raw frame builds again before it reads them.
+    pub(crate) fn encode(&self, enc: &mut Enc) {
+        let RawFallback {
+            obs,
+            base_ns,
+            capacity: _,
+            active,
+            streak,
+            frame_refused,
+            frame_accepted,
+            frame_fault,
+            duplicates,
+            late,
+            held,
+            faults,
+            frame_offered,
+            frame_unexplained,
+            carry_offered,
+            carry_unexplained,
+            carry_accepted,
+            fused_offered_adsb,
+            fused_offered_plots,
+            fused_unexplained_adsb,
+            fused_unexplained_plots,
+            fused_drill_dropped,
+            short_ring,
+            short_at,
+            frame_short,
+            episode_error,
+            unexplained,
+            offered,
+            unexplained_moved,
+            max_frame_unexplained,
+            build_faults,
+            inject_drop_every,
+            drop_seen,
+            dropped_silently,
+            silent_drop,
+            inject_build,
+            unaccepted_since_ns,
+            frame_first_unaccepted_ns,
+            last_report_ns,
+            newest_raw_ns,
+            newest_source_ns,
+            frame_ns,
+            evaluated_at,
+            frames_raw,
+            enters,
+            exits,
+            refused_capacity,
+            frame_refused_capacity,
+            frame_stats,
+            columns: _,
+            refused_future,
+            injected_refusals,
+            inject,
+            log,
+            log_overflow,
+            frame_no,
+            policies: _,
+        } = self;
+        obs_encode(obs, enc);
+        for ns in [
+            base_ns,
+            unaccepted_since_ns,
+            frame_first_unaccepted_ns,
+            newest_raw_ns,
+            newest_source_ns,
+            evaluated_at,
+        ] {
+            opt_ns_encode(enc, *ns);
+        }
+        for flag in [
+            active,
+            frame_fault,
+            frame_short,
+            silent_drop,
+            inject_build,
+            inject,
+        ] {
+            enc.bool(*flag);
+        }
+        let RawFrameStats {
+            not_shown,
+            stale,
+            conflicting,
+            refused_capacity: stats_refused,
+        } = frame_stats;
+        for count in [
+            streak,
+            frame_refused,
+            frame_accepted,
+            frame_offered,
+            frame_unexplained,
+            carry_offered,
+            carry_unexplained,
+            carry_accepted,
+            max_frame_unexplained,
+            inject_drop_every,
+            frame_refused_capacity,
+            not_shown,
+            stale,
+            conflicting,
+            stats_refused,
+        ]
+        .into_iter()
+        .chain(&unexplained_moved.0)
+        {
+            enc.u32(*count);
+        }
+        for count in [
+            duplicates,
+            late,
+            held,
+            faults,
+            fused_offered_adsb,
+            fused_offered_plots,
+            fused_unexplained_adsb,
+            fused_unexplained_plots,
+            fused_drill_dropped,
+            unexplained,
+            offered,
+            build_faults,
+            drop_seen,
+            dropped_silently,
+            frames_raw,
+            enters,
+            exits,
+            refused_capacity,
+            refused_future,
+            injected_refusals,
+            log_overflow,
+            frame_no,
+        ] {
+            enc.u64(*count);
+        }
+        for short in short_ring {
+            enc.bool(*short);
+        }
+        enc.usize(*short_at);
+        enc.i64(*last_report_ns);
+        enc.i64(*frame_ns);
+        error_encode(enc, *episode_error);
+        log_encode(log, enc);
+    }
+
+    /// Reads what [`RawFallback::encode`] wrote into a table of the same room.
+    pub(crate) fn decode(&mut self, dec: &mut Dec<'_>) -> Result<(), CodecError> {
+        self.obs.clear();
+        for _ in 0..dec.len(self.capacity, "raw.obs")? {
+            self.obs.push(RawObs {
+                addr: dec.u32()?,
+                t_ms: dec.u32()?,
+                lat_e7: dec.i32()?,
+                lon_e7: dec.i32()?,
+            });
+        }
+        self.base_ns = opt_ns_decode(dec)?;
+        self.unaccepted_since_ns = opt_ns_decode(dec)?;
+        self.frame_first_unaccepted_ns = opt_ns_decode(dec)?;
+        self.newest_raw_ns = opt_ns_decode(dec)?;
+        self.newest_source_ns = opt_ns_decode(dec)?;
+        self.evaluated_at = opt_ns_decode(dec)?;
+        for flag in [
+            &mut self.active,
+            &mut self.frame_fault,
+            &mut self.frame_short,
+            &mut self.silent_drop,
+            &mut self.inject_build,
+            &mut self.inject,
+        ] {
+            *flag = dec.bool()?;
+        }
+        for count in [
+            &mut self.streak,
+            &mut self.frame_refused,
+            &mut self.frame_accepted,
+            &mut self.frame_offered,
+            &mut self.frame_unexplained,
+            &mut self.carry_offered,
+            &mut self.carry_unexplained,
+            &mut self.carry_accepted,
+            &mut self.max_frame_unexplained,
+            &mut self.inject_drop_every,
+            &mut self.frame_refused_capacity,
+            &mut self.frame_stats.not_shown,
+            &mut self.frame_stats.stale,
+            &mut self.frame_stats.conflicting,
+            &mut self.frame_stats.refused_capacity,
+        ]
+        .into_iter()
+        .chain(&mut self.unexplained_moved.0)
+        {
+            *count = dec.u32()?;
+        }
+        for count in [
+            &mut self.duplicates,
+            &mut self.late,
+            &mut self.held,
+            &mut self.faults,
+            &mut self.fused_offered_adsb,
+            &mut self.fused_offered_plots,
+            &mut self.fused_unexplained_adsb,
+            &mut self.fused_unexplained_plots,
+            &mut self.fused_drill_dropped,
+            &mut self.unexplained,
+            &mut self.offered,
+            &mut self.build_faults,
+            &mut self.drop_seen,
+            &mut self.dropped_silently,
+            &mut self.frames_raw,
+            &mut self.enters,
+            &mut self.exits,
+            &mut self.refused_capacity,
+            &mut self.refused_future,
+            &mut self.injected_refusals,
+            &mut self.log_overflow,
+            &mut self.frame_no,
+        ] {
+            *count = dec.u64()?;
+        }
+        for short in &mut self.short_ring {
+            *short = dec.bool()?;
+        }
+        self.short_at = dec.usize()?;
+        self.last_report_ns = dec.i64()?;
+        self.frame_ns = dec.i64()?;
+        self.episode_error = error_decode(dec)?;
+        log_decode(&mut self.log, dec)
+    }
+
     pub(crate) fn new(capacity: usize) -> Self {
         Self {
             // Reserved but not touched: a page counts once a report lands on it.

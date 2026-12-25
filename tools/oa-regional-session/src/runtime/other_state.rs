@@ -12,6 +12,7 @@ use crate::runtime::{RegionalRuntime, RejectedRow, MAX_OPERATOR_CONSOLE_BYTES, M
 use crate::session::CutoffAudit;
 use crate::state_column::{
     column_decode, column_encode, option_decode, option_encode, text_decode, text_encode,
+    MAX_ENTRY_TEXT,
 };
 use crate::training::{session_state_decode, session_state_encode};
 
@@ -92,7 +93,8 @@ pub(super) fn other_state_decode(
         row_decode,
     )?;
     runtime.rejected_rows_unlisted = dec.u64()?;
-    runtime.pending_row_first = option_decode(dec, text_decode)?;
+    runtime.pending_row_first =
+        option_decode(dec, |d| text_decode(d, MAX_ENTRY_TEXT, "pending_row_first"))?;
     runtime.pending_row_count = dec.u64()?;
     runtime.over_budget_refusals = dec.u64()?;
     runtime.probe_pairs_not_evaluated = dec.u32()?;
@@ -114,7 +116,7 @@ pub(super) fn other_state_decode(
     runtime.log_on_disk = option_decode(dec, Dec::i64)?;
     runtime.log_behind = option_decode(dec, Dec::u32)?;
     runtime.host_faults = host_faults_decode(dec)?;
-    let text = text_decode(dec)?;
+    let text = text_decode(dec, MAX_ENTRY_TEXT, "console_text")?;
     refuse_unless(text.len() <= MAX_OPERATOR_CONSOLE_BYTES, "console_text")?;
     runtime.console_text.clear();
     runtime.console_text.push_str(&text);

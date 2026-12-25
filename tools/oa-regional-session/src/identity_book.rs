@@ -37,6 +37,9 @@ pub const HOLDERS: usize = 4;
 /// Nothing remembered of an address for longer than this after its last report, ns.
 pub const KEEP_NS: i64 = 2 * CLAIM_WINDOW_NS;
 
+use crate::state_column::{map_decode, map_encode, option_decode, option_encode};
+use oa_field_codec::{CodecError, Dec, Enc};
+
 #[derive(Clone, Copy, Debug)]
 struct Rec {
     last_ns: i64,
@@ -90,6 +93,104 @@ pub(crate) fn distance_m(a: (i32, i32), b: (i32, i32)) -> f64 {
 }
 
 impl IdentityBook {
+    /// Appends the claims (a session's state).
+    pub(crate) fn encode(&self, enc: &mut Enc) {
+        let IdentityBook {
+            max_addresses: _,
+            air,
+            holders,
+            counts,
+        } = self;
+        map_encode(enc, air, |e, address, rec| {
+            let Rec {
+                last_ns,
+                lat_e7,
+                lon_e7,
+                jumped_from,
+                jumped_at_ns,
+                adr_until_ns,
+                callsign,
+                callsign_at_ns,
+                prior,
+                changed_at_ns,
+                back_until_ns,
+            } = *rec;
+            e.u32(*address);
+            e.i64(last_ns);
+            for at in [lat_e7, lon_e7, jumped_from.0, jumped_from.1] {
+                e.i32(at);
+            }
+            e.i64(jumped_at_ns);
+            e.i64(adr_until_ns);
+            option_encode(e, callsign, |e, c| e.raw(&c));
+            e.i64(callsign_at_ns);
+            option_encode(e, prior, |e, c| e.raw(&c));
+            e.i64(changed_at_ns);
+            e.i64(back_until_ns);
+        });
+        map_encode(enc, holders, |e, callsign, held| {
+            e.raw(callsign);
+            for (address, at_ns) in held {
+                e.u32(*address);
+                e.i64(*at_ns);
+            }
+        });
+        let IdentityCounts {
+            address_claims,
+            callsign_change_backs,
+            callsign_not_usable,
+            refused_full,
+            holders_full,
+        } = counts;
+        for count in [
+            address_claims,
+            callsign_change_backs,
+            callsign_not_usable,
+            refused_full,
+            holders_full,
+        ] {
+            enc.u64(*count);
+        }
+    }
+
+    /// Reads what [`IdentityBook::encode`] wrote into a book of the same room.
+    pub(crate) fn decode(&mut self, dec: &mut Dec<'_>) -> Result<(), CodecError> {
+        let max = self.max_addresses;
+        map_decode(dec, &mut self.air, max, "identity.air", |d| {
+            let address = d.u32()?;
+            let rec = Rec {
+                last_ns: d.i64()?,
+                lat_e7: d.i32()?,
+                lon_e7: d.i32()?,
+                jumped_from: (d.i32()?, d.i32()?),
+                jumped_at_ns: d.i64()?,
+                adr_until_ns: d.i64()?,
+                callsign: option_decode(d, |d| d.arr())?,
+                callsign_at_ns: d.i64()?,
+                prior: option_decode(d, |d| d.arr())?,
+                changed_at_ns: d.i64()?,
+                back_until_ns: d.i64()?,
+            };
+            Ok((address, rec))
+        })?;
+        map_decode(dec, &mut self.holders, max, "identity.holders", |d| {
+            let callsign = d.arr()?;
+            let mut held = [(0, 0); HOLDERS];
+            for holder in &mut held {
+                *holder = (d.u32()?, d.i64()?);
+            }
+            Ok((callsign, held))
+        })?;
+        self.counts = IdentityCounts {
+            address_claims: dec.u64()?,
+            callsign_change_backs: dec.u64()?,
+            callsign_not_usable: dec.u64()?,
+            refused_full: dec.u64()?,
+            holders_full: dec.u64()?,
+        };
+        Ok(())
+    }
+
     /// An empty book that keeps at most `max_addresses` addresses.
     #[must_use]
     pub fn new(max_addresses: usize) -> Self {

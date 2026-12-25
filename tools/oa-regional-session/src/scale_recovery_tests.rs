@@ -36,6 +36,12 @@ fn report(records: u64, answer: &str, matched: bool) -> RecoveryReport {
                 decode_ns: 40_100_000,
                 same: true,
             },
+            rest: PartState {
+                bytes: 321,
+                encode_ns: 1_000_000,
+                decode_ns: 2_000_000,
+                same: true,
+            },
         },
         replay_wall_ns: 2_500_000_000,
         fresh_process: true,
@@ -105,6 +111,7 @@ fn the_report_text_carries_every_measure() {
          presentation_state_bytes\t9876\npresentation_encode_ms\t2.000\n\
          presentation_decode_ms\t3.004\n\
          flight_state_bytes\t6789\nflight_state_ms\tencode 2.000\tdecode 40.100\n\
+         rest_state_bytes\t321\nrest_state_ms\tencode 1.000\tdecode 2.000\n\
          conflict_alert_state_bytes\t1200\nnet_state_table_state_bytes\t340\n\
          inhibit_table_state_bytes\t5600\nended_controls_state_bytes\t14\n\
          emergency_marks_state_bytes\t24\nlevel_bust_state_bytes\t40\n\
@@ -281,6 +288,8 @@ fn a_logged_scale_load_replays_to_its_own_evidence_and_a_changed_line_is_found()
     assert!(report.recorded.presentation.bytes > 128);
     assert!(report.recorded.flights.same);
     assert!(report.recorded.flights.bytes > 0);
+    assert!(report.recorded.rest.same);
+    assert!(report.recorded.rest.bytes > 0);
     assert!(report.recorded.log_bytes > 5 * (13 + 64) + 40);
     assert!(
         report.first_frame_ns.is_some(),

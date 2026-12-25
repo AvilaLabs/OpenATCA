@@ -4,6 +4,8 @@
 //! [`WINDOW_FRAMES`] counters, 256 bytes, whether the session has run two hours or seventy-two.
 //! The clock is the frame sequence, so a replay from the input log counts the same.
 
+use oa_field_codec::{CodecError, Dec, Enc};
+
 /// Frames the window covers. At the one-second cadence of the whole-NAS replay, one minute.
 pub const WINDOW_FRAMES: usize = 64;
 
@@ -29,6 +31,28 @@ impl RedrawWindow {
             sum: 0,
             frame: 0,
         }
+    }
+
+    /// Appends the window (a session's state).
+    pub(crate) fn encode(&self, enc: &mut Enc) {
+        let RedrawWindow {
+            slots,
+            // The sum of the slots.
+            sum: _,
+            frame,
+        } = self;
+        for slot in slots {
+            enc.u32(*slot);
+        }
+        enc.u64(*frame);
+    }
+
+    /// Reads what [`RedrawWindow::encode`] wrote.
+    pub(crate) fn decode(&mut self, dec: &mut Dec<'_>) -> Result<(), CodecError> {
+        self.slots = dec.u32s()?;
+        self.sum = self.slots.iter().map(|&n| n as usize).sum();
+        self.frame = dec.u64()?;
+        Ok(())
     }
 
     /// Redraws in the window now.

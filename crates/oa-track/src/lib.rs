@@ -60,5 +60,6 @@ pub use oa_track_core::{
     tracker_predict, tracker_predict_checked, tracker_set_code_conflict,
     tracker_set_expected_interval, tracker_set_radars_split, tracker_set_shadow_check,
     tracker_shadow_check_counts, tracker_shadow_scan_counts, tracker_snapshot_at, tracker_stats,
-    tracker_update, Filter, HFilter, HModel, TrackSnap, Tracker, TrackerBuffers, VFilter, VModel,
+    tracker_stats_decode, tracker_stats_encode, tracker_update, Filter, HFilter, HModel, TrackSnap,
+    Tracker, TrackerBuffers, VFilter, VModel,
 };

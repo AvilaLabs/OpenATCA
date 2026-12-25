@@ -851,6 +851,18 @@ impl TrackControl {
             && self.tag_points.is_empty()
     }
 
+    /// Whether the table holds what a new one holds: no entry, release, coast or area, and nothing
+    /// counted.
+    pub(crate) fn is_untouched(&self) -> bool {
+        self.idle()
+            && self.points.is_empty()
+            && self.releases.is_empty()
+            && self.coasts.is_empty()
+            && self.coast_points.is_empty()
+            && self.areas_sha256.is_none()
+            && self.counts == ControlCounts::default()
+    }
+
     /// Loads the areas of a file, all on, with room to tag `capacity` aircraft. Once.
     pub fn install_areas(&mut self, config: &AcqConfig, capacity: usize) -> Result<(), String> {
         if !self.areas.is_empty() {

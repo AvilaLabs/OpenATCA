@@ -19,12 +19,10 @@ use oa_ca::{
 };
 #[cfg(test)]
 use oa_display::core::font::{self, TextBounds};
-use oa_display::core::list::DisplayList;
 use oa_display::core::ownership::{OwnershipLine, OwnershipStatus};
 use oa_display::core::profile::{TextSizes, TEXT_SIZES_TODAY};
 #[cfg(test)]
 use oa_display::core::project::{project, Projection};
-use oa_display::core::raster::frame_digest_with;
 use oa_display::core::safety::{FeedState, FeedStatus, SafetyStats};
 #[cfg(test)]
 use oa_display::core::scene::{LAYER_ARTCC_HIGH, LAYER_TEXT};
@@ -35,6 +33,7 @@ use oa_display::core::traffic::{
 use oa_display::core::traffic::{
     targets_columns, AlertState, BlockAlertMark, TrafficGround, TrafficStyle,
 };
+use oa_display::core::{list::DisplayList, raster::frame_digest_with};
 use oa_safety::inhibit::{inhibits_new, InhibitTable};
 use oa_safety::net::{state_report, NetId, NetReport, Reason, StateTable};
 use oa_scope_replay::frame::Replay;
@@ -66,6 +65,7 @@ pub use key_rename::KeyRename;
 mod fused_notes;
 mod ground_records;
 mod publish;
+pub(crate) mod rest_state;
 mod strip_notices;
 use strip_notices::strip_notice_parts;
 pub(crate) use strip_notices::{

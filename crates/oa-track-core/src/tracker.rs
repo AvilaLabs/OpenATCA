@@ -90,7 +90,7 @@ use crate::types::{
 };
 use crate::vfilter::{VFilter, VModel};
 
-mod state;
+pub(crate) mod state;
 pub use state::{tracker_checkpoint, tracker_decode, tracker_encode};
 
 const FREE: u8 = 0;

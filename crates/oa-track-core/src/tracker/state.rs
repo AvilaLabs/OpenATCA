@@ -78,7 +78,8 @@ pub fn tracker_checkpoint(t: &Tracker) -> Option<Tracker> {
     })
 }
 
-fn stats_encode(stats: &TrackerStats, enc: &mut Enc) {
+/// Appends the counters of a tracker (also a session's copy of an earlier frame's).
+pub fn tracker_stats_encode(stats: &TrackerStats, enc: &mut Enc) {
     let TrackerStats {
         refused,
         ended,
@@ -206,7 +207,8 @@ fn stats_encode(stats: &TrackerStats, enc: &mut Enc) {
     }
 }
 
-fn stats_decode(dec: &mut Dec<'_>) -> Result<TrackerStats, CodecError> {
+/// Reads what [`tracker_stats_encode`] wrote.
+pub fn tracker_stats_decode(dec: &mut Dec<'_>) -> Result<TrackerStats, CodecError> {
     Ok(TrackerStats {
         refused: dec.u64s()?,
         ended: dec.u64s()?,
@@ -620,7 +622,7 @@ pub fn tracker_encode(t: &Tracker, enc: &mut Enc) {
         // The configuration's.
         mask: _,
     } = t;
-    stats_encode(stats, enc);
+    tracker_stats_encode(stats, enc);
     log_encode(log, enc);
     enc.i64(*clock_ns);
     gate_encode(gate, enc);
@@ -676,7 +678,7 @@ pub fn tracker_encode(t: &Tracker, enc: &mut Enc) {
 pub fn tracker_decode(cfg: &TrackerConfig, dec: &mut Dec<'_>) -> Result<Tracker, CodecError> {
     let mut t = tracker_new(cfg).map_err(|_| CodecError::BadValue("config"))?;
     let n = cfg.max_tracks;
-    t.stats = stats_decode(dec)?;
+    t.stats = tracker_stats_decode(dec)?;
     log_decode(&mut t.log, dec)?;
     t.clock_ns = dec.i64()?;
     t.gate = gate_decode(dec)?;

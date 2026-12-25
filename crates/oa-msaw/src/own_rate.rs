@@ -68,6 +68,30 @@ impl OwnRate {
         }
     }
 
+    /// The evidence as its stored words, for a session's state: the newest time, the packed
+    /// altitude and reference time, the reported rate and the change of altitude.
+    pub fn parts(&self) -> (i64, u32, i16, i16) {
+        let OwnRate {
+            newest_ns,
+            packed,
+            reported_fpm,
+            delta_ft,
+        } = *self;
+        (newest_ns, packed, reported_fpm, delta_ft)
+    }
+
+    /// The evidence [`OwnRate::parts`] gave.
+    pub fn from_parts(
+        (newest_ns, packed, reported_fpm, delta_ft): (i64, u32, i16, i16),
+    ) -> OwnRate {
+        OwnRate {
+            newest_ns,
+            packed,
+            reported_fpm,
+            delta_ft,
+        }
+    }
+
     /// The time of the newest report, nanoseconds.
     pub fn newest_ns(&self) -> i64 {
         self.newest_ns
@@ -165,4 +189,23 @@ fn encode_rate(rate_fpm: Option<i32>) -> i16 {
     rate_fpm.map_or(NO_RATE, |r| {
         i16::try_from(r.clamp(i32::from(i16::MIN) + 1, i32::from(i16::MAX))).unwrap_or(NO_RATE)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // REQ: OA-REG-155
+    #[test]
+    fn evidence_made_from_its_parts_gives_the_same_rates() {
+        let mut held = OwnRate::new(1_000_000_000, 20_000, Some(-600));
+        held.note(7_000_000_000, 19_400, Some(-640));
+        let mut back = OwnRate::from_parts(held.parts());
+        assert_eq!(back, held);
+        assert_eq!(back.newest_ns(), 7_000_000_000);
+        assert_eq!(back.altitude_rate_fpm(), Some(-6_000));
+        held.note(9_000_000_000, 19_200, None);
+        back.note(9_000_000_000, 19_200, None);
+        assert_eq!(back, held);
+    }
 }

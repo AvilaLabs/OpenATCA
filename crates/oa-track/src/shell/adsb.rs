@@ -170,6 +170,16 @@ impl AdsbFeeds {
         }
     }
 
+    /// What each kind has seen, for a session's state.
+    pub fn tracker(&self) -> &FeedTracker {
+        &self.tracker
+    }
+
+    /// The same, to put a state back.
+    pub fn tracker_mut(&mut self) -> &mut FeedTracker {
+        &mut self.tracker
+    }
+
     /// One report of `kind` arrived at `at_ns`, admitted by the adapter (and so given to the
     /// tracker) or refused.
     pub fn note(&mut self, kind: ReportKind, at_ns: i64, admitted: bool) {

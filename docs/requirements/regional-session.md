@@ -1221,8 +1221,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     frame are not in them, so a tag entry or an emergency mark made after reading and before the first cutoff sees
     none; nor is the last probe's list of special use volumes, which the next cycle makes. The quarantine queue's
     release chain is the file's to carry, as the entry chain is.
-  - **Other parts.** These bytes are not the whole session. The tracker, the alerts and the presentation are parts of
-    their own (OA-REG-150, OA-REG-153, OA-REG-154); the rest of surveillance is not written yet.
+  - **Not written yet.** These bytes are not the whole session. Surveillance and the alerts are parts of their own
+    (OA-REG-150, OA-REG-153, OA-REG-155), as is the presentation (OA-REG-154).
   - **Source.** Ours.
   - **Tests.** `crates/oa-flight/src/state_tests.rs`, `tools/oa-regional-session/src/runtime/state_tests.rs`,
     `src/runtime/entry_state_tests.rs`, `src/entry_pending/state_tests.rs`,
@@ -1296,6 +1296,26 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     none. The tracker, the flights and the alerts are parts of their own (OA-REG-150, OA-REG-152, OA-REG-153).
   - **Source.** Ours.
   - **Tests.** `tools/oa-regional-session/src/presentation_state_tests.rs`, `src/scale_recovery_tests.rs`.
+- **OA-REG-155** What is left of the surveillance beside the tracker and the alert nets is read back as a surveillance
+  that makes the same frames at every later cutoff as the one written. It is one part of a session state.
+  - **Written.** The feeds and the counts of the input; the raw picture's table and decision; the feed's interval; the
+    shed state; each aircraft's altitude evidence, rates, callsign, identity claims, first report, ground record and
+    ADS-B emergency status; the reports the clock gate holds; the account of lost tracks; what the status strip shows
+    between two cutoffs and the redraws counted; the controller's lines, rings and looks; the status of the special
+    use areas; the position's sectors and the open point-outs; the open emergencies and flight status a command reads;
+    the mode C intruder pairs open, each with when it was first seen; what the session knows of its rules; the
+    scope's brightness, viewing profile, centre and range. Floats by their bits.
+  - **Not written.** What the run's files and settings give again; what a frame or the drawing of a frame builds again
+    before it reads it; measurements no frame reads (the rate histograms, conflict alert onsets). The presentation
+    (OA-REG-154) and the alert nets (OA-REG-153) are parts of their own.
+  - **Refused**, by name, with nothing written: a session with radar, weather, a runway pairing, a neighbour, a
+    separation minimum below 5 NM (so a session on such a facility preset has no state yet), or track entries (manual
+    tags, coast tracks, releases, auto-acquisition areas); and a failed session.
+  - **Limits.** The altitude table has no size limit, so its length is bounded only by the bytes there are. Only the
+    load measurement writes and reads these bytes, in memory; no session resumes from them.
+  - **Source.** Ours.
+  - **Tests.** `tools/oa-regional-session/src/surveillance/rest_state_tests.rs`, `src/scale_recovery_tests.rs`,
+    `crates/oa-display/src/core/ctl_tools.rs`, `crates/oa-msaw/src/own_rate.rs`.
 - **OA-REG-105** A session with radar fusion (OA-REG-098) checks each ADS-B position against the radar's plots of the
   same aircraft (`oa-adsb-check`, OA-TRK-425 to 428) and publishes what it found. The check describes only: it changes
   no track, report, alert or digest of the tracks, and with neither `--radar-fusion` nor a fusion attached it does not

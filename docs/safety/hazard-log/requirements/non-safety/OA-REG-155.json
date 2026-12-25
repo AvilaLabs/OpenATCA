@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-155",
+  "function": "surveillance_state_bytes",
+  "rationale": "Only the load measurement writes and reads the bytes, in memory; no session resumes from them and nothing a controller is shown depends on them.",
+  "register_clause": "What is left of the surveillance beside the tracker and the alert nets is read back as a surveillance that makes the same frames at every later cutoff as the one written."
+}

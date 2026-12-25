@@ -25,6 +25,11 @@ fn stands(at_ns: i64, now_ns: i64) -> bool {
 }
 
 impl NeighbourStrip {
+    /// Whether no link is lost and no notice is kept.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.lost.is_empty() && self.told.is_empty()
+    }
+
     /// Keeps what the exchange has for the controller, and forgets what no longer stands.
     pub(crate) fn tell(&mut self, notices: &[ControllerNotice]) {
         let Some(newest) = notices.last() else {

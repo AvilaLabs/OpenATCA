@@ -18,6 +18,7 @@ use crate::runtime::state_part::{flight_state_decode, flight_state_encode};
 use crate::runtime::{regional_adaptation_sha256, RegionalRuntime};
 use crate::scale_load::{LoadVariant, ScaleLoad};
 use crate::scale_run::{centre_for, new_runtime, profile_for, RunConfig};
+use crate::surveillance::rest_state::{rest_state_decode, rest_state_encode};
 use oa_field_codec::{Dec, Enc};
 use oa_track_core::{tracker_config, tracker_decode, tracker_encode, Tracker};
 use std::io::{Read, Write};
@@ -52,6 +53,8 @@ pub struct Recorded {
     pub presentation: PartState,
     pub flights: PartState,
     pub alerts: AlertNets,
+    /// The rest of the surveillance (OA-REG-155), as `flights`.
+    pub rest: PartState,
 }
 
 /// The run's alert nets, each part written as bytes, read back and written again (OA-REG-153).
@@ -179,6 +182,29 @@ fn flight_state(
     })
 }
 
+/// The run's rest of the surveillance, written as bytes, read into a new one and written again.
+fn rest_state(runtime: &RegionalRuntime, into: &mut RegionalRuntime) -> Result<PartState, String> {
+    let refused = |name: &'static str| format!("rest state: not written yet: {name}");
+    let before = Instant::now();
+    let mut written = Enc::new();
+    rest_state_encode(&runtime.surveillance, &mut written).map_err(refused)?;
+    let encode_ns = elapsed_ns(before);
+    let before = Instant::now();
+    let mut dec = Dec::new(&written.bytes);
+    rest_state_decode(&mut into.surveillance, &mut dec)
+        .and_then(|()| dec.finish())
+        .map_err(|e| format!("rest state: {}", e.text()))?;
+    let decode_ns = elapsed_ns(before);
+    let mut again = Enc::new();
+    rest_state_encode(&into.surveillance, &mut again).map_err(refused)?;
+    Ok(PartState {
+        bytes: u64::try_from(written.bytes.len()).unwrap_or(u64::MAX),
+        encode_ns,
+        decode_ns,
+        same: again.bytes == written.bytes,
+    })
+}
+
 /// What a replay child reports about itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChildReport {
@@ -249,6 +275,7 @@ impl RecoveryReport {
             && self.recorded.presentation.same
             && self.recorded.alerts.same
             && self.recorded.flights.same
+            && self.recorded.rest.same
             && self.child.matched
             && self.child.answer
                 == format!(
@@ -292,6 +319,7 @@ impl RecoveryReport {
              presentation_state_bytes\t{}\npresentation_encode_ms\t{}\n\
              presentation_decode_ms\t{}\n\
              flight_state_bytes\t{}\nflight_state_ms\tencode {}\tdecode {}\n\
+             rest_state_bytes\t{}\nrest_state_ms\tencode {}\tdecode {}\n\
              {}\
              result\t{}\t{}",
             self.variant,
@@ -315,6 +343,9 @@ impl RecoveryReport {
             self.recorded.flights.bytes,
             millis_text(self.recorded.flights.encode_ns),
             millis_text(self.recorded.flights.decode_ns),
+            self.recorded.rest.bytes,
+            millis_text(self.recorded.rest.encode_ns),
+            millis_text(self.recorded.rest.decode_ns),
             self.recorded.alerts.text(),
             verdict,
             self.child.answer,
@@ -385,6 +416,14 @@ pub fn record(config: &RunConfig, log: &Path) -> Result<Recorded, String> {
             )?,
         )?,
         alerts: alert_nets(&runtime)?,
+        rest: rest_state(
+            &runtime,
+            &mut new_runtime(
+                centre_for(config.load.variant),
+                profile_for(config.render),
+                false,
+            )?,
+        )?,
     })
 }
 

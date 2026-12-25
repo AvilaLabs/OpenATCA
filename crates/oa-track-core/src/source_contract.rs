@@ -15,6 +15,7 @@
 //! wide area multilateration system (CAT020) are the last kind, [`ReportKind::Wam`].
 
 use alloc::vec::Vec;
+use oa_field_codec::{refuse_unless, CodecError, Dec, Enc};
 
 /// The sensor of an input that names none (a record from a site not in the table, a row too short
 /// to read). Counted under this identity, never under a real sensor's.
@@ -232,6 +233,56 @@ impl FeedTracker {
     pub fn sensors(&self) -> impl Iterator<Item = u16> + '_ {
         self.rows.iter().map(|r| r.sensor)
     }
+}
+
+/// Appends what `feeds` has seen of each sensor; the rule is the holder's.
+pub fn feed_tracker_encode(feeds: &FeedTracker, enc: &mut Enc) {
+    let FeedTracker { rule: _, rows } = feeds;
+    enc.usize(rows.len());
+    for row in rows {
+        let FeedRow {
+            sensor,
+            first_ns,
+            admitted_ns,
+            window_start_ns,
+            window_received,
+            window_refused,
+            degraded,
+        } = *row;
+        enc.u16(sensor);
+        enc.i64(first_ns);
+        enc.i64(admitted_ns);
+        enc.i64(window_start_ns);
+        enc.u32(window_received);
+        enc.u32(window_refused);
+        enc.bool(degraded);
+    }
+}
+
+/// Reads into `feeds` what [`feed_tracker_encode`] wrote: at most `max` sensors, none twice.
+pub fn feed_tracker_decode(
+    feeds: &mut FeedTracker,
+    max: usize,
+    dec: &mut Dec<'_>,
+) -> Result<(), CodecError> {
+    let count = dec.len(max, "feeds")?;
+    feeds.rows.clear();
+    for _ in 0..count {
+        let row = FeedRow {
+            sensor: dec.u16()?,
+            first_ns: dec.i64()?,
+            admitted_ns: dec.i64()?,
+            window_start_ns: dec.i64()?,
+            window_received: dec.u32()?,
+            window_refused: dec.u32()?,
+            degraded: dec.bool()?,
+        };
+        for held in &feeds.rows {
+            refuse_unless(held.sensor != row.sensor, "feeds")?;
+        }
+        feeds.rows.push(row);
+    }
+    Ok(())
 }
 
 /// Judges the windows of `row` that have ended by `at_ns` and starts the one `at_ns` is in.

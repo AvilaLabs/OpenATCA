@@ -154,6 +154,35 @@ pub fn ctl_target_off_scope(cmd: CtlCommand, cols: &TargetColumns<'_>) -> bool {
     }
 }
 
+/// Entry `at` of the tables in the order they are held, as [`ctl_apply`] takes it: applying
+/// every entry to empty tables makes these tables again (a session's state).
+pub fn ctl_entry(t: &CtlTools, mut at: usize) -> Option<CtlCommand> {
+    let CtlTools {
+        lines,
+        halos,
+        seps,
+        quick,
+        trail_n,
+    } = t;
+    if let Some(&(a, b)) = lines.get(at) {
+        return Some(CtlCommand::Line(a, b));
+    }
+    at -= lines.len();
+    if let Some(&(address, tenths)) = halos.get(at) {
+        return Some(CtlCommand::Halo(address, tenths));
+    }
+    at -= halos.len();
+    if let Some(&(a, b)) = seps.get(at) {
+        return Some(CtlCommand::Sep(a, b));
+    }
+    at -= seps.len();
+    if let Some(&unit) = quick.get(at) {
+        return Some(CtlCommand::Look(unit));
+    }
+    at -= quick.len();
+    trail_n.filter(|_| at == 0).map(CtlCommand::Trail)
+}
+
 /// The history length the controller set, if any.
 pub fn ctl_trail_n(t: &CtlTools) -> Option<u8> {
     t.trail_n
@@ -686,6 +715,29 @@ mod tests {
             .unwrap()
             .position;
         (to_e7(p.lat()).unwrap(), to_e7(p.lon()).unwrap())
+    }
+
+    // REQ: OA-REG-155
+    #[test]
+    fn the_entries_of_the_tables_make_them_again() {
+        let mut tools = CtlTools::default();
+        let entries = [
+            CtlCommand::Line(Anchor::Target(1), Anchor::Target(2)),
+            CtlCommand::Halo(3, 50),
+            CtlCommand::Sep(4, 5),
+            CtlCommand::Look(*b"ZAU12\0\0\0"),
+            CtlCommand::Trail(7),
+        ];
+        for entry in entries {
+            ctl_apply(&mut tools, entry).expect("an entry");
+        }
+        let mut again = CtlTools::default();
+        for (at, entry) in entries.iter().enumerate() {
+            assert_eq!(ctl_entry(&tools, at), Some(*entry));
+            ctl_apply(&mut again, *entry).expect("an entry");
+        }
+        assert_eq!(ctl_entry(&tools, entries.len()), None);
+        assert_eq!(again, tools);
     }
 
     // REQ: OA-DSP-114

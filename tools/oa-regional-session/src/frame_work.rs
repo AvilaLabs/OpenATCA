@@ -14,6 +14,8 @@
 //!   [`FrameWorkState::set_late`] by the late-frame `HostNotice`, and [`FrameWorkState::begin_frame`]
 //!   once per frame. A replay of the log therefore skips the same pieces in the same frames.
 
+use oa_field_codec::{CodecError, Dec, Enc};
+
 /// Whether a piece of the frame's work may be shed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkClass {
@@ -334,6 +336,56 @@ impl Default for FrameWorkState {
 }
 
 impl FrameWorkState {
+    /// Appends the shed state (a session's state).
+    pub(crate) fn encode(&self, enc: &mut Enc) {
+        let FrameWorkState {
+            power,
+            late,
+            level,
+            skipped_frame,
+            begun_frame,
+            totals,
+            ran_total,
+            order,
+            order_len,
+            node,
+        } = self;
+        let Power {
+            on_mains,
+            runtime_left_s,
+        } = power;
+        enc.bool(*on_mains);
+        enc.u32(*runtime_left_s);
+        enc.bool(*late);
+        enc.u8(*level);
+        enc.u64(*skipped_frame);
+        enc.u64(*begun_frame);
+        for count in totals.iter().chain(ran_total) {
+            enc.u64(*count);
+        }
+        enc.raw(order);
+        enc.usize(*order_len);
+        enc.bool(*node);
+    }
+
+    /// Reads what [`FrameWorkState::encode`] wrote.
+    pub(crate) fn decode(&mut self, dec: &mut Dec<'_>) -> Result<(), CodecError> {
+        self.power = Power {
+            on_mains: dec.bool()?,
+            runtime_left_s: dec.u32()?,
+        };
+        self.late = dec.bool()?;
+        self.level = dec.u8()?;
+        self.skipped_frame = dec.u64()?;
+        self.begun_frame = dec.u64()?;
+        self.totals = dec.u64s()?;
+        self.ran_total = dec.u64s()?;
+        self.order = dec.arr()?;
+        self.order_len = dec.len(ORDER_ROOM, "work.order")?;
+        self.node = dec.bool()?;
+        Ok(())
+    }
+
     /// Takes the host's power from the log.
     pub fn set_power(&mut self, power: Power) {
         self.power = power;

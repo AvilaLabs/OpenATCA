@@ -7,7 +7,10 @@
 //! [`tracker_stats_delta`] name every field of the struct and no `..`, so a counter added to the
 //! tracker stops this crate compiling until it is published here.
 
+use crate::state_column::{column_decode, column_encode, text_decode, text_encode, MAX_STRIP_TEXT};
 use crate::surveillance::SECOND_NS;
+use oa_field_codec::{refuse_unless, CodecError, Dec, Enc};
+use oa_track::{tracker_stats_decode, tracker_stats_encode};
 use oa_track::{TrackerStats, END_DROPPED, END_NAMES, REFUSE_NAMES};
 use std::collections::BTreeSet;
 
@@ -307,6 +310,27 @@ pub struct LostAlertTrack {
     pub lost_ns: i64,
 }
 
+/// Appends a lost alerting track (a session's state).
+pub(crate) fn lost_encode(track: &LostAlertTrack, enc: &mut Enc) {
+    let LostAlertTrack {
+        address,
+        label,
+        lost_ns,
+    } = track;
+    enc.u32(*address);
+    text_encode(enc, label);
+    enc.i64(*lost_ns);
+}
+
+/// Reads what [`lost_encode`] wrote.
+pub(crate) fn lost_decode(dec: &mut Dec<'_>) -> Result<LostAlertTrack, CodecError> {
+    Ok(LostAlertTrack {
+        address: dec.u32()?,
+        label: text_decode(dec, MAX_STRIP_TEXT, "loss.label")?,
+        lost_ns: dec.i64()?,
+    })
+}
+
 /// The account of one frame's missing or lost tracks, published with the frame.
 // A7.2: cold struct, size guard waived (one per frame).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -365,6 +389,67 @@ pub(crate) struct TrackLossState {
 }
 
 impl TrackLossState {
+    /// Appends the account (a session's state).
+    pub(crate) fn encode(&self, enc: &mut Enc) {
+        let TrackLossState {
+            stats_prev,
+            addresses,
+            attributed,
+            log_cursor,
+            log_overflow_seen,
+            alerting_prev,
+            lost,
+            replaced,
+            ended_rows,
+        } = self;
+        tracker_stats_encode(stats_prev, enc);
+        enc.usize(addresses.len());
+        for address in addresses {
+            enc.u32(*address);
+        }
+        enc.u64(*attributed);
+        enc.usize(*log_cursor);
+        enc.u64(*log_overflow_seen);
+        column_encode(enc, alerting_prev, Enc::u32);
+        enc.usize(lost.len());
+        for track in lost {
+            lost_encode(track, enc);
+        }
+        enc.u64(*replaced);
+        enc.u64(*ended_rows);
+    }
+
+    /// Reads what [`TrackLossState::encode`] wrote, for a session of at most `max_tracks`.
+    pub(crate) fn decode(
+        &mut self,
+        max_tracks: usize,
+        dec: &mut Dec<'_>,
+    ) -> Result<(), CodecError> {
+        self.stats_prev = tracker_stats_decode(dec)?;
+        self.addresses.clear();
+        for _ in 0..dec.len(MAX_LOSS_ADDRESSES, "loss.addresses")? {
+            refuse_unless(self.addresses.insert(dec.u32()?), "loss.addresses")?;
+        }
+        self.attributed = dec.u64()?;
+        self.log_cursor = dec.usize()?;
+        self.log_overflow_seen = dec.u64()?;
+        let alerting = 0..=max_tracks;
+        column_decode(
+            dec,
+            &mut self.alerting_prev,
+            alerting,
+            "loss.alerting",
+            |d| d.u32(),
+        )?;
+        self.lost.clear();
+        for _ in 0..dec.len(MAX_LOST_ALERT_TRACKS, "loss.lost")? {
+            self.lost.push(lost_decode(dec)?);
+        }
+        self.replaced = dec.u64()?;
+        self.ended_rows = dec.u64()?;
+        Ok(())
+    }
+
     /// Notes the events one measurement caused, against its aircraft.
     pub fn note_measurement(&mut self, before: &TrackerStats, after: &TrackerStats, address: u32) {
         let events = not_shown_events(after).saturating_sub(not_shown_events(before));

@@ -5,7 +5,7 @@
 use oa_field_codec::{CodecError, Dec, Enc};
 
 use super::{Awaiting, Unapplied, UnappliedList, Why, AWAITING_MAX, MAX_LISTED};
-use crate::state_column::{column_decode, text_decode, text_encode};
+use crate::state_column::{column_decode, text_decode, text_encode, MAX_ENTRY_TEXT};
 
 fn unapplied_row_encode(enc: &mut Enc, row: &Unapplied) {
     let Unapplied {
@@ -29,10 +29,10 @@ fn unapplied_row_encode(enc: &mut Enc, row: &Unapplied) {
 fn unapplied_row_decode(dec: &mut Dec<'_>) -> Result<Unapplied, CodecError> {
     Ok(Unapplied {
         sequence: dec.u64()?,
-        command: text_decode(dec)?,
+        command: text_decode(dec, MAX_ENTRY_TEXT, "command")?,
         position: dec.u64()?,
         why: match dec.u8()? {
-            0 => Why::Refused(text_decode(dec)?),
+            0 => Why::Refused(text_decode(dec, MAX_ENTRY_TEXT, "reason")?),
             1 => Why::NoOutcome,
             tag => return Err(CodecError::UnknownTag("unapplied", tag)),
         },
@@ -55,9 +55,9 @@ fn awaiting_encode(enc: &mut Enc, row: &Awaiting) {
 fn awaiting_decode(dec: &mut Dec<'_>) -> Result<Awaiting, CodecError> {
     Ok(Awaiting {
         ticket: dec.u64()?,
-        command: text_decode(dec)?,
+        command: text_decode(dec, MAX_ENTRY_TEXT, "command")?,
         position: dec.u64()?,
-        reason: text_decode(dec)?,
+        reason: text_decode(dec, MAX_ENTRY_TEXT, "reason")?,
     })
 }
 

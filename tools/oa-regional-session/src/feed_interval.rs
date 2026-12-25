@@ -29,6 +29,8 @@ pub const MIN_INTERVAL_NS: i64 = 1_000_000_000;
 pub const MAX_INTERVAL_NS: i64 = 15_000_000_000;
 const SECOND_NS: i64 = 1_000_000_000;
 
+use oa_field_codec::{CodecError, Dec, Enc};
+
 /// The window of a feed.
 // A7.2: cold struct, one per feed, boxed by its owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,6 +71,48 @@ fn bin_of(gap_ns: i64) -> usize {
 }
 
 impl FeedInterval {
+    /// Appends the window and its figure (a session's state).
+    pub(crate) fn encode(&self, enc: &mut Enc) {
+        let FeedInterval {
+            slots,
+            total,
+            second,
+            interval_ns,
+            held_low,
+            held_high,
+            reads,
+            gaps,
+            off,
+        } = self;
+        for bins in slots.iter().chain(core::iter::once(total)) {
+            for count in bins {
+                enc.u32(*count);
+            }
+        }
+        enc.i64(*second);
+        enc.i64(*interval_ns);
+        for count in [held_low, held_high, reads, gaps] {
+            enc.u64(*count);
+        }
+        enc.bool(*off);
+    }
+
+    /// Reads what [`FeedInterval::encode`] wrote.
+    pub(crate) fn decode(&mut self, dec: &mut Dec<'_>) -> Result<(), CodecError> {
+        for bins in self.slots.iter_mut() {
+            *bins = dec.u32s()?;
+        }
+        self.total = dec.u32s()?;
+        self.second = dec.i64()?;
+        self.interval_ns = dec.i64()?;
+        self.held_low = dec.u64()?;
+        self.held_high = dec.u64()?;
+        self.reads = dec.u64()?;
+        self.gaps = dec.u64()?;
+        self.off = dec.bool()?;
+        Ok(())
+    }
+
     /// The figure in force, nanoseconds: zero until the window holds [`MIN_GAPS`] gaps (the track
     /// keeps the configured interval).
     pub fn interval_ns(&self) -> i64 {
