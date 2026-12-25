@@ -185,6 +185,9 @@ pub struct Flight {
     pub ho_from: [u8; 8],
     pub ho_to: [u8; 8],
     pub ho_accepted_by: [u8; 8],
+    /// The step (`OP_HO_*`) of the feed's handoff event that last set the handoff; 0 when an
+    /// entry or a change of owner did.
+    pub ho_fed: u8,
     /// The 24-bit ICAO (Mode S) address; 0 when not stated.
     pub address: u32,
     /// The older flight (slot plus one, 0 for none) that claimed the same address, and the one
@@ -248,6 +251,7 @@ pub const FLIGHT_FREE: Flight = Flight {
     ho_from: [0; 8],
     ho_to: [0; 8],
     ho_accepted_by: [0; 8],
+    ho_fed: 0,
     address: 0,
     addr_next: 0,
     tfms_next: 0,
@@ -326,8 +330,12 @@ pub const OP_BEACON: u8 = 21;
 /// keeps the operations near one per flight per 10 s while a flight lease is 120 s, and a flight
 /// source message comes every 11.0 s at the median and 34.5 s at the 95th percentile.
 pub const LIVE_STEP_MS: i64 = 10_000;
+/// A handoff event of the feed (OA-FLT-088). `state` holds the step, one of `OP_HO_INITIATE` to
+/// `OP_HO_TAKE`; `unit_a` is the transferring unit (zero when not named) and `unit_b` the unit
+/// the step names.
+pub const OP_HO_FEED: u8 = 22;
 /// Number of operation codes.
-pub const OP_COUNT: usize = 22;
+pub const OP_COUNT: usize = 23;
 
 /// Display names, indexed by operation code.
 pub const OP_NAMES: [&str; OP_COUNT] = [
@@ -353,6 +361,7 @@ pub const OP_NAMES: [&str; OP_COUNT] = [
     "aircraft_type",
     "live",
     "beacon",
+    "handoff_feed",
 ];
 
 /// One operation on a flight, as plain data. A7.2: cold struct, size guard waived (built and

@@ -739,9 +739,10 @@ mod tests {
         let mut report = Report::default();
         compare_handoffs(&rows, &Table::new(Vec::new()), &mut report);
         compare_flight_data(&rows, &Table::new(Vec::new()), &mut report);
-        // Handoffs, held flights, assigned altitude, controlling unit, plan status.
+        // Handoff events, completed, offers, held flights, assigned altitude, controlling unit,
+        // plan status.
         let compared: Vec<u64> = report.figures.iter().map(|f| f.compared).collect();
-        assert_eq!(compared, [2, 1, 2, 0, 0]);
+        assert_eq!(compared, [2, 0, 0, 1, 2, 0, 0]);
         let out_of_order = crate::shadow::Class::OutOfOrder;
         assert!(report
             .figures

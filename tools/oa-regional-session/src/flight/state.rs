@@ -25,6 +25,7 @@ pub(crate) fn checkpoint_clone(driver: &FlightDriver) -> Result<FlightDriver, St
     Ok(FlightDriver {
         table,
         stats: driver.stats,
+        feed_breaks: driver.feed_breaks,
         last_receipt_ns: driver.last_receipt_ns,
         capacity: driver.capacity,
         bank: driver.bank.clone(),
@@ -116,6 +117,7 @@ pub(crate) fn flight_driver_encode(driver: &FlightDriver, enc: &mut Enc) {
     let FlightDriver {
         table,
         stats,
+        feed_breaks,
         last_receipt_ns,
         capacity,
         bank,
@@ -126,6 +128,9 @@ pub(crate) fn flight_driver_encode(driver: &FlightDriver, enc: &mut Enc) {
     enc.usize(*capacity);
     flights_encode(table, enc);
     stats_encode(stats, enc);
+    for value in feed_breaks {
+        enc.u64(*value);
+    }
     enc.bool(last_receipt_ns.is_some());
     enc.i64(last_receipt_ns.unwrap_or(0));
     enc.bool(bank.is_some());
@@ -147,6 +152,9 @@ pub(crate) fn flight_driver_decode(
     let cfg = driver.table.cfg;
     driver.table = flights_decode(&cfg, dec)?;
     driver.stats = stats_decode(dec)?;
+    for count in &mut driver.feed_breaks {
+        *count = dec.u64()?;
+    }
     let received = dec.bool()?;
     let receipt_ns = dec.i64()?;
     driver.last_receipt_ns = received.then_some(receipt_ns);

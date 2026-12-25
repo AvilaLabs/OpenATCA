@@ -1863,7 +1863,7 @@ fn a_bad_aircraft_type_is_refused_counted_and_changes_nothing() {
         Outcome::Refused(R_TERMINAL)
     );
     assert_eq!(OP_NAMES[usize::from(OP_TYPE)], "aircraft_type");
-    assert_eq!(OP_COUNT, usize::from(OP_BEACON) + 1);
+    assert_eq!(OP_COUNT, usize::from(OP_HO_FEED) + 1);
     assert_eq!(usize::from(OP_BEACON), usize::from(OP_LIVE) + 1);
     assert_eq!(OP_NAMES[usize::from(OP_LIVE)], "live");
     assert_eq!(OP_NAMES[usize::from(OP_BEACON)], "beacon");

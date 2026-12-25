@@ -72,7 +72,8 @@
     "OA-FLT-061",
     "OA-FLT-062",
     "OA-FLT-085",
-    "OA-FLT-087"
+    "OA-FLT-087",
+    "OA-FLT-088"
   ],
   "source_refs": [
     {
@@ -680,6 +681,56 @@
       "requirement_id": "OA-FLT-087",
       "file": "tools/oa-regional-session/tests/operator_holds.rs",
       "test_name": "a_hold_with_no_efc_is_told_of_from_five_minutes_before_the_fix_until_the_efc_is_entered"
+    },
+    {
+      "requirement_id": "OA-FLT-088",
+      "file": "crates/oa-flight/tests/feed_handoff.rs",
+      "test_name": "an_offer_is_from_the_unit_named_else_the_owner_else_unknown_and_replaces_what_was_pending"
+    },
+    {
+      "requirement_id": "OA-FLT-088",
+      "file": "crates/oa-flight/tests/feed_handoff.rs",
+      "test_name": "an_update_changes_the_unit_offered_to_and_is_an_offer_with_none_pending_or_after_acceptance"
+    },
+    {
+      "requirement_id": "OA-FLT-088",
+      "file": "crates/oa-flight/tests/feed_handoff.rs",
+      "test_name": "an_acceptance_is_by_the_unit_named_whatever_was_pending_and_the_owner_ends_the_handoff"
+    },
+    {
+      "requirement_id": "OA-FLT-088",
+      "file": "crates/oa-flight/tests/feed_handoff.rs",
+      "test_name": "a_retraction_and_a_failure_end_what_is_pending_and_are_refused_with_nothing_pending"
+    },
+    {
+      "requirement_id": "OA-FLT-088",
+      "file": "crates/oa-flight/tests/feed_handoff.rs",
+      "test_name": "a_take_of_control_makes_the_unit_named_the_owner_with_or_without_an_offer"
+    },
+    {
+      "requirement_id": "OA-FLT-088",
+      "file": "crates/oa-flight/tests/feed_handoff.rs",
+      "test_name": "the_feed_does_not_change_a_handoff_an_entry_offered_or_accepted"
+    },
+    {
+      "requirement_id": "OA-FLT-088",
+      "file": "crates/oa-flight/tests/feed_handoff.rs",
+      "test_name": "at_one_time_a_later_step_replaces_an_earlier_one_and_nothing_else_does"
+    },
+    {
+      "requirement_id": "OA-FLT-088",
+      "file": "tools/oa-regional-session/tests/flight_workflow.rs",
+      "test_name": "the_old_handoff_operation_of_an_earlier_log_keeps_the_entry_rules"
+    },
+    {
+      "requirement_id": "OA-FLT-088",
+      "file": "tools/oa-regional-session/tests/flight_workflow.rs",
+      "test_name": "a_feed_event_does_to_an_entrys_handoff_only_what_an_entry_of_its_step_does"
+    },
+    {
+      "requirement_id": "OA-FLT-088",
+      "file": "tools/oa-regional-session/tests/flight_workflow.rs",
+      "test_name": "feed_events_the_entry_rules_would_refuse_are_applied_and_counted_by_kind"
     },
     {
       "requirement_id": "OA-FLT-062",

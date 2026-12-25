@@ -13,10 +13,12 @@ use oa_adsb::{
 use oa_fixm::{new_events, Decoder, Field, Limits as FixmLimits};
 use oa_flight::{
     Alt, ALT_NIL, ALT_SIMPLE, DOUBT_ALL, OP_ADDRESS, OP_ASSIGN, OP_BEACON, OP_CANCEL, OP_COMPLETE,
-    OP_COUNT, OP_DEPART, OP_DOUBT, OP_DROP, OP_HO_ACCEPT, OP_HO_INITIATE, OP_HO_TAKE, OP_HO_UPDATE,
-    OP_IDENTITY, OP_INTERIM, OP_LIVE, OP_OWNER, OP_REQUEST, OP_SET_PLAN, OP_TYPE,
+    OP_COUNT, OP_DEPART, OP_DOUBT, OP_DROP, OP_IDENTITY, OP_INTERIM, OP_LIVE, OP_OWNER, OP_REQUEST,
+    OP_SET_PLAN, OP_TYPE,
 };
-use oa_flight_sfdps::{row_ops_with_doubt, AdapterStats as SfdpsAdapterStats, MAX_OPS_PER_MESSAGE};
+use oa_flight_sfdps::{
+    feed_handoff_ops, row_ops_with_doubt, AdapterStats as SfdpsAdapterStats, MAX_OPS_PER_MESSAGE,
+};
 use oa_quarantine::{
     queue_new, route_input, Disposition, InputIdentity, InputOutcome, InputSource, QuarantineEvent,
     QuarantineQueue, ReasonFlags, SourceStats, REASON_ALTITUDE_ROUTE_INVALID,
@@ -25,6 +27,8 @@ use oa_quarantine::{
 };
 use oa_xml::{Limits as XmlLimits, Parser};
 use std::time::Instant;
+
+mod handoff;
 
 /// Stable source-order key supplied by the recording reader. It is preserved verbatim.
 // A7.2: cold shell decoded row, retained only within bounded offline adaptation.
@@ -2751,6 +2755,7 @@ fn adapt_sfdps_frame(
             &mut adapter_stats,
             &mut ops,
         );
+        feed_handoff_ops(&events, row, &mut ops);
         for op in &ops {
             if let Some(count) = out
                 .counts
@@ -3102,7 +3107,7 @@ struct NormalizedFlightOperationInput {
 fn normalized_flight_operation(
     input: NormalizedFlightOperationInput,
 ) -> Option<(crate::input::FlightOperation, u32)> {
-    use crate::input::{FlightOperation, HandoffOperation};
+    use crate::input::FlightOperation;
     let NormalizedFlightOperationInput {
         kind,
         alt,
@@ -3185,35 +3190,10 @@ fn normalized_flight_operation(
                 arrival: arr,
             }
         }
-        // The handoff's units are as the controlling unit is, a unit code and a sector code in
-        // eight bytes (OA-FLT-018); the unit the engine takes is the receiving or accepting one.
-        OP_HO_INITIATE if valid_handoff_unit(&unit_b) => FlightOperation::Handoff {
-            operation: HandoffOperation::Offer,
-            unit: unit_b,
-        },
-        OP_HO_UPDATE if valid_handoff_unit(&unit_b) => FlightOperation::Handoff {
-            operation: HandoffOperation::Update,
-            unit: unit_b,
-        },
-        OP_HO_ACCEPT if valid_handoff_unit(&unit_b) => FlightOperation::Handoff {
-            operation: HandoffOperation::Accept,
-            unit: unit_b,
-        },
-        OP_HO_TAKE if valid_handoff_unit(&unit_b) => FlightOperation::Handoff {
-            operation: HandoffOperation::Take,
-            unit: unit_b,
-        },
-        // A retraction names no unit and ends the handoff pending, whichever it is.
-        oa_flight::OP_HO_RETRACT => FlightOperation::Handoff {
-            operation: HandoffOperation::Retract,
-            unit: [0; 8],
-        },
-        // Every other kind has no normalized operation: a retraction or a failure names no unit,
-        // and the engine refuses one that does not name the offering unit; a request has no
-        // normalized form (the filed-route item carries the requested altitude). One arm: a
-        // separate arm for those three kinds returned the same value as this one, so deleting it
-        // could not change the outcome (the mutant `delete match arm OP_HO_RETRACT | OP_HO_FAIL |
-        // OP_REQUEST` was equivalent), and the three kinds are held to `None` by the test below.
+        oa_flight::OP_HO_FEED => handoff::feed_operation(state, unit_a, unit_b)?,
+        // Every other kind has no normalized operation: a handoff step of the entry rules is
+        // rewritten as the feed's before this, and a request has no normalized form (the
+        // filed-route item carries the requested altitude).
         _ => return None,
     };
     Some((op, if kind == OP_ADDRESS { address } else { 0 }))
@@ -3559,7 +3539,7 @@ fn append_recorded_event_payload(
     event: &NormalizedEvent,
     texts: &crate::input::RouteTexts,
 ) -> Result<(), AdapterError> {
-    use crate::input::{FlightOperation, HandoffOperation};
+    use crate::input::FlightOperation;
     use core::fmt::Write;
     match event.kind {
         EventKind::Position { .. } => {
@@ -3683,21 +3663,13 @@ fn append_recorded_event_payload(
                     )
                 }
                 FlightOperation::Handoff { operation, unit } => {
-                    let name = match operation {
-                        HandoffOperation::Update => "HO_UPDATE",
-                        HandoffOperation::Offer => "HO_OFFER",
-                        HandoffOperation::Accept => "HO_ACCEPT",
-                        HandoffOperation::Take => "HO_TAKE",
-                        HandoffOperation::Retract => "HO_RETRACT",
-                        HandoffOperation::Fail => "HO_FAIL",
-                    };
-                    // A retraction names no unit.
-                    if operation == HandoffOperation::Retract && unit == [0; 8] {
-                        write!(out, "\t{name}\t-")
-                    } else {
-                        write!(out, "\t{name}\t{}", ascii_trimmed(&unit)?)
-                    }
+                    handoff::entry_text(out, operation, unit)?
                 }
+                FlightOperation::HandoffFromFeed {
+                    operation,
+                    from,
+                    to,
+                } => handoff::feed_text(out, operation, from, to)?,
                 FlightOperation::HandoffByKey { .. } | FlightOperation::DoubtByKey { .. } => {
                     return Err(AdapterError::UnsupportedEvent);
                 }
@@ -3920,6 +3892,7 @@ mod tests {
     use super::test_support::{adapt_no_baro_rows, sfdps_short_codes_adaptation};
     use super::*;
     use oa_adsb::{encode_payload, F_STALE};
+    use oa_flight::{OP_HO_ACCEPT, OP_HO_INITIATE, OP_HO_TAKE, OP_HO_UPDATE};
 
     /// One SFDPS message of a flight (centre ZXX, address ABCDEF), its filed route text `route` and
     /// `extra` elements after the aircraft description, adapted as a recorded frame.
@@ -4031,23 +4004,24 @@ mod tests {
         assert_eq!(with.counts.unbound_flight_updates, unbound as u64);
     }
 
-    // Derivation: a handoff failure names no unit and has no normalized operation, so its row is
-    // refused whole for a route or altitude it cannot qualify, once, and put in quarantine under
-    // that reason. An altitude form and a retraction no longer are such operations (row w5-03,
-    // the tests below): the rest of their row is applied.
-    // REQ: OA-FLT-073
+    // Derivation: a handoff failure names no unit and is carried as the feed's step, so its row
+    // is applied: nothing is put in quarantine and the route text beside it is kept.
+    // REQ: OA-FLT-073, OA-FLT-088
     #[test]
-    fn a_row_with_an_operation_that_has_no_normalized_form_is_quarantined_for_its_route_or_altitude(
-    ) {
+    fn a_row_with_a_handoff_failure_is_applied_and_keeps_its_route() {
+        use crate::input::{FlightOperation, HandoffOperation};
         let failure = r#"<enRoute><boundaryCrossings><handoff event="FAILURE"/></boundaryCrossings></enRoute>"#;
-        let refused = adapt_sfdps_message("KAAA..FIXA..KBBB", failure);
-        assert_eq!(refused.counts.sfdps_rows_refused, 1);
-        assert_eq!(refused.quarantine.len(), 1);
-        assert_eq!(
-            refused.quarantine[0].event.reasons.0,
-            REASON_ALTITUDE_ROUTE_INVALID
-        );
-        assert!(filed_routes(&refused).is_empty());
+        let carried = adapt_sfdps_message("KAAA..FIXA..KBBB", failure);
+        assert_eq!(carried.counts.sfdps_rows_refused, 0);
+        assert!(carried.quarantine.is_empty());
+        assert_eq!(filed_routes(&carried).len(), 1);
+        assert!(carried.events.iter().any(|event| matches!(
+            event.kind,
+            EventKind::Flight(FlightOperation::HandoffFromFeed {
+                operation: HandoffOperation::Fail,
+                ..
+            })
+        )));
     }
 
     // Derivation: an assigned altitude of the VFR on top plus form is carried in the form the
@@ -4113,9 +4087,10 @@ mod tests {
         assert_eq!(adapted.counts.sfdps_rows_refused, 0);
         assert!(adapted.events.iter().any(|event| matches!(
             event.kind,
-            EventKind::Flight(FlightOperation::Handoff {
+            EventKind::Flight(FlightOperation::HandoffFromFeed {
                 operation: HandoffOperation::Retract,
-                unit: [0, 0, 0, 0, 0, 0, 0, 0]
+                from: [0, 0, 0, 0, 0, 0, 0, 0],
+                to: [0, 0, 0, 0, 0, 0, 0, 0]
             })
         )));
         // The row survives the OA-RS text, with the retraction's unit as `-`.
@@ -4126,7 +4101,7 @@ mod tests {
             .filter(|event| event.source == SourceKind::Flight)
             .collect();
         let rows = serialize_recorded_events(&flight_events).unwrap();
-        assert!(rows.contains("HO_RETRACT\t-"));
+        assert!(rows.contains("HO_FEED\tRETRACT\t-\t-"));
         let mut reparsed = Vec::new();
         for row in rows.split_terminator('\n').skip(1) {
             reparsed.push(crate::input::parse_event_line(row).unwrap());
@@ -4627,10 +4602,10 @@ mod tests {
             ))
         );
         let initiation = normalized_flight_operation(NormalizedFlightOperationInput {
-            kind: OP_HO_INITIATE,
+            kind: oa_flight::OP_HO_FEED,
             alt: Alt::default(),
             plan_id: [0; 12],
-            state: 0,
+            state: OP_HO_INITIATE,
             unit_a: *b"FROM    ",
             unit_b: *b"TO      ",
             address: 0,
@@ -4644,9 +4619,10 @@ mod tests {
         assert_eq!(
             initiation,
             Some((
-                FlightOperation::Handoff {
+                FlightOperation::HandoffFromFeed {
                     operation: crate::input::HandoffOperation::Offer,
-                    unit: *b"TO      "
+                    from: *b"FROM    ",
+                    to: *b"TO      "
                 },
                 0
             ))
@@ -4654,19 +4630,19 @@ mod tests {
     }
 
     // Derivation: the SFDPS handoff units are a unit code and a sector code in eight bytes, with a
-    // zero between the parts, as the controlling unit is. The four operations that name the
-    // receiving or accepting unit map to an offer, an update, an acceptance and a take with that
-    // unit; a unit with a byte after a zero inside a part, or none at all, maps to nothing; a
-    // retraction, a failure and a request have no normalized form.
-    // REQ: OA-FLT-018
+    // zero between the parts, as the controlling unit is. A feed step maps with the units named; a
+    // step that names a receiving or accepting unit maps to nothing without one that is usable; a
+    // retraction and a failure name none; a step of the entry rules and a request have no
+    // normalized form.
+    // REQ: OA-FLT-018, OA-FLT-088
     #[test]
     fn handoff_operations_map_with_a_unit_code_and_sector_unit_and_the_rest_stay_unsupported() {
         use crate::input::{FlightOperation, HandoffOperation};
-        let input = |kind, unit_b: [u8; 8]| NormalizedFlightOperationInput {
+        let input = |kind, state, unit_b: [u8; 8]| NormalizedFlightOperationInput {
             kind,
             alt: Alt::default(),
             plan_id: [0; 12],
-            state: 0,
+            state,
             unit_a: [0; 8],
             unit_b,
             address: 0,
@@ -4677,53 +4653,52 @@ mod tests {
             aircraft_type: [0; 4],
             beacon: 0,
         };
-        let unit = *b"ZJX\0";
+        let feed = |operation, to| {
+            Some((
+                FlightOperation::HandoffFromFeed {
+                    operation,
+                    from: [0; 8],
+                    to,
+                },
+                0,
+            ))
+        };
         let mut with_sector = [0u8; 8];
-        with_sector[..4].copy_from_slice(&unit);
+        with_sector[..4].copy_from_slice(b"ZJX\0");
         with_sector[4..6].copy_from_slice(b"05");
-        for (kind, operation) in [
+        for (step, operation) in [
             (OP_HO_INITIATE, HandoffOperation::Offer),
             (OP_HO_UPDATE, HandoffOperation::Update),
             (OP_HO_ACCEPT, HandoffOperation::Accept),
             (OP_HO_TAKE, HandoffOperation::Take),
         ] {
-            assert_eq!(
-                normalized_flight_operation(input(kind, with_sector)),
-                Some((
-                    FlightOperation::Handoff {
-                        operation,
-                        unit: with_sector
-                    },
-                    0
-                )),
-                "{kind}"
-            );
-            assert_eq!(normalized_flight_operation(input(kind, [0; 8])), None);
+            let map = |unit| normalized_flight_operation(input(oa_flight::OP_HO_FEED, step, unit));
+            assert_eq!(map(with_sector), feed(operation, with_sector), "{step}");
+            assert_eq!(map([0; 8]), None);
             let mut broken = with_sector;
             broken[6] = b'X';
             broken[5] = 0;
-            assert_eq!(normalized_flight_operation(input(kind, broken)), None);
-        }
-        // Derivation: a failure and a request have no normalized operation, with a unit named or
-        // not, so each gives `None` and the adapter then counts the kind as unsupported (a request
-        // no longer refuses its row; a failure still does). A retraction names no unit and maps to
-        // a retraction whatever unit the row carries (row w5-03).
-        for kind in [oa_flight::OP_HO_FAIL, oa_flight::OP_REQUEST] {
-            assert_eq!(normalized_flight_operation(input(kind, with_sector)), None);
-            assert_eq!(normalized_flight_operation(input(kind, [0; 8])), None);
-        }
-        for unit in [with_sector, [0; 8]] {
+            assert_eq!(map(broken), None);
             assert_eq!(
-                normalized_flight_operation(input(oa_flight::OP_HO_RETRACT, unit)),
-                Some((
-                    FlightOperation::Handoff {
-                        operation: HandoffOperation::Retract,
-                        unit: [0; 8]
-                    },
-                    0
-                ))
+                normalized_flight_operation(input(step, 0, with_sector)),
+                None
             );
         }
+        for (step, operation) in [
+            (oa_flight::OP_HO_RETRACT, HandoffOperation::Retract),
+            (oa_flight::OP_HO_FAIL, HandoffOperation::Fail),
+        ] {
+            for unit in [with_sector, [0; 8]] {
+                assert_eq!(
+                    normalized_flight_operation(input(oa_flight::OP_HO_FEED, step, unit)),
+                    feed(operation, [0; 8])
+                );
+            }
+        }
+        assert_eq!(
+            normalized_flight_operation(input(oa_flight::OP_REQUEST, 0, with_sector)),
+            None
+        );
     }
 
     // REQ: OA-FLT-045

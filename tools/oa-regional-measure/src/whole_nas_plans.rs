@@ -74,6 +74,7 @@ impl PlanTally {
                 self.flight_events = self.flight_events.saturating_add(1);
                 match kind {
                     EventKind::Flight(FlightOperation::Handoff { .. })
+                    | EventKind::Flight(FlightOperation::HandoffFromFeed { .. })
                     | EventKind::Flight(FlightOperation::HandoffByKey { .. }) => {
                         self.handoff_events = self.handoff_events.saturating_add(1);
                     }

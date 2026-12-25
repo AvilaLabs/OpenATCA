@@ -35,9 +35,28 @@
 - **OA-FLT-009** An aircraft address held by two live flights, and a callsign, departure and arrival held by two live flights,
   are each listed as a conflict naming both; both flights stay in the table; the address lookup returns the latest claimant and
   a flight whose plans ended is no conflict.
-- **OA-FLT-010** A handoff is offered, optionally updated, accepted and completed when the owner becomes the accepting unit, or
-  is retracted, fails or ends in the accepting unit taking control; an offer does not move the owner; a step with no handoff
-  pending, a second offer while one is pending, and an update or a different acceptance after acceptance are refused.
+- **OA-FLT-010** A handoff entered as steps is offered, optionally updated, accepted and completed when the owner becomes the
+  accepting unit, or is retracted, fails or ends in the accepting unit taking control; an offer does not move the owner; a step
+  with no handoff pending, a second offer while one is pending, and an update or a different acceptance after acceptance are
+  refused. A handoff event of the feed is not an entry (OA-FLT-088).
+- **OA-FLT-088** A handoff event of the SFDPS feed says what has already happened, so it sets the handoff by an operation of its
+  own (`FlightOperation::HandoffFromFeed`, `OP_HO_FEED`), where a refusal under OA-FLT-010 would only leave the record wrong.
+  - **Offer.** Offered to the unit named, from the unit named, else the owner, else unknown (shown as an unknown owner is);
+    what was pending is replaced.
+  - **Update.** The unit offered to changes. With nothing pending, or after an acceptance, it is an offer.
+  - **Acceptance.** Accepted by the unit named, which is also the unit the record then holds as offered to, whoever it was
+    offered to and with or without a handoff pending. When that unit is already the owner the handoff is over.
+  - **Retraction and failure.** Nothing is pending. With nothing pending they are refused and counted.
+  - **Take of control.** Nothing is pending and the unit named is the owner. No other step moves the owner.
+  - **Time.** An event older than the handoff held is stale. At one time a later step (offer, update, acceptance, end)
+    replaces an earlier one of the feed; any other change at that time is refused.
+  - **An entry's handoff.** While a handoff an entry offered or accepted is pending, a feed event does what an entry of its
+    step does and no more, and a failure does nothing. The flight's record marks which of the two made the handoff, and an
+    entry that accepts an offer of the feed makes it an entry's.
+  - **Count.** Each event applied where the entry rules would have refused it is counted by kind
+    (`FEED_HANDOFF_BREAKS`, in the driver's report).
+  - **Limit.** The record holds one handoff a flight, and an event it has no unit for (an offer, update, acceptance or take
+    that names none, or names `???`) sets nothing and marks the handoff in doubt.
 - **OA-FLT-011** A change older than the value a field holds is refused as stale and one at the same time with another value is
   refused (the earlier stays); an older restatement of the held value is no error; the rule holds for altitudes, the plan state
   and ownership.
@@ -499,13 +518,14 @@ wording therefore stay ours, and a source found in one of those documents replac
     and leaving the next point not joined. A filed first or last fix that ends several procedures is that fix and chooses none.
   - **A row with an operation the normalizer has no form for** (row w5-03). A row is refused whole, once, and put in
     quarantine under the altitude-or-route reason only for an operation with no normalized form that the table cannot
-    hold: a handoff failure. An assigned altitude of the VFR on top plus, VFR or block form is carried in the form the
+    hold. A handoff event is none: a failure is carried as the feed's step (OA-FLT-088). An assigned altitude of the VFR on top plus, VFR or block form is carried in the form the
     flight table holds (`AssignAltitudeForm`); an assigned altitude at a fix, which the normalized row cannot name the fix
     of, and an interim altitude of any form but one altitude, are marked not carried (`AltitudeFormNotCarried`): the
     field is read as no altitude (the cleared form, never a value) and marked in doubt, and the rest of the row is
     applied. A handoff retraction is applied as a retraction (it names no unit). Before this, any such operation refused
     its row and the flight lost its plan, owner and handoff. Tests `a_row_with_an_altitude_form_is_applied_and_the_altitude_is_carried_or_marked_not_carried`,
-    `a_handoff_retraction_is_applied_as_a_retraction_and_its_row_is_kept`, `an_altitude_form_is_held_as_it_is_or_marked_not_carried_and_never_given_a_value`.
+    `a_handoff_retraction_is_applied_as_a_retraction_and_its_row_is_kept`, `a_row_with_a_handoff_failure_is_applied_and_keeps_its_route`,
+    `an_altitude_form_is_held_as_it_is_or_marked_not_carried_and_never_given_a_value`.
   - **A name with several candidates and no route context** takes the candidate nearest the previous resolved point (the
     departure airport for the first) by geodesic distance (WGS84, `oa-geo`), and the choice, its token, candidate count and
     distance are returned as evidence; two candidates whose distances differ by under 1 NM (1,852 m) refuse the route as

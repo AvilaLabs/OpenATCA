@@ -101,8 +101,8 @@ id = "HZ-CA-002"
 [[hazard]]
 id = "HZ-COORDINATION-001"
   [[hazard.indicator]]
-  means = "Coordination messages refused at the flight driver: wrong source, order, time or unknown flight."
-  names = ["adapter_refusals", "source_mismatch_refusals", "event_order_refusals", "invalid_timestamps", "future_snapshot_refusals", "unknown_flight_queries", "owner_change_requires_take"]
+  means = "Coordination messages refused at the flight driver (wrong source, order, time or unknown flight), and handoff events of the feed applied where the entry rules would have refused them."
+  names = ["feed_handoff_breaks", "adapter_refusals", "source_mismatch_refusals", "event_order_refusals", "invalid_timestamps", "future_snapshot_refusals", "unknown_flight_queries", "owner_change_requires_take"]
   kind = "field"
   file = "tools/oa-regional-session/src/flight.rs"
   target = "Rate per hour alarmed against the first field quarter; no figure yet."

@@ -111,6 +111,124 @@ fn a_retraction_that_names_no_unit_is_not_refused_and_ends_the_offer() {
     assert_eq!(view.handoff_state, HO_NONE);
 }
 
+const OWNER_UNIT: [u8; 8] = *b"ZAU12\0\0\0";
+const OFFERED: [u8; 8] = *b"ZMP34\0\0\0";
+const OTHER: [u8; 8] = *b"ZKC56\0\0\0";
+
+/// A driver holding one active flight owned by `OWNER_UNIT`, and the maker of its events.
+fn flight_of_owner_unit() -> (
+    oa_regional_session::flight::FlightDriver,
+    impl Fn(FlightOperation, i64) -> NormalizedEvent,
+) {
+    let gufi = 0x0102_0304_0506_0708_090a_0b0c_0d0e_0f11;
+    let mut table = driver(4, 16, 16);
+    for event in active_plan(gufi, ADDRESS, 100, 1) {
+        apply(&mut table, event);
+    }
+    let event = move |operation, time_ms: i64| {
+        flight_event(gufi, ADDRESS, time_ms, time_ms.unsigned_abs(), operation)
+    };
+    let owner = FlightOperation::SetOwner { unit: OWNER_UNIT };
+    apply(&mut table, event(owner, 102));
+    (table, event)
+}
+
+fn entered(operation: HandoffOperation, unit: [u8; 8]) -> FlightOperation {
+    FlightOperation::Handoff { operation, unit }
+}
+
+fn fed(operation: HandoffOperation, to: [u8; 8]) -> FlightOperation {
+    FlightOperation::HandoffFromFeed {
+        operation,
+        from: [0; 8],
+        to,
+    }
+}
+
+// Derivation: a log written before the feed had an operation of its own holds the entries'
+// operation, which keeps the entry rules: a second offer is refused.
+// REQ: OA-FLT-010, OA-FLT-088
+#[test]
+fn the_old_handoff_operation_of_an_earlier_log_keeps_the_entry_rules() {
+    let (mut table, event) = flight_of_owner_unit();
+    apply(
+        &mut table,
+        event(entered(HandoffOperation::Offer, OFFERED), 103),
+    );
+    let second = apply(
+        &mut table,
+        event(entered(HandoffOperation::Offer, OTHER), 104),
+    );
+    assert_eq!(
+        second.operation,
+        Some(oa_flight::Outcome::Refused(oa_flight::R_HANDOFF_PENDING))
+    );
+}
+
+// REQ: OA-FLT-088
+#[test]
+fn a_feed_event_does_to_an_entrys_handoff_only_what_an_entry_of_its_step_does() {
+    let (mut table, event) = flight_of_owner_unit();
+    apply(
+        &mut table,
+        event(entered(HandoffOperation::Offer, OFFERED), 103),
+    );
+    let accept = event(fed(HandoffOperation::Accept, OTHER), 104);
+    let refusal = Some(AdapterRefusal::AcceptingUnitIsNotOfferedTarget);
+    assert_eq!(flight_stage_adapter_refusal(&table, &accept), refusal);
+    assert_eq!(apply(&mut table, accept).adapter_refusal, refusal);
+    let failure = event(fed(HandoffOperation::Fail, [0; 8]), 105);
+    assert_eq!(
+        apply(&mut table, failure).adapter_refusal,
+        Some(AdapterRefusal::FailingUnitIsNotOfferingOwner)
+    );
+    let second = apply(&mut table, event(fed(HandoffOperation::Offer, OTHER), 106));
+    assert_eq!(
+        second.operation,
+        Some(oa_flight::Outcome::Refused(oa_flight::R_HANDOFF_PENDING))
+    );
+    apply(
+        &mut table,
+        event(fed(HandoffOperation::Accept, OFFERED), 107),
+    );
+    let view = flight_view_for_gufi(
+        &mut table,
+        0x0102_0304_0506_0708_090a_0b0c_0d0e_0f11,
+        CENTRE,
+        107,
+    )
+    .expect("view is available");
+    assert_eq!(
+        (view.handoff_state, view.handoff_accepted_by),
+        (HO_ACCEPTED, OFFERED)
+    );
+    assert_eq!(flight_driver_report(&table).feed_handoff_breaks, [0; 7]);
+}
+
+// REQ: OA-FLT-088
+#[test]
+fn feed_events_the_entry_rules_would_refuse_are_applied_and_counted_by_kind() {
+    let (mut table, event) = flight_of_owner_unit();
+    let steps = [
+        (HandoffOperation::Update, OFFERED),
+        (HandoffOperation::Offer, OTHER),
+        (HandoffOperation::Accept, OFFERED),
+        (HandoffOperation::Update, OTHER),
+        (HandoffOperation::Retract, [0; 8]),
+        (HandoffOperation::Accept, OFFERED),
+        (HandoffOperation::Take, OTHER),
+        (HandoffOperation::Take, OFFERED),
+    ];
+    for (i, (step, to)) in (103..).zip(steps) {
+        let outcome = apply(&mut table, event(fed(step, to), i));
+        assert_eq!(outcome.operation, Some(oa_flight::Outcome::Applied), "{i}");
+    }
+    assert_eq!(
+        flight_driver_report(&table).feed_handoff_breaks,
+        [1, 1, 1, 1, 1, 1, 1]
+    );
+}
+
 // REQ: OA-REG-001
 #[test]
 fn actual_flight_operations_amend_clear_and_transfer_only_on_take() {

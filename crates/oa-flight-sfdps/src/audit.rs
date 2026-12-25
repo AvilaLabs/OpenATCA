@@ -500,7 +500,7 @@ mod counter_tests {
             inputs: Vec::new(),
             sink: &mut sink,
         };
-        assert_eq!(usize::from(OP_BEACON) + 1, OP_COUNT);
+        assert_eq!(usize::from(oa_flight::OP_HO_FEED) + 1, OP_COUNT);
         audit_emit(&mut audit, op(Outcome::Applied, OP_TYPE)).unwrap();
         audit_emit(&mut audit, op(Outcome::Refused(2), OP_TYPE)).unwrap();
         assert_eq!(audit.stats.operations_applied[usize::from(OP_TYPE)], 1);

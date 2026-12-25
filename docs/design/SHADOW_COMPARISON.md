@@ -79,14 +79,12 @@ between reports), outside radar cover (a 1 degree cell with fewer than 100 refer
 | callsign not in the SFDPS capture | the STARS plan has no GUFI in the capture and no flight of that callsign | the capture of the other feed lacks it |
 | plan carries no Mode S address in the feed | the SFDPS plan has no `aircraftAddress` | the session joins plan and track by address only (OA-REG-002) |
 | feed message out of order | an SFDPS message older than one already received for the field, of the session's own centre's copy | the record keeps the newer value by design |
-| event before the run began | an acceptance with no earlier initiation or update of the flight, in any centre's copy, naming the accepting unit as the receiving one | the run does not hold the offer |
+| no offer naming the unit was published | an acceptance with no earlier initiation or update of the flight, in any centre's copy, naming the accepting unit as the receiving one; another step with no earlier initiation at all | the feed published no offer the step could follow |
 | the offer is in another centre's copy of the flight | the offer of the handoff is in a copy of the flight of a centre other than ZJX and in none of ZJX's, and ours holds no handoff | the session keeps ZJX's copy only, by design; SFDPS carries each centre's copy and the handoff events fall on either |
 | field malformed | the decoder refused the field (our record carries the doubt bit) | a property of the input |
 | altitude form not compared | an at-fix altitude, which the record does not hold as a number | a known limit of this tool |
-| a message of the flight carries a handoff failure | the message has a handoff failure, which names no unit and has no normalized form, so its row was refused whole | the only operation the normalizer still refuses a row for (OA-FLT-073, as amended for row w5-03: an altitude of any form and a retraction are applied) |
 | reference track angle off the aircraft's own | the aircraft's own ADS-B track (within 5 s) is more than 15 degrees from the reference angle and within 15 degrees of ours, the speeds agree, position agrees, and the record has our track's address | the aircraft's own report is independent of both trackers; the address is required because a record set against the nearest track has no aircraft of its own, and the arbiter would be ours by construction |
 | plan completed, cancelled or dropped on first sight | every ZJX message of a flight not held ends the plan; applied to the held-flight figure and to each sample of such a flight | the table refuses `complete`, `cancel`, `drop` for a flight it does not hold (277 drops, 14 completions, 5 cancellations on 12 Dec) |
-| acceptance by a unit other than the offered one | ours is still offered and the acceptance names a unit other than the one offered to | the driver refuses an acceptance by another unit (324 on 12 Dec before the fixes, 36 after) |
 
 The first look at the differences of the 24 Nov hour changed this list three times (the zero record, the ceiling and
 the zero assigned altitude). This pass changed it again, at the coordinator's review and after the traces below: the
@@ -234,7 +232,7 @@ compared. The disagreement was real. Added to the run report: the flight driver'
   block plan carries the plan, the owner and the handoff too, so it is refused as a whole: 11 flights of 12 Dec never
   reach the table, and every field the other rows of a flight carried is wrong for as long as they are refused (1,785
   assigned, 8,049 owner and 1,994 status samples on 12 Dec). The normalizer reported 103,370 refused rows in that hour.
-  This is a stated rule (OA-FLT-073, test `a_row_with_an_operation_that_has_no_normalized_form_is_quarantined_...`), so it was
+  This is a stated rule (OA-FLT-073, and a test of the day), so it was
   a class and a decision for the owners, who decided to map the forms the table holds (third pass, below). The other 24 of the 35 unheld
   flights on 12 Dec: 20 end on first sight (class), 4 unexplained.
 
@@ -437,6 +435,14 @@ and our record never showed it offered or accepted. The one added is an acceptan
 The four rules above are owners' decisions and were not changed. In the replay, taking the transferring unit when there
 is no owner would make 101 more events agree, taking an offer from an update 55, completing on an onward offer 15 and
 letting a newer offer replace a pending one 11; all four together 180.
+
+## The feed's handoff events set the handoff
+
+A handoff event of the feed now sets the handoff by an operation of its own (OA-FLT-088), so the two classes of the
+session's refusals above are gone, and the tool counts what a sector would miss: completed handoffs and published offers
+the record never showed (OA-MEAS-007). SFDPS is the input of the session here, so those figures show that every handoff
+of the feed is carried faithfully, and are no independent agreement. The figures of the passes above are of the rules of
+their day.
 
 ## Remaining unexplained, and why
 

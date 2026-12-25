@@ -1,6 +1,7 @@
 //! Applying one operation to the table: the lifecycle state machine, the field rules, the lag.
 //! Core (pure).
 
+use crate::feed::feed_handoff_op;
 use crate::table::{
     flight_add, flight_is_live, index_address, index_tfms, slot_of_key, tfms_complete,
     unindex_address, unindex_tfms,
@@ -13,12 +14,12 @@ use crate::types::{
     F_ADDRESS, F_ASSIGNED, F_BEACON, F_HANDOFF, F_IDENTITY, F_INTERIM, F_LIVE, F_OWNER,
     F_REQUESTED, F_TYPE, HO_ACCEPTED, HO_NONE, HO_OFFERED, KEY_GUFI, KEY_TFMS, LIVE_STEP_MS,
     MAX_VIEWS, OP_ADDRESS, OP_ASSIGN, OP_BEACON, OP_CANCEL, OP_COMPLETE, OP_COUNT, OP_DEPART,
-    OP_DOUBT, OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE, OP_HO_RETRACT, OP_HO_TAKE,
-    OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM, OP_LIVE, OP_OWNER, OP_REQUEST, OP_SET_PLAN, OP_TYPE,
-    R_BAD_KEY, R_BAD_TIME, R_BAD_TRANSITION, R_BAD_VALUE, R_COUNT, R_HANDOFF_PENDING, R_NO_HANDOFF,
-    R_NO_VIEW, R_SAME_STAMP_DIFFERENT, R_STALE, R_TABLE_FULL, R_TERMINAL, R_UNKNOWN_FLIGHT,
-    R_VIEWS_FULL, ST_ACTIVE, ST_CANCELLED, ST_COMPLETED, ST_DEPARTED, ST_DROPPED, ST_NONE,
-    ST_PROPOSED,
+    OP_DOUBT, OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_FEED, OP_HO_INITIATE, OP_HO_RETRACT,
+    OP_HO_TAKE, OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM, OP_LIVE, OP_OWNER, OP_REQUEST, OP_SET_PLAN,
+    OP_TYPE, R_BAD_KEY, R_BAD_TIME, R_BAD_TRANSITION, R_BAD_VALUE, R_COUNT, R_HANDOFF_PENDING,
+    R_NO_HANDOFF, R_NO_VIEW, R_SAME_STAMP_DIFFERENT, R_STALE, R_TABLE_FULL, R_TERMINAL,
+    R_UNKNOWN_FLIGHT, R_VIEWS_FULL, ST_ACTIVE, ST_CANCELLED, ST_COMPLETED, ST_DEPARTED, ST_DROPPED,
+    ST_NONE, ST_PROPOSED,
 };
 
 /// An operation of this kind on this flight at these times, every other part blank.
@@ -175,7 +176,7 @@ fn alt_ok(a: &Alt, allowed: &[u8]) -> bool {
 }
 
 /// What a field-change attempt found.
-enum Gate {
+pub(crate) enum Gate {
     /// The value is what the record holds.
     Same,
     /// The change may be applied.
@@ -188,7 +189,7 @@ enum Gate {
 /// refused (the earlier stays), unless the earlier change came from the same message: the
 /// operations of one message share its time and a shared stamp (a plan made active and then
 /// departed, an owner and the handoff it ends), so they are not a tie.
-fn gate(stamp: &Stamp, ts_ms: i64, msg: u64, same: bool) -> Gate {
+pub(crate) fn gate(stamp: &Stamp, ts_ms: i64, msg: u64, same: bool) -> Gate {
     if same {
         return Gate::Same;
     }
@@ -301,6 +302,7 @@ fn apply_at(t: &mut FlightTable, op: &Op, avail: i64) -> Outcome {
         OP_HO_INITIATE | OP_HO_UPDATE | OP_HO_ACCEPT | OP_HO_RETRACT | OP_HO_FAIL | OP_HO_TAKE => {
             handoff_op(t, slot, op, avail)
         }
+        OP_HO_FEED => feed_handoff_op(t, slot, op, avail),
         OP_ADDRESS => address_op(t, slot, op, avail),
         OP_IDENTITY => identity_op(t, slot, op, avail),
         OP_TYPE => type_op(t, slot, op, avail),
@@ -314,7 +316,11 @@ fn apply_at(t: &mut FlightTable, op: &Op, avail: i64) -> Outcome {
             if let Some(g) = t.flights.get_mut(slot as usize) {
                 g.last_avail_ms = avail;
                 // A valid value for a field (restated or new) ends the doubt about it.
-                g.doubt &= !doubt_cleared_by(op.kind);
+                g.doubt &= !doubt_cleared_by(if op.kind == OP_HO_FEED {
+                    op.state
+                } else {
+                    op.kind
+                });
                 if changed {
                     g.ops_applied = g.ops_applied.saturating_add(1);
                 }
@@ -351,7 +357,7 @@ fn view_state(f: &Flight, centre: &[u8; 4]) -> u8 {
         .map_or(ST_NONE, |v| v.state)
 }
 
-fn stamp_of(op: &Op, avail: i64) -> Stamp {
+pub(crate) fn stamp_of(op: &Op, avail: i64) -> Stamp {
     Stamp {
         ts_ms: op.ts_ms,
         avail_ms: avail,
@@ -565,6 +571,7 @@ fn clear_handoff(g: &mut Flight, stamp: Stamp) {
     g.ho_from = [0; 8];
     g.ho_to = [0; 8];
     g.ho_accepted_by = [0; 8];
+    g.ho_fed = 0;
     if let Some(s) = g.stamps.get_mut(F_HANDOFF) {
         *s = stamp;
     }
@@ -657,6 +664,7 @@ fn handoff_op(t: &mut FlightTable, slot: u32, op: &Op, avail: i64) -> Result<boo
     }
     if let Some(g) = t.flights.get_mut(slot as usize) {
         (g.ho_state, g.ho_from, g.ho_to, g.ho_accepted_by) = ho;
+        g.ho_fed = 0;
         if let Some(s) = g.stamps.get_mut(F_HANDOFF) {
             *s = stamp;
         }

@@ -186,7 +186,49 @@ fn op_slot(op: &FlightOperation) -> usize {
         FlightOperation::AltitudeFormNotCarried { .. } => 22,
         FlightOperation::SetOwnerFromFeed { .. } => 23,
         FlightOperation::DoubtByKey { .. } => 24,
+        FlightOperation::HandoffFromFeed { .. } => 25,
     }
+}
+
+/// Each handoff operation in its three flight forms: entered, keyed and of the feed.
+fn handoff_rows() -> Vec<(FlightOperation, Vec<u8>)> {
+    let mut rows = Vec::new();
+    for (operation, tag) in HANDOFFS {
+        rows.push((
+            FlightOperation::Handoff {
+                operation,
+                unit: seq(140),
+            },
+            B::default().u8(16).u8(tag).raw(&seq::<8>(140)).done(),
+        ));
+        rows.push((
+            FlightOperation::HandoffByKey {
+                key: key(),
+                operation,
+                from_unit: seq(150),
+                to_unit: seq(160),
+            },
+            key_b(B::default().u8(17))
+                .u8(tag)
+                .raw(&seq::<8>(150))
+                .raw(&seq::<8>(160))
+                .done(),
+        ));
+        rows.push((
+            FlightOperation::HandoffFromFeed {
+                operation,
+                from: seq(190),
+                to: seq(200),
+            },
+            B::default()
+                .u8(25)
+                .u8(tag)
+                .raw(&seq::<8>(190))
+                .raw(&seq::<8>(200))
+                .done(),
+        ));
+    }
+    rows
 }
 
 fn flight_ops() -> Vec<(FlightOperation, Vec<u8>)> {
@@ -303,28 +345,7 @@ fn flight_ops() -> Vec<(FlightOperation, Vec<u8>)> {
                 .done(),
         ),
     ];
-    for (operation, tag) in HANDOFFS {
-        rows.push((
-            FlightOperation::Handoff {
-                operation,
-                unit: seq(140),
-            },
-            B::default().u8(16).u8(tag).raw(&seq::<8>(140)).done(),
-        ));
-        rows.push((
-            FlightOperation::HandoffByKey {
-                key: key(),
-                operation,
-                from_unit: seq(150),
-                to_unit: seq(160),
-            },
-            key_b(B::default().u8(17))
-                .u8(tag)
-                .raw(&seq::<8>(150))
-                .raw(&seq::<8>(160))
-                .done(),
-        ));
-    }
+    rows.extend(handoff_rows());
     for stands in [true, false] {
         rows.push((
             FlightOperation::DoubtByKey {
@@ -356,7 +377,7 @@ fn every_flight_operation_and_handoff_operation_has_its_exact_bytes() {
         rows.iter()
             .map(|(op, _)| op_slot(op))
             .collect::<BTreeSet<_>>(),
-        (0..25).collect()
+        (0..26).collect()
     );
     for (op, bytes) in &rows {
         let framed = B::default().u8(3).raw(bytes).done();
@@ -763,9 +784,9 @@ fn unknown_tags_and_bad_flags_are_refused_with_their_names() {
         CodecError::UnknownTag("emergency status", 8),
     );
     refuses(
-        &at(&[3, 25]),
+        &at(&[3, 26]),
         decode_event,
-        CodecError::UnknownTag("flight operation", 25),
+        CodecError::UnknownTag("flight operation", 26),
     );
     refuses(
         &at(&[3, 16, 6]),

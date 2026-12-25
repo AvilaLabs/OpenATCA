@@ -43,6 +43,7 @@ pub mod whole_nas_commands;
 pub mod whole_nas_days;
 #[cfg(test)]
 mod whole_nas_days_tests;
+mod whole_nas_driver;
 #[cfg(test)]
 mod whole_nas_empty_tests;
 pub mod whole_nas_frames;

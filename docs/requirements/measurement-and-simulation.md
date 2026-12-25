@@ -1140,17 +1140,20 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   ours is within 20 kt of it (same aircraft by address, or by the nearest track with no contradicting track angle), and a track angle more than 15 degrees from the aircraft's own ADS-B track while ours is within 15 degrees of it and the speeds agree (same aircraft by address only: a record set against the nearest track has no aircraft of its own, and the arbiter would be ours by construction). Of the input: the aircraft on the ground, no ADS-B report
   of the aircraft within 10 s, a hole in the clip, a VFR code 1200 aircraft (STARS tracks few of them), a position in a
   1 degree cell and 5,000 ft altitude band that holds fewer than 100 reference records, a flight of
-  another centre (the session keeps only its own), a callsign not in the SFDPS capture, a feed message older than one already received of the session's own centre's copy (the only copy it keeps), a field the decoder refused, an event whose
-  offer was before the run began, an offer in another centre's copy of the flight, a plan that carries no Mode S address in the feed, and an altitude form that is not
-  compared. Of the session's own rules, each with the driver's count of refusals as evidence in the report: an
-  handoff failure, which the input has no normalized form for, so that the row is refused whole (OA-FLT-073; an
-  altitude of any form and a handoff retraction no longer refuse their row, row w5-03),
-  an acceptance by a unit other than the one offered to, and a plan completed, cancelled or dropped on first sight. A class is added only by an amendment of the page that names why it is about the input or a known limit.
-  Every figure prints what was compared, what agreed, each class's count and the unexplained count. Tests: the class
+  another centre (the session keeps only its own), a callsign not in the SFDPS capture, a feed message older than one already received of the session's own centre's copy (the only copy it keeps), a field the decoder refused, an handoff event
+  for which no offer naming the unit was published, an offer naming the unit that is in another centre's copy of the flight, a plan that carries no Mode S address in the feed, and an altitude form that is not
+  compared. Of the session's own rules, with the driver's count of refusals as evidence in the report: a plan
+  completed, cancelled or dropped on first sight. A class is added only by an amendment of the page that names why it is about the input or a known limit.
+  The handoff events are read as OA-FLT-088 says the record takes them. Two figures say
+  what a sector would miss: the handoffs the session's center completed (an acceptance or a take of control in its own copy,
+  one unit told again inside 60 s counted once) that the record did not show within 30 s as the acceptance or the new owner,
+  and the offers that copy published (initiation or update) that the record did not show within 30 s; each one missed is
+  listed. The SFDPS feed is an input of the session, so these show that its handoffs are carried and are no independent
+  agreement. Every figure prints what was compared, what agreed, each class's count and the unexplained count. Tests: the class
   order and names, a gross difference's class (ground, coasting before ground, a track starting or ending with zero velocity and altitude), an address the session never tracked
   (no ADS-B against unexplained), our tracks found in the reference (by address, by gate, class by code, cover by altitude band),
   another centre's flight counted apart and a flight the session lacks as a difference, an acceptance with no offer in
-  the run, an acceptance by another unit than the offered one, a handoff failure as the refused-row class and a retraction as none, a flight that ended on first sight at the sample, and an angle-only difference settled by the aircraft's own ADS-B track (by address; the arbiter's side counted).
+  the run, completed handoffs and offers the record never showed, a flight that ended on first sight at the sample, and an angle-only difference settled by the aircraft's own ADS-B track (by address; the arbiter's side counted).
 
 - **OA-MEAS-008** Each figure of the shadow comparison says on what basis it was made. `independent`: the reference is
   not an input of the session (STDDS records with `adsb` false against our tracks; the STARS association of a plan

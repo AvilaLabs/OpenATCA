@@ -6,10 +6,12 @@
 pub mod adapter;
 pub mod audit;
 pub mod compat;
+mod feed;
 pub mod replay;
 pub mod timing;
 
 pub use adapter::{norm_callsign, row_ops, row_ops_with_doubt, AdapterStats, MAX_OPS_PER_MESSAGE};
+pub use feed::feed_handoff_ops;
 pub use replay::replay_sfdps_compat_counted;
 pub use replay::{
     decoder_limits, lag_quantile_s, recordings_in, replay_sfdps, replay_sfdps_audited_counted,

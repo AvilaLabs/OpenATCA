@@ -14,5 +14,6 @@ pub mod day_compare;
 pub mod feeds;
 pub mod grade;
 pub mod shadow;
+mod shadow_lost;
 pub mod stdds_extract;
 pub mod tracks_file;

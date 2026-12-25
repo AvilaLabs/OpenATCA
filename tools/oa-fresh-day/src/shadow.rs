@@ -67,13 +67,11 @@ pub enum Class {
     NotInCapture,
     OutOfOrder,
     FieldMalformed,
-    BeforeRun,
+    NoOfferPublished,
     NoAddressInFeed,
     FormNotCompared,
-    RowRefused,
     OfferInOtherCopy,
     EndedOnFirstSight,
-    AcceptRefused,
     Unexplained,
 }
 
@@ -100,20 +98,14 @@ impl Class {
             Class::NotInCapture => "callsign not in the SFDPS capture",
             Class::OutOfOrder => "feed message out of order",
             Class::FieldMalformed => "field malformed in the feed",
-            Class::BeforeRun => "event before the run began",
+            Class::NoOfferPublished => "no offer naming the unit was published",
             Class::NoAddressInFeed => "plan carries no Mode S address in the feed",
             Class::FormNotCompared => "altitude form not compared",
-            Class::RowRefused => {
-                "a message of the flight carries a handoff failure, which has no normalized form: the row refused whole"
-            }
             Class::OfferInOtherCopy => {
                 "the offer is in another centre's copy of the flight, not kept by design"
             }
             Class::EndedOnFirstSight => {
                 "plan completed, cancelled or dropped on first sight, no plan to end"
-            }
-            Class::AcceptRefused => {
-                "acceptance by a unit other than the offered one, refused by the session's handoff rule"
             }
             Class::Unexplained => "unexplained",
         }
@@ -213,7 +205,7 @@ pub struct Report {
 pub const MAX_LISTED: usize = 20_000;
 
 impl Report {
-    fn list(&mut self, d: Difference) {
+    pub(crate) fn list(&mut self, d: Difference) {
         let n = self
             .differences
             .iter()
@@ -1115,13 +1107,6 @@ fn ended(status: u8) -> bool {
     )
 }
 
-/// Whether a message carries an operation the normalizer has no form for (a handoff failure), so
-/// that the row is refused whole (OA-FLT-073). An altitude of any form and a handoff retraction
-/// are carried or applied and do not refuse the row.
-fn no_normalized_form(m: &Eram) -> bool {
-    m.handoff_event == oa_fixm::HANDOFF_FAILURE
-}
-
 /// The flights ERAM published under ZJX and whether the session holds each.
 fn held_figure(flights: &HashMap<u128, Vec<&Eram>>, ours: &Table, report: &mut Report) -> Figure {
     let mut held = Figure::new(
@@ -1138,8 +1123,6 @@ fn held_figure(flights: &HashMap<u128, Vec<&Eram>>, ours: &Table, report: &mut R
         }
         let class = if zjx.iter().all(|m| ended(m.status)) {
             Class::EndedOnFirstSight
-        } else if zjx.iter().all(|m| no_normalized_form(m)) {
-            Class::RowRefused
         } else {
             Class::Unexplained
         };
@@ -1259,10 +1242,6 @@ fn sample_field(
         {
             class = Class::EndedOnFirstSight;
         }
-        // The row of the message was refused whole, so nothing it carried reached the record.
-        if class == Class::Unexplained && no_normalized_form(m) {
-            class = Class::RowRefused;
-        }
         run.fig.differ(class);
         report.list(Difference {
             output: run.fig.output,
@@ -1305,10 +1284,18 @@ pub fn compare_flight_data(rows: &[Eram], ours: &Table, report: &mut Report) {
 /// flight and in none of ZJX's: SFDPS carries each centre's copy of a flight, and the session
 /// keeps ZJX's only.
 fn offer_only_in_other_copy(msgs: &[&Eram], i: usize) -> bool {
+    // The unit the event names: a retraction or a failure names none, and any offer is its own.
+    let unit = msgs.get(i).and_then(|m| match m.handoff_event {
+        oa_fixm::HANDOFF_ACCEPTANCE | oa_fixm::HANDOFF_TAKE_CONTROL => m.accepting,
+        oa_fixm::HANDOFF_INITIATION | oa_fixm::HANDOFF_UPDATE => m.receiving,
+        _ => None,
+    });
     let offers = |own: bool| {
-        msgs.iter()
-            .take(i)
-            .any(|p| p.handoff_event == oa_fixm::HANDOFF_INITIATION && (p.centre == CENTRE) == own)
+        msgs.iter().take(i).any(|p| {
+            p.handoff_event == oa_fixm::HANDOFF_INITIATION
+                && (p.centre == CENTRE) == own
+                && unit.is_none_or(|u| p.receiving == Some(u))
+        })
     };
     offers(false) && !offers(true)
 }
@@ -1322,7 +1309,8 @@ fn handoff_expect(m: &Eram) -> Option<Expect> {
     Some(match m.handoff_event {
         oa_fixm::HANDOFF_INITIATION => (1, u(m.transferring), u(m.receiving), None),
         oa_fixm::HANDOFF_UPDATE => (1, None, u(m.receiving), None),
-        oa_fixm::HANDOFF_ACCEPTANCE => (2, None, None, u(m.accepting)),
+        // The accepting unit is the one the record then holds as offered to (OA-FLT-088).
+        oa_fixm::HANDOFF_ACCEPTANCE => (2, None, u(m.accepting), u(m.accepting)),
         oa_fixm::HANDOFF_RETRACTION | oa_fixm::HANDOFF_FAILURE | oa_fixm::HANDOFF_TAKE_CONTROL => {
             (0, None, None, None)
         }
@@ -1413,20 +1401,12 @@ pub fn compare_handoffs(rows: &[Eram], ours: &Table, report: &mut Report) {
                 continue;
             }
             let class = if before_run && held.is_none_or(|h| h.handoff_state == 0) {
-                Class::BeforeRun
-            } else if no_normalized_form(m) {
-                Class::RowRefused
+                Class::NoOfferPublished
             } else if held.is_none_or(|h| h.handoff_state == 0)
                 && m.handoff_event != oa_fixm::HANDOFF_INITIATION
                 && offer_only_in_other_copy(msgs, i)
             {
                 Class::OfferInOtherCopy
-            } else if m.handoff_event == oa_fixm::HANDOFF_ACCEPTANCE
-                && held.is_some_and(|h| {
-                    h.handoff_state == 1 && accepted.as_ref().is_some_and(|a| *a != h.handoff_to)
-                })
-            {
-                Class::AcceptRefused
             } else {
                 Class::Unexplained
             };
@@ -1462,6 +1442,7 @@ pub fn compare_handoffs(rows: &[Eram], ours: &Table, report: &mut Report) {
         from_differs,
     ));
     report.figures.push(fig);
+    crate::shadow_lost::lost_handoffs(&flights.into_iter().collect(), ours, report);
 }
 
 /// Where the session's flights are looked up for a STARS plan: by the SFDPS GUFI the plan carries
@@ -2264,45 +2245,6 @@ mod tests {
         assert_eq!(f.unexplained(), 1);
     }
 
-    // REQ: OA-MEAS-007
-    #[test]
-    fn an_acceptance_by_a_unit_other_than_the_offered_one_is_the_refusal_class() {
-        let mut acc = eram(200_000, 1);
-        acc.handoff_event = oa_fixm::HANDOFF_ACCEPTANCE;
-        acc.accepting = Some(unit8(b"SSS", b"1N"));
-        let mut init = eram(100_000, 1);
-        init.handoff_event = oa_fixm::HANDOFF_INITIATION;
-        init.receiving = Some(unit8(b"SSS", b"00"));
-        let mut offered = ours_line(101_000, 1, 0, "ZJX/12", 1);
-        offered.handoff_to = "SSS/00".into();
-        let mut report = Report::default();
-        compare_handoffs(&[init, acc], &Table::new(vec![offered]), &mut report);
-        let f = &report.figures[0];
-        assert_eq!((f.compared, f.agree), (2, 1));
-        assert_eq!(f.classes.get(&Class::AcceptRefused), Some(&1));
-        assert_eq!(f.unexplained(), 0);
-    }
-
-    // Derivation: a block altitude is carried by the session and compares as any other; a message
-    // with a handoff failure has no normalized form, so a difference it carries is the refused-row
-    // class, and a handoff retraction is applied and gives no class of its own.
-    // REQ: OA-MEAS-007
-    #[test]
-    fn a_handoff_failure_is_the_refused_row_class_and_a_retraction_is_not() {
-        let table = Table::new(vec![ours_line(1_000, 1, 0, "ZJX/12", 0)]);
-        let mut failure = eram(10_000, 1);
-        failure.controlling = Some(unit8(b"ZJX", b"34"));
-        failure.handoff_event = oa_fixm::HANDOFF_FAILURE;
-        let mut retraction = eram(100_000, 1);
-        retraction.controlling = Some(unit8(b"ZJX", b"56"));
-        retraction.handoff_event = oa_fixm::HANDOFF_RETRACTION;
-        let mut report = Report::default();
-        compare_flight_data(&[failure, retraction], &table, &mut report);
-        let owner = &report.figures[2];
-        assert_eq!(owner.classes.get(&Class::RowRefused), Some(&1));
-        assert_eq!(owner.unexplained(), 1);
-    }
-
     // Derivation: a sample of a flight the table never held, whose ZJX messages all end the plan,
     // is the class of the held-flight figure and not unexplained.
     // REQ: OA-MEAS-007
@@ -2351,7 +2293,7 @@ mod tests {
 
     // REQ: OA-MEAS-007
     #[test]
-    fn an_acceptance_with_no_offer_in_the_run_is_an_event_before_the_run() {
+    fn an_acceptance_with_no_offer_in_the_run_has_that_class() {
         let mut acc = eram(100_000, 1);
         acc.handoff_event = oa_fixm::HANDOFF_ACCEPTANCE;
         acc.accepting = Some(unit8(b"ZTL", b"34"));
@@ -2361,7 +2303,41 @@ mod tests {
             &Table::new(vec![ours_line(1_000, 1, 0, "ZJX/12", 0)]),
             &mut report,
         );
-        assert_eq!(report.figures[0].classes.get(&Class::BeforeRun), Some(&1));
+        assert_eq!(
+            report.figures[0].classes.get(&Class::NoOfferPublished),
+            Some(&1)
+        );
+    }
+
+    // Derivation: a completion the record does not show within 30 s is lost and listed, one told
+    // again inside 60 s is counted once, and an offer the record never held is counted apart.
+    // REQ: OA-MEAS-007
+    #[test]
+    fn completed_handoffs_and_offers_the_record_never_showed_are_counted_and_listed() {
+        let message = |t, event, unit: &[u8; 2]| {
+            let mut m = eram(t, 1);
+            m.handoff_event = event;
+            m.receiving = Some(unit8(b"ZTL", unit));
+            m.accepting = Some(unit8(b"ZTL", unit));
+            m
+        };
+        let rows = [
+            message(100_000, oa_fixm::HANDOFF_INITIATION, b"34"),
+            message(101_000, oa_fixm::HANDOFF_ACCEPTANCE, b"34"),
+            message(102_000, oa_fixm::HANDOFF_TAKE_CONTROL, b"34"),
+            message(300_000, oa_fixm::HANDOFF_ACCEPTANCE, b"56"),
+        ];
+        let table = Table::new(vec![ours_line(101_000, 1, 0, "ZTL/34", 0)]);
+        let mut report = Report::default();
+        compare_handoffs(&rows, &table, &mut report);
+        let (done, offers) = (&report.figures[1], &report.figures[2]);
+        assert_eq!((done.compared, done.agree), (2, 1));
+        assert_eq!((offers.compared, offers.agree), (1, 1));
+        assert_eq!(done.other[0].1, 1);
+        assert!(report
+            .differences
+            .iter()
+            .any(|d| d.output == done.output && d.detail.ends_with("unit ZTL/56")));
     }
 
     // REQ: OA-MEAS-008

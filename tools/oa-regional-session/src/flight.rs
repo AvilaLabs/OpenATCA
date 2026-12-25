@@ -14,8 +14,12 @@ use oa_flight::{
 
 use crate::input::{EventKind, FlightOperation, HandoffOperation, NormalizedEvent, SourceKind};
 
+mod feed_handoff;
+mod refusal;
 mod retire;
 pub(crate) mod state;
+pub use feed_handoff::FEED_HANDOFF_BREAKS;
+use refusal::record_adapter_refusal;
 #[cfg(test)]
 pub(crate) use retire::flight_driver_walk_force;
 pub(crate) use retire::{
@@ -107,7 +111,7 @@ pub struct FlightDriverStats {
 }
 
 /// Complete bounded-flight accounting snapshot, including core log overflow counters.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct FlightDriverReport {
     pub adapter: FlightDriverStats,
     pub flights: usize,
@@ -121,6 +125,9 @@ pub struct FlightDriverReport {
     pub conflicts_logged: usize,
     pub conflicts_unlisted: u64,
     pub retirements_consumed: u64,
+    /// Feed handoff events applied that the entry rules would have refused, by the kinds of
+    /// [`FEED_HANDOFF_BREAKS`].
+    pub feed_handoff_breaks: [u64; 7],
 }
 
 /// Bounded bridge state. The core table and all of its indexes remain encapsulated by this
@@ -128,6 +135,8 @@ pub struct FlightDriverReport {
 pub struct FlightDriver {
     table: FlightTable,
     stats: FlightDriverStats,
+    /// [`FlightDriverReport::feed_handoff_breaks`].
+    feed_breaks: [u64; 7],
     last_receipt_ns: Option<i64>,
     capacity: usize,
     /// The facility's beacon code bank, from the adaptation package; `None` when it ships none,
@@ -259,6 +268,7 @@ pub fn flight_stage_adapter_refusal(
         _ => key_gufi(event.identity.flight_gufi),
     };
     let existing = flight_get(&driver.table, &key);
+    let operation = feed_handoff::as_entry(existing, operation);
     match operation {
         FlightOperation::SetOwner { unit }
             if existing.is_some_and(|flight| owner_change_refused(flight, unit)) =>
@@ -581,6 +591,7 @@ pub fn flight_driver_new_bounded(
     Ok(FlightDriver {
         table,
         stats: FlightDriverStats::default(),
+        feed_breaks: [0; 7],
         last_receipt_ns: None,
         capacity: config.flight_capacity,
         bank: None,
@@ -672,6 +683,7 @@ pub fn flight_driver_report(driver: &FlightDriver) -> FlightDriverReport {
         conflicts_logged: driver.table.conflicts.len(),
         conflicts_unlisted: driver.table.stats.conflicts_unlisted,
         retirements_consumed: driver.stats.retirements_consumed,
+        feed_handoff_breaks: driver.feed_breaks,
     }
 }
 
@@ -795,6 +807,7 @@ fn flight_apply_validated_event(
         _ => key_gufi(event.identity.flight_gufi),
     };
     let existing = flight_get(&driver.table, &key);
+    let operation = feed_handoff::as_entry(existing, operation);
     let (kind, state, plan_id, alt, unit_a, unit_b, address, identity) = match operation {
         FlightOperation::SetPlan { plan_id, status }
         | FlightOperation::SetPlanByKey {
@@ -1023,6 +1036,11 @@ fn flight_apply_validated_event(
             operation: HandoffOperation::Retract,
             ..
         } => (OP_HO_RETRACT, 0, [0; 12], None, [0; 8], [0; 8], None, None),
+        FlightOperation::HandoffFromFeed {
+            operation,
+            from,
+            to,
+        } => feed_handoff::parts(operation, from, to),
         FlightOperation::HandoffByKey {
             operation,
             from_unit,
@@ -1110,6 +1128,7 @@ fn flight_apply_validated_event(
         op.arr = arr;
     }
     let result = flights_apply(&mut driver.table, &op);
+    feed_handoff::count(&mut driver.feed_breaks, existing, operation, result);
     if let FlightOperation::AltitudeFormNotCarried { interim } = operation {
         let mut doubt = op_new(
             OP_DOUBT,
@@ -1223,36 +1242,6 @@ pub fn flight_driver_unplaced(driver: &FlightDriver) -> usize {
 /// The beacon code bank, when one is loaded.
 pub fn flight_driver_bank(driver: &FlightDriver) -> Option<&oa_flight::CodeBank> {
     driver.bank.as_ref()
-}
-
-fn record_adapter_refusal(driver: &mut FlightDriver, reason: AdapterRefusal) -> FlightApplyOutcome {
-    driver.stats.adapter_refusals = driver.stats.adapter_refusals.saturating_add(1);
-    match reason {
-        AdapterRefusal::OwnerChangeRequiresTake => {
-            driver.stats.owner_change_requires_take =
-                driver.stats.owner_change_requires_take.saturating_add(1);
-        }
-        AdapterRefusal::AcceptingUnitIsNotOfferedTarget => {
-            driver.stats.accepting_unit_mismatches =
-                driver.stats.accepting_unit_mismatches.saturating_add(1);
-        }
-        AdapterRefusal::TakingUnitIsNotOfferedTarget => {
-            driver.stats.taking_unit_mismatches =
-                driver.stats.taking_unit_mismatches.saturating_add(1);
-        }
-        AdapterRefusal::OfferRequiresCurrentOwner => {
-            driver.stats.offers_without_owner = driver.stats.offers_without_owner.saturating_add(1);
-        }
-        AdapterRefusal::FailingUnitIsNotOfferingOwner => {
-            driver.stats.failing_unit_mismatches =
-                driver.stats.failing_unit_mismatches.saturating_add(1);
-        }
-    }
-    FlightApplyOutcome {
-        operation: None,
-        adapter_refusal: Some(reason),
-        ignored_non_flight_event: false,
-    }
 }
 
 /// Validates the whole closed receipt batch, including common receipt time, stable source order

@@ -10,8 +10,8 @@ use crate::types::{
     Flight, FlightConfig, FlightError, FlightKey, FlightStats, FlightTable, Removal, View,
     ALT_AT_FIX, ALT_BLOCK, ALT_NIL, ALT_NONE, ALT_SIMPLE, ALT_VFR, ALT_VFR_ON_TOP_PLUS, C_COUNT,
     FLIGHT_FREE, F_COUNT, HO_ACCEPTED, HO_NONE, HO_OFFERED, KEY_FREE, KEY_GUFI, KEY_TFMS,
-    MAX_VIEWS, OP_COUNT, REM_RETIRED, REM_SILENT, R_COUNT, ST_ACTIVE, ST_CANCELLED, ST_COMPLETED,
-    ST_COUNT, ST_DEPARTED, ST_DROPPED, ST_NONE, ST_PROPOSED,
+    MAX_VIEWS, OP_COUNT, OP_HO_INITIATE, OP_HO_TAKE, REM_RETIRED, REM_SILENT, R_COUNT, ST_ACTIVE,
+    ST_CANCELLED, ST_COMPLETED, ST_COUNT, ST_DEPARTED, ST_DROPPED, ST_NONE, ST_PROPOSED,
 };
 
 /// Flights a table may be asked to hold.
@@ -620,6 +620,7 @@ impl Digest {
         self.bytes(&f.ho_from);
         self.bytes(&f.ho_to);
         self.bytes(&f.ho_accepted_by);
+        self.bytes(&[f.ho_fed]);
         self.bytes(&u32::to_le_bytes(f.address));
         self.bytes(&u32::to_le_bytes(f.addr_next));
         self.bytes(&u32::to_le_bytes(f.tfms_next));
@@ -944,19 +945,23 @@ pub fn flights_check(t: &FlightTable) -> Result<(), FlightError> {
                     return Err(inv("no handoff pending holds no units"));
                 }
             }
+            // Only the feed makes a handoff from a unit that is not known.
             HO_OFFERED => {
-                if f.ho_from == [0; 8] || f.ho_to == [0; 8] || f.ho_accepted_by != [0; 8] {
+                if f.ho_to == [0; 8] || f.ho_accepted_by != [0; 8] {
                     return Err(inv(
-                        "an offered handoff has its two units and no acceptance",
+                        "an offered handoff has a unit offered to and no acceptance",
                     ));
                 }
             }
             HO_ACCEPTED => {
-                if f.ho_from == [0; 8] || f.ho_to == [0; 8] || f.ho_accepted_by == [0; 8] {
-                    return Err(inv("an accepted handoff has its three units"));
+                if f.ho_to == [0; 8] || f.ho_accepted_by == [0; 8] {
+                    return Err(inv("an accepted handoff has its accepting unit"));
                 }
             }
             _ => return Err(inv("handoff state")),
+        }
+        if f.ho_fed != 0 && !(OP_HO_INITIATE..=OP_HO_TAKE).contains(&f.ho_fed) {
+            return Err(inv("the feed's mark is a handoff step"));
         }
         if f.address != 0 && !in_chain(t, slot, f.address) {
             return Err(inv(
