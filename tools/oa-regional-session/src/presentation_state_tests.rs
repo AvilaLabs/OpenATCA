@@ -22,7 +22,7 @@ const S: i64 = 1_000_000_000;
 const LATE: &str = "COMMAND 9 RECORDING LATE, OVER 10 S, NOT ACCEPTED";
 
 /// One command on the session's entry chain, taken at `second`.
-pub(crate) fn enter(f: &mut Fixture, second: i64, request: AlertControlRequest) {
+pub(in crate::runtime) fn enter(f: &mut Fixture, second: i64, request: AlertControlRequest) {
     let command = AlertControlCommand {
         principal: 51,
         time_ns: u64::try_from(second * S).unwrap(),
@@ -50,7 +50,7 @@ pub(crate) fn report(runtime: &mut RegionalRuntime) -> Vec<u8> {
 /// The session up to the state, and the report of its last frame, not yet given to the engine:
 /// two emergencies, one of them acknowledged, a display that reported and whose report of the last
 /// frame is due, an entry of the console waiting for the next frame and a flight followed.
-pub(crate) fn history() -> (Fixture, Vec<u8>) {
+pub(in crate::runtime) fn history() -> (Fixture, Vec<u8>) {
     let mut f = chained();
     let squawks = [(0, 0o7700), (2, 0o7600)];
     for second in 1..=5 {

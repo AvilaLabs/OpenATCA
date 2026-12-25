@@ -82,3 +82,77 @@ fn bytes_that_are_no_interaction_state_are_refused_by_field() {
     bad[13] = 9;
     assert_eq!(read(&bad), Err(CodecError::UnknownTag("selection", 9)));
 }
+
+// Derivation: every kind of intent, prior value, selection and outcome has a tag of its own, and the
+// first tag past the last is none.
+// REQ: OA-REG-152
+#[test]
+fn every_kind_is_read_back_as_itself_and_an_unknown_tag_is_refused() {
+    let intents = [
+        Intent::SetAssignedAltitude(-1),
+        Intent::ClearAssignedAltitude,
+        Intent::SetInterimAltitude(9_000),
+        Intent::ClearInterimAltitude,
+        Intent::OfferHandoff(1),
+        Intent::AcceptHandoff(2),
+        Intent::TakeHandoff(3),
+        Intent::CancelHandoff(4),
+        Intent::RequestPointOut(5),
+        Intent::ApprovePointOut(6),
+        Intent::RefusePointOut(7),
+        Intent::CancelPointOut(u32::MAX),
+        Intent::UndoLast,
+    ];
+    for intent in intents {
+        let mut enc = Enc::new();
+        intent_encode(intent, &mut enc);
+        assert_eq!(intent_decode(&mut Dec::new(&enc.bytes)), Ok(intent));
+    }
+    for prior in [
+        Prior::None,
+        Prior::Altitude(-1),
+        Prior::Unit(u32::MAX),
+        Prior::Other,
+    ] {
+        let mut enc = Enc::new();
+        prior_encode(prior, &mut enc);
+        assert_eq!(prior_decode(&mut Dec::new(&enc.bytes)), Ok(prior));
+    }
+    let past = |tag| [tag, 0, 0, 0, 0];
+    assert_eq!(
+        intent_decode(&mut Dec::new(&past(13))),
+        Err(CodecError::UnknownTag("intent", 13))
+    );
+    assert_eq!(
+        prior_decode(&mut Dec::new(&past(4))),
+        Err(CodecError::UnknownTag("prior", 4))
+    );
+    let mut state = interaction_new();
+    for kind in [
+        SelectionKind::None,
+        SelectionKind::RawTrack,
+        SelectionKind::BoundFlight,
+    ] {
+        state.selection_kind = kind;
+        assert_eq!(read(&written(&state)).unwrap().selection_kind, kind);
+    }
+    let mut at = Vec::new();
+    for outcome in [
+        CommandOutcome::None,
+        CommandOutcome::Pending,
+        CommandOutcome::Accepted,
+        CommandOutcome::Refused,
+        CommandOutcome::Stale,
+    ] {
+        state.last_outcome = outcome;
+        at.push(written(&state));
+        assert_eq!(read(&at[at.len() - 1]).unwrap().last_outcome, outcome);
+    }
+    // The one byte that differs between two outcomes is the outcome's.
+    let place = (0..at[0].len()).find(|n| at[0][*n] != at[1][*n]).unwrap();
+    at[0][place] = 5;
+    assert_eq!(
+        read(&at[0]),
+        Err(CodecError::UnknownTag("command outcome", 5))
+    );
+}

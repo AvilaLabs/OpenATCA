@@ -106,6 +106,12 @@ fn bytes_that_do_not_fit_the_net_are_refused_by_field() {
         with(75, 5),
         Some(CodecError::UnknownTag("msaw.floor_kind", 5))
     );
+    // The other grade and the other kinds of floor are read as themselves.
+    for (at, byte) in [(46, 1), (46, 2), (75, 1), (75, 2), (75, 3), (75, 4)] {
+        let mut other = written.clone();
+        other[at] = byte;
+        assert!(bytes(&read(&other).unwrap()) == other, "{byte} at {at}");
+    }
     let cut = written.len() - 1;
     assert_eq!(read(&written[..cut]).err(), Some(CodecError::Truncated));
 }

@@ -228,3 +228,17 @@ fn build_status_area_placed(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // REQ: OA-DSP-122
+    #[test]
+    fn the_area_has_room_for_its_rows_and_nothing_else() {
+        let caps = status_area_caps();
+        assert_eq!((caps.texts, caps.text_bytes), (6, 216));
+        let drawn = caps.lines + caps.rects + caps.circles + caps.polylines + caps.poly_vertices;
+        assert_eq!(drawn, 0);
+    }
+}
