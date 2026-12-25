@@ -137,8 +137,8 @@ pub(crate) fn flight_state_encode(
         sua_not_loaded: _,
         cutoff_budget: _,
         unaudited_entries_ok: _,
-        // The tracker's and the surveillance's parts (OA-REG-150, OA-REG-155), which refuse runway
-        // pairing by name; the pairs of `crda` are that pairing's.
+        // The tracker's and the surveillance's parts (OA-REG-150, OA-REG-155), the last written
+        // with the last frame of `crda`, a runway pairing.
         surveillance: _,
         crda: _,
         // The alert nets' part (OA-REG-153).

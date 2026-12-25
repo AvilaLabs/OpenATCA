@@ -4,6 +4,7 @@
 //! and the head before it touches anything. The log stays the record: a state that is refused costs
 //! the time of a replay and nothing else. Class: shell, a child of `runtime`.
 
+use crate::crda_session::state::{pairing_frame_decode, pairing_frame_encode};
 use crate::signin::SignInRequest;
 use crate::surveillance::rest_state::{rest_state_decode, rest_state_encode};
 use crate::surveillance::{surveillance_draw_for_report, surveillance_work, surveillance_work_ref};
@@ -113,11 +114,14 @@ fn tracker_decode_part(runtime: &mut RegionalRuntime, dec: &mut Dec<'_>) -> Resu
 // It neither reads nor writes what the tracker or the alert nets hold, so its place among them is
 // free.
 fn rest_encode_part(runtime: &RegionalRuntime, enc: &mut Enc) -> Result<(), String> {
-    rest_state_encode(&runtime.surveillance, enc).map_err(str::to_owned)
+    rest_state_encode(&runtime.surveillance, enc).map_err(str::to_owned)?;
+    pairing_frame_encode(runtime.crda.as_deref(), enc);
+    Ok(())
 }
 
 fn rest_decode_part(runtime: &mut RegionalRuntime, dec: &mut Dec<'_>) -> Result<(), CodecError> {
-    rest_state_decode(&mut runtime.surveillance, dec)
+    rest_state_decode(&mut runtime.surveillance, dec)?;
+    pairing_frame_decode(runtime.crda.as_deref_mut(), dec)
 }
 
 fn alerts_encode_part(runtime: &RegionalRuntime, enc: &mut Enc) -> Result<(), String> {
@@ -543,6 +547,10 @@ pub(crate) fn decode(
     };
     Ok((beside, position))
 }
+
+#[cfg(test)]
+#[path = "session_state_pairing_tests.rs"]
+mod pairing_state_tests;
 
 #[cfg(test)]
 #[path = "session_state_proof_tests.rs"]

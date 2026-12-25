@@ -322,7 +322,8 @@ Every test of this file names a break (a one-line change to the code it must cat
     of the file. A recorded session waits for the thread at each cutoff; a live console never does, and takes what it has
     finished, so a file shows a cutoff or more after it was seen. The layer's making and drawing are pieces of the frame's
     work list, safety, after tracking and the alerts (OA-REG-117).
-  - **Replay.** A replay reads each file from the store, checks its SHA-256 and decodes it, and needs no directory. One that
+  - **Replay.** A replay reads each file from the store, or from the store of a log that wrote the files before (OA-REG-109),
+    checks its SHA-256 and decodes it, and needs no directory. One that
     is missing or wrong is named in the report and not drawn; every track, alert and state digest is still compared, and the
     frame, pixel and control digests are not from that record until a later file is shown, from which frame on they are again.
     A spare rebuilt from the log does the same and names each missing file in its result (`weather_missing`).

@@ -483,7 +483,7 @@ fn follow_out(
         copy.restore(beside);
     }
     copy.begin_rebuild();
-    let weather = crate::weather::WeatherReplay::new(crate::weather::store_of(log));
+    let weather = crate::weather::WeatherReplay::of(log).keeping(copy.path());
     crate::runtime::regional_replay_weather(runtime, Some(weather.clone()));
     applied.set(carried.last_receipt_ns);
     let mut reached = |carried: &Carried| applied.set(carried.last_receipt_ns);

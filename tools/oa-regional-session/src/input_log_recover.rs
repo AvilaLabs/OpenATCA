@@ -649,7 +649,7 @@ fn go_on(
     let mut answers = Answers::default();
     let reached = (&mut carried, &mut answers);
     // The weather files the old log names are in its store.
-    let weather = crate::weather::WeatherReplay::new(crate::weather::store_of(old));
+    let weather = crate::weather::WeatherReplay::of(old).keeping(Some(&own));
     crate::runtime::regional_replay_weather(runtime, Some(weather.clone()));
     let fault = apply_records(&mut reader, &mut log, runtime, reached, &mut |_| ())?;
     crate::runtime::regional_replay_weather(runtime, None);

@@ -2558,7 +2558,7 @@ fn replay_into(
     if let MsawSource::Manifest(path) = safety {
         side.msaw_manifest = Some(path.clone());
     }
-    let weather = crate::weather::WeatherReplay::new(crate::weather::store_of(log));
+    let weather = crate::weather::WeatherReplay::of(log);
     crate::runtime::regional_replay_weather(runtime, Some(weather.clone()));
     // Every track, alert and state digest is still compared; the picture's are not from each of these
     // files to the next one shown.

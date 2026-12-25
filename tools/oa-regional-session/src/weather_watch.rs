@@ -17,6 +17,7 @@ use std::time::SystemTime;
 
 use oa_wx::{Mosaic, Trouble};
 
+use crate::input_log_set::FileSet;
 use crate::weather::{WeatherFile, MAX_FILE_BYTES};
 
 /// The most bytes of files one store holds: 1,041 files of the sample's 2.06 MB, which at one every
@@ -180,6 +181,12 @@ pub(crate) fn fetch(dir: &Path, sha256: &[u8; 32]) -> Result<Vec<u8>, &'static s
 // A7.2: cold struct, size guard waived; one per replay.
 pub struct WeatherReplay {
     pub dir: PathBuf,
+    /// The logs that wrote the files before this log's own (`<log>.before`), with the numbers of
+    /// their files: each has its store beside it.
+    before: Vec<(u32, u32, PathBuf)>,
+    /// The store of the log a rebuild writes, which is given each file the rebuild reads, and a
+    /// count that orders them.
+    keep: Option<Arc<Mutex<(WeatherStore, i64)>>>,
     /// One line for each file the log names that was not drawn.
     pub missing: Arc<Mutex<Vec<String>>>,
     /// Whether the picture is not the session's now: from a file that could not be had until a later
@@ -191,9 +198,49 @@ impl WeatherReplay {
     pub fn new(dir: PathBuf) -> WeatherReplay {
         WeatherReplay {
             dir,
+            before: Vec::new(),
+            keep: None,
             missing: Arc::default(),
             lost: Arc::default(),
         }
+    }
+
+    /// The replay of the log at `log`, of its own store and those of the logs before it. A list
+    /// that cannot be read is refused by the reader of the log's files.
+    pub fn of(log: &Path) -> WeatherReplay {
+        let mut replay = WeatherReplay::new(store_of(log));
+        if let Ok(files) = FileSet::of(log) {
+            let before = files.logs_before();
+            replay.before = before.map(|(a, b, log)| (a, b, log.to_owned())).collect();
+        }
+        replay
+    }
+
+    /// As one that rebuilds into the log at `log`: a record of that log's files finds its file
+    /// beside it. It takes half of a store's bound, so that the engine that serves from there has
+    /// room for its own files.
+    pub(crate) fn keeping(mut self, log: Option<&Path>) -> WeatherReplay {
+        let store = log.map(|log| WeatherStore::new(store_of(log), MAX_STORE_BYTES / 2));
+        self.keep = store.map(|store| Arc::new(Mutex::new((store, 0))));
+        self
+    }
+
+    /// The bytes of `sha256` from the first store that has them.
+    fn bytes(&self, sha256: &[u8; 32]) -> Result<Vec<u8>, String> {
+        let mut found = fetch(&self.dir, sha256);
+        for (_, _, log) in self.before.iter().rev() {
+            found = found.or_else(|why| fetch(&store_of(log), sha256).map_err(|_| why));
+        }
+        found.map_err(|why| {
+            let mut why = format!("{why} ({})", self.dir.display());
+            for (first, last, log) in self.before.iter().filter(|(_, _, log)| !log.exists()) {
+                let log = log.display();
+                why.push_str(&format!(
+                    "; files {first} to {last} of this log are at {log}, which is not there"
+                ));
+            }
+            why
+        })
     }
 
     pub(crate) fn set_lost(&self, lost: bool) {
@@ -202,13 +249,20 @@ impl WeatherReplay {
 
     /// The decoded file `sha256`; `None`, and a line, when the store does not give it.
     pub(crate) fn decoded(&self, sha256: &[u8; 32]) -> Option<Decoded> {
-        match fetch(&self.dir, sha256) {
-            Ok(bytes) => Some(decode(&bytes)),
+        match self.bytes(sha256) {
+            Ok(bytes) => {
+                if let Some(Ok(mut keep)) = self.keep.as_ref().map(|keep| keep.lock()) {
+                    let (store, count) = &mut *keep;
+                    *count += 1;
+                    // One not taken is named by the replay that lacks it.
+                    store.put(sha256, &bytes, *count);
+                }
+                Some(decode(&bytes))
+            }
             Err(why) => {
                 let line = format!(
-                    "weather file {} {why} ({}): not drawn",
+                    "weather file {} {why}: not drawn",
                     oa_sha256::to_hex(sha256),
-                    self.dir.display()
                 );
                 if let Ok(mut missing) = self.missing.lock() {
                     missing.push(line);

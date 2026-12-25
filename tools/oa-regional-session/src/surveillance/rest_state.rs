@@ -2,8 +2,11 @@
 //! bytes (OA-REG-155). A session that holds a kind of state not written yet is refused by its
 //! name, so that nothing is left out in silence.
 
+mod pairing;
 mod radar;
 mod weather;
+#[cfg(test)]
+pub(crate) use pairing::test_pairing_drawn;
 #[cfg(test)]
 pub(crate) use weather::test_passed_over;
 
@@ -86,12 +89,12 @@ fn every_field_is_decided(s: &Surveillance) {
         scope_rows: _, names_scratch: _, ca_listed: _, altitude_marks_last: _,
         // Set by the runtime before each redraw of the controls.
         ownership: _,
-        // Written here with weather (`weather`).
-        weather: _,
+        // Written here with weather (`weather`) and with a runway pairing (`pairing`).
+        weather: _, crda: _,
         // The run's own: the store a replay reads; a staged file is refused by name.
         weather_input: _,
         // Refused by name ([`refused`]).
-        failed: _, crda: _, neighbours: _,
+        failed: _, neighbours: _,
         #[cfg(test)] test_hidden_rows: _,
         #[cfg(test)] test_keep_all_rows: _,
         #[cfg(test)] test_force_data_blocks: _,
@@ -103,7 +106,6 @@ fn every_field_is_decided(s: &Surveillance) {
 /// The first kind of state `s` holds that no part writes yet, by name.
 fn refused(s: &Surveillance) -> Option<&'static str> {
     [
-        ("runway pairing", s.crda.is_some()),
         // A file whose record has not been applied yet.
         ("weather staged", s.weather_input.staged.is_some()),
         ("neighbour", !s.neighbours.is_empty()),
@@ -131,6 +133,7 @@ pub(crate) fn rest_state_encode(s: &Surveillance, enc: &mut Enc) -> Result<(), &
     track_control_encode(&s.control, enc);
     separation_encode(&s.separation, enc);
     radar::radar_encode(s, enc)?;
+    pairing::pairing_encode(s, enc);
     weather::weather_encode(s, enc)
 }
 
@@ -150,6 +153,7 @@ pub(crate) fn rest_state_decode(s: &mut Surveillance, dec: &mut Dec<'_>) -> Resu
     track_control_decode(&mut s.control, dec)?;
     separation_decode(&mut s.separation, dec)?;
     radar::radar_decode(s, dec)?;
+    pairing::pairing_decode(s, dec)?;
     weather::weather_decode(s, dec)
 }
 

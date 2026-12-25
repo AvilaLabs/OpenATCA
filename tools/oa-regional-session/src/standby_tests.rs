@@ -342,6 +342,9 @@ fn a_standby_of_a_log_that_stopped_says_it_is_out_of_step() {
     crate::input_log_file::set_thread_limits(Some((4, 1 << 32)));
     let mut live = Live::new(&dir);
     crate::input_log_file::set_thread_limits(None);
+    // The stop is stated as soon as a step finds the log full, and a standby that sees it reads no
+    // further than the disk has: the records are there before their step returns.
+    live.log.sync_beside_step();
     (1..=5).for_each(|second| live.step(second));
     let followed = started(&dir, &live.path).join().unwrap().unwrap();
     assert_eq!((followed.records, followed.cutoffs), (4, 2));

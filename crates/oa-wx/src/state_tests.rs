@@ -2,7 +2,6 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
-use crate::layer::Config;
 use crate::notice::Trouble;
 use crate::testenc::{gzip, message, Spec, SMALL_VALID_S};
 

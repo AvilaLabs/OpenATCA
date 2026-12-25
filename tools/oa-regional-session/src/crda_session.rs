@@ -617,6 +617,9 @@ impl Clone for CrdaSession {
     }
 }
 
+#[path = "crda_session_state.rs"]
+pub(crate) mod state;
+
 pub(crate) fn degrees_e7(value: i32) -> f64 {
     f64::from(value) / 1.0e7
 }

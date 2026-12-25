@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use super::*;
 use crate::input_log::apply_input;
 use crate::input_log_file::{state_path, FileLog};
-use crate::input_log_recover::{resume_from_state, NewLog};
+use crate::input_log_recover::{resume, resume_from_state, NewLog};
 use crate::runtime::{
     regional_adaptation_sha256, regional_new_with_profile, regional_stage_weather,
 };
@@ -40,14 +40,13 @@ fn runtime() -> RegionalRuntime {
     regional_new_with_profile(model, digest, *b"ZAU1", config, profile).unwrap()
 }
 
-/// A file valid `after` seconds past [`SMALL_VALID_S`], 0, 60 or 120.
+/// A file valid `after` seconds past [`SMALL_VALID_S`], 23:58:42 on 20 December, each different.
 fn picture(after: u32) -> Vec<u8> {
     let mut spec = Spec::small(64, 48);
-    spec.time = match after {
-        0 => spec.time,
-        60 => (2026, 12, 20, 23, 59, 42),
-        _ => (2026, 12, 21, 0, 0, 42),
-    };
+    let of_day = 86_322 + after;
+    let day = 20 + u8::try_from(of_day / 86_400).unwrap();
+    let part = |per: u32, of: u32| u8::try_from(of_day / per % of).unwrap();
+    spec.time = (2026, 12, day, part(3600, 24), part(60, 60), part(1, 60));
     let echo = move |col: u32, row: u32| ((col + after / 4) / 8 + row / 8).is_multiple_of(2);
     gzip(&message(&spec, &|col, row| echo(col, row).then_some(450)))
 }
@@ -216,48 +215,129 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// A live engine with weather whose log has gone on in new files at 300 s and 600 s, each with a
-/// state, and 25 s more, a file of them after the last state. Also its last frame's layer.
-fn live(dir: &Path) -> (PathBuf, oa_wx::Layer) {
-    let mut runtime = runtime();
-    let path = dir.join("live.oalog");
-    let store = store_of(&path);
+/// Runs `log` over `seconds`, a file arriving at each second of `files` with that file's `after`;
+/// the files are put in the store beside the log at `path`, as its watch does.
+fn run(
+    (log, runtime, path): (&mut FileLog, &mut RegionalRuntime, &Path),
+    seconds: std::ops::RangeInclusive<i64>,
+    files: &[(i64, u32)],
+) {
+    let store = store_of(path);
     std::fs::create_dir_all(&store).unwrap();
-    let mut log = FileLog::create(&path, regional_adaptation_sha256(&runtime)).unwrap();
-    log.go_on_in_new_files();
-    log.go_on_at_frame_out();
-    crate::input_log_audit::start(&mut log, &mut runtime).unwrap();
-    let setup = LogInput::WeatherSetup(WeatherSetup::new(oa_wx::Mode::EnRoute));
-    log.apply(&mut runtime, &setup);
     log.sync_beside_step();
     log.set_behind_after_for_test(u64::MAX);
-    for second in 1..=625 {
-        let after = match second {
-            10 => Some(0),
-            400 => Some(60),
-            610 => Some(120),
-            _ => None,
-        };
-        if let Some(after) = after {
+    for second in seconds {
+        for &(_, after) in files.iter().filter(|(at, _)| *at == second) {
             let bytes = picture(after);
             let name = oa_sha256::to_hex(&oa_sha256::sha256(&bytes));
             std::fs::write(store.join(name), &bytes).unwrap();
-            let file = weather_file(&mut runtime, &bytes);
-            log.apply(&mut runtime, &file);
+            let file = weather_file(runtime, &bytes);
+            log.apply(runtime, &file);
         }
-        log.apply(&mut runtime, &step(second));
-        log.frame_out(&mut runtime);
+        log.apply(runtime, &step(second));
+        log.frame_out(runtime);
         let until = Instant::now() + Duration::from_secs(60);
         while !log.states_for_test().0 {
             assert!(Instant::now() < until, "the state thread");
             std::thread::sleep(Duration::from_millis(5));
         }
     }
+}
+
+/// A live engine with weather whose log has gone on in new files at 300 s and 600 s, each with a
+/// state, and 25 s more, a file of them after the last state. Also its last frame's layer.
+fn live(dir: &Path) -> (PathBuf, oa_wx::Layer) {
+    let mut runtime = runtime();
+    let path = dir.join("live.oalog");
+    let mut log = FileLog::create(&path, regional_adaptation_sha256(&runtime)).unwrap();
+    log.go_on_in_new_files();
+    log.go_on_at_frame_out();
+    crate::input_log_audit::start(&mut log, &mut runtime).unwrap();
+    let setup = LogInput::WeatherSetup(WeatherSetup::new(oa_wx::Mode::EnRoute));
+    log.apply(&mut runtime, &setup);
+    let files = [(10, 0), (400, 60), (610, 120)];
+    run((&mut log, &mut runtime, &path), 1..=625, &files);
     assert!(state_path(&path, 1).exists() && state_path(&path, 2).exists());
     assert!(log.finish().stop.is_none());
     let layer = surveillance_weather_layer(&runtime.surveillance).unwrap();
     assert_eq!(layer.valid_s, Some(SMALL_VALID_S + 120));
     (path, layer.clone())
+}
+
+/// Restarts the log at `old` into the folder `own`, from its newest state or from its first
+/// record, with nothing said of a file it did not have.
+fn restarted(old: &Path, own: &Path, from_state: bool) -> (FileLog, RegionalRuntime, PathBuf) {
+    std::fs::create_dir(own).unwrap();
+    let path = own.join(LOG_FILE);
+    let mut runtime_of = runtime();
+    let (log, resumed) = if from_state {
+        let (side, fresh) = (|| InputSide::in_dir(own), || Ok(runtime()));
+        let new = NewLog {
+            path: &path,
+            side: &side,
+            fresh: &fresh,
+        };
+        resume_from_state(old, None, &new, &mut runtime_of).unwrap()
+    } else {
+        let adaptation = regional_adaptation_sha256(&runtime_of);
+        let mut log = FileLog::create(&path, adaptation).unwrap();
+        *log.side_mut() = InputSide::in_dir(own);
+        resume(old, None, log, &mut runtime_of).unwrap()
+    };
+    assert_eq!(resumed.from.is_some(), from_state);
+    assert!(resumed.said.is_empty(), "{:?}", resumed.said);
+    (log, runtime_of, path)
+}
+
+// Derivation: three engines, each recording files in its own log's store, the second and third
+// restarted from the newest state of the one before. A standby from the third's newest state and a
+// restart of it from its first record read every file. That restart's log lists no folder before
+// it, so a restart of it in turn has only its own store, which the rebuild filled.
+// REQ: OA-REG-109
+#[test]
+fn the_weather_of_the_engines_before_is_read_after_two_switches() {
+    let dir = scratch("weather-switches");
+    let (a, _) = live(&dir);
+    let (mut log, mut second, b) = restarted(&a, &dir.join("b"), true);
+    run(
+        (&mut log, &mut second, &b),
+        626..=925,
+        &[(700, 180), (903, 240)],
+    );
+    assert!(log.finish().stop.is_none());
+    let (mut log, mut third, c) = restarted(&b, &dir.join("c"), true);
+    run((&mut log, &mut third, &c), 926..=960, &[(950, 300)]);
+    assert!(log.finish().stop.is_none());
+    let layer = surveillance_weather_layer(&third.surveillance).cloned();
+    assert_eq!(layer.as_ref().unwrap().valid_s, Some(SMALL_VALID_S + 300));
+
+    let fresh = || Ok(runtime());
+    let own = dir.join("standby");
+    let followed = stand_by_from_state(runtime(), &fresh, &c, &own, None, None).unwrap();
+    assert!(followed.from.is_some(), "{:?}", followed.said);
+    assert!(followed.in_step(), "{}", followed.text());
+
+    let (log, whole, d) = restarted(&c, &dir.join("d"), false);
+    assert!(log.finish().stop.is_none());
+    assert_eq!(
+        surveillance_weather_layer(&whole.surveillance).cloned(),
+        layer
+    );
+    let (log, again, _) = restarted(&d, &dir.join("e"), false);
+    assert!(log.finish().stop.is_none());
+    assert_eq!(
+        surveillance_weather_layer(&again.surveillance).cloned(),
+        layer
+    );
+
+    // A folder that is gone is named with the file it may have held.
+    let replay = crate::weather::WeatherReplay::of(&c);
+    std::fs::rename(&a, dir.join("aside.oalog")).unwrap();
+    assert!(replay.decoded(&[7; 32]).is_none());
+    let named = format!("at {}, which is not there", a.display());
+    let lines = replay.missing_lines();
+    assert!(lines.iter().any(|line| line.contains(&named)), "{lines:?}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // REQ: OA-REG-155

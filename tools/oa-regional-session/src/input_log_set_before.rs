@@ -97,6 +97,11 @@ impl FileSet {
         })
     }
 
+    /// The logs that wrote the files before this log's own, each with its first and last file.
+    pub(crate) fn logs_before(&self) -> impl Iterator<Item = (u32, u32, &Path)> {
+        (self.runs.iter()).map(|run| (run.first, run.last, run.log.as_path()))
+    }
+
     /// The first file this log wrote itself.
     pub(crate) fn own_from(&self) -> u32 {
         self.runs.last().map_or(0, |run| run.last.saturating_add(1))

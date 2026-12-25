@@ -421,9 +421,6 @@ fn an_intruder_pair_open_across_the_state_keeps_when_it_was_first_seen() {
 #[test]
 fn a_kind_of_state_not_written_yet_is_refused_by_name() {
     let written = bytes(&Box::new(bare()));
-    refused_as("runway pairing", &written, &|s| {
-        surveillance_enable_crda(s).unwrap();
-    });
     refused_as("weather staged", &written, &|s| {
         s.weather_input.staged = Some(([0; 32], Err("unread".to_owned())));
     });
@@ -431,10 +428,10 @@ fn a_kind_of_state_not_written_yet_is_refused_by_name() {
     refused_as("failed", &written, &|s| s.failed = true);
 }
 
-// Weather of another setup, or on one side only, is refused by name.
+// Weather of another setup, or on one side only, is refused by name, and a pairing the same.
 // REQ: OA-REG-155
 #[test]
-fn weather_the_reader_does_not_have_the_same_is_refused_by_name() {
+fn weather_or_a_pairing_the_reader_does_not_have_the_same_is_refused_by_name() {
     let weather = |mode| {
         let mut s = Box::new(bare());
         let setup = crate::weather::WeatherSetup::new(mode);
@@ -449,4 +446,12 @@ fn weather_the_reader_does_not_have_the_same_is_refused_by_name() {
     assert_eq!(read(&mut Box::new(bare()), &drawn), refused("weather"));
     let mut other = weather(oa_wx::Mode::EnRoute);
     assert_eq!(read(&mut other, &none), refused("weather"));
+    let mut paired = Box::new(bare());
+    surveillance_enable_crda(&mut paired).unwrap();
+    assert_eq!(read(&mut paired, &none), refused("runway pairing"));
+    let written = bytes(&paired);
+    assert_eq!(
+        read(&mut Box::new(bare()), &written),
+        refused("runway pairing")
+    );
 }

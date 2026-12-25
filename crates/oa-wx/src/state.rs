@@ -5,7 +5,7 @@
 
 use crate::blocks::{Blk, Blocks, BASE_FACTOR, HOLE};
 use crate::feed::{Good, WeatherFeed, WAITING_MAX};
-use crate::layer::{Cell, Freshness, Layer, Window, MAX_CELLS_LIMIT};
+use crate::layer::{Cell, Config, Freshness, Layer, Window, MAX_CELLS_LIMIT};
 use crate::levels::Mode;
 use crate::mrms::{Counts, Grid, Mosaic};
 use crate::{MAX_GRID_POINTS, MAX_SIDE};
@@ -22,32 +22,62 @@ const LEVEL_MAX: u8 = 6;
 impl WeatherFeed {
     /// Appends what the feed holds. `Err` names what is over its bound or is not written.
     pub fn state_encode(&self, enc: &mut Enc) -> Result<(), &'static str> {
-        enc.u8(mode_tag(self.cfg.mode));
-        enc.u32(self.cfg.stale_s);
-        enc.usize(self.cfg.max_cells);
-        enc.bool(self.good.is_some());
-        if let Some(good) = &self.good {
-            enc.i64(good.valid_s);
-            enc.i64(good.age_s);
-            enc.u32(good.offered);
-            mosaic_encode(&good.mosaic, enc)?;
-        }
-        enc.usize(self.waiting.len());
-        for (offered, mosaic) in &self.waiting {
+        // Taken apart with no `..`, here and below, so that a new field is judged.
+        let WeatherFeed {
+            cfg,
+            good,
+            waiting,
+            offered,
+            lost_at,
+            now_s,
+            accepted,
+            refused,
+            passed_over,
+            last_error,
+            troubles,
+        } = self;
+        // The window and the centre follow the view, which the reader has of its own.
+        let Config {
+            mode,
+            window: _,
+            centre: _,
+            stale_s,
+            max_cells,
+        } = cfg;
+        enc.u8(mode_tag(*mode));
+        enc.u32(*stale_s);
+        enc.usize(*max_cells);
+        enc.bool(good.is_some());
+        if let Some(good) = good {
+            // The cut is made again from the blocks when the layer is next asked for.
+            let Good {
+                valid_s,
+                age_s,
+                offered,
+                mosaic,
+                cut: _,
+            } = good;
+            enc.i64(*valid_s);
+            enc.i64(*age_s);
             enc.u32(*offered);
             mosaic_encode(mosaic, enc)?;
         }
-        enc.u32(self.offered);
-        opt_put(enc, self.lost_at, Enc::u32);
-        opt_put(enc, self.now_s, Enc::i64);
-        enc.u32(self.accepted);
-        enc.u32(self.refused);
-        enc.u32(self.passed_over);
-        enc.bool(self.last_error.is_some());
-        if let Some(reason) = &self.last_error {
+        enc.usize(waiting.len());
+        for (offered, mosaic) in waiting {
+            enc.u32(*offered);
+            mosaic_encode(mosaic, enc)?;
+        }
+        enc.u32(*offered);
+        opt_put(enc, *lost_at, Enc::u32);
+        opt_put(enc, *now_s, Enc::i64);
+        enc.u32(*accepted);
+        enc.u32(*refused);
+        enc.u32(*passed_over);
+        enc.bool(last_error.is_some());
+        if let Some(reason) = last_error {
             text_put(enc, reason, "weather.last_error")?;
         }
-        enc.u8(self.troubles);
+        enc.u8(*troubles);
         Ok(())
     }
 
@@ -93,38 +123,65 @@ impl WeatherFeed {
 impl Layer {
     /// Appends the layer. `Err` names what is over its bound.
     pub fn state_encode(&self, enc: &mut Enc) -> Result<(), &'static str> {
-        enc.u8(mode_tag(self.mode));
-        enc.u8(match self.freshness {
+        let Layer {
+            mode,
+            freshness,
+            refused,
+            outside,
+            age_s,
+            limit_s,
+            valid_s,
+            extent,
+            factor,
+            blocks,
+            cells,
+            text,
+        } = self;
+        enc.u8(mode_tag(*mode));
+        enc.u8(match freshness {
             Freshness::None => 0,
             Freshness::Current => 1,
             Freshness::Stale => 2,
         });
-        enc.bool(self.refused);
-        enc.bool(self.outside);
-        opt_put(enc, self.age_s, Enc::i64);
-        enc.u32(self.limit_s);
-        opt_put(enc, self.valid_s, Enc::i64);
-        enc.bool(self.extent.is_some());
-        if let Some(w) = &self.extent {
-            for edge in [w.south_e7, w.west_e7, w.north_e7, w.east_e7] {
-                enc.i32(edge);
+        enc.bool(*refused);
+        enc.bool(*outside);
+        opt_put(enc, *age_s, Enc::i64);
+        enc.u32(*limit_s);
+        opt_put(enc, *valid_s, Enc::i64);
+        enc.bool(extent.is_some());
+        if let Some(window) = extent {
+            let Window {
+                south_e7,
+                west_e7,
+                north_e7,
+                east_e7,
+            } = window;
+            for edge in [south_e7, west_e7, north_e7, east_e7] {
+                enc.i32(*edge);
             }
         }
-        enc.u32(self.factor);
-        for count in self.blocks {
-            enc.u32(count);
+        enc.u32(*factor);
+        for count in blocks {
+            enc.u32(*count);
         }
-        if self.cells.len() > MAX_CELLS_LIMIT {
+        if cells.len() > MAX_CELLS_LIMIT {
             return Err("weather.cells");
         }
-        enc.usize(self.cells.len());
-        for c in &self.cells {
-            enc.u8(c.level);
-            for edge in [c.south_e7, c.west_e7, c.north_e7, c.east_e7] {
-                enc.i32(edge);
+        enc.usize(cells.len());
+        for cell in cells {
+            let Cell {
+                level,
+                south_e7,
+                west_e7,
+                north_e7,
+                east_e7,
+            } = cell;
+            enc.u8(*level);
+            for edge in [south_e7, west_e7, north_e7, east_e7] {
+                enc.i32(*edge);
             }
         }
-        text_put(enc, &self.text, "weather.text")
+        text_put(enc, text, "weather.text")
     }
 
     /// Reads what [`Layer::state_encode`] wrote.
@@ -230,28 +287,51 @@ fn block_count(grid: &Grid) -> (usize, usize) {
 }
 
 fn mosaic_encode(m: &Mosaic, enc: &mut Enc) -> Result<(), &'static str> {
-    // A session's never has them.
-    if !m.samples.is_empty() {
+    let Mosaic {
+        valid_s,
+        grid,
+        counts,
+        blocks,
+        r_tenths,
+        // Not written: a session's mosaic has let them go, and one that has not is refused.
+        samples,
+        bytes,
+    } = m;
+    if !samples.is_empty() {
         return Err("weather.samples");
     }
-    enc.i64(m.valid_s);
-    let g = &m.grid;
-    enc.u32(g.ni);
-    enc.u32(g.nj);
-    for angle in [g.la1_e7, g.lo1_e7, g.di_e7, g.dj_e7] {
-        enc.i32(angle);
+    // How many blocks a row has is the grid's.
+    let Blocks { wide: _, rows } = blocks;
+    let Grid {
+        ni,
+        nj,
+        la1_e7,
+        lo1_e7,
+        di_e7,
+        dj_e7,
+    } = grid;
+    let Counts {
+        points,
+        no_coverage,
+        no_echo,
+        dbz,
+    } = counts;
+    enc.i64(*valid_s);
+    enc.u32(*ni);
+    enc.u32(*nj);
+    for angle in [la1_e7, lo1_e7, di_e7, dj_e7] {
+        enc.i32(*angle);
     }
-    let c = &m.counts;
-    for count in [c.points, c.no_coverage, c.no_echo, c.dbz] {
-        enc.u64(count);
+    for count in [points, no_coverage, no_echo, dbz] {
+        enc.u64(*count);
     }
-    enc.i32(m.r_tenths);
-    enc.u8(m.bytes);
+    enc.i32(*r_tenths);
+    enc.u8(*bytes);
     // Written where they stay; their number is set after them.
     let at = enc.bytes.len();
     enc.u64(0);
     let mut runs = 0u64;
-    for run in m.blocks.rows.chunk_by(|a, b| a == b) {
+    for run in rows.chunk_by(|a, b| a == b) {
         let Some(first) = run.first() else { continue };
         enc.u8(first.0);
         enc.u32(u32::try_from(run.len()).map_err(|_| "weather.blocks")?);
