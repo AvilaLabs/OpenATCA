@@ -6,7 +6,7 @@
 
 use crate::signin::SignInRequest;
 use crate::surveillance::rest_state::{rest_state_decode, rest_state_encode};
-use crate::surveillance::surveillance_draw_for_report;
+use crate::surveillance::{surveillance_draw_for_report, surveillance_work, surveillance_work_ref};
 use oa_audit_core::Checkpoint;
 use oa_field_codec::{CodecError, Dec, Enc};
 use oa_quarantine::{queue_release_checkpoint, queue_set_release_checkpoint};
@@ -21,7 +21,7 @@ use crate::surveillance::tracks::{tracker_part_decode, tracker_part_encode};
 
 const MAGIC: [u8; 8] = *b"OASTATE1";
 /// Changed by hand with any change of the bytes a state is written in.
-pub(crate) const STATE_VERSION: u16 = 5;
+pub(crate) const STATE_VERSION: u16 = 6;
 /// The magic and the length of the whole, ahead of the rest.
 const FRONT: usize = 16;
 const DIGEST: usize = 32;
@@ -355,8 +355,11 @@ fn draw_read_frame(runtime: &mut RegionalRuntime) -> Result<(), String> {
     let Some(presentation) = runtime.presentation.take() else {
         return Ok(());
     };
+    // The frame counted its drawing when it was made: the counts read stand.
+    let work = *surveillance_work_ref(&runtime.surveillance);
     let drawn =
         surveillance_draw_for_report(&mut runtime.surveillance, presentation.decoded_frame());
+    *surveillance_work(&mut runtime.surveillance) = work;
     runtime.presentation = Some(presentation);
     drawn
 }
@@ -552,3 +555,7 @@ mod radar_tests;
 #[cfg(test)]
 #[path = "session_state_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "session_state_weather_tests.rs"]
+mod weather_state_tests;

@@ -16,10 +16,12 @@ testenc = []
 
 [dependencies]
 # Workspace crates only (RULESET F1): inflate, gzip and CRC-32 for the PNG packing of the product,
-# the calendar for its valid time, and the presentation frame the layer is published in.
+# the calendar for its valid time, the presentation frame the layer is published in, and the
+# fields a saved state is written with.
 oa-zip = { path = "../oa-zip" }
 oa-math = { path = "../oa-math" }
 oa-display-interface = { path = "../oa-display-interface" }
+oa-field-codec = { path = "../oa-field-codec" }
 
 [package.metadata.openatca]
 class = "shell"

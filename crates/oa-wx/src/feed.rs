@@ -28,43 +28,43 @@ use std::sync::Arc;
 
 /// The files that may wait for the layer; past it the oldest is passed over. Ours: a session offers
 /// one a frame.
-const WAITING_MAX: usize = 2;
+pub(crate) const WAITING_MAX: usize = 2;
 
 /// A file that was accepted.
 #[derive(Clone, Debug)]
 // A7.2: cold struct, size guard waived
-struct Good {
-    valid_s: i64,
+pub(crate) struct Good {
+    pub(crate) valid_s: i64,
     /// Its age at the last clock reading, seconds.
-    age_s: i64,
+    pub(crate) age_s: i64,
     /// Which of the files offered it is.
-    offered: u32,
-    mosaic: Arc<Mosaic>,
+    pub(crate) offered: u32,
+    pub(crate) mosaic: Arc<Mosaic>,
     /// What the present view makes of it; `None` until the layer is next asked for.
-    cut: Option<Result<Cut, WxError>>,
+    pub(crate) cut: Option<Result<Cut, WxError>>,
 }
 
 /// The weather a session holds, and what it has refused.
 #[derive(Clone, Debug)]
 // A7.2: cold struct, size guard waived
 pub struct WeatherFeed {
-    cfg: Config,
-    good: Option<Good>,
+    pub(crate) cfg: Config,
+    pub(crate) good: Option<Good>,
     /// The files offered since the last layer, in that order, each with its number.
-    waiting: Vec<(u32, Arc<Mosaic>)>,
+    pub(crate) waiting: Vec<(u32, Arc<Mosaic>)>,
     /// The files offered.
-    offered: u32,
+    pub(crate) offered: u32,
     /// How many had been offered when one could not be had.
-    lost_at: Option<u32>,
+    pub(crate) lost_at: Option<u32>,
     /// The newest clock reading given, which may be earlier than one before it.
-    now_s: Option<i64>,
-    accepted: u32,
-    refused: u32,
-    passed_over: u32,
+    pub(crate) now_s: Option<i64>,
+    pub(crate) accepted: u32,
+    pub(crate) refused: u32,
+    pub(crate) passed_over: u32,
     /// Why the newest offer was refused; `None` when it was not (or none came).
-    last_error: Option<String>,
+    pub(crate) last_error: Option<String>,
     /// What else is wrong with the input, a bit for each [`Trouble`].
-    troubles: u8,
+    pub(crate) troubles: u8,
 }
 
 impl WeatherFeed {

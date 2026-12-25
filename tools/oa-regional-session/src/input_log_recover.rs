@@ -627,7 +627,7 @@ fn go_on(
         recovery,
         header,
         state,
-        said,
+        mut said,
         mut took,
     } = start;
     let began = Instant::now();
@@ -648,7 +648,12 @@ fn go_on(
     log.begin_rebuild();
     let mut answers = Answers::default();
     let reached = (&mut carried, &mut answers);
+    // The weather files the old log names are in its store.
+    let weather = crate::weather::WeatherReplay::new(crate::weather::store_of(old));
+    crate::runtime::regional_replay_weather(runtime, Some(weather.clone()));
     let fault = apply_records(&mut reader, &mut log, runtime, reached, &mut |_| ())?;
+    crate::runtime::regional_replay_weather(runtime, None);
+    said.extend(weather.missing_lines());
     // The log ends where the recovery found its last whole record, in the same torn record if in one.
     if carried.records != recovery.records {
         let held = format!("the log held {} records and now", recovery.records);

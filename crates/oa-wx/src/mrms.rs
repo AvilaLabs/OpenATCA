@@ -105,10 +105,10 @@ pub struct Mosaic {
     pub grid: Grid,
     pub counts: Counts,
     pub(crate) blocks: Blocks,
-    r_tenths: i32,
+    pub(crate) r_tenths: i32,
     /// Big-endian samples of `bytes` bytes each, row after row.
-    samples: Vec<u8>,
-    bytes: u8,
+    pub(crate) samples: Vec<u8>,
+    pub(crate) bytes: u8,
 }
 
 impl Mosaic {

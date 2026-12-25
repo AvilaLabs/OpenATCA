@@ -3,6 +3,9 @@
 //! name, so that nothing is left out in silence.
 
 mod radar;
+mod weather;
+#[cfg(test)]
+pub(crate) use weather::test_passed_over;
 
 use super::ground_records::{CausalOrder, GroundCausality, GroundEvidence};
 use super::*;
@@ -83,8 +86,12 @@ fn every_field_is_decided(s: &Surveillance) {
         scope_rows: _, names_scratch: _, ca_listed: _, altitude_marks_last: _,
         // Set by the runtime before each redraw of the controls.
         ownership: _,
+        // Written here with weather (`weather`).
+        weather: _,
+        // The run's own: the store a replay reads; a staged file is refused by name.
+        weather_input: _,
         // Refused by name ([`refused`]).
-        failed: _, weather: _, weather_input: _, crda: _, neighbours: _,
+        failed: _, crda: _, neighbours: _,
         #[cfg(test)] test_hidden_rows: _,
         #[cfg(test)] test_keep_all_rows: _,
         #[cfg(test)] test_force_data_blocks: _,
@@ -96,8 +103,9 @@ fn every_field_is_decided(s: &Surveillance) {
 /// The first kind of state `s` holds that no part writes yet, by name.
 fn refused(s: &Surveillance) -> Option<&'static str> {
     [
-        ("weather", s.weather.is_some()),
         ("runway pairing", s.crda.is_some()),
+        // A file whose record has not been applied yet.
+        ("weather staged", s.weather_input.staged.is_some()),
         ("neighbour", !s.neighbours.is_empty()),
         ("failed", s.failed),
     ]
@@ -122,7 +130,8 @@ pub(crate) fn rest_state_encode(s: &Surveillance, enc: &mut Enc) -> Result<(), &
     minimum_encode(s, enc);
     track_control_encode(&s.control, enc);
     separation_encode(&s.separation, enc);
-    radar::radar_encode(s, enc)
+    radar::radar_encode(s, enc)?;
+    weather::weather_encode(s, enc)
 }
 
 /// Reads into `s`, new for the run's configuration and given the run's files and settings, what
@@ -140,7 +149,8 @@ pub(crate) fn rest_state_decode(s: &mut Surveillance, dec: &mut Dec<'_>) -> Resu
     minimum_decode(s, dec)?;
     track_control_decode(&mut s.control, dec)?;
     separation_decode(&mut s.separation, dec)?;
-    radar::radar_decode(s, dec)
+    radar::radar_decode(s, dec)?;
+    weather::weather_decode(s, dec)
 }
 
 /// The feeds, the counts of the input and the frame's clock.

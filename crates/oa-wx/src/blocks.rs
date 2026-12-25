@@ -12,12 +12,12 @@ use core::mem::size_of;
 pub const BASE_FACTOR: u32 = 4;
 
 /// The mark of a block that holds a place without data, beside its level.
-const HOLE: u8 = 0x80;
+pub(crate) const HOLE: u8 = 0x80;
 
 /// One block, of the first or a later size: the level of its highest point, and whether it holds a
 /// block of the first size more than half of whose points have no value.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Blk(u8);
+pub(crate) struct Blk(pub(crate) u8);
 
 impl Blk {
     /// A block outside the grid: none of its points has a value.
@@ -51,8 +51,8 @@ impl Blk {
 #[derive(Clone, Debug, PartialEq, Eq)]
 // A7.2: cold struct, size guard waived
 pub(crate) struct Blocks {
-    wide: usize,
-    rows: Vec<Blk>,
+    pub(crate) wide: usize,
+    pub(crate) rows: Vec<Blk>,
 }
 
 impl Blocks {

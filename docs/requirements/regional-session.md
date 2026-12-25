@@ -1006,7 +1006,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     whole log: it writes its own files from that one on, and lists the files before them (OA-REG-156, An earlier part), which stay where they
     are. Its audit chains are copied as far as the state has them, their tails checked against it. A state that cannot be taken, for any reason,
     costs the runtime it was read into: it is said (`refused`, the file number and why, also a state ahead of the log), then the state before it
-    is tried, then the log's first record. A session with no state (weather, a runway pairing, neighbours, a NAM peer) follows from the
+    is tried, then the log's first record. A session with no state (a runway pairing, neighbours, a NAM peer) follows from the
     start and says so once. It says where it began: `from`, the file and the records it did not apply.
   - **From file to file.** Where the live log goes on in a new file (OA-REG-076) the standby goes on in it, and so does its own log. If the live engine could not make the file it stays in
     the old one and the standby reads on there; its own log may then have a file more, and the same records. The end marks are looked for beside the first file.
@@ -1426,22 +1426,31 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     not yet applied, the radars of the site table with their feed states and north markers, the mode's clock, its
     counts and the lists of the last classified frame. The preset's digest, the default volume and the settings are
     written to be held against the reader's.
+  - **Written of the weather.** The picture itself and not the name of a file: the store beside a log is bounded and may not
+    have taken one. The held file and those that wait, each with its time, grid, counts and its blocks as runs of one block
+    byte; the counts of the files, the newest clock reading, the reason of a refusal, the troubles; and the last frame's
+    layer, which a redraw publishes. The mode, stale age and most rectangles are written to be held against the reader's.
+    The cut is made again from the blocks. What the watch of the directory has given is not written: a session that goes on
+    is given again the files still there, and passes them over.
   - **Not written.** What the run's files and settings give again; what a frame or the drawing of a frame builds again
     before it reads it; measurements no frame reads (the rate histograms, conflict alert onsets). The presentation
     (OA-REG-154) and the alert nets (OA-REG-153) are parts of their own.
-  - **Refused**, by name, with nothing written: a session with weather, a runway pairing or a
-    neighbour; a failed session; and one holding more radar feed states than a site table has sites (4,096).
+  - **Refused**, by name, with nothing written: a session with a runway pairing or a neighbour; a failed session; a weather
+    file staged and not yet applied, or a decoded one that still has its samples; and one holding more radar feed states
+    than a site table has sites (4,096).
   - **Refused by a reader**, by name: another area file, or one where the writer had none or the reverse; another
-    conflict-alert preset or default volume; other separation settings; radars other than the ones it has; and a
-    table over its bound, or out of the order its search needs.
+    conflict-alert preset or default volume; other separation settings; radars other than the ones it has; weather of
+    another setup, or where the writer had none or the reverse; more than two files waiting, runs that are not the grid's
+    blocks, a block byte no decoder makes; and a table over its bound, or out of the order its search needs.
   - **Limits.** The altitude table has no size limit, so its length is bounded only by the bytes there are. The order
     of start points, tag points, releases and coast tracks, which is the order they were entered in, is taken as
-    written.
+    written. A weather file is written in at most 5 bytes a block: 7.7 MB for a CONUS composite, and three may be held.
   - **Source.** Ours.
   - **Hazard.** HZ-DISPLAY-004.
   - **Tests.** `tools/oa-regional-session/src/surveillance/rest_state_tests.rs`, `src/scale_recovery_tests.rs`,
     `crates/oa-display/src/core/ctl_tools.rs`, `crates/oa-msaw/src/own_rate.rs`,
-    `tools/oa-regional-session/src/surveillance/rest_state_entry_tests.rs`, `src/track_control_state_tests.rs`.
+    `tools/oa-regional-session/src/surveillance/rest_state_entry_tests.rs`, `src/track_control_state_tests.rs`,
+    `src/session_state_weather_tests.rs`, `crates/oa-wx/src/state_tests.rs`.
 - **OA-REG-156** The whole state of a session is written as bytes and read into a session of the same run, which then
   does in every later cutoff what the written one does. A standby or a restart that begins from it replays the log
   only from there on.
@@ -1486,7 +1495,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **An old state.** When the newest is older than two file intervals (600 s of the session), a host notice of class
     11 in the log puts `SESSION STATE n MIN OLD - A RESTART WILL BE SLOW - REPORT TO TECHNICIAN` (kind 24, subject 10,
     message 885) on the strip, again as the minutes change, and takes it off when there is a newer one.
-  - **A session no state holds** (weather, a runway pairing, neighbours) is asked at its first frame, says once
+  - **A session no state holds** (a runway pairing, neighbours) is asked at its first frame, says once
     on the error stream that it writes none, with the part's name, and shows no line of an old state.
   - **An earlier part.** A log that begins from a state in file N has, beside its own files, `<log>.before`: for each run of files it did not
     write, the first and last number, the path of that log, and the digest of the record behind its last file, which the header of the file
@@ -1510,7 +1519,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     tag entry and an emergency mark made before the first cutoff after a read are answered and recorded as in a
     session that never stopped.
   - **Limits.** A standby (OA-REG-137) and a restart (OA-REG-109) resume from these bytes. A session with
-    neighbours, a NAM peer, weather or a runway pairing is refused by name.
+    neighbours, a NAM peer or a runway pairing is refused by name.
   - **Source.** Ours.
   - **Hazard.** HZ-DISPLAY-004.
   - **Tests.** `tools/oa-regional-session/src/session_state_tests.rs`, `src/session_state_proof_tests.rs`,
@@ -2742,6 +2751,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     over, so that the answers carried to the displays are those of a restart from the first record. Only the files from the state's own
     on are read and applied; the counts of records and of cut bytes are those of the session, and the line in `.recovery` says from which
     file the reading began. The files before are not read, so a restart does not verify them: only a replay does.
+  - **Weather files.** A restart reads the file of each weather record it applies from the store of the old log. One that is not there is
+    said (`Resumed::said`) and not drawn, as in a replay (OA-WX-021). Limit: the new log's store holds only the files taken after the
+    restart, so a replay of the new log alone, and a standby or a later restart where it reads records from before, do not draw those.
   - **A restart that ends.** It can be made again from the same old log wherever it ended, until it has taken the successor name, which
     it does last, when its own log holds the whole rebuild on its disk. From then on the old log is refused with the name of the new
     one, which is restarted from. `.recovery` of an earlier try is kept: the next is `.recovery.1`, and so on. Each try needs a new

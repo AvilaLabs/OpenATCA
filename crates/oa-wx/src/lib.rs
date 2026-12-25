@@ -12,6 +12,8 @@
 //!   that never goes back.
 //! * [`notice`]: the words.
 //!
+//! A feed and a layer are written as bytes and read back for a session's saved state.
+//!
 //! Every input is bounded by the constants below and refused with a typed error when it exceeds
 //! them or is inconsistent (RULESET E5, OA-GEN-003). The ASR-9/11 weather channel and ITWS are not
 //! read: their feeds are not public (OA-WX-001).
@@ -24,6 +26,7 @@ pub mod levels;
 pub mod mrms;
 pub mod notice;
 pub mod png;
+mod state;
 
 #[cfg(test)]
 mod hole_tests;

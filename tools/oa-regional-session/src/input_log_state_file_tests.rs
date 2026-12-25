@@ -214,16 +214,17 @@ fn the_strip_says_the_state_is_old_until_one_is_written() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// Derivation: a session with weather has a part no state holds. It is asked at its first frame,
-// writes no state and counts no failure, and its strip never says that a state is old.
+// Derivation: a session with a NAM peer has no state. It is asked at its first frame, writes none
+// and counts no failure, and its strip never says that a state is old.
 // REQ: OA-REG-156
 #[test]
 fn a_session_with_a_part_that_is_not_written_takes_no_state() {
     let dir = scratch("state-refused");
     let mut run = taking(&dir);
     run.log.sync_beside_step();
-    let weather = LogInput::WeatherSetup(crate::weather::WeatherSetup::new(oa_wx::Mode::EnRoute));
-    run.log.apply(&mut run.runtime, &weather);
+    let (local, far) = (oa_nam::Facility(*b"CZWG"), oa_nam::Facility(*b"KZMP"));
+    let peer = LogInput::NamPeer(oa_nam::session::default_config(local, far));
+    run.log.apply(&mut run.runtime, &peer);
     for second in [1, 301, 602, 1000] {
         shown(&mut run, second);
     }

@@ -1144,6 +1144,21 @@
       "test_name": "a_reader_of_another_run_is_refused_by_name"
     },
     {
+      "requirement_id": "OA-REG-155",
+      "file": "tools/oa-regional-session/src/session_state_weather_tests.rs",
+      "test_name": "a_session_with_weather_read_into_a_fresh_one_goes_on_as_the_written_one"
+    },
+    {
+      "requirement_id": "OA-REG-155",
+      "file": "tools/oa-regional-session/src/session_state_weather_tests.rs",
+      "test_name": "a_weather_session_is_restarted_from_its_state_with_the_files_after_it"
+    },
+    {
+      "requirement_id": "OA-REG-155",
+      "file": "tools/oa-regional-session/src/surveillance/rest_state_tests.rs",
+      "test_name": "weather_the_reader_does_not_have_the_same_is_refused_by_name"
+    },
+    {
       "requirement_id": "OA-REG-156",
       "file": "tools/oa-regional-session/src/session_state_tests.rs",
       "test_name": "a_state_that_is_not_this_sessions_is_refused_by_name_and_changes_nothing"

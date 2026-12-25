@@ -979,6 +979,7 @@ name = "oa-wx"
 version = "0.0.1"
 dependencies = [
  "oa-display-interface",
+ "oa-field-codec",
  "oa-math",
  "oa-zip",
 ]
