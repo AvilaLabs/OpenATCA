@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-826 texts, 750 of them failures or refusals: 253 already named a next action, 437 changed to name one (277 of them say REPORT TO TECHNICIAN), 59 need none, 1 are held (their text is not changed yet, see the why of each row).
+827 texts, 751 of them failures or refusals: 253 already named a next action, 438 changed to name one (278 of them say REPORT TO TECHNICIAN), 59 need none, 1 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -835,3 +835,4 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-866 | `{n} MORE NEIGHBOUR NOTICES - CHECK HANDOFFS AND POINT OUTS` | more notices of the exchange with the neighbours stand than the frame has places for | CHECK HANDOFFS AND POINT OUTS | `tools/oa-regional-session/src/interfacility/strip.rs` |
 | MSG-890 | `FLIGHT TABLE FULL {count} FLIGHTS NOT TAKEN - NO FLIGHT DATA FOR THEM - REPORT TO TECHNICIAN` | the flight table or its key ledger is full and flights were refused in the last 10 minutes; their number is in the text | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/runtime/flight_refusals.rs` |
 | MSG-891 | `FLIGHT TABLE FULL OVER 1024 FLIGHTS NOT TAKEN - NO FLIGHT DATA FOR THEM - REPORT TO TECHNICIAN` | as MSG-890, with more flights refused than the engine can tell apart | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/runtime/flight_refusals.rs` |
+| MSG-905 | `TWO ENGINES SERVE - REPORT TO TECHNICIAN` | a display that hears two engines is told by both that they serve in one term; it keeps the picture of one and sends entries to neither | REPORT TO TECHNICIAN | `crates/oa-display-stream/src/choose.rs` |

@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use super::*;
+use oa_display_stream::choose::TWO_SERVE;
 use oa_display_stream::{Config, IncomingKind, Server};
 use oa_reference_display::display::DisplaySetup;
 use oa_regional_session::scale_load::LoadVariant;
@@ -136,5 +137,44 @@ fn one_display_stays_over_two_engines_and_reports_and_enters_to_each() {
         assert!(!desk.key(Key::Typed(typed), Instant::now()).unwrap());
     }
     assert!(desk.key(Key::Enter, Instant::now()).unwrap());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: two that serve in one term from the start have shown this display no picture, so what it
+// states of them is all the screen has: the row above the words, as a screen given those words draws it.
+// REQ: OA-DIF-065
+#[test]
+fn two_engines_that_serve_in_one_term_are_drawn_on_the_screen_before_any_picture() {
+    let dir = std::env::temp_dir().join(format!("oa-screen-two-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    let (a_path, b_path) = (dir.join("a"), dir.join("b"));
+    let engine = |path| {
+        let server = Server::bind(path, Config::default()).unwrap();
+        server.set_standing(1, true);
+        server
+    };
+    let _engines = (engine(&a_path), engine(&b_path));
+    let snapshot = synthetic_snapshot().unwrap();
+    let mut profile = profile_for(true).surveillance.scope();
+    (profile.frame_width, profile.frame_height) = (1200, 604);
+    let setup = DisplaySetup {
+        snapshot: &snapshot,
+        view: centre_for(LoadVariant::Conus).view(),
+        profile,
+        msaw_marker_budget: 0,
+    };
+    let paths = Paths::new(&a_path, Some(&b_path));
+    let screen = Screen::new(&setup, 1).unwrap();
+    let entries = Entries::new(1, 0).unwrap();
+    let mut desk = Desk::new(paths, 1, screen, entries, Instant::now());
+    look_until(&mut desk, |desk| !desk.engines().is_empty());
+    assert_eq!(desk.engines(), TWO_SERVE);
+
+    let mut other = Screen::new(&setup, 1).unwrap();
+    let mut drawn = |notices| other.paint(0, notices, "", "").unwrap().to_vec();
+    let painted = desk.paint(Instant::now()).unwrap().unwrap();
+    assert!(painted == drawn(["", TWO_SERVE]));
+    assert!(painted != drawn(["", ""]));
     let _ = std::fs::remove_dir_all(&dir);
 }

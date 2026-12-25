@@ -8,11 +8,14 @@ use std::io::{self, Read, Write};
 
 /// The bytes of a hello payload, which a display sends first.
 pub const HELLO_MAGIC: [u8; 4] = *b"OADS";
-/// The stream version this crate speaks. A display of version 1 is not sent a [`Kind::Newest`].
-pub const HELLO_VERSION: u16 = 2;
-/// The largest message a reader takes unless told another limit: the longest frame, the 8 bytes of its age
-/// ahead of it, and the kind.
-pub const DEFAULT_MAX_MESSAGE: usize = dif::MAX_FRAME_BYTES + 9;
+/// The highest stream version this crate speaks. A display of version 1 is not sent a [`Kind::Newest`], and
+/// one under 3 none of the kinds of 3, which say who serves.
+pub const HELLO_VERSION: u16 = 3;
+/// The version of a display that hears one engine and judges none of its frames.
+pub(crate) const PLAIN_VERSION: u16 = 2;
+/// The largest message a reader takes unless told another limit: the longest frame, the 20 bytes ahead of it
+/// in a [`Kind::ServedFrame`], and the kind.
+pub const DEFAULT_MAX_MESSAGE: usize = dif::MAX_FRAME_BYTES + 21;
 
 /// What a message is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +45,16 @@ pub enum Kind {
     /// Engine to display, as it connects: a `u64` of nanoseconds since the engine made its newest frame,
     /// then that frame, encoded.
     Newest,
+    /// Engine to display, first after the hello and at each change: its term (`u64`) and whether it serves
+    /// (`u8`).
+    Standing,
+    /// Display to engine, first after the hello and every 500 ms: a counter (`u64`), from 1 and always
+    /// rising, and the highest term the display has heard (`u64`).
+    Beat,
+    /// In place of [`Kind::Frame`]: the term (`u64`) and the counter (`u64`), then as a frame.
+    ServedFrame,
+    /// In place of [`Kind::Newest`]: the term (`u64`), then as a newest.
+    ServedNewest,
 }
 
 impl Kind {
@@ -57,6 +70,10 @@ impl Kind {
             Kind::Ask => 8,
             Kind::Silence => 9,
             Kind::Newest => 10,
+            Kind::Standing => 11,
+            Kind::Beat => 12,
+            Kind::ServedFrame => 13,
+            Kind::ServedNewest => 14,
         }
     }
 
@@ -72,6 +89,10 @@ impl Kind {
             8 => Kind::Ask,
             9 => Kind::Silence,
             10 => Kind::Newest,
+            11 => Kind::Standing,
+            12 => Kind::Beat,
+            13 => Kind::ServedFrame,
+            14 => Kind::ServedNewest,
             _ => return None,
         })
     }

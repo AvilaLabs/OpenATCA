@@ -1,6 +1,6 @@
-# The local stream (OA-DIF-023 to OA-DIF-027, OA-DIF-055, OA-DIF-057 to OA-DIF-059)
+# The local stream (OA-DIF-023 to OA-DIF-027, OA-DIF-055, OA-DIF-057 to OA-DIF-059, OA-DIF-065)
 
-Version 2 (2 adds the newest frame a display is given as it connects, kind 10; a display that says version 1 is served as before). The engine serves presentation frames to one or more displays over a Unix socket. This is the
+Version 3 (2 adds the newest frame a display is given as it connects, kind 10; 3 adds what a display needs that hears two engines, kinds 11 to 14, section 7; a display that says version 1 or 2 is served as before). The engine serves presentation frames to one or more displays over a Unix socket. This is the
 second layer of `docs/design/DISPLAY_INTERFACE.md`: the frame (`PRESENTATION_FRAME.md`), the request
 (`ENTRY_REQUEST.md`) and the report (`PRESENTATION_REPORT.md`) are bytes and are not changed by how they travel. The
 code is `crates/oa-display-stream` (std only, no dependency but the interface and the kit's trait) and the engine's
@@ -18,12 +18,12 @@ that port serves one page and one WebSocket.
 ## 2. Messages
 
 Each message is `u32` length (little endian, counting the kind byte and the payload), a kind byte and the payload. A
-reader refuses a length of 0, a length over its limit (32 MiB and 9 bytes from the engine, 1 MiB from a display) and a
+reader refuses a length of 0, a length over its limit (32 MiB and 21 bytes from the engine, 1 MiB from a display) and a
 kind it does not know, in that order and before it reads the message; the stream is then closed.
 
 | Kind | Name | From | Payload |
 |---|---|---|---|
-| 1 | Hello | display | `OADS`, stream version `u16` (2, or 1), position `u32`; the first message, and the only one allowed first |
+| 1 | Hello | display | `OADS`, stream version `u16` (3, 2 or 1), position `u32`; the first message, and the only one allowed first |
 | 2 | Frame | engine | `u32` frames dropped for this display since the last it was sent, then the encoded frame |
 | 3 | Request | display | an encoded entry request |
 | 4 | Report | display | an encoded presentation report |
@@ -33,8 +33,12 @@ kind it does not know, in that order and before it reads the message; the stream
 | 8 | Ask | engine | what does the display show of the silence rule at its clock? No payload (the kit's `silence`) |
 | 9 | Silence | display | the answer to Ask: one byte 0 when the display states nothing, otherwise 1, `shown` and `picture_kept` a byte each, the age as `u64` and the count of entries not confirmed as `u32`, 15 bytes; a display that says how many entries were not made adds that count as `u32`, 19 bytes |
 | 10 | Newest | engine | `u64` nanoseconds since the engine made its newest frame, then that frame, encoded |
+| 11 | Standing | engine | version 3: the engine's term `u64` and whether it serves `u8` (0 or 1); first after the hello and at each change |
+| 12 | Beat | display | version 3: a counter `u64`, from 1 and always rising, and the highest term the display has heard `u64`; first after the hello and every 500 ms |
+| 13 | ServedFrame | engine | version 3, in place of Frame: the term `u64` and a counter `u64`, then as Frame |
+| 14 | ServedNewest | engine | version 3, in place of Newest: the term `u64`, then as Newest |
 
-**The newest frame** (kind 10) comes to a display that says version 2, before any other frame, when the engine has made one.
+**The newest frame** (kind 10) comes to a display that says version 2 or later (as kind 14 to one of version 3), before any other frame, when the engine has made one.
 It is that one frame and never one before it. The age is of the engine's own monotonic clock, from when it made the frame to when it writes the
 message, so the display compares no clock with the engine's. The display counts the picture's age from when the frame was made: its arrival less that
 age. When it has shown that frame, or one made after it, it is no new picture: the display draws nothing, starts no sound and sends no answer
@@ -111,3 +115,39 @@ workstation, and the controller web demo of w6-11 is a separate program that doe
   latency, and the WebSocket's digests against the standards' own examples.
 - `tools/oa-display-demo/tests/demo.rs` tests reports taken by the engine, the 4-frame rule after a disconnect, a slow
   display's cost to the session, a page's round trip through the bridge, and the kit's two runs.
+
+## 7. Two engines
+
+Two engines may serve one airspace in turn, one at a time (OA-REG-144). A display of version 3 connects to both at all times, one path
+and one connection each, and takes the frames of one. A display with one path follows the same rules with one engine.
+
+**What the engine does.** It says its **term**, a number that rises each time another engine begins to serve, and whether it serves
+(`Server::set_standing`). Until told, it has term 0 and serves: an engine alone. While it does not serve it sends no frame and keeps
+its displays. For each frame an engine that must ask whether it may serve does these in this order:
+
+1. `Server::look`: takes the newest counter of each display's beats.
+2. Asks its seat whether it may serve.
+3. `Server::publish_served`: sends the frame, to each display with the counter taken at 1.
+
+**The counter is taken before the question, never when the frame is written.** A counter read after the question could have been sent
+after the engine lost the right to serve, and an engine held between the two for a minute would then send an old picture with a new
+counter. Taken before, the counter is no newer than the answer, and a frame held anywhere after it grows old on the display's own
+clock. No clock of an engine is compared with a clock of a display. An engine or display of another maker keeps the same order.
+
+**What the display does** (`crates/oa-display-stream/src/choose.rs`):
+
+1. It takes frames only of the highest term it has ever heard from either engine, in a Standing or with a frame. It keeps that number
+   over breaks, and sends it in every beat, so an engine that lost its place learns of it from the display (`Server::highest_term`).
+2. It takes no frame whose counter it sent more than 2,000 ms ago, or never sent to that engine on this connection. It keeps the last
+   8 beats of each.
+3. It keeps the engine it has while that one is connected, serves and has the highest term. It changes at the first frame of the other
+   that passes 1 and 2.
+4. When two serve in one term it keeps the one it has, sends entries to neither and states `TWO ENGINES SERVE - REPORT TO
+   TECHNICIAN`, until one says that it does not serve, goes to a higher term or has been gone for 5 s.
+5. Just started, with two paths, it takes no frame for 1 s or until both engines have said their standing.
+6. A ServedNewest passes 1, 3 and 5. It carries no counter; its age is said with it.
+7. A frame it does not take is no new picture: the silence rule runs on, and nothing is sent for it.
+
+An entry goes to the engine whose frames the display takes, and a report or a refusal to the engine its frame came from. An engine
+takes a display of version 3 for one once the first beat is in. A display that sends no beat for 2 s is shown no frame, so beats go on
+while a frame is drawn or the drawing is short.

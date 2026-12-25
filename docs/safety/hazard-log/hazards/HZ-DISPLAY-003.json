@@ -61,6 +61,7 @@
     "OA-DIF-058",
     "OA-DIF-059",
     "OA-DIF-063",
+    "OA-DIF-065",
     "OA-DSP-202",
     "OA-DSP-203"
   ],
@@ -99,10 +100,75 @@
     },
     {
       "document": "docs/requirements/display.md",
-      "locator": "OA-DIF-055 through OA-DIF-059, OA-DIF-063"
+      "locator": "OA-DIF-055 through OA-DIF-059, OA-DIF-063, OA-DIF-065"
     }
   ],
   "verification_refs": [
+    {
+      "requirement_id": "OA-DIF-065",
+      "file": "tools/oa-display-screen/src/desk_tests.rs",
+      "test_name": "two_engines_that_serve_in_one_term_are_drawn_on_the_screen_before_any_picture"
+    },
+    {
+      "requirement_id": "OA-DIF-065",
+      "file": "tools/oa-display-screen/src/main.rs",
+      "test_name": "the_second_engines_path_is_read_and_without_it_there_is_one"
+    },
+    {
+      "requirement_id": "OA-DIF-065",
+      "file": "crates/oa-display-stream/tests/two_engines.rs",
+      "test_name": "an_engine_held_after_its_look_is_not_shown_and_one_of_an_older_term_is_told"
+    },
+    {
+      "requirement_id": "OA-DIF-065",
+      "file": "crates/oa-display-stream/tests/two_engines.rs",
+      "test_name": "a_switch_goes_over_at_the_new_engines_first_frame_and_entries_go_with_it"
+    },
+    {
+      "requirement_id": "OA-DIF-065",
+      "file": "crates/oa-display-stream/tests/two_engines.rs",
+      "test_name": "of_two_that_serve_in_one_term_one_is_shown_no_entry_leaves_and_it_is_stated"
+    },
+    {
+      "requirement_id": "OA-DIF-065",
+      "file": "crates/oa-display-stream/tests/two_engines.rs",
+      "test_name": "an_engine_that_hangs_holds_up_nothing_of_the_other"
+    },
+    {
+      "requirement_id": "OA-DIF-065",
+      "file": "crates/oa-display-stream/tests/two_engines.rs",
+      "test_name": "the_highest_term_is_kept_when_both_go_and_the_older_comes_back_first"
+    },
+    {
+      "requirement_id": "OA-DIF-065",
+      "file": "crates/oa-display-stream/tests/two_engines.rs",
+      "test_name": "a_display_on_one_thread_says_that_its_engine_changed_and_enters_at_the_new_one"
+    },
+    {
+      "requirement_id": "OA-DIF-065",
+      "file": "crates/oa-display-stream/tests/two_engines.rs",
+      "test_name": "a_display_of_version_1_or_2_is_sent_the_bytes_it_was"
+    },
+    {
+      "requirement_id": "OA-DIF-065",
+      "file": "crates/oa-display-stream/src/choose_tests.rs",
+      "test_name": "a_counter_is_good_for_two_seconds_and_one_never_sent_for_none"
+    },
+    {
+      "requirement_id": "OA-DIF-065",
+      "file": "crates/oa-display-stream/src/choose_tests.rs",
+      "test_name": "two_that_serve_in_one_term_are_stated_until_one_steps_back"
+    },
+    {
+      "requirement_id": "OA-DIF-065",
+      "file": "crates/oa-display-stream/src/choose_tests.rs",
+      "test_name": "a_display_just_started_waits_a_second_or_for_both_to_say_their_standing"
+    },
+    {
+      "requirement_id": "OA-DIF-065",
+      "file": "crates/oa-display-stream/src/choose_tests.rs",
+      "test_name": "in_20_000_orders_of_what_comes_no_old_frame_is_taken_and_no_entry_goes_to_two"
+    },
     {
       "requirement_id": "OA-DIF-063",
       "file": "crates/oa-display-interface/tests/switch.rs",

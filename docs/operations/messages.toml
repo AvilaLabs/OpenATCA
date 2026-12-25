@@ -11640,3 +11640,16 @@ held = false
 technician = true
 why = "how many flights the engine can hold is a matter of its configuration, and no facility procedure for it is known to us"
 
+[[message]]
+id = "MSG-905"
+text = "TWO ENGINES SERVE - REPORT TO TECHNICIAN"
+condition = "a display that hears two engines is told by both that they serve in one term; it keeps the picture of one and sends entries to neither"
+next_action = "REPORT TO TECHNICIAN"
+source = "crates/oa-display-stream/src/choose.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "two engines serving one airspace is a fault of the installation, and no facility procedure for it is known to us"

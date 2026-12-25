@@ -8,6 +8,7 @@ use oa_display_present::{
 use oa_display_screen::desk::{Desk, Key};
 use oa_display_screen::entries::Entries;
 use oa_display_screen::screen::Screen;
+use oa_display_stream::Paths;
 use oa_reference_display::display::DisplaySetup;
 use oa_regional_session::operator::{centre_into_native, console_scope_size, key_ascii};
 use oa_regional_session::scale_load::LoadVariant;
@@ -20,11 +21,13 @@ use std::time::{Instant, UNIX_EPOCH};
 /// How long one pass waits for a key or a word of the engine.
 const WAIT_MS: u32 = 25;
 
-const USAGE: &str = "usage: oa-display-screen --engine SOCKET --snapshot FILE --drm CARD --tty TTY --connector ID --input-device EVENT [--display NUMBER] [--variant NAME]";
+const USAGE: &str = "usage: oa-display-screen --engine SOCKET [--also SOCKET] --snapshot FILE --drm CARD --tty TTY --connector ID --input-device EVENT [--display NUMBER] [--variant NAME]";
 
 // A7.2: cold struct, size guard waived; one per process.
 struct Options {
     engine: PathBuf,
+    /// The second engine's path, when two serve one airspace.
+    also: Option<PathBuf>,
     /// The airspace snapshot the engine runs on.
     snapshot: PathBuf,
     drm: String,
@@ -37,13 +40,14 @@ struct Options {
 
 fn options(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
     let (mut engine, mut drm, mut tty, mut input_device) = (None, None, None, None);
-    let mut snapshot = None;
+    let (mut snapshot, mut also) = (None, None);
     let (mut connector, mut display, mut variant) = (None, 1, LoadVariant::Conus);
     while let Some(flag) = args.next() {
         let value = args.next().ok_or(USAGE)?;
         let number = || value.parse::<u32>().map_err(|_| format!("{flag}: {USAGE}"));
         match flag.as_str() {
             "--engine" => engine = Some(PathBuf::from(value)),
+            "--also" => also = Some(PathBuf::from(value)),
             "--snapshot" => snapshot = Some(PathBuf::from(value)),
             "--drm" => drm = Some(value),
             "--tty" => tty = Some(value),
@@ -56,6 +60,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
     }
     Ok(Options {
         engine: engine.ok_or(USAGE)?,
+        also,
         snapshot: snapshot.ok_or(USAGE)?,
         drm: drm.ok_or(USAGE)?,
         tty: tty.ok_or(USAGE)?,
@@ -108,7 +113,7 @@ fn desk(options: &Options, native: (u32, u32)) -> Result<Desk, String> {
     let entries = Entries::new(options.display, wall_ms)?;
     let start = Instant::now();
     Ok(Desk::new(
-        &options.engine,
+        Paths::new(&options.engine, options.also.as_deref()),
         options.display,
         screen,
         entries,
@@ -240,5 +245,26 @@ fn work(kms: &mut KmsDisplay, options: &Options) -> Result<(), String> {
                 return Ok(());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    // REQ: OA-DIF-065
+    #[test]
+    fn the_second_engines_path_is_read_and_without_it_there_is_one() {
+        let args = "--engine a --snapshot s --drm d --tty t --connector 1 --input-device e";
+        let read = |more: &str| {
+            let all = format!("{args} {more}");
+            options(all.split_whitespace().map(str::to_owned)).unwrap()
+        };
+        assert_eq!(read("").also, None);
+        let two = read("--also b");
+        assert_eq!(two.engine, PathBuf::from("a"));
+        assert_eq!(two.also, Some(PathBuf::from("b")));
     }
 }

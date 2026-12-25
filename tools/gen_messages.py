@@ -81,6 +81,7 @@ SOURCES = {
     "tools/oa-dis-adapter/src/status.rs": ("const",),
     "crates/oa-display-interface/src/silence.rs": ("const",),
     "crates/oa-display-interface/src/switch.rs": ("const",),
+    "crates/oa-display-stream/src/choose.rs": ("const",),
     S + "operator.rs": ("refusal", "err", "ok_or", "notice", "limit", "bare", "const"),
     S + "operator_journal.rs": ("err", "ok_or"),
     S + "operator_begin.rs": ("err",),

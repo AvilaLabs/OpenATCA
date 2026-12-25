@@ -5,15 +5,16 @@
 //! message: its report, or the words of a refusal. The engine side of the kit reads up to the
 //! closing message, so a reply is whole.
 
+use crate::choose::Choice;
 use crate::codec::{
     decode_silence, encode_silence, read_message, write_message, Kind, ReadError,
-    DEFAULT_MAX_MESSAGE, HELLO_MAGIC, HELLO_VERSION,
+    DEFAULT_MAX_MESSAGE, HELLO_MAGIC, HELLO_VERSION, PLAIN_VERSION,
 };
 use crate::server::{IncomingKind, Server};
 use oa_display_kit::{dif, DisplayUnderTest, Reply, SilenceShown};
 use std::io;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
@@ -36,18 +37,50 @@ pub enum FromEngine {
     Clock(u64),
     /// Say what the display shows of the silence rule (the conformance kit's).
     Ask,
+    /// Its term and whether it serves.
+    Standing { term: u64, serves: bool },
+    /// A frame in `term`, with the counter the display had sent before the engine asked whether it may
+    /// serve.
+    ServedFrame {
+        term: u64,
+        counter: u64,
+        skipped: u32,
+        frame: Vec<u8>,
+    },
+    /// [`FromEngine::Newest`] in `term`.
+    ServedNewest {
+        term: u64,
+        late_ns: u64,
+        frame: Vec<u8>,
+    },
 }
 
 impl Client {
-    /// Connects to the socket at `path` as the display at `position` and says hello.
+    /// Connects to the socket at `path` as the display at `position` and says hello, as a display of one
+    /// engine that judges no frame (stream version 2).
     pub fn connect(path: &Path, position: u32) -> io::Result<Client> {
+        Self::hello(path, position, PLAIN_VERSION)
+    }
+
+    /// Connects as a display of the newest version, which is told who serves. The engine takes it for a
+    /// display once [`Client::send_beat`] has been called.
+    pub fn connect_served(path: &Path, position: u32) -> io::Result<Client> {
+        Self::hello(path, position, HELLO_VERSION)
+    }
+
+    pub fn send_beat(&mut self, counter: u64, highest_term: u64) -> io::Result<()> {
+        let parts: [&[u8]; 2] = [&counter.to_le_bytes(), &highest_term.to_le_bytes()];
+        write_message(&mut self.stream, Kind::Beat, &parts)
+    }
+
+    fn hello(path: &Path, position: u32, version: u16) -> io::Result<Client> {
         let mut stream = UnixStream::connect(path)?;
         write_message(
             &mut stream,
             Kind::Hello,
             &[
                 &HELLO_MAGIC,
-                &HELLO_VERSION.to_le_bytes(),
+                &version.to_le_bytes(),
                 &position.to_le_bytes(),
             ],
         )?;
@@ -141,6 +174,36 @@ pub(crate) fn from_engine(kind: Kind, body: Vec<u8>) -> io::Result<Option<FromEn
             FromEngine::Clock(u64::from_le_bytes(ns))
         }
         Kind::Ask => FromEngine::Ask,
+        Kind::Standing => {
+            let (term, serves) = body.split_first_chunk().ok_or_else(short)?;
+            let &[serves @ (0 | 1)] = serves else {
+                return Err(short());
+            };
+            FromEngine::Standing {
+                term: u64::from_le_bytes(*term),
+                serves: serves == 1,
+            }
+        }
+        Kind::ServedFrame => {
+            let (term, rest) = body.split_first_chunk().ok_or_else(short)?;
+            let (counter, rest) = rest.split_first_chunk().ok_or_else(short)?;
+            let (skipped, frame) = rest.split_first_chunk().ok_or_else(short)?;
+            FromEngine::ServedFrame {
+                term: u64::from_le_bytes(*term),
+                counter: u64::from_le_bytes(*counter),
+                skipped: u32::from_le_bytes(*skipped),
+                frame: frame.to_vec(),
+            }
+        }
+        Kind::ServedNewest => {
+            let (term, rest) = body.split_first_chunk().ok_or_else(short)?;
+            let (late, frame) = rest.split_first_chunk().ok_or_else(short)?;
+            FromEngine::ServedNewest {
+                term: u64::from_le_bytes(*term),
+                late_ns: u64::from_le_bytes(*late),
+                frame: frame.to_vec(),
+            }
+        }
         _ => return Ok(None),
     }))
 }
@@ -149,7 +212,86 @@ pub(crate) fn from_engine(kind: Kind, body: Vec<u8>) -> io::Result<Option<FromEn
 /// and how long [`serve_display`] waits for a message before it lets its caller look at the clock.
 pub const CONNECT_EVERY: Duration = Duration::from_millis(100);
 
-/// What the thread that keeps a display connected hands on.
+/// The path of the engine a display hears, or of each of two.
+#[derive(Clone, Debug)]
+pub struct Paths(pub(crate) Vec<PathBuf>);
+
+impl Paths {
+    /// The engine at `first` and, when there is a second, the one at `also`.
+    pub fn new(first: &Path, also: Option<&Path>) -> Self {
+        Paths(
+            [Some(first), also]
+                .into_iter()
+                .flatten()
+                .map(Path::to_owned)
+                .collect(),
+        )
+    }
+}
+
+impl<P: AsRef<Path> + ?Sized> From<&P> for Paths {
+    fn from(path: &P) -> Self {
+        Paths::new(path.as_ref(), None)
+    }
+}
+
+/// The choice of a display with the real time it is told in, and what it is handed on.
+pub(crate) struct Heard {
+    pub(crate) choice: Choice,
+    start: Instant,
+    /// Frames each engine dropped before frames that were not taken.
+    skipped: [u32; 2],
+}
+
+impl Heard {
+    pub(crate) fn new(paths: usize, start: Instant) -> Self {
+        Self {
+            choice: Choice::new(paths, 0),
+            start,
+            skipped: [0; 2],
+        }
+    }
+
+    pub(crate) fn ns(&self, at: Instant) -> u64 {
+        let since = at.saturating_duration_since(self.start);
+        u64::try_from(since.as_nanos()).unwrap_or(u64::MAX)
+    }
+
+    /// What the display is given of what engine `i` `said`, at `now`: a frame it takes as a frame, and
+    /// nothing for one it does not.
+    pub(crate) fn said(&mut self, i: usize, said: FromEngine, now: Instant) -> Option<FromEngine> {
+        let now = self.ns(now);
+        let held = self.skipped.get_mut(i)?;
+        match said {
+            FromEngine::Standing { term, serves } => {
+                self.choice.standing(i, term, serves, now);
+                None
+            }
+            FromEngine::ServedFrame {
+                term,
+                counter,
+                skipped,
+                frame,
+            } => {
+                let skipped = held.saturating_add(skipped);
+                let taken = self.choice.frame(i, term, Some(counter), now).is_ok();
+                *held = if taken { 0 } else { skipped };
+                taken.then_some(FromEngine::Frame { skipped, frame })
+            }
+            FromEngine::ServedNewest {
+                term,
+                late_ns,
+                frame,
+            } => {
+                let taken = self.choice.frame(i, term, None, now).is_ok();
+                taken.then_some(FromEngine::Newest { late_ns, frame })
+            }
+            said => Some(said),
+        }
+    }
+}
+
+/// What a thread that keeps a display connected hands on.
 enum Link {
     /// The stream is up; the display answers on this handle.
     Up(Client),
@@ -159,109 +301,186 @@ enum Link {
     Down,
 }
 
-/// Runs `display` against the engine at `path`: each frame is presented and answered, each entry the
-/// engine drives is made and its request sent. When the stream ends, or no engine is there yet, it
-/// connects again until one is. `each` is called when a message has come, before the display is given
-/// it, and at least every [`CONNECT_EVERY`] when none has: there the caller gives the display its clock
-/// and has it say what it shows of the silence, and ends the run with `false`. The newest frame an engine
-/// gives as the display connects is presented when it is new to the display. Returns the number of frames
-/// presented.
+/// Runs `display` against the engine at a path, or the engines at two: each frame it takes (OA-DIF-065) is
+/// presented and answered, each entry an engine drives is made and its request sent. When a stream ends, or
+/// no engine is there yet, it connects again until one is. `each` is called when a message has come, before
+/// the display is given it, and at least every [`CONNECT_EVERY`] when none has: there the caller gives the
+/// display its clock and has it say what it shows of the silence, and ends the run with `false`. The newest
+/// frame an engine gives as the display connects is presented when it is new to the display. Returns the
+/// number of frames presented.
 pub fn serve_display<D: DisplayUnderTest>(
-    path: &Path,
+    paths: impl Into<Paths>,
     position: u32,
     display: &mut D,
     mut each: impl FnMut(&mut D) -> bool,
 ) -> u64 {
+    let paths = paths.into().0;
     // One message waits at most, so a display that is slow stays behind at the engine, which drops
     // its old frames and counts them.
     let (tell, link) = sync_channel(1);
-    let to = path.to_owned();
-    std::thread::spawn(move || keep_connected(&to, position, &tell));
-    let mut engine: Option<Client> = None;
-    let mut presented = 0;
+    let mut heard = Heard::new(paths.len(), Instant::now());
+    for (i, to) in paths.into_iter().enumerate() {
+        let tell = tell.clone();
+        std::thread::spawn(move || keep_connected(i, &to, position, &tell));
+    }
+    drop(tell);
+    let mut engines: [Option<Client>; 2] = [None, None];
+    let (mut presented, mut two) = (0, false);
     loop {
         let came = link.recv_timeout(CONNECT_EVERY);
         if !each(display) || matches!(came, Err(RecvTimeoutError::Disconnected)) {
             break;
         }
+        let now = Instant::now();
+        let mut message = None;
         match came {
-            Ok(Link::Up(client)) => engine = Some(client),
-            Ok(Link::Down) => engine = None,
-            Ok(Link::Said(message, at)) => {
-                if let Some(client) = engine.as_mut() {
-                    // An answer that cannot be sent has no engine to go to; the thread tells of the end.
-                    let _ = answer(client, display, message, at, &mut presented);
+            Ok((i, Link::Up(client))) => {
+                heard.choice.up(i);
+                if let Some(engine) = engines.get_mut(i) {
+                    *engine = Some(client);
                 }
+            }
+            Ok((i, Link::Down)) => {
+                heard.choice.down(i, heard.ns(now));
+                if let Some(engine) = engines.get_mut(i) {
+                    *engine = None;
+                }
+            }
+            Ok((i, Link::Said(said, at))) => {
+                message = heard.said(i, said, now).map(|said| (i, said, at))
             }
             Err(_) => {}
         }
+        beat(&mut heard, &mut engines);
+        let states = heard.choice.two(heard.ns(now));
+        if states != two {
+            two = states;
+            display.two_engines(two);
+        }
+        if let Some((i, message, at)) = message {
+            let entries = heard.choice.entries(heard.ns(now));
+            answer(
+                &mut engines,
+                i,
+                entries,
+                display,
+                message,
+                at,
+                &mut presented,
+            );
+        }
     }
-    if let Some(client) = engine {
-        client.close();
-    }
+    engines.iter().flatten().for_each(Client::close);
     presented
 }
 
+/// Sends each engine its beat when one is due. A stream that does not take it is closed.
+fn beat(heard: &mut Heard, engines: &mut [Option<Client>; 2]) {
+    let now = heard.ns(Instant::now());
+    for (i, engine) in engines.iter_mut().enumerate() {
+        let Some(client) = engine else { continue };
+        if let Some((counter, term)) = heard.choice.beat(i, now) {
+            if client.send_beat(counter, term).is_err() {
+                client.close();
+            }
+        }
+    }
+}
+
+/// How long an answer may wait for an engine to take it, so that one that hangs holds up nothing of the
+/// other.
+const SEND_WAIT: Duration = Duration::from_millis(500);
+
 /// Connects to the engine at `path` again and again, and hands on what it says, until nobody listens.
 /// It has a thread of its own, since the connection to an engine that hangs may wait for ever.
-fn keep_connected(path: &Path, position: u32, tell: &SyncSender<Link>) {
+fn keep_connected(i: usize, path: &Path, position: u32, tell: &SyncSender<(usize, Link)>) {
     loop {
-        if let Ok(mut client) = Client::connect(path, position) {
-            if let Ok(answers) = client.try_clone() {
-                if tell.send(Link::Up(answers)).is_err() {
+        if let Ok(mut client) = Client::connect_served(path, position) {
+            let answers = client.try_clone();
+            let bounded = client.stream.set_write_timeout(Some(SEND_WAIT));
+            if let (Ok(answers), Ok(())) = (answers, bounded) {
+                if tell.send((i, Link::Up(answers))).is_err() {
                     return;
                 }
                 while let Ok(Some(message)) = client.receive() {
-                    if tell.send(Link::Said(message, Instant::now())).is_err() {
+                    let said = Link::Said(message, Instant::now());
+                    if tell.send((i, said)).is_err() {
                         return;
                     }
                 }
             }
         }
-        if tell.send(Link::Down).is_err() {
+        if tell.send((i, Link::Down)).is_err() {
             return;
         }
         std::thread::sleep(CONNECT_EVERY);
     }
 }
 
+/// Answers what engine `i` said. The report goes to it, and the entries made at a frame to the engine
+/// `entries` go to.
 fn answer(
-    client: &mut Client,
+    engines: &mut [Option<Client>; 2],
+    i: usize,
+    entries: Option<usize>,
     display: &mut impl DisplayUnderTest,
     message: FromEngine,
     at: Instant,
     presented: &mut u64,
-) -> io::Result<()> {
-    match message {
+) {
+    let reply = match message {
         FromEngine::Frame { skipped, frame } => {
             if skipped > 0 {
                 display.skipped(skipped);
             }
-            *presented += 1;
-            client.send_reply(&display.present(&frame))
+            Some(display.present(&frame))
         }
         FromEngine::Newest { late_ns, frame } => {
             let waited = u64::try_from(at.elapsed().as_nanos()).unwrap_or(u64::MAX);
-            match display.present_late(&frame, late_ns.saturating_add(waited)) {
-                Some(reply) => {
-                    *presented += 1;
-                    client.send_reply(&reply)
-                }
-                None => Ok(()),
-            }
+            display.present_late(&frame, late_ns.saturating_add(waited))
         }
         FromEngine::Clock(ns) => {
             display.at(ns);
-            Ok(())
+            None
         }
-        FromEngine::Ask => client.send_silence(display.silence()),
-        FromEngine::Drive(bytes) => match dif::decode_request(&bytes) {
-            Ok(entry) => match display.enter(&entry) {
-                Some(request) => client.send_request(&request),
-                None => client.send_refused(""),
-            },
-            Err(e) => client.send_refused(e.reason()),
-        },
+        said => {
+            let Some(Some(client)) = engines.get_mut(i) else {
+                return;
+            };
+            let sent = match said {
+                FromEngine::Ask => client.send_silence(display.silence()),
+                FromEngine::Drive(bytes) => match dif::decode_request(&bytes) {
+                    Ok(entry) => match display.enter(&entry) {
+                        Some(request) => client.send_request(&request),
+                        None => client.send_refused(""),
+                    },
+                    Err(e) => client.send_refused(e.reason()),
+                },
+                // What is not handed on by [`Heard`].
+                _ => Ok(()),
+            };
+            return ended_unless(sent, client);
+        }
+    };
+    let Some(mut reply) = reply else {
+        return;
+    };
+    *presented += 1;
+    let made = std::mem::take(&mut reply.entries);
+    if let Some(Some(client)) = entries.and_then(|to| engines.get_mut(to)) {
+        let sent = made.iter().try_for_each(|entry| client.send_request(entry));
+        ended_unless(sent, client);
+    }
+    if let Some(Some(client)) = engines.get_mut(i) {
+        ended_unless(client.send_reply(&reply), client);
+    }
+}
+
+/// Closes a stream that did not take the whole of a message: the engine would read the next one as the
+/// rest of it. The stream's thread tells of the end and connects again.
+fn ended_unless(sent: io::Result<()>, client: &Client) {
+    if sent.is_err() {
+        client.close();
     }
 }
 

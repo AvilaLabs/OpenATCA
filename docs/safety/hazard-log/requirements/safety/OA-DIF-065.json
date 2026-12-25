@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-065",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-003",
+  "rationale": "An engine that was held, or that has lost its place to another, can send a picture that is old, or one of two engines that both serve can send another picture than the other; a controller would take it for the traffic now, or enter at an engine that no longer acts."
+}

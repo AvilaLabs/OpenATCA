@@ -16,6 +16,7 @@
 //! permissions of its path, and needs no port; the web demo's bridge (`bridge`) is the one place a
 //! loopback TCP socket is used, because a browser can speak nothing else.
 
+pub mod choose;
 mod claim;
 mod codec;
 mod display;
@@ -27,6 +28,6 @@ pub use codec::{
     decode_silence, encode_silence, read_message, write_message, Kind, ReadError,
     DEFAULT_MAX_MESSAGE, HELLO_MAGIC, HELLO_VERSION,
 };
-pub use display::{serve_display, Client, FromEngine, StreamDisplay, CONNECT_EVERY};
+pub use display::{serve_display, Client, FromEngine, Paths, StreamDisplay, CONNECT_EVERY};
 pub use polled::{Came, Polled};
-pub use server::{Config, DisplayStats, Incoming, IncomingKind, Server};
+pub use server::{Config, DisplayStats, Incoming, IncomingKind, Look, Server};

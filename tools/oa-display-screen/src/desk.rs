@@ -3,10 +3,10 @@
 use crate::entries::Entries;
 use crate::screen::{Drawn, Screen};
 use oa_display_interface as dif;
-use oa_display_stream::{Came, FromEngine, Kind, Polled};
+use oa_display_stream::choose::TWO_SERVE;
+use oa_display_stream::{Came, FromEngine, Kind, Paths, Polled};
 use oa_regional_session::operator::line_has_room;
 use std::os::fd::RawFd;
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// How often the notice of a silence is painted again, whose age is in tenths of a second.
@@ -36,6 +36,8 @@ pub struct Desk {
     /// The report of a frame that is not on the screen yet, when that frame came, and how long before that
     /// the engine had made it.
     drawn: Option<(Drawn, Instant, u64)>,
+    /// Two engines serve, which the screen states.
+    two: bool,
     /// Why the last frame was refused, until one is taken.
     refused: Option<String>,
     /// Frames taken.
@@ -43,9 +45,10 @@ pub struct Desk {
 }
 
 impl Desk {
-    /// The display numbered `display` on the engine at `path`; `start` is where its clock begins.
+    /// The display numbered `display` on the engine at a path, or the engines at two; `start` is where its
+    /// clock begins.
     pub fn new(
-        path: &Path,
+        paths: impl Into<Paths>,
         display: u32,
         screen: Screen,
         entries: Entries,
@@ -53,13 +56,14 @@ impl Desk {
     ) -> Self {
         Self {
             start,
-            link: Polled::new(path, display),
+            link: Polled::new(paths, display),
             screen,
             entries,
             line: String::new(),
             stale: true,
             painted: None,
             drawn: None,
+            two: false,
             refused: None,
             frames: 0,
         }
@@ -120,6 +124,18 @@ impl Desk {
                 Came::Said(_) => {}
             }
             self.stale = true;
+        }
+        let two = self.link.two_engines(now);
+        self.stale |= two != self.two;
+        self.two = two;
+    }
+
+    /// What is stated of the engines; empty while at most one serves.
+    pub fn engines(&self) -> &str {
+        if self.two {
+            TWO_SERVE
+        } else {
+            ""
         }
     }
 
@@ -185,8 +201,9 @@ impl Desk {
         self.painted = Some(now);
         let words = words(self.refused.as_deref(), &self.entries);
         let not_made = self.entries.not_made();
+        let two = if self.two { TWO_SERVE } else { "" };
         self.screen
-            .paint(at, &not_made, &self.line, words)
+            .paint(at, [&not_made, two], &self.line, words)
             .map(Some)
     }
 

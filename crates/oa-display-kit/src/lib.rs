@@ -62,6 +62,10 @@ pub trait DisplayUnderTest {
     /// [`DisplayUnderTest::present`], to be shown to the controller. The default shows nothing.
     fn skipped(&mut self, _frames: u32) {}
 
+    /// Says whether two engines serve in one term, which the display states to the controller
+    /// (OA-DIF-065). Called at each change. The default states nothing.
+    fn two_engines(&mut self, _serving: bool) {}
+
     /// Takes one encoded presentation frame, draws it as the display would for a controller, and
     /// gives back its report. The kit times the call with its own clock.
     fn present(&mut self, frame: &[u8]) -> Reply;

@@ -3140,9 +3140,40 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
     (`a_display_that_says_nothing_of_entries_not_made_fails_the_switch_check`), `tools/oa-display-kit-reference/tests/reference.rs`
     (`the_reference_display_passes_every_check_and_names_the_two_it_cannot_make`).
 
+- **OA-DIF-065** A display that hears two engines (`serve_display` and `Polled` with two paths, stream version 3) is connected to both and
+  takes frames of one at a time, of the highest term it has heard from either. It takes no frame whose counter it sent more than 2,000 ms
+  before, by its own clock, or never sent: the engine takes the counter before it asks whether it may serve, and sends it with the frame
+  made then. It keeps the engine it has while that one is there, serves and has the highest term, and changes at the first frame of the
+  other that passes. Two that serve in one term: it keeps the one it has, sends entries to neither and states `TWO ENGINES SERVE - REPORT TO
+  TECHNICIAN` (message 905), until one says that it does not serve, goes higher or has been gone 5 s. Just started it takes no frame for
+  1 s or until both have said their standing. A frame not taken is no new picture, and the silence rule runs on (OA-DIF-046). An engine that
+  does not serve sends no frame and counts the ones offered; displays of versions 1 and 2 are sent the bytes they were. The rules are in
+  `docs/interface/STREAM.md`, section 7.
+  - **Limits.** A picture taken may be up to 2 s old when an engine was held after its look. The web bridge and its page hear one engine,
+    and speak version 2: they refuse no frame by term or counter. `oa-display-screen` takes the second path with `--also` and draws 905 above its
+    words on the entries.
+    A newest frame given at connecting carries no counter, so what it took from the engine's write to the display's read is not judged.
+    A display that cannot send its beats for 2 s, held by its own drawing, takes no frame until a later one. With one path an entry is now
+    sent only after a frame was taken. No engine sets a standing yet (OA-REG-144).
+  - **Source.** Ours.
+  - **Hazard.** HZ-DISPLAY-003.
+  - **Tests.** `crates/oa-display-stream/tests/two_engines.rs`
+    (`an_engine_held_after_its_look_is_not_shown_and_one_of_an_older_term_is_told`,
+    `a_switch_goes_over_at_the_new_engines_first_frame_and_entries_go_with_it`,
+    `of_two_that_serve_in_one_term_one_is_shown_no_entry_leaves_and_it_is_stated`, `an_engine_that_hangs_holds_up_nothing_of_the_other`,
+    `the_highest_term_is_kept_when_both_go_and_the_older_comes_back_first`,
+    `a_display_on_one_thread_says_that_its_engine_changed_and_enters_at_the_new_one`,
+    `a_display_of_version_1_or_2_is_sent_the_bytes_it_was`), `crates/oa-display-stream/src/choose_tests.rs`
+    (`a_counter_is_good_for_two_seconds_and_one_never_sent_for_none`,
+    `two_that_serve_in_one_term_are_stated_until_one_steps_back`,
+    `a_display_just_started_waits_a_second_or_for_both_to_say_their_standing`,
+    `in_20_000_orders_of_what_comes_no_old_frame_is_taken_and_no_entry_goes_to_two`), `tools/oa-display-screen/src/desk_tests.rs`
+    (`two_engines_that_serve_in_one_term_are_drawn_on_the_screen_before_any_picture`), `tools/oa-display-screen/src/main.rs`
+    (`the_second_engines_path_is_read_and_without_it_there_is_one`).
+
 - **OA-DIF-059** A display that connects is given the engine's newest frame at once, with the time since the engine made it by the engine's own
   monotonic clock (`Kind::Newest`, stream version 2). It is one frame, the newest, and takes one place in that display's queue with no further copy, however
-  often a display connects. The age of the picture runs from when the frame was made. A display that has shown that frame, or one made after it, takes
+  often a display connects. An engine that does not serve gives none (OA-DIF-065). The age of the picture runs from when the frame was made. A display that has shown that frame, or one made after it, takes
   it for no new picture: it draws nothing, starts no sound, sends no report, and its silence runs on (`silence_is_new`, `silence_take_late`). A frame an engine has made
   before its path was open is given to the displays that connect then. A display of stream version 1 is not sent it, and one that does not say that it counts
   the age (`DisplayUnderTest::present_late`) passes it over; both have the next frame.
