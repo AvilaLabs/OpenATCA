@@ -43,8 +43,10 @@ fn a_display_enters_to_the_engine_that_serves_and_then_to_its_standby_with_the_s
         }
     }
     live.child.kill().unwrap();
+    // The system may close a dead engine's streams before the socket it listened at, which takes a display
+    // until then. With its process gone the socket refuses one until the standby has the path.
+    live.child.wait().unwrap();
     while let Ok(Some(_)) = display.receive() {}
-    // The dead engine's socket refuses a display until the standby has the path.
     let mut display = connect(Path::new(&path));
     let taken = enter(&mut display, 2, "ACTOR 1", nobody);
     assert_eq!(taken.0, dif::ENTRY_ACCEPTED, "{taken:?}");
