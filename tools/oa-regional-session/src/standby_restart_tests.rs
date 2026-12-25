@@ -230,7 +230,6 @@ fn a_restart_from_a_state_does_not_read_the_files_before_it() {
     );
     assert!(log.finish().stop.is_none());
     std::fs::remove_file(successor_path(&old)).unwrap();
-    std::fs::remove_dir_all(dir.join("state")).unwrap();
     let own = dir.join("start");
     std::fs::create_dir(&own).unwrap();
     let mut runtime = runtime(LoadVariant::Conus);
