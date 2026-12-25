@@ -1006,7 +1006,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Tests.** `src/standby_tests.rs`.
 - **OA-REG-138** One engine to a log. A program that writes an input log that does not roll holds a lock on `<log>.lock`, made before the log, for
   as long as it has the log (`log_lock::hold`), in whichever of its files (OA-REG-076) the log is. The system frees the lock when the process is gone, however it ended, and keeps it while the process only
-  hangs. A log whose lock is held is begun by no other program.
+  hangs. A log whose lock is held is begun by no other program. A copy of a log is the exception to what a free lock says (OA-REG-151).
   - **The standby** (OA-REG-137) tries the lock whenever it is at the end of the live log. A free lock and a log its session did not close mean the engine is gone.
     A standby that is in step to the end and has a feed of its own (OA-REG-139) makes `<log>.successor`, which names its own log. The name is made once: a second standby is refused, at the same time
     or later, and so is a new log under the old one's name. A standby that is not in step leaves the name to one that is, and one
@@ -1172,6 +1172,35 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Source.** Ours.
   - **Tests.** `crates/oa-track-core/src/tracker/state_tests.rs`, `crates/oa-field-codec/src/lib.rs`,
     `tools/oa-regional-session/src/scale_recovery_tests.rs`.
+- **OA-REG-151** The log of a session served from two machines, over a link. `oa-log-link` (`tools/oa-log-link`, whose README gives the commands) keeps a
+  copy of the live session's files on the other machine, and a standby there follows the copy as it follows a live log (OA-REG-137). The engine and the
+  standby's session are not changed, and no engine depends on either program.
+  - **What is sent.** The log with its numbered files, the evidence beside each and the entry audit chain, which only grow and are sent from the byte the
+    copy has; the end marks `.durable`, `.stopped`, `.successor` and `.panic` and the weather files, which are made whole and get their names by a rename.
+    Nothing else is sent; a file of neither kind is said once. A file on the wire is named by its name alone, never a path.
+  - **Order.** A mark comes only after every byte that was in the growing files when it was seen; the chain and the weather files come before the bytes of
+    the log that name them. The header of a numbered file comes before the record of the file before it that says the log goes on (OA-REG-076),
+    and its records only after all of that file.
+  - **Going on.** The keeper gives each growing file's length and the SHA-256 of its last 64 KiB. Where the sender's file differs there or is shorter, the
+    sender names it and ends, and nothing of the copy is changed.
+  - **Answers.** Four times a second, and at once when asked, the keeper says how many bytes of the log, of all its files, it has and how many are on its
+    disk. Nothing waits on them yet. After one sync of a file or a folder of the copy that failed, the keeper says no number more, takes nothing more,
+    makes no `.gone` and ends: the system reports a write that failed once, so a later sync would succeed for bytes that are not on the disk.
+  - **Who takes over.** The keeper marks the folder's log as a copy, `<log>.copy`, before it makes and takes its lock. In a log so marked the engine is
+    gone only when the lock is free and `<log>.gone` is there (`log_lock`). The keeper makes that mark only when the sender has found the live log's lock
+    free and every byte written before that is on the keeper's disk, and then lets the lock go. A cut link, silence and the death of the sender or the
+    keeper make no mark, so nobody takes over by any of them. With the mark made the keeper writes no byte more, and one started on a copy with it takes
+    nothing and changes nothing; a keeper is refused a folder whose log is not a copy. A log with no `.copy` mark is followed as before.
+  - **Bounds.** A message's body is at most 66,048 bytes and a longer one is refused before it is read; a file made whole is at most 8 MiB; a keeper
+    takes one sender at a time.
+  - **Limits.** A copy is not the live log until `.gone` is there, and a standby of it waits as long as the link is down, so the loss of the live machine
+    or of its link gives no takeover: that is for the witness (OA-REG-143), which no program asks yet. A standby on the live machine that holds the lock
+    keeps the sender from finding it free. A weather file the live store removes stays in the copy. A file of the log is not made in the copy while it is
+    empty. The programs open no network port; bytes between machines are for the gateway of row w5-08.
+    A session has one standby: with one on each machine the sender can find the lock free in the moment before the local one takes it, and then both go
+    on, which the witness is to prevent. A keeper started again after a failed sync does not know of it, and its copy is to be given up.
+  - **Source.** Ours.
+  - **Tests.** `tools/oa-log-link/tests/link.rs`.
 - **OA-REG-152** The flight data of a session (flights, point-outs, beacon codes, routes) is written as bytes and read back
   into a session that gives, at every later cutoff, the same flight rows, refusals and counts as the one it was written
   from, and writes the same bytes. It is a part of the session state (OA-REG-150 is the tracker's).

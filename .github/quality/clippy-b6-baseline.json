@@ -48,6 +48,7 @@
     "oa-iwxxm": {"too_many_lines":5,"too_many_arguments":0},
     "oa-j2k": {"too_many_lines":2,"too_many_arguments":0},
     "oa-json": {"too_many_lines":0,"too_many_arguments":0},
+    "oa-log-link": {"too_many_lines":0,"too_many_arguments":0},
     "oa-math": {"too_many_lines":0,"too_many_arguments":0},
     "oa-migration": {"too_many_lines":1,"too_many_arguments":0},
     "oa-migration-shadow": {"too_many_lines":1,"too_many_arguments":0},

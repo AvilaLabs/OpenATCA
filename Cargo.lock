@@ -428,6 +428,15 @@ name = "oa-json"
 version = "0.0.1"
 
 [[package]]
+name = "oa-log-link"
+version = "0.0.1"
+dependencies = [
+ "oa-regional-session",
+ "oa-sealed",
+ "oa-sha256",
+]
+
+[[package]]
 name = "oa-malloc-tune"
 version = "0.0.1"
 

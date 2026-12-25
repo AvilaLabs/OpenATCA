@@ -26,7 +26,7 @@ LEGS = {
     "cov": ("oa-cov-check", "oa-geo"),
     "track": ("oa-track", "oa-track-core", "oa-track-score"),
     "measure": ("oa-regional-measure",),
-    "node": ("oa-node-check", "oa-node", "oa-serve-witness"),
+    "node": ("oa-node-check", "oa-node", "oa-serve-witness", "oa-log-link"),
 }
 REST = "rest"
 ALL_LEGS = (*SESSION_LEGS, *LEGS, REST)

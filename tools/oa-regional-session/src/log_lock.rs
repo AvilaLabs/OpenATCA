@@ -4,6 +4,10 @@
 //! system frees the lock when the process is gone, however it ended, and keeps it while the process
 //! only hangs, so a free lock says that nothing writes the log any more. One standby then marks
 //! itself the successor, under a name that can be made once.
+//!
+//! A copy of a log that another program keeps (OA-REG-151) is marked as one. Its lock is that
+//! program's, and is freed as well when the program dies, so there the engine is gone only when the
+//! program has also marked that it is.
 
 use crate::input_log_file::create_new;
 use std::fs::{File, OpenOptions, TryLockError};
@@ -24,6 +28,16 @@ pub fn lock_path(log: &Path) -> PathBuf {
 /// The file that names the log of the one standby that went on from `log`: `<log>.successor`.
 pub fn successor_path(log: &Path) -> PathBuf {
     beside(log, ".successor")
+}
+
+/// The mark that says `log` is a copy another program keeps: `<log>.copy`, made before the log's lock.
+pub fn copy_path(log: &Path) -> PathBuf {
+    beside(log, ".copy")
+}
+
+/// The mark in a copy that says its engine is gone and the copy is whole: `<log>.gone`.
+pub fn gone_path(log: &Path) -> PathBuf {
+    beside(log, ".gone")
 }
 
 /// Takes the lock of `log` for its writer, before the log is there to be read. It is held until the
@@ -60,6 +74,8 @@ pub(crate) fn hold(log: &Path) -> Result<File, String> {
 /// The lock of a live log as the standby that follows it sees it.
 pub(crate) struct Watch {
     file: File,
+    copy: PathBuf,
+    gone: PathBuf,
     held: bool,
 }
 
@@ -69,12 +85,19 @@ impl Watch {
         let path = lock_path(log);
         let (file, _) =
             oa_sealed::open_regular(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        Ok(Self { file, held: false })
+        Ok(Self {
+            file,
+            copy: copy_path(log),
+            gone: gone_path(log),
+            held: false,
+        })
     }
 
     /// Whether the engine that wrote the log is gone. From the first yes the lock is this one's.
     pub(crate) fn engine_gone(&mut self) -> std::io::Result<bool> {
-        if !self.held {
+        // Looked at each time and before the lock: a copy whose keeper died is not this one's to
+        // hold, and the keeper takes it again when it is started again.
+        if !self.held && (!self.copy.try_exists()? || self.gone.try_exists()?) {
             self.held = match self.file.try_lock() {
                 Ok(()) => true,
                 Err(TryLockError::WouldBlock) => false,

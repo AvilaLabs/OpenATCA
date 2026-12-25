@@ -2,7 +2,7 @@
 """Fail when a product program's dependency tree holds a measurement, validation or demo crate.
 
 The product programs are the binaries of `oa-regional-session` (oa-regional-console, oa-regional-session,
-regional-recording-import, regional-bundle), the node program of `oa-node` and `oa-serve-witness`. Cargo lists dependencies by
+regional-recording-import, regional-bundle), the node program of `oa-node`, `oa-serve-witness` and `oa-log-link`. Cargo lists dependencies by
 package, not by binary, so the tree of the package is the tree of each of its programs. The tree is read with
 `cargo tree -e normal -p PACKAGE --prefix none --format "{p}"` (normal edges only: a dev-dependency is not
 linked into a program). A package fails when its tree holds `oa-regional-measure`, any crate whose
@@ -16,7 +16,7 @@ import subprocess
 import sys
 
 # The packages whose programs are the product.
-PRODUCT_PACKAGES = ("oa-regional-session", "oa-node", "oa-serve-witness")
+PRODUCT_PACKAGES = ("oa-regional-session", "oa-node", "oa-serve-witness", "oa-log-link")
 # Names that never appear in a product program's tree.
 FORBIDDEN_NAMES = ("oa-regional-measure",)
 FORBIDDEN_PREFIXES = ("oa-demo",)

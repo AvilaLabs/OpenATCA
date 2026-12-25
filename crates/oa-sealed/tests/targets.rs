@@ -253,7 +253,7 @@ fn implicit_target_discovery_keeps_rust_entries_and_excludes_neighboring_data() 
 #[test]
 fn every_bin_and_example_target_uses_the_guard_or_is_exempt_with_a_reason() {
     let all = targets();
-    assert_eq!(all.len(), 41, "review the current guarded target inventory");
+    assert_eq!(all.len(), 42, "review the current guarded target inventory");
     let exempt = exempt();
     let mut bad = Vec::new();
     let mut seen = BTreeSet::new();
@@ -372,7 +372,9 @@ const ALLOW: &str = "seal-allow:";
 // Log in several files (w5-03): the link that gives a next file its number, +1.
 // The witness of two machines (w5-04): it opens its own lock file, refused by name before and checked after
 // as what was opened, +1.
-const ALLOW_COUNT: usize = 205;
+// The log over a link (w5-04): the listing of a session's folder and of its copy, +1; a file of the copy opened
+// to write at its end, +1.
+const ALLOW_COUNT: usize = 207;
 
 /// Text that names the real data root: a file that holds one must read through `oa_sealed`.
 /// Written in two pieces so this file does not name the root itself.

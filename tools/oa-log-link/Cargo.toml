@@ -1,0 +1,27 @@
+[package]
+name = "oa-log-link"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "The log of a session served from two machines, over a link: a program on each that keeps a copy of the live session's files on the other"
+
+[lints]
+workspace = true
+
+[dependencies]
+# The sealed-data guard for every file read.
+oa-sealed = { path = "../../crates/oa-sealed" }
+# The last bytes of a copy are compared by their hash before it goes on.
+oa-sha256 = { path = "../../crates/oa-sha256" }
+
+# The tests write a session, follow its copy with a standby, and hold the names of the files to the
+# session's own.
+[dev-dependencies]
+oa-regional-session = { path = "../oa-regional-session" }
+
+[package.metadata.openatca]
+class = "shell"
+# role: a program of its own; nothing links it and no controller sees its output.
+role = "product"

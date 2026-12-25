@@ -103,6 +103,7 @@ members = [
     "tools/oa-dis-compare",
     "tools/oa-node",
     "tools/oa-serve-witness",
+    "tools/oa-log-link",
     "tools/oa-node-check",
     "tools/oa-trace",
     "validation/oa-cov-check",

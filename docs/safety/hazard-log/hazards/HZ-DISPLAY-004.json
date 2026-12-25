@@ -49,6 +49,7 @@
     "OA-REG-133",
     "OA-REG-134",
     "OA-REG-138",
+    "OA-REG-151",
     "OA-REG-139",
     "OA-REG-140",
     "OA-REG-142",
@@ -934,6 +935,26 @@
       "requirement_id": "OA-REG-138",
       "file": "tools/oa-regional-session/tests/os_faults.rs",
       "test_name": "a_standby_waits_for_an_engine_that_hangs_and_succeeds_one_that_is_killed"
+    },
+    {
+      "requirement_id": "OA-REG-151",
+      "file": "tools/oa-log-link/tests/link.rs",
+      "test_name": "a_link_cut_at_two_hundred_places_leaves_the_same_copy"
+    },
+    {
+      "requirement_id": "OA-REG-151",
+      "file": "tools/oa-log-link/tests/link.rs",
+      "test_name": "a_standby_waits_through_a_cut_link_and_a_dead_keeper_and_takes_over_from_a_dead_engine"
+    },
+    {
+      "requirement_id": "OA-REG-151",
+      "file": "tools/oa-log-link/tests/link.rs",
+      "test_name": "nothing_appears_in_the_copy_before_what_it_stands_on"
+    },
+    {
+      "requirement_id": "OA-REG-151",
+      "file": "tools/oa-log-link/tests/link.rs",
+      "test_name": "a_copy_that_differs_or_is_whole_is_refused_by_name_and_not_touched"
     },
     {
       "requirement_id": "OA-REG-139",
