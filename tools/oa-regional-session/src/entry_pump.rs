@@ -528,6 +528,7 @@ impl<W: Write> SessionLog<W> {
         // What the input resolved without saying so in its evidence: a record lost at a flush, a
         // held command refused by its check, a command taken whose record was lost.
         let any = self.collect_resolved(runtime);
+        self.note_outcome(input, any);
         if let Some(pump) = self.pump.as_mut() {
             pump.resolved |= any
                 || matches!(
@@ -691,14 +692,7 @@ impl<W: Write> SessionLog<W> {
             match row.state {
                 EntryState::Admitted => aged || exhausted || chain_hung,
                 EntryState::Recorded { .. } => {
-                    let on_disk = stopped
-                        || pump
-                            .awaiting
-                            .iter()
-                            .find(|(ticket, _, _)| *ticket == row.ticket)
-                            .and_then(|(_, cutoff, _)| *cutoff)
-                            .is_none_or(|cutoff| durable >= cutoff);
-                    !on_disk && aged
+                    aged && !pump.flushed(row.ticket, stopped, durable, self.other.as_deref())
                 }
             }
         });
@@ -739,12 +733,7 @@ impl<W: Write> SessionLog<W> {
         if !matches!(entry.state, EntryState::Recorded { .. }) {
             return None;
         }
-        let ready_at = pump
-            .awaiting
-            .iter()
-            .find(|(ticket, _, _)| *ticket == entry.ticket)
-            .and_then(|(_, cutoff, _)| *cutoff);
-        if !stopped && ready_at.is_some_and(|cutoff| durable < cutoff) {
+        if !pump.flushed(entry.ticket, stopped, durable, self.other.as_deref()) {
             return None;
         }
         Some(LogInput::EntryApply {
@@ -1063,6 +1052,24 @@ impl EntryPump {
     }
 }
 
+impl EntryPump {
+    /// Whether the flush that recorded the entry `ticket` is on disk for this session: on this disk, and,
+    /// with a standby on another machine, on that one's too unless the engine serves alone. A stopped log has
+    /// nothing to wait for here, and gives the other nothing.
+    fn flushed(
+        &self,
+        ticket: u64,
+        stopped: bool,
+        durable: u64,
+        other: Option<&crate::other_copy::OtherCopy>,
+    ) -> bool {
+        let noted = self.awaiting.iter().find(|(of, _, _)| *of == ticket);
+        let (cutoff, records) = noted.map_or((None, 0), |(_, cutoff, records)| (*cutoff, *records));
+        (stopped || cutoff.is_none_or(|cutoff| durable >= cutoff))
+            && other.is_none_or(|other| other.may_apply(records))
+    }
+}
+
 /// Forgets the entries that are no longer waiting.
 fn drop_in(
     awaiting: &mut Vec<(u64, Option<u64>, u64)>,
@@ -1070,6 +1077,11 @@ fn drop_in(
 ) {
     awaiting.retain(|(ticket, _, _)| pending.rows.iter().any(|row| row.ticket == *ticket));
 }
+
+#[path = "log_behind.rs"]
+mod log_behind;
+#[path = "other_waits.rs"]
+mod other_waits;
 
 #[cfg(test)]
 #[path = "entry_row_tests.rs"]

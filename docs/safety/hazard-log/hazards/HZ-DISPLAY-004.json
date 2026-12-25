@@ -51,6 +51,7 @@
     "OA-REG-138",
     "OA-REG-151",
     "OA-REG-139",
+    "OA-REG-157",
     "OA-REG-140",
     "OA-REG-142",
     "OA-REG-141",
@@ -81,7 +82,7 @@
     },
     {
       "document": "docs/requirements/regional-session.md",
-      "locator": "OA-REG-109 through OA-REG-112, OA-REG-114"
+      "locator": "OA-REG-109 through OA-REG-112, OA-REG-114, OA-REG-157"
     },
     {
       "document": "docs/requirements/display.md",
@@ -121,6 +122,51 @@
     }
   ],
   "verification_refs": [
+    {
+      "requirement_id": "OA-REG-157",
+      "file": "tools/oa-regional-session/src/entry_wait_tests.rs",
+      "test_name": "an_engine_ended_at_any_step_of_an_entry_has_shown_nothing_the_other_lacks"
+    },
+    {
+      "requirement_id": "OA-REG-157",
+      "file": "tools/oa-regional-session/src/entry_wait_tests.rs",
+      "test_name": "a_frame_waits_for_a_command_that_takes_effect_at_once_and_for_a_sign_in"
+    },
+    {
+      "requirement_id": "OA-REG-157",
+      "file": "tools/oa-regional-session/src/entry_wait_tests.rs",
+      "test_name": "alone_after_a_second_of_silence_the_entry_takes_effect_and_its_frame_goes"
+    },
+    {
+      "requirement_id": "OA-REG-157",
+      "file": "tools/oa-regional-session/src/entry_wait_tests.rs",
+      "test_name": "an_entry_the_other_never_takes_is_refused_at_its_limit_and_the_refusal_waits_too"
+    },
+    {
+      "requirement_id": "OA-REG-157",
+      "file": "tools/oa-regional-session/src/entry_wait_tests.rs",
+      "test_name": "a_run_with_the_other_always_level_is_the_run_with_no_other"
+    },
+    {
+      "requirement_id": "OA-REG-157",
+      "file": "tools/oa-regional-session/src/frame_hold_tests.rs",
+      "test_name": "one_frame_is_held_the_newest_and_each_it_replaced_is_counted_as_missed"
+    },
+    {
+      "requirement_id": "OA-REG-157",
+      "file": "tools/oa-regional-session/src/frame_hold_tests.rs",
+      "test_name": "with_no_word_of_the_other_for_a_second_and_a_half_no_frame_leaves_and_the_line_is_said"
+    },
+    {
+      "requirement_id": "OA-REG-157",
+      "file": "tools/oa-regional-session/src/frame_hold_tests.rs",
+      "test_name": "over_a_link_of_20_ms_each_way_a_frame_waits_under_250_ms_at_the_99th_of_100"
+    },
+    {
+      "requirement_id": "OA-REG-157",
+      "file": "crates/oa-display-stream/tests/stream.rs",
+      "test_name": "a_display_is_told_how_many_frames_the_engine_held_and_never_sent"
+    },
     {
       "requirement_id": "OA-REG-141",
       "file": "tools/oa-regional-session/src/operator_served_tests.rs",

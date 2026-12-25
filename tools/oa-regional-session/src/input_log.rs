@@ -2161,6 +2161,8 @@ pub struct SessionLog<W: Write> {
     rebuilding: Option<crate::durable_sync::Pacing>,
     stop: Option<LogStop>,
     unlogged: u64,
+    /// The standby's copy of the log, on another machine (OA-REG-157); none without one.
+    other: Option<Arc<crate::other_copy::OtherCopy>>,
 }
 
 /// Where a live log stopped and why: the records it holds, and the first failure.
@@ -2202,6 +2204,7 @@ impl<W: Write> SessionLog<W> {
             rebuilding: None,
             stop: None,
             unlogged: 0,
+            other: None,
         })
     }
 
@@ -2221,7 +2224,9 @@ impl<W: Write> SessionLog<W> {
     where
         W: Send,
     {
-        self.apply_live_with(runtime, input, false)
+        let applied = self.apply_live_with(runtime, input, false);
+        self.note_outcome(input, false);
+        applied
     }
 
     /// [`SessionLog::apply_live`] with the refusal of the worker thread made on request.
@@ -2577,32 +2582,6 @@ impl<W: Write> SessionLog<W> {
             self.fail_writer(reason);
         }
         apply_with(runtime, &mut self.side, input)
-    }
-
-    /// Reads how far behind the step the log is, as the cutoff of a second is about to be written,
-    /// and when the "log behind" line changes records the change before the cutoff and applies it:
-    /// the cutoff's frame shows the line, and a replay of the log shows it at the same frame. A flush
-    /// has no frame and reads nothing; a rebuild has nobody at it and its lag is not the session's.
-    fn note_behind(&mut self, runtime: &mut RegionalRuntime) {
-        let Some(writer) = self.writer.as_mut() else {
-            return;
-        };
-        let lag = writer.lag();
-        let raised = writer.note_lag(lag);
-        let shown = raised.then(|| u32::try_from(lag).unwrap_or(u32::MAX));
-        if shown == self.behind_shown {
-            return;
-        }
-        let notice = LogInput::LogBehind {
-            lag: shown.unwrap_or(0),
-        };
-        // A log that cannot take the record meets the same failure at the cutoff's own.
-        if self.log.append(&notice).is_ok() {
-            self.hand_over_record();
-            self.behind_shown = shown;
-            let evidence = apply_with(runtime, &mut self.side, &notice).evidence;
-            self.notice_applied.push(evidence);
-        }
     }
 
     /// Tests: a sync that does not finish until `release` is signalled, handed to the writer like a

@@ -1055,6 +1055,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     the emergency list, a relief briefing) is not answered: a display that had its answer keeps it, and one that had none enters it again.
   - **A log in several files** (OA-REG-076). The standby takes over in whichever file the live log is in, and its own log then goes on in files of its own. The next
     standby reads them all. The lock, the successor and the end marks stay beside the first.
+  - **On another machine** the engine that serves shows nothing as accepted that this standby would not have (OA-REG-157).
   - **What the standby says.** The last cutoff it has from the live log: when it has a new one, and at each cutoff its own feed gives, so its silence means that it hangs itself, whatever the live engine does.
   - **Limits.** Where the log does not say for certain what was said of a request, because another entry was settled where its row would stand or the console had no redraw left,
     the answer is a fixed text that says the reason or the text was not kept (messages 900 and 901); the state is still the log's. A selection that left no record of itself, as
@@ -1400,6 +1401,28 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Source.** Ours.
   - **Tests.** `tools/oa-regional-session/src/session_state_tests.rs`, `src/session_state_proof_tests.rs`,
     `src/scale_state_tests.rs`.
+- **OA-REG-157** An engine that serves with a standby on another machine shows nothing as accepted that the standby would not have after a
+  takeover. Whoever hears the other machine gives the session three things (`OtherCopy`, from `SessionLog::other_copy`): the records of the log
+  the other has received, those it has on its disk, each counted from the first, and whether the engine serves alone. Numbers only rise.
+  - **First wait.** An entry takes effect when the flush that recorded it is on this disk and on the other's.
+  - **Second wait.** A frame after an entry's outcome, or after a command or a sign-in that takes effect at once, goes to the displays when the
+    other has received the record that says so (`FrameHold`). Only the newest frame is held, those it replaced are counted as missed for every
+    display (`Server::miss`), and it goes as soon as the number is there. A frame with no such outcome since the last that could go does not
+    wait, and nor does a cutoff, a track or an alert.
+  - **Alone** ends both waits at once. Saying so is the seat's act, after it has it written.
+  - **Limits of the waits.** An entry that waited 5 s is refused as before (OA-REG-116), and the refusal waits for the other as an outcome does.
+    A frame is held 1.5 s at the most; past that the engine sends no frame until the other has the records or it is alone, and says so on a
+    line, since it does not know whether it may serve. An outcome that a stopped log did not take is never had by the other, so nothing is shown
+    after it unless the engine is alone.
+  - A session never asked for its `OtherCopy` behaves as before, byte for byte.
+  - **Limits.** No program asks for it yet: the serving program does not hold its frames by it and nothing sets the numbers, which is the
+    supervisor's piece of row w5-04. The link's program (OA-REG-151) says bytes and not records, so what sets them has to turn the one into
+    the other. An alert that begins in a held frame is late by the wait, under 250 ms at the 99th of 100 over 20 ms each way, as tested with a
+    thread for the link. Entries that a restart or a takeover finds recorded take effect without the wait, the engine then being alone.
+  - **Source.** Ours.
+  - **Hazard.** HZ-DISPLAY-004.
+  - **Tests.** `tools/oa-regional-session/src/entry_wait_tests.rs`, `tools/oa-regional-session/src/frame_hold_tests.rs`,
+    `crates/oa-display-stream/tests/stream.rs` (`a_display_is_told_how_many_frames_the_engine_held_and_never_sent`).
 - **OA-REG-158** The state of the radar fusion's core tables is read back as tables that do with every later plot
   what the written ones do. It is a part of a session state.
   - **Written.** A radar's registration estimate with its suspect state and reference slots; a track's code runs; a
@@ -2800,6 +2823,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     the chain is synced with its rows; the log is synced at the next cutoff. In a process that dies the two are there
     in that order. After a power loss a row can be on the chain while the record of its input is not in the log. The
     row then means what it always means, that the entry was requested.
+  - **A standby on another machine** (OA-REG-157) is waited for too: an entry then takes effect when its flush is on that disk as well.
   - **Refusal.** An entry whose record is not on the chain within `ENTRY_RECORD_LIMIT` (five seconds from admission)
     is refused (`EntryRefuse`) and changes nothing. A record that lands after its entry was refused means "requested"
     and the refusal is written behind it. A second entry on a flight with an unresolved one, and an entry that finds

@@ -593,3 +593,21 @@ fn a_clock_a_frame_and_a_question_reach_the_display_in_the_order_they_were_given
     drop(server);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// REQ: OA-REG-157
+#[test]
+fn a_display_is_told_how_many_frames_the_engine_held_and_never_sent() {
+    let (path, dir) = socket("missed");
+    let server = Server::bind(&path, Config::default()).unwrap();
+    let mut client = Client::connect(&path, 1).unwrap();
+    wait_for("a display", || server.connected().len() == 1);
+    server.miss();
+    server.miss();
+    server.publish(b"newest");
+    let Some(FromEngine::Frame { skipped, frame }) = client.receive().unwrap() else {
+        panic!("a frame");
+    };
+    assert_eq!((skipped, &frame[..]), (2, &b"newest"[..]));
+    drop(server);
+    let _ = std::fs::remove_dir_all(dir);
+}

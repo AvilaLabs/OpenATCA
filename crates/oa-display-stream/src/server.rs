@@ -428,6 +428,16 @@ impl Server {
         self.shared.highest.load(Ordering::SeqCst)
     }
 
+    /// Counts a frame made and never sent against every display, which each is told with its next
+    /// (OA-REG-157).
+    pub fn miss(&self) {
+        for d in &lock(&self.shared.room).displays {
+            d.counters.offered.fetch_add(1, Ordering::Relaxed);
+            d.counters.dropped.fetch_add(1, Ordering::Relaxed);
+            d.counters.skipped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     /// Asks a display to make an entry (for the conformance kit); false when it is not connected.
     pub fn drive(&self, display: u64, request: &[u8]) -> bool {
         self.queue_for(display, Out::Drive(request.to_vec()))

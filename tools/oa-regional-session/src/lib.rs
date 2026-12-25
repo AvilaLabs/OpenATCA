@@ -61,6 +61,7 @@ pub mod final_monitor;
 pub mod flight;
 #[cfg(test)]
 mod frame_buffer_tests;
+pub mod frame_hold;
 mod frame_text;
 pub mod frame_work;
 pub mod hold_console;
@@ -135,6 +136,7 @@ pub mod nas_route_stage;
 pub mod operator;
 mod operator_frames;
 mod operator_journal;
+pub mod other_copy;
 pub mod performance;
 pub mod plan_confirm;
 #[cfg(test)]

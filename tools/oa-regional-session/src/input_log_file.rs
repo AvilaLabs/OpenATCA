@@ -874,6 +874,11 @@ impl FileLog {
         (records, on_disk.map_or(self.synced, |d| d.1))
     }
 
+    /// The standby's copy of the log (see [`SessionLog::other_copy`]).
+    pub fn other_copy(&mut self) -> Arc<crate::other_copy::OtherCopy> {
+        self.session.other_copy()
+    }
+
     /// The side state of the log's session.
     pub fn side_mut(&mut self) -> &mut InputSide {
         &mut self.session.side

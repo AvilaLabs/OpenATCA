@@ -119,3 +119,6 @@ fn an_entry_that_took_effect_stands_over_a_switch_and_one_that_waited_is_refused
     assert!(bytes_of(&again.join("entry.audit")) == chain);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[path = "entry_wait_tests.rs"]
+mod wait_tests;

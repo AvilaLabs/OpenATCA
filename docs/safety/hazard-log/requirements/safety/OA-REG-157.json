@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-157",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-004",
+  "rationale": "If the engine that serves showed an entry as accepted that the other machine did not yet have, a takeover would drop it: the controller would act on a clearance, a hold or a handoff that the picture from then on does not have."
+}
