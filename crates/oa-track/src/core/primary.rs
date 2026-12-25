@@ -72,6 +72,7 @@ const LENGTH_CREDIT_MAX: u32 = 15;
 /// No path: the end of a list, and an outcome's slot when the plot was not held.
 const NIL: u32 = u32::MAX;
 
+mod bytes;
 mod fit;
 mod lists;
 

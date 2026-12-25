@@ -85,7 +85,7 @@
 //! by a live reference is ignored and counted in [`RegState::ignored`]. Replacing the stalest
 //! slot on demand instead would, with more aircraft than slots, give each a fresh slot before
 //! it had made the residuals it needs, and registration would never start in busy airspace.
-
+mod bytes;
 use crate::core::fusion_params::{
     REG_AGREE_SIGMAS, REG_CUSUM_CLIP, REG_CUSUM_H, REG_CUSUM_K, REG_DEFAULT_SCAN_NS,
     REG_GATE_SIGMAS, REG_LIMIT_AZ_DEG, REG_LIMIT_RANGE_M, REG_MIN_REFS, REG_PRIOR_SIGMA_AZ_DEG,

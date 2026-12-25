@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-158",
+  "function": "radar_state_bytes",
+  "rationale": "No session writes or reads the bytes yet; only the crate's tests do, and nothing a controller is shown depends on them.",
+  "register_clause": "The state of the radar fusion's core tables is read back as tables that do with every later plot what the written ones do."
+}

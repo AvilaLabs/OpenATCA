@@ -28,6 +28,8 @@
 //! **Refusals.** Every record is either written to the output or counted under exactly one
 //! reason in [`RecordCounts`]; nothing is dropped silently.
 
+mod bytes;
+
 use crate::core::radar::{
     plot_check, site_check, RadarError, RadarPlot, RadarSite, NONE_ALT, NONE_CODE,
 };

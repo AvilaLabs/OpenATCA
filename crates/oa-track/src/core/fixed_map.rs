@@ -8,6 +8,8 @@
 //! is the same on every run. The table never grows: an insert of a new key into a full table is
 //! refused and counted in [`FixedMap::refused`].
 
+mod bytes;
+
 /// A key that hashes to 64 bits the same way on every run.
 pub trait TableKey: Copy + Eq {
     /// The key as an integer to mix.

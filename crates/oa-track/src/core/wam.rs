@@ -30,6 +30,8 @@
 //! decoder refuses counts as one record, under `malformed_block`); nothing is dropped silently. The items a record carries that the measurement does not read are skipped by
 //! their length and counted in [`WamCounts::skipped_items`].
 
+mod bytes;
+
 use crate::core::cat048::{FlightLevelField, ModeAField, SessionWindow, TOD_COUNTS_PER_DAY};
 use crate::core::types::{Measurement, M_ALT_GEOMETRIC, M_LOW_QUALITY, NONE_I32, NO_IDENT};
 use oa_track_core::measurement_check;

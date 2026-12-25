@@ -63,7 +63,7 @@
 //!
 //! Storage is fixed: [`SPLIT_RADAR_SLOTS`] radars per track, [`SPLIT_PLOTS`] plots each. A fifth
 //! radar takes the place of the radar silent longest and the loss is reported.
-
+mod bytes;
 use crate::core::code_conflict::CODE_SILENT_SCANS;
 
 /// Plots of one radar kept for its fit.

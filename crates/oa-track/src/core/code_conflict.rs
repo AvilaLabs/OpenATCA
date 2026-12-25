@@ -37,7 +37,7 @@
 //! restarted from a new base, checked, never wrapped). A fifth radar takes the place of the
 //! radar silent longest and the loss is reported to the caller, so a miss is counted, not silent.
 //! Times are kept to the millisecond: runs closer than that are not told apart.
-
+mod bytes;
 use crate::core::fusion_params::RADAR_DISAGREE_SCANS;
 
 /// Plots in a row from one radar with one valid discrete code that make its code stable.

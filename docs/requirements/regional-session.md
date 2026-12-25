@@ -1400,6 +1400,22 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Source.** Ours.
   - **Tests.** `tools/oa-regional-session/src/session_state_tests.rs`, `src/session_state_proof_tests.rs`,
     `src/scale_state_tests.rs`.
+- **OA-REG-158** The state of the radar fusion's core tables is read back as tables that do with every later plot
+  what the written ones do. It is a part of a session state.
+  - **Written.** A radar's registration estimate with its suspect state and reference slots; a track's code runs; a
+    track's per-radar plot histories, its rejected-plot runs and the pair calibrations; a keyed table with each entry in
+    its slot; the pool of primary paths with the order of its free slots and each radar's drift samples; the counts of
+    the CAT048 and multilateration inputs. Every type is taken apart with no `..`.
+  - **Not written.** The configuration, which the reader is given, and what a call clears or fills before it reads it.
+  - **Refused**, by field name: a size that is not the one the reader's configuration gives or that is over a table's
+    bound, a slot or a link outside the table, an unknown tag, and bytes that end inside a field.
+  - **Limits.** As OA-REG-150: nothing is put on disk and nothing resumes from these bytes. No session writes them yet:
+    a session with radar still has no state.
+  - **Source.** Ours.
+  - **Tests.** `crates/oa-track/src/core/registration/bytes.rs`, `crates/oa-track/src/core/code_conflict/bytes.rs`,
+    `crates/oa-track/src/core/radar_split/bytes.rs`, `crates/oa-track/src/core/fixed_map/bytes.rs`,
+    `crates/oa-track/src/core/primary/bytes.rs`, `crates/oa-track/src/core/wam/bytes.rs`,
+    `crates/oa-track/src/core/cat048/bytes.rs`.
 - **OA-REG-105** A session with radar fusion (OA-REG-098) checks each ADS-B position against the radar's plots of the
   same aircraft (`oa-adsb-check`, OA-TRK-425 to 428) and publishes what it found. The check describes only: it changes
   no track, report, alert or digest of the tracks, and with neither `--radar-fusion` nor a fusion attached it does not

@@ -908,6 +908,7 @@ dependencies = [
  "oa-asterix",
  "oa-ca",
  "oa-feed",
+ "oa-field-codec",
  "oa-geo",
  "oa-ieee",
  "oa-math",

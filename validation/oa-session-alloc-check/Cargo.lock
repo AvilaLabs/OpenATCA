@@ -563,6 +563,7 @@ version = "0.0.1"
 dependencies = [
  "oa-adsb",
  "oa-asterix",
+ "oa-field-codec",
  "oa-geo",
  "oa-ieee",
  "oa-math",
