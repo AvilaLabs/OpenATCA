@@ -199,6 +199,23 @@ struct Feeds {
     sfdps: Option<Sfdps>,
 }
 
+impl Feeds {
+    /// The aircraft reports of the centre at place `at` of `--center`.
+    fn adsb(&self, at: usize) -> Result<&AdsbTimes, String> {
+        self.adsb
+            .get(at)
+            .ok_or_else(|| "no ADS-B of this center was read".to_string())
+    }
+
+    /// The STARS records of that centre, none without STDDS.
+    fn stars(&self, at: usize) -> &[Stars] {
+        self.stdds
+            .as_ref()
+            .and_then(|stdds| stdds.records.get(at))
+            .map_or(&[], Vec::as_slice)
+    }
+}
+
 fn read_feeds(a: &Args, window: Window) -> Result<Feeds, String> {
     let areas: Vec<_> = a.centres.iter().map(|c| a.cut.then(|| c.area())).collect();
     let adsb = adsb_times(&a.adsb, window, &areas)?;
@@ -247,12 +264,11 @@ fn compare_sfdps(
     a: &Args,
     frames: &[(i64, Vec<(u32, oa_fresh_day::grade::Own)>)],
     window: Window,
-    feeds: &Feeds,
-    adsb: &AdsbTimes,
+    (feeds, at): (&Feeds, usize),
     table: &Table,
-    stars: &[Stars],
     report: &mut Report,
 ) -> Result<Option<Vec<String>>, String> {
+    let (adsb, stars) = (feeds.adsb(at)?, feeds.stars(at));
     let mut sfdps_names: Vec<String> = Vec::new();
     let (w0, w1) = (window.from_ns / 1_000_000, window.to_ns / 1_000_000);
     let warm_ms = w0 + WARMUP_S * 1000;
@@ -368,10 +384,7 @@ fn run(a: &Args, at: usize, feeds: &mut Option<Feeds>) -> Result<(), String> {
         *feeds = Some(read_feeds(a, window)?);
     }
     let feeds = feeds.as_ref().ok_or("no feeds were read")?;
-    let adsb = feeds
-        .adsb
-        .get(at)
-        .ok_or("no ADS-B of this center was read")?;
+    let adsb = feeds.adsb(at)?;
     report.notes.push(format!(
         "ADS-B clip: {} addresses, {} with a ground speed of their own ({} reports), {} with a ground report, {} with code 1200",
         adsb.all.len(),
@@ -390,12 +403,11 @@ fn run(a: &Args, at: usize, feeds: &mut Option<Feeds>) -> Result<(), String> {
         .push(format!("session flight table: {} flights", table.flights()));
 
     // STDDS: the reference of the tracks, and of the flights STARS holds a plan for.
-    let mut stars: &[Stars] = &[];
     let mut tracks: Vec<Track> = Vec::new();
     let mut stdds_names: Vec<String> = Vec::new();
     let mut flags = RefFlags::default();
     if let Some(stdds) = &feeds.stdds {
-        let rows = stdds.records.get(at).map_or(&[][..], Vec::as_slice);
+        let rows = feeds.stars(at);
         report.notes.push(format!(
             "STDDS capture: {} files, {} frames in the window, {} TAIS records in the box",
             stdds.files,
@@ -413,7 +425,6 @@ fn run(a: &Args, at: usize, feeds: &mut Option<Feeds>) -> Result<(), String> {
             .filter(|s| s.placeholder)
             .filter_map(key)
             .collect();
-        stars = rows;
     } else if let Some(dir) = &a.extract {
         tracks = read_tracks(dir)?
             .into_iter()
@@ -447,8 +458,7 @@ fn run(a: &Args, at: usize, feeds: &mut Option<Feeds>) -> Result<(), String> {
     }
 
     // SFDPS: positions, flight data, handoffs.
-    let Some(sfdps_names) =
-        compare_sfdps(a, &frames, window, feeds, adsb, &table, stars, &mut report)?
+    let Some(sfdps_names) = compare_sfdps(a, &frames, window, (feeds, at), &table, &mut report)?
     else {
         return Ok(());
     };

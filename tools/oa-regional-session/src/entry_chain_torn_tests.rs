@@ -392,10 +392,12 @@ fn a_row_that_waits_when_the_state_is_taken_is_settled_as_from_the_first_record(
     held.release();
     until_flushed(&mut live);
     let state = crate::input_log_file::state_path(&live.dir.join("run.log"), 1);
-    // The state is handed over at a frame's end behind the file's making.
+    // The state is handed over at a frame's end behind the file's making. The disk is waited for, as
+    // these seconds pass faster than a slow one syncs, and ten waiting stop the log.
     for _ in 0..25 {
         live.step(SECOND, Vec::new());
         live.log.frame_out(&mut live.rt);
+        live.wait_until_durable();
     }
     let until = Instant::now() + GATE_WAIT;
     while !state.exists() {
