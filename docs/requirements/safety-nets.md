@@ -1239,6 +1239,8 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     position. Otherwise the list proposes the one track it may be (`MAY BE <track>`), or counts them
     (`<n> POSSIBLE`), worked out anew at each frame, and only the controller moves it.
   - Silence is not agreeing. An address or a flight's data can be on another aircraft, so what a track says tells.
+    The callsign a track says is the one it holds: the last its reports named, which a report without a callsign
+    leaves standing (OA-REG-085), so an aircraft that has stopped naming itself says it until the track is dropped.
     Where the aircraft of the mark had said a callsign, the mark goes by itself only on a track that says the same
     one. Where it never said any, the callsign of its flight identifies it, once a track says that. With no flight
     nothing identifies it: the mark never goes on a track by itself, whatever the track says, and the list proposes the
