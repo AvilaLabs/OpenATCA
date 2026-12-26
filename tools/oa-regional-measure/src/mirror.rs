@@ -2,6 +2,7 @@
 //! `--other-copy SOCKET.answers` it takes the two numbers the sender of the log gives there, holds each frame
 //! the copy is not ready for and tells the seat of a copy that says nothing. Shell (B1, B3, B7).
 
+use crate::offer::{publish, BySeat};
 use oa_display_stream::Server;
 use oa_regional_session::frame_hold::{FrameHold, Looked, Offered, NO_CONFIRMATION};
 use oa_regional_session::other_copy::{at_each_log, OtherCopy};
@@ -87,11 +88,11 @@ impl Mirror {
     }
 
     /// Gives the frame just made to the displays, or holds it.
-    pub(crate) fn offer(&self, frame: &[u8], server: &Server) {
+    pub(crate) fn offer(&self, frame: &[u8], server: &Server, seat: Option<&BySeat>) {
         let mut held = lock(&self.held);
         let now = Instant::now();
         let Some(hold) = held.hold.as_mut() else {
-            server.publish(frame);
+            publish(server, seat, frame, None);
             return;
         };
         match hold.offer(frame, now) {
@@ -100,7 +101,7 @@ impl Mirror {
                     server.miss();
                 }
                 held.waited();
-                server.publish(frame);
+                publish(server, seat, frame, None);
             }
             Offered::Kept { missed } => {
                 if missed {
@@ -120,7 +121,7 @@ impl Mirror {
     }
 
     /// Sends the frame held, if the copy has what it shows. The caller has looked that it may serve.
-    pub(crate) fn release(&self, server: &Server) {
+    pub(crate) fn release(&self, server: &Server, seat: Option<&BySeat>) {
         let mut held = lock(&self.held);
         let Some(looked) = held.hold.as_mut().map(|hold| hold.look(Instant::now())) else {
             return;
@@ -129,7 +130,7 @@ impl Mirror {
             Looked::Nothing => {}
             Looked::Send(frame) => {
                 held.waited();
-                server.publish(&frame);
+                publish(server, seat, &frame, None);
             }
             Looked::GaveUp => {
                 held.since = None;

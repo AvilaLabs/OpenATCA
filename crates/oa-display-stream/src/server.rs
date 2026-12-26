@@ -403,7 +403,12 @@ impl Server {
 
     /// [`Server::publish`] with the counters of `look`.
     pub fn publish_served(&self, frame: &[u8], look: &Look) {
-        lock(&self.shared.room).offer(frame, None, look, &self.shared.config);
+        self.publish_served_made(frame, None, look);
+    }
+
+    /// [`Server::publish_served`] of a frame made at `made`, before this path was open.
+    pub fn publish_served_made(&self, frame: &[u8], made: Option<Instant>, look: &Look) {
+        lock(&self.shared.room).offer(frame, made, look, &self.shared.config);
     }
 
     /// Says the engine's term and whether it serves. Until then it has term 0 and serves, as an engine

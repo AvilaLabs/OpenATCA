@@ -286,6 +286,16 @@ impl Chair {
             .is_ok_and(|mut state| state.look(self.engine, self.now()))
     }
 
+    /// The term it serves in; none when it may not serve at this moment.
+    pub fn serving_term(&self) -> Option<u64> {
+        let mut state = self.lock().ok()?;
+        let serves = state.look(self.engine, self.now());
+        serves
+            .then(|| state.seat.record())
+            .flatten()
+            .map(|r| r.term)
+    }
+
     /// Waits until the engine may serve. False after `timeout` without, or when it never will again. An
     /// error is why the program must end.
     pub fn wait_mine(&self, timeout: Duration) -> Result<bool, String> {

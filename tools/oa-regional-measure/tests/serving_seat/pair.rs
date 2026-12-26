@@ -3,6 +3,9 @@
 //! Every gap is printed. In every test the frames both engines made show that two never served at once.
 
 use super::*;
+use oa_display_kit::{DisplayUnderTest, Reply};
+use oa_display_stream::{serve_display, FromEngine, Paths};
+use oa_regional_session::entry_request::parse_request;
 use std::process::{Child, ChildStdin};
 
 /// The log link as the supervisors run it: this test program again, told by `OA_LINK` what to do.
@@ -359,18 +362,174 @@ impl Drop for Two {
     }
 }
 
+/// What the display on both engines has taken and been told.
+#[derive(Default)]
+struct Seen {
+    /// Each frame it took: its number, when, and the frames the engine said it dropped before it.
+    taken: Vec<(u64, i64, u32)>,
+    /// The entry to send at the next frame, and each result a frame has given.
+    entry: Option<Vec<u8>>,
+    results: Vec<(u64, u8)>,
+}
+
+struct Shown(Arc<Mutex<Seen>>, u32);
+
+impl DisplayUnderTest for Shown {
+    fn skipped(&mut self, frames: u32) {
+        self.1 = frames;
+    }
+
+    fn present(&mut self, frame: &[u8]) -> Reply {
+        let frame = dif::decode(frame).unwrap().0;
+        let mut seen = self.0.lock().unwrap();
+        let taken = (
+            frame.header.sequence,
+            wall_ms(),
+            std::mem::take(&mut self.1),
+        );
+        seen.taken.push(taken);
+        let results = frame.entries.iter().map(|r| (r.entry_seq, r.state));
+        seen.results.extend(results);
+        Reply {
+            report: None,
+            entries: seen.entry.take().into_iter().collect(),
+            refused: None,
+        }
+    }
+}
+
+/// One real display on both engines for a whole test, run by `serve_display`: it goes over by itself.
+struct Screen {
+    seen: Arc<Mutex<Seen>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<u64>>,
+    entries: u64,
+    /// The term of each engine it has gone over to.
+    term: u64,
+}
+
+impl Screen {
+    fn on(two: &Two) -> Self {
+        let seen = Arc::<Mutex<Seen>>::default();
+        let stop = Arc::<AtomicBool>::default();
+        let paths = Paths::new(&two.dir.join("d1.sock"), Some(&two.dir.join("d2.sock")));
+        let (mut shown, stopped) = (Shown(Arc::clone(&seen), 0), Arc::clone(&stop));
+        let thread = std::thread::spawn(move || {
+            serve_display(paths, 1, &mut shown, |_| !stopped.load(Ordering::SeqCst))
+        });
+        let screen = Self {
+            seen,
+            stop,
+            thread: Some(thread),
+            entries: 0,
+            term: 0,
+        };
+        within("a picture on the screen", BACK, || {
+            !screen.taken().is_empty()
+        });
+        screen
+    }
+
+    fn taken(&self) -> Vec<(u64, i64, u32)> {
+        self.seen.lock().unwrap().taken.clone()
+    }
+
+    /// Signs `name` in at position 1 and out again, at whichever engine the display hears, each confirmed.
+    fn signs(&mut self, name: &str) {
+        let mut claimed = [0; 8];
+        claimed[..name.len()].copy_from_slice(name.as_bytes());
+        let lines = [
+            (format!("SIGNIN 1 {name}"), (0, [0; 8])),
+            ("ACTOR 1".into(), (1, claimed)),
+            ("SIGNOUT 1".into(), (1, claimed)),
+        ];
+        for (line, claim) in lines {
+            self.entries += 1;
+            let seq = self.entries;
+            let request = parse_request(&line, seq, claim.0, claim.1).unwrap();
+            let mut bytes = Vec::new();
+            dif::encode_request(&request, &mut bytes).unwrap();
+            self.seen.lock().unwrap().entry = Some(bytes);
+            let waits = [dif::ENTRY_RECORDING, dif::ENTRY_RECORDING_LATE];
+            let mut state = None;
+            within("the entry is confirmed", BACK, || {
+                let seen = self.seen.lock().unwrap();
+                let of = |(of, state): &&(u64, u8)| *of == seq && !waits.contains(state);
+                state = seen.results.iter().find(of).map(|result| result.1);
+                state.is_some()
+            });
+            assert_eq!(state, Some(dif::ENTRY_ACCEPTED), "{line}");
+        }
+    }
+
+    /// The engine of `machine` has taken over from the one whose last frame it shows: waits until the display
+    /// has taken a frame of it, which `had` of its frames went before. The gap on the screen, in ms. The
+    /// engine says a term above the one before, and no frame the display took is older than one before it.
+    fn went_over(&mut self, two: &Two, machine: usize, had: usize) -> i64 {
+        let mut gap = 0;
+        within("the display goes over", BACK, || {
+            let new: Vec<u64> = two.frames(machine)[had..].iter().map(|f| f.0).collect();
+            let taken = self.taken();
+            let first = taken.iter().position(|frame| new.contains(&frame.0));
+            gap = first
+                .filter(|at| *at > 0)
+                .map_or(0, |at| taken[at].1 - taken[at - 1].1);
+            first.is_some()
+        });
+        let mut spy = Client::connect_served(&two.dir.join(format!("d{machine}.sock")), 1).unwrap();
+        // A display of version 3 is one from its first beat.
+        spy.send_beat(1, 0).unwrap();
+        let term = loop {
+            let said = spy
+                .receive()
+                .unwrap()
+                .expect("the engine says its standing");
+            if let FromEngine::Standing { term, serves } = said {
+                assert!(serves);
+                break term;
+            }
+        };
+        assert!(term > self.term, "term {term} after {}", self.term);
+        self.term = term;
+        self.in_order();
+        assert!(gap < 5_000, "on the screen: {gap} ms");
+        say(format!("two supervisors, on the screen: gap {gap} ms"));
+        gap
+    }
+
+    fn in_order(&self) {
+        for pair in self.taken().windows(2) {
+            assert!(pair[0].0 < pair[1].0, "an older frame was taken: {pair:?}");
+        }
+    }
+}
+
+impl Drop for Screen {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 // Derivation: the engine that serves is killed, aborted, stopped as a process, and hung with its seat's thread
 // alive. The other serves within 5 s each time; the supervisor of the lost one ends it where it did not end,
 // and starts it again as a standby with no hand, until ALONE is over.
-// REQ: OA-REG-140, OA-REG-144
+// REQ: OA-REG-140, OA-REG-144, OA-DIF-065
 #[test]
 fn seat_supervisors_bring_the_lost_engine_back_as_a_standby() {
     let _one_at_a_time = alone();
     let mut two = Two::begun("faults");
-    for how in ["killed", "aborted", "stopped", "hung"] {
+    let mut screen = Screen::on(&two);
+    for (at, how) in ["killed", "aborted", "stopped", "hung"]
+        .into_iter()
+        .enumerate()
+    {
         let serving = two.pair();
         let process = two.engine(serving);
         let hang = two.dir.join(format!("hang{serving}"));
+        let had = two.frames(3 - serving).len();
         let gap = two.gap(serving, |_| match how {
             "killed" => kill_process(&process),
             "aborted" => assert!(signal("-ABRT", &process)),
@@ -379,6 +538,14 @@ fn seat_supervisors_bring_the_lost_engine_back_as_a_standby() {
         });
         say(format!("two supervisors, {how}: gap {gap} ms"));
         assert!(gap < 5_000, "{how}: {gap} ms");
+        screen.went_over(&two, 3 - serving, had);
+        if how == "stopped" {
+            // It goes on while its supervisor has not yet ended it: nothing of it is taken.
+            assert!(signal("-CONT", &process), "it was still there");
+            std::thread::sleep(Duration::from_secs(1));
+            screen.in_order();
+        }
+        screen.signs(&format!("C{at:03}"));
         assert_eq!(two.pair(), 3 - serving, "{how}");
         two.never_two();
     }
@@ -387,22 +554,23 @@ fn seat_supervisors_bring_the_lost_engine_back_as_a_standby() {
 // Derivation: six switches, by order and by a kill in turn, with a sign-in before each and nothing done by hand
 // between. The order given where the engine stands by is refused with the machine that serves. The last
 // engine's chain has every sign-in, and its log replays from the first record of the session.
-// REQ: OA-REG-140, OA-REG-151
+// REQ: OA-REG-140, OA-REG-151, OA-DIF-065
 #[test]
 fn seat_supervisors_six_switches_in_a_row_lose_no_entry() {
     let _one_at_a_time = alone();
     let mut two = Two::begun("six");
-    let (mut signed, mut seq) = (Vec::new(), 0);
-    let mut sign = |two: &Two, serving: usize| {
+    let mut screen = Screen::on(&two);
+    let mut signed = Vec::new();
+    let mut sign = |screen: &mut Screen| {
         let name = format!("C{:03}", signed.len());
-        let mut display = connect(&two.dir.join(format!("d{serving}.sock")));
-        signs(&mut display, &mut seq, &name);
+        screen.signs(&name);
         signed.push(name);
         signed.clone()
     };
     for switch in 0..6 {
         let serving = two.pair();
-        sign(&two, serving);
+        sign(&mut screen);
+        let had = two.frames(3 - serving).len();
         let gap = if switch % 2 == 0 {
             two.node(3 - serving).tell("switch");
             let refused = format!("SWITCH REFUSED: engine {serving} serves");
@@ -417,9 +585,15 @@ fn seat_supervisors_six_switches_in_a_row_lose_no_entry() {
         };
         say(format!("two supervisors, switch {switch}: gap {gap} ms"));
         assert!(gap < 5_000, "{gap} ms");
+        screen.went_over(&two, 3 - serving, had);
     }
-    let last = two.pair();
-    let signed = sign(&two, last);
+    let lost = two.pair();
+    let had = two.frames(3 - lost).len();
+    let gap = two.gap(lost, |two| two.node(lost).lose());
+    say(format!("two supervisors, the machine lost: gap {gap} ms"));
+    screen.went_over(&two, 3 - lost, had);
+    let last = 3 - lost;
+    let signed = sign(&mut screen);
     let folder = two.life(last);
     assert_eq!(lacks(&folder, &signed), Vec::<String>::new());
     two.never_two();
@@ -432,13 +606,47 @@ fn seat_supervisors_six_switches_in_a_row_lose_no_entry() {
     say(format!("two supervisors: {records} records replay"));
 }
 
+/// Derivation: each way of the log link comes to take 400 ms, in two steps so that the copy is never silent
+/// for 1 s. A frame that shows what an entry came to then waits for the copy, with a new look before the seat
+/// is asked. The display takes every frame the engine did not say it dropped: their numbers follow on, so
+/// none was refused for its counter.
+fn a_slow_copy(two: &Two) {
+    let mut screen = Screen::on(two);
+    let had = screen.taken().len() - 1;
+    for delay in [200, 400] {
+        two.logs.1.store(delay, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    for name in ["C100", "C101", "C102"] {
+        screen.signs(name);
+    }
+    two.logs.1.store(0, Ordering::SeqCst);
+    let taken = &screen.taken()[had..];
+    let made = two.frames(1);
+    let waited = |(number, at, _): &(u64, i64, u32)| {
+        let made = made.iter().find(|frame| frame.0 == *number);
+        made.map_or(0, |frame| at - frame.1)
+    };
+    let longest = taken.iter().map(waited).max().unwrap_or(0);
+    assert!(longest >= 300, "no frame waited: {longest} ms");
+    for pair in taken.windows(2) {
+        let dropped = u64::from(pair[1].2);
+        assert_eq!(pair[1].0, pair[0].0 + 1 + dropped, "one was refused");
+    }
+    say(format!(
+        "two supervisors, a slow copy: {} frames taken, the longest {longest} ms after it was made",
+        taken.len()
+    ));
+}
+
 // Derivation: with the word that the run has ended the witness is free at once; with it dropped on the way
 // the other waits out the 1.6 s its yes binds. Both gaps are printed.
-// REQ: OA-REG-143
+// REQ: OA-REG-143, OA-DIF-065
 #[test]
 fn seat_supervisors_the_word_that_a_run_ended_frees_the_witness_at_once() {
     let _one_at_a_time = alone();
     let mut two = Two::begun("ended");
+    a_slow_copy(&two);
     for dropped in [false, true] {
         let serving = two.pair();
         for link in [&two.engines, &two.witness[0], &two.witness[1]] {

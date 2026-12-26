@@ -441,15 +441,19 @@ impl ServingArgs {
         Ok(code)
     }
 
-    /// Has the seat and the frames of this process wait for the copy of its log, if it was given one. Called
-    /// before any log is made.
+    /// With a seat, has the displays told its term, and the seat and the frames of this process wait for the
+    /// copy of its log, if it was given one. Called before any log is made.
     fn mirrored(&self, seated: Option<&Seated<'_>>, offer: &mut Offer) {
-        if let (Some(socket), Some(seated)) = (&self.other_copy, seated) {
+        let Some(seated) = seated else {
+            return;
+        };
+        offer.by_seat(&seated.chair);
+        if let Some(socket) = &self.other_copy {
             let mirror = Mirror::start(socket.clone());
             seated
                 .chair
                 .copy(Arc::clone(&mirror) as Arc<dyn oa_serve_witness::chair::LogCopy>);
-            offer.hold(&mirror, &seated.chair);
+            offer.hold(&mirror);
         }
     }
 
