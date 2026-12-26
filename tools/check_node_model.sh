@@ -210,6 +210,19 @@ fi
 run ServingLease_Begin "$spec/ServingLease_Begin.cfg" pass ServingLease
 sed "s/^INVARIANTS.*/INVARIANTS NeverTakesOver/" "$spec/ServingLease_Begin.cfg" > "$spec/lease-begin.cfg"
 run lease-reach-begun-NeverTakesOver "$spec/lease-begin.cfg" NeverTakesOver ServingLease
+# One order past the rule (OA-REG-144): never two, and nothing confirmed lost but by the order itself; a machine
+# that starts again waits for the other engine, and a mistaken order ends once the two can talk.
+run ServingLease_Past "$spec/ServingLease_Past.cfg" pass ServingLease
+run ServingLease_PastLate "$spec/ServingLease_PastLate.cfg" pass ServingLease
+run ServingLease_Mistake "$spec/ServingLease_Mistake.cfg" pass ServingLease
+run ServingLease_WeakGate "$spec/ServingLease_WeakGate.cfg" OneServes ServingLease
+run ServingLease_WeakGateWitness "$spec/ServingLease_WeakGateWitness.cfg" OneServes ServingLease
+run ServingLease_WeakGateAlone "$spec/ServingLease_WeakGateAlone.cfg" OneServes ServingLease
+run ServingLease_WeakYield "$spec/ServingLease_WeakYield.cfg" BothEnd ServingLease
+for reach in NeverOrdered NeverLostByOrder; do
+  sed "s/^INVARIANTS.*/INVARIANTS $reach/" "$spec/ServingLease_Past.cfg" > "$spec/past-$reach.cfg"
+  run "past-reach-$reach" "$spec/past-$reach.cfg" "$reach" ServingLease
+done
 run ServingLease_WeakTicket "$spec/ServingLease_WeakTicket.cfg" OneServes ServingLease
 run ServingLease_WeakMargin "$spec/ServingLease_WeakMargin.cfg" OneServes ServingLease
 run ServingLease_WeakAlone "$spec/ServingLease_WeakAlone.cfg" OneServes ServingLease
