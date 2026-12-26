@@ -23,7 +23,11 @@
 //! seat says so (`serving_seat`). It says `stopped`, `NO YES` and the milliseconds when it has lost the
 //! right, `not mine` and the term when one that is started again is not to serve; its status is then 3.
 //! A `close` after a `switch` hands the session over.
+//!
+//! With `--other-copy SOCKET.answers` beside a seat (OA-REG-157), the socket of the sender of this process's
+//! log (`oa-log-link`), an entry takes effect and a frame goes only as far as the other machine's copy has it.
 
+use crate::mirror::Mirror;
 use crate::offer::{where_line, Offer};
 use crate::serving_feed::{cutoffs, Hearer, Source};
 use crate::serving_seat::{self, Seated, NOT_MINE};
@@ -91,6 +95,8 @@ pub struct ServingArgs {
     feed_clip: Option<(PathBuf, u32)>,
     /// The seat of this engine, as `--seat` gave it.
     seat: Option<String>,
+    /// Where the sender of this engine's log says what the other machine has of it.
+    other_copy: Option<PathBuf>,
 }
 
 impl ServingArgs {
@@ -111,6 +117,7 @@ impl ServingArgs {
             "--controllers" => self.controllers = Some(path()?),
             "--supervised" => self.supervised = true,
             "--seat" => self.seat = rest.next(),
+            "--other-copy" => self.other_copy = Some(path()?),
             "--supervise" => self.supervise = Some(path()?),
             "--standby" => self.standby = Some((path()?, path()?)),
             "--feed-from" => {
@@ -151,6 +158,8 @@ impl ServingArgs {
         };
         let ended = if self.seat.is_some() && self.supervise.is_some() {
             Err("--seat goes with --serve or --standby".to_owned())
+        } else if self.other_copy.is_some() && self.seat.is_none() {
+            Err("--other-copy goes with --seat".to_owned())
         } else if let Some(dir) = &self.supervise {
             self.supervised(dir, load, last, render)
         } else if let Some(log) = &self.serve {
@@ -207,7 +216,8 @@ impl ServingArgs {
         if let Some(seated) = seated {
             seated.begin()?;
         }
-        let offer = Offer::start(displays)?;
+        let mut offer = Offer::start(displays)?;
+        self.mirrored(seated, &mut offer);
         let mut runtime = served_runtime(load.variant, render)?;
         let may = || seated.is_none_or(Seated::may_serve);
         let mut take = |to: &mut Vec<FromDisplay>| said_while(&offer, to, &may);
@@ -260,7 +270,8 @@ impl ServingArgs {
         let seated = self.seated(&told)?;
         let seated = seated.as_ref();
         // With a seat the engine of the other may hold the path: it is opened once this one may serve.
-        let offer = Offer::start(displays.filter(|_| seated.is_none()))?;
+        let mut offer = Offer::start(displays.filter(|_| seated.is_none()))?;
+        self.mirrored(seated, &mut offer);
         let may = || seated.is_none_or(Seated::may_serve);
         let mut take = |to: &mut Vec<FromDisplay>| said_while(&offer, to, &may);
         let mut first = served_runtime(load.variant, render)?;
@@ -329,13 +340,14 @@ impl ServingArgs {
         // One with no feed makes no frame.
         let displays = self.displays.as_ref().filter(|_| feed.is_some());
         let mut runtime = served_runtime(load.variant, render)?;
-        let offer = Offer::default();
+        let mut offer = Offer::default();
         let (told, says) = (Told::listen(self.supervised), Says::new());
         let seated = self.seated(&told)?;
         let seated = seated.as_ref();
         if seated.is_some() && feed.is_none() {
             return Err("--seat needs --feed-from".into());
         }
+        self.mirrored(seated, &mut offer);
         let may = || seated.is_none_or(Seated::may_serve);
         let mut take = |to: &mut Vec<FromDisplay>| said_while(&offer, to, &may);
         // One with no feed follows the entries, so it needs the same controllers.
@@ -386,6 +398,18 @@ impl ServingArgs {
         let code = leave(seated, &told, u8::from(!followed.in_step()));
         says.end(format!("{displays}\n{}", followed.text()));
         Ok(code)
+    }
+
+    /// Has the seat and the frames of this process wait for the copy of its log, if it was given one. Called
+    /// before any log is made.
+    fn mirrored(&self, seated: Option<&Seated<'_>>, offer: &mut Offer) {
+        if let (Some(socket), Some(seated)) = (&self.other_copy, seated) {
+            let mirror = Mirror::start(socket.clone());
+            seated
+                .chair
+                .copy(Arc::clone(&mirror) as Arc<dyn oa_serve_witness::chair::LogCopy>);
+            offer.hold(&mirror, &seated.chair);
+        }
     }
 
     /// The seat of this process, if it was given one.

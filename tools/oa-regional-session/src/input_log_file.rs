@@ -791,7 +791,7 @@ impl FileLog {
             plain.clock = session.call_clock();
             (made, log) = (Arc::clone(&plain.made), Some(plain.log.clone()));
         }
-        Self {
+        crate::other_copy::given(Self {
             session,
             evidence: EvidenceOut::new(evidence, log),
             files: Files::new(made),
@@ -810,7 +810,7 @@ impl FileLog {
             keep_settled: false,
             settled: Vec::new(),
             held: None,
-        }
+        })
     }
 
     /// The two fill samples of the log, records then bytes. Inputs applied without a record count
@@ -892,6 +892,11 @@ impl FileLog {
         let on_disk = self.session.durable_watermark();
         let records = self.session.log().records();
         (records, on_disk.map_or(self.synced, |d| d.1))
+    }
+
+    /// The bytes of the log over all its files, up to the end of the last record.
+    pub fn position(&self) -> u64 {
+        self.session.log().position()
     }
 
     /// The standby's copy of the log (see [`SessionLog::other_copy`]).

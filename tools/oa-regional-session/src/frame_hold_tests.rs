@@ -49,10 +49,62 @@ fn with_no_word_of_the_other_for_a_second_and_a_half_no_frame_leaves_and_the_lin
     );
     assert_eq!(hold.look(now + HOLD_LIMIT), Looked::GaveUp);
     assert_eq!(hold.look(now + HOLD_LIMIT), Looked::Nothing);
-    assert_eq!(hold.offer(b"c", later), Offered::Kept { missed: true });
-    assert_eq!(hold.deadline(), None);
+    assert_eq!(hold.offer(b"c", later), Offered::Kept { missed: false });
+    assert_eq!(hold.deadline(), None, "it is said once");
     other.set_alone(true);
-    assert_eq!(hold.offer(b"d", later), Offered::Send { missed: false });
+    assert_eq!(hold.offer(b"d", later), Offered::Send { missed: true });
+}
+
+// Derivation: entries go on while a frame waits, so where the log has to be moves on all the time. A frame
+// that waited for the newest place would wait for ever at a busy center with a standby that confirms all.
+// REQ: OA-REG-157
+#[test]
+fn a_frame_waits_for_what_it_shows_and_not_for_what_was_entered_after_it() {
+    let (other, mut hold) = held();
+    let start = Instant::now();
+    for n in 1..=10_u8 {
+        let (now, place) = (start + Duration::from_secs(n.into()), u64::from(n) * 10);
+        other.need(place);
+        assert_eq!(hold.offer(&[n], now), Offered::Kept { missed: false });
+        other.need(place + 5);
+        other.received(place - 1);
+        assert_eq!(hold.look(now), Looked::Nothing);
+        other.received(place);
+        assert_eq!(hold.look(now), Looked::Send(vec![n]));
+        assert!(!other.frames_may_go());
+    }
+    // The same after a silence that was said.
+    let now = start + Duration::from_secs(20);
+    other.need(200);
+    assert_eq!(hold.offer(b"a", now), Offered::Kept { missed: false });
+    assert_eq!(hold.look(now + HOLD_LIMIT), Looked::GaveUp);
+    assert_eq!(hold.offer(b"b", now), Offered::Kept { missed: false });
+    other.need(300);
+    other.received(200);
+    assert_eq!(hold.look(now + HOLD_LIMIT), Looked::Send(b"b".to_vec()));
+    assert_eq!(hold.deadline(), None);
+}
+
+// Derivation: when the engine stops serving alone, what took effect alone is in the log up to its end then.
+// The waits apply again at once, and the other has caught up only when its disk holds all of that.
+// REQ: OA-REG-157
+#[test]
+fn after_alone_the_waits_apply_at_once_and_the_other_catches_up_only_with_all_the_log_on_its_disk()
+{
+    let (other, _) = held();
+    other.set_alone(true);
+    other.ends_at(900);
+    assert!(other.may_apply(900) && other.frames_may_go());
+    other.set_alone(false);
+    assert!(!other.may_apply(900));
+    // Written after that moment: its own waits hold it, not the end of ALONE.
+    other.ends_at(1_000);
+    other.on_disk(899);
+    assert!(!other.caught_up());
+    other.set_alone(false);
+    other.on_disk(900);
+    assert!(other.caught_up(), "said again, it takes no new mark");
+    assert!(other.quiet() < Duration::from_secs(1));
 }
 
 // Derivation: a link with 20 ms each way gives the record to the other 20 ms after it is written and its

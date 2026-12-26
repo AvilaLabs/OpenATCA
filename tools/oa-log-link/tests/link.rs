@@ -475,8 +475,11 @@ fn a_session_sent_while_it_is_written_is_the_same_on_the_other_side() {
     }
     put_whole(&panic_path(&live.path), b"panic in thread x\n");
     let path = live.path.clone();
+    // What the session waits for the copy to have is counted as the keeper counts it (OA-REG-157).
+    let end = live.log.position();
     live.close();
     assert!(numbered(&path, 2).exists(), "three files");
+    assert_eq!(end, total(&path));
     same(&dir);
     assert_eq!(
         names_of(&dir.at("live").join(format!("{LOG}.weather"))).len(),

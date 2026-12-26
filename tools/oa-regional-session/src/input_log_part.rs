@@ -1,10 +1,9 @@
 //! What the log's writer and its session tell of the file being written, one of the several a log may be
 //! in ([`crate::input_log_set`], OA-REG-076).
 
-use super::{
-    Durable, InputLogWriter, InputSide, LogInput, LogWriteError, SessionLog, HEADER_BYTES,
-};
+use super::{Durable, InputLogWriter, InputSide, LogInput, LogWriteError, SessionLog};
 use crate::durable_sync::SyncWriter;
+use crate::input_log_set::NextHeader;
 use std::io::Write;
 use std::sync::Arc;
 
@@ -52,6 +51,7 @@ impl<W: Durable> SessionLog<W> {
             tail,
             file_records: 0,
             bytes: head.len() as u64,
+            earlier: 0,
             max_records,
             max_bytes,
             failures: 0,
@@ -69,14 +69,23 @@ impl<W: Write> InputLogWriter<W> {
     /// the old one.
     pub(crate) fn begin_file(&mut self) -> (u64, u64) {
         let old = (self.file_records, self.bytes);
-        (self.file_records, self.bytes) = (0, HEADER_BYTES as u64);
+        self.earlier = self.earlier.saturating_add(self.bytes);
+        (self.file_records, self.bytes) = (0, NextHeader::LENGTH);
         old
     }
 
     /// The new file was not made: the records since [`Self::begin_file`] are in the old one.
     pub(crate) fn stay_in_file(&mut self, (records, bytes): (u64, u64)) {
         self.file_records = self.file_records.saturating_add(records);
-        self.bytes = self.bytes.saturating_add(bytes);
+        // The header of the file that was not made is in no file.
+        let after = self.bytes.saturating_sub(NextHeader::LENGTH);
+        self.bytes = bytes.saturating_add(after);
+        self.earlier = self.earlier.saturating_sub(bytes);
+    }
+
+    /// The bytes of the log over all its files, up to the end of the last record.
+    pub fn position(&self) -> u64 {
+        self.earlier.saturating_add(self.bytes)
     }
 
     /// `(records, record limit, bytes, byte limit)` of the file being written, for the fill monitor.

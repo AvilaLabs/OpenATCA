@@ -9,7 +9,7 @@
 
 use crate::folder::Folder;
 use crate::rule::{No, Question, Record, Ticket};
-use crate::seat::{Peer, Seat, SERVES};
+use crate::seat::{Peer, Seat, SERVES, SILENT};
 use crate::serve::{self, Door, Voter};
 use crate::wire::{Answer, Request, ANSWERS, GREETS};
 use std::io::{self, Read, Write};
@@ -75,6 +75,16 @@ fn uptime() -> Option<Duration> {
 /// What is run when the right to serve is gone.
 type WhenLost = Box<dyn FnOnce() + Send>;
 
+/// The other machine's copy of this engine's log, which the engine that serves waits on (OA-REG-157).
+pub trait LogCopy: Send + Sync {
+    /// How long the copy has said nothing.
+    fn quiet(&self) -> Duration;
+    /// Says that nothing waits for it, or that all does again.
+    fn set_alone(&self, alone: bool);
+    /// Whether it has on its disk all that the log held when it was last told that all waits again.
+    fn caught_up(&self) -> bool;
+}
+
 /// What the lock is over.
 struct State {
     seat: Seat,
@@ -87,6 +97,7 @@ struct State {
     over: bool,
     /// And that was by its own hand-over.
     handed: bool,
+    copy: Option<Arc<dyn LogCopy>>,
     lost: Option<WhenLost>,
     /// It was started to begin a session.
     beginning: bool,
@@ -111,6 +122,32 @@ impl State {
         self.over |= self.served && !serves;
         self.served |= serves;
         serves
+    }
+
+    /// Keeps the copy and the record in step, and ends ALONE when it may. The copy waits for nothing only
+    /// while ALONE is in the record on the disk. To end it, all waits again first, then the copy has to get on
+    /// its disk what the log then held, and only then the record changes.
+    fn mind_alone(&mut self, engine: u8, now: Moment) {
+        if self.failed.is_some() {
+            return;
+        }
+        let mut may = self.lease.holds(now);
+        if let Some(copy) = &self.copy {
+            let silent = copy.quiet() >= SILENT;
+            self.seat.copy_silent = silent;
+            may &= !silent && self.seat.others_back(now.awake);
+            let alone = self
+                .seat
+                .record()
+                .is_some_and(|r| r.engine == engine && r.alone);
+            copy.set_alone(alone && !may);
+            may = may && copy.caught_up();
+        }
+        if may {
+            if let Some(record) = self.seat.end_alone(now.awake) {
+                self.write(&record);
+            }
+        }
     }
 
     /// Puts a record of the seat on the disk. After a write that failed nothing is known of the disk.
@@ -162,6 +199,7 @@ impl Chair {
                 served: false,
                 over: false,
                 handed: false,
+                copy: None,
                 lost: None,
                 beginning: false,
                 taken: None,
@@ -255,6 +293,14 @@ impl Chair {
         }
     }
 
+    /// As the engine that serves: from now on ALONE waits for `copy` and tells it.
+    pub fn copy(&self, copy: Arc<dyn LogCopy>) {
+        if let Ok(mut state) = self.lock() {
+            state.copy = Some(copy);
+            state.mind_alone(self.engine, self.now());
+        }
+    }
+
     /// Run once, on a thread of the chair, when it had the right to serve and has it no more. Not after
     /// `hand_over`.
     pub fn when_lost(&self, then: impl FnOnce() + Send + 'static) {
@@ -308,6 +354,8 @@ impl Chair {
                 return;
             };
             state.look(self.engine, self.now());
+            // Not while the lease is gone: a record must not change after it.
+            state.mind_alone(self.engine, self.now());
             let then = state.over.then(|| state.lost.take()).flatten();
             drop(state);
             if let Some(then) = then {
@@ -389,11 +437,7 @@ impl Chair {
             state.seat.written(record, sent.awake);
             state.lease.take(sent);
         }
-        if state.lease.holds(now) {
-            if let Some(record) = state.seat.end_alone(now.awake) {
-                state.write(&record);
-            }
-        }
+        state.mind_alone(self.engine, now);
         state.look(self.engine, self.now());
     }
 

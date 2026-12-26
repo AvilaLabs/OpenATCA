@@ -2,7 +2,7 @@
 //! that serves go through relays of the test, which are cut.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use oa_serve_witness::chair::Chair;
+use oa_serve_witness::chair::{Chair, LogCopy};
 use oa_serve_witness::folder::Folder;
 use oa_serve_witness::rule::{Question, Record, Ticket};
 use oa_serve_witness::serve;
@@ -11,7 +11,7 @@ use std::io::{Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
@@ -271,4 +271,54 @@ fn a_question_on_a_connection_that_was_given_up_is_not_answered_once_a_newer_one
     let (mut older, mut newer) = (line(), line());
     assert_eq!(asks(&mut newer), ANSWERS);
     assert_eq!(asks(&mut older), 0, "answered");
+}
+
+/// A copy of the log as the test says it is.
+#[derive(Default)]
+struct Kept {
+    quiet_s: AtomicU64,
+    behind: AtomicBool,
+    alone: AtomicBool,
+}
+
+impl LogCopy for Kept {
+    fn quiet(&self) -> Duration {
+        Duration::from_secs(self.quiet_s.load(Ordering::SeqCst))
+    }
+
+    fn set_alone(&self, alone: bool) {
+        self.alone.store(alone, Ordering::SeqCst);
+    }
+
+    fn caught_up(&self) -> bool {
+        !self.behind.load(Ordering::SeqCst)
+    }
+}
+
+// Derivation: both seats answer throughout, so without a copy nothing would say ALONE. The copy is told that
+// nothing waits for it only with ALONE on the disk, and ALONE stays there until the copy has caught up, with
+// all waiting for it again from before that.
+// REQ: OA-REG-157
+#[test]
+fn alone_is_asked_for_a_silent_copy_and_ends_only_once_it_has_caught_up() {
+    let three = three("copy");
+    let copy = Arc::new(Kept::default());
+    three.a.copy(Arc::clone(&copy) as Arc<dyn LogCopy>);
+    let written = || three.a.record().is_some_and(|r| r.alone);
+    let told = || copy.alone.load(Ordering::SeqCst);
+    assert!(!written() && !told());
+    copy.quiet_s.store(10, Ordering::SeqCst);
+    until("ALONE is told", told);
+    assert!(written() && three.a.serves() && !three.b.serves());
+    copy.behind.store(true, Ordering::SeqCst);
+    copy.quiet_s.store(0, Ordering::SeqCst);
+    until("all waits again", || !told());
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(written() && !told(), "the copy is behind");
+    copy.quiet_s.store(10, Ordering::SeqCst);
+    until("silent again, nothing waits", told);
+    copy.quiet_s.store(0, Ordering::SeqCst);
+    copy.behind.store(false, Ordering::SeqCst);
+    until("ALONE is over", || !written());
+    assert!(!told() && three.a.serves());
 }

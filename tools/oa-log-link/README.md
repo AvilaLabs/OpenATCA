@@ -15,7 +15,7 @@ little end first: the bytes the copy has and the bytes it has on its disk.
 | File | What it is |
 |---|---|
 | `SOCKET.pair` | the newest pair, replaced by a rename |
-| `SOCKET.answers` | a socket that says the pair to whoever connects, and again when it changes; a byte sent to it asks the keeper at once |
+| `SOCKET.answers` | a socket that says the pair to whoever connects, and again each time the keeper says it; a byte sent to it asks the keeper at once |
 
 The copy folder is made when it is missing, only its owner can open it, and it serves one session. The
 programs open files through the sealed-data guard, so `OPENATCA_DATA` names a data root on their machines,

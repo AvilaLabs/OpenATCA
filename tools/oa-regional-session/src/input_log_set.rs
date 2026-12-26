@@ -106,6 +106,9 @@ pub(crate) struct NextHeader {
 }
 
 impl NextHeader {
+    /// How long [`NextHeader::bytes`] is.
+    pub(crate) const LENGTH: u64 = (NEXT_MAGIC.len() + 32 + 4 + 1 + 8 + 32) as u64;
+
     pub(crate) fn bytes(&self, adaptation: &[u8; 32]) -> Vec<u8> {
         let mut enc = Enc::new();
         enc.raw(NEXT_MAGIC);

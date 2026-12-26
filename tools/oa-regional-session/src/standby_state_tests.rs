@@ -438,12 +438,11 @@ fn a_follower_takes_no_state_while_the_number_of_the_file_before_is_not_known() 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// Derivation: a log that begins with file 2, whose header follows 9 records, say n. A controller's
-// row is its record n, counted from zero, so a frame that shows it waits until the other copy has
-// n + 1 records. A count from the log's own first record would be met by 1.
+// Derivation: a log that begins with file 2 has that file's header and its records, and the keeper of a
+// copy of it counts those bytes. A frame that shows a controller's row waits until the copy has them all.
 // REQ: OA-REG-157, OA-REG-156
 #[test]
-fn a_log_begun_from_a_state_counts_its_records_from_the_first_of_the_whole_log() {
+fn a_log_begun_from_a_state_counts_its_places_from_its_own_first_file() {
     let (dir, _) = written("standby-state-counts");
     let mut live = in_three_files(&dir, None);
     live.log.finish();
@@ -456,11 +455,13 @@ fn a_log_begun_from_a_state_counts_its_records_from_the_first_of_the_whole_log()
     std::fs::create_dir(&own).unwrap();
     let mut log = FileLog::create_later(&own.join(LOG_FILE), adaptation, &header).unwrap();
     let other = log.other_copy();
+    let begun = log.position();
+    assert_eq!(begun, head.len() as u64);
     log.apply(&mut live.runtime, &LogInput::Console("RNG 40".to_owned()));
-    other.received(1);
-    other.received(header.sequence);
+    assert!(log.position() > begun);
+    other.received(log.position() - 1);
     assert!(!other.frames_may_go());
-    other.received(header.sequence + 1);
+    other.received(log.position());
     assert!(other.frames_may_go());
     let _ = std::fs::remove_dir_all(&dir);
 }

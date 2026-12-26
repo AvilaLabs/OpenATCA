@@ -33,10 +33,11 @@ pub enum Looked {
 /// The newest frame that waits, when one does.
 pub struct FrameHold {
     other: Arc<OtherCopy>,
-    held: Option<Vec<u8>>,
+    /// The frame, and where the other has to be for it: what is written after it was made does not hold it.
+    held: Option<(Vec<u8>, u64)>,
     /// Since when frames have waited.
     since: Option<Instant>,
-    /// The wait passed its limit: nothing is sent until the other has what is needed.
+    /// The wait passed its limit, and that was said: nothing is sent until the other has what a frame needs.
     silent: bool,
 }
 
@@ -52,16 +53,14 @@ impl FrameHold {
 
     /// The frame just made, at `now`.
     pub fn offer(&mut self, frame: &[u8], now: Instant) -> Offered {
-        if self.other.frames_may_go() {
+        let needs = self.other.needed();
+        if self.other.may_show(needs) {
             let missed = self.held.take().is_some();
             (self.since, self.silent) = (None, false);
             return Offered::Send { missed };
         }
-        if self.silent {
-            return Offered::Kept { missed: true };
-        }
         self.since.get_or_insert(now);
-        let missed = self.held.replace(frame.to_vec()).is_some();
+        let missed = self.held.replace((frame.to_vec(), needs)).is_some();
         Offered::Kept { missed }
     }
 
@@ -70,9 +69,10 @@ impl FrameHold {
         if self.since.is_none() {
             return Looked::Nothing;
         }
-        if self.other.frames_may_go() {
+        let other = &self.other;
+        if let Some((frame, _)) = self.held.take_if(|(_, needs)| other.may_show(*needs)) {
             (self.since, self.silent) = (None, false);
-            return self.held.take().map_or(Looked::Nothing, Looked::Send);
+            return Looked::Send(frame);
         }
         if self.deadline().is_some_and(|at| now >= at) {
             self.silent = true;

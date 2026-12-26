@@ -1182,7 +1182,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     own lease. A question under its own engine number is refused.
   - **The engine that serves** asks the higher of its own term and the one in the other's answer, or one above that when the answer named another
     holder. It asks to be ALONE when its
-    record says so, when the other voter has not answered for 1 s, or while it enrols an engine. It enrols only while it serves.
+    record says so, when the other voter has not answered for 1 s, or while it enrols an engine. It enrols only while it serves. A copy of its log
+    that has said nothing for 1 s (OA-REG-157) counts as the other engine being silent: the witness is asked for ALONE, and with the witness silent
+    as well nobody is, so that the engine holds its frames and says so.
   - **The standby** asks when it is ready, unbound and its record does not say ALONE, for one above the highest term it knows. It is not ready while
     its log lacks anything the engine that serves has confirmed, a wiped log above all. When a switch to it was
     ordered it asks the engine that serves although bound to it, and that one says no until it serves no more.
@@ -1194,8 +1196,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **The programs.** An engine with a seat steps no cutoff, takes no entry, offers no frame and takes no successor's name unless its seat says
     at that moment that it may serve. One that loses the right closes its displays, leaves its log not marked closed, as one that is gone does, says
     `stopped NO YES` and ends with status 3. A standby with a seat does not judge by the live log's lock or successor's name: it goes on when its
-    seat says so, and then reads what the file still has. It is in step for its seat when, at the last cutoff the live log gave it, its feed was at
-    most 2 cutoffs past that, and its own log has not stopped. It ends without going on when the live log stopped, or was closed with no switch
+    seat says so, and then reads what the file still has. It is in step for its seat when, at the last cutoff the live log gave it, the newest cutoff
+    of its own feed was at most 2 cutoffs before that and at most 2 past it, and its own log has not stopped: a standby whose feed is dead is not
+    in step. It ends without going on when the live log stopped, or was closed with no switch
     ordered. `switch` to the standby orders it; `close` to the one that serves, after a `switch` to it too, hands the session over, and it answers on
     for 2 s.
   - **A restart** (OA-REG-109) with a seat asks while it rebuilds. Its record names itself: it takes the successor's name and serves by a new yes, or
@@ -1204,13 +1207,14 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **A session begins** with an engine started to serve with no record. It makes a session number, asks the witness alone, with enrol, term 1 and
     ALONE, asks again with the same number until it is answered, writes the record of its yes and serves. The other engine is enrolled by its next
     questions. Any no ends the program with the reason. A standby never begins: with no record it only answers.
-  - **ALONE ends** only while it has a lease, both others answered in the last 1 s, and the other engine names it and has the whole log.
+  - **ALONE ends** only while it has a lease, both others answered in the last 1 s, and the other engine names it and has the whole log. With a copy
+    of its log it ends only when the copy also has caught up (OA-REG-157), and a copy silent for 1 s keeps it.
   - **An ordered switch** writes the next term with the other's name. Not while either engine's record says ALONE, or unless the other answered in the
     last 1 s, names this one and has the whole log.
-  - **Limits.** What the other engine said of its log may be 1 s old, which holds only while both engines read one disk. Whoever can open a socket can
+  - **Limits.** What the other engine said of its log may be 1 s old. Between two machines what it lacks is held back by the waits for its copy (OA-REG-157). Whoever can open a socket can
     speak for an engine. An engine that ends between the witness's write of a new session and its own leaves the witness with a session nobody has:
     the next beginning is refused, and the witness's folder has to be emptied by hand. A witness's folder that is emptied while the other engine
-    serves ALONE lets a second session begin. Both engines read one disk. An engine that is ALONE and ends is not taken over. A machine paused as a
+    serves ALONE lets a second session begin. An engine that is ALONE and ends is not taken over. A machine paused as a
     whole is not seen. `--seat` does not go with `--supervise`, so a restart without a seat asks nobody and is held only by one folder's lock and
     successor's name: with an engine on another machine every restart is to have its seat.
   - **Model.** `docs/tla/ServingLease.tla` (`tools/check_node_model.sh`): two engines, the witness, the three links and the three records, in
@@ -1288,7 +1292,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Going on.** The keeper gives each growing file's length and the SHA-256 of its last 64 KiB. Where the sender's file differs there or is shorter, the
     sender names it and ends, and nothing of the copy is changed.
   - **Answers.** Four times a second, and at once when asked, the keeper says how many bytes of the log, of all its files, it has and how many are on its
-    disk. Nothing waits on them yet. After one sync of a file or a folder of the copy that failed, the keeper says no number more, takes nothing more,
+    disk, and the sender says it to whoever listens beside its socket each time, so that silence there is silence of the keeper or the link. An
+    engine with `--other-copy` waits on them (OA-REG-157). After one sync of a file or a folder of the copy that failed, the keeper says no number more, takes nothing more,
     makes no `.gone` and ends: the system reports a write that failed once, so a later sync would succeed for bytes that are not on the disk.
   - **Who takes over.** The keeper marks the folder's log as a copy, `<log>.copy`, before it makes and takes its lock. In a log so marked the engine is
     gone only when the lock is free and `<log>.gone` is there (`log_lock`). The keeper makes that mark only when the sender has found the live log's lock
@@ -1298,7 +1303,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Bounds.** A message's body is at most 66,048 bytes and a longer one is refused before it is read; a file made whole is at most 8 MiB; a keeper
     takes one sender at a time.
   - **Limits.** A copy is not the live log until `.gone` is there, and a standby of it waits as long as the link is down, so the loss of the live machine
-    or of its link gives no takeover: that is for the witness (OA-REG-143), which no program asks yet. A standby on the live machine that holds the lock
+    or of its link gives no takeover: that is for the seats and the witness (OA-REG-144), by which a standby of a copy does not look at `.gone`. A standby on the live machine that holds the lock
     keeps the sender from finding it free. A weather file the live store removes stays in the copy. A file of the log is not made in the copy while it is
     empty. The programs open no network port; bytes between machines are for the gateway of row w5-08.
     A session has one standby: with one on each machine the sender can find the lock free in the moment before the local one takes it, and then both go
@@ -1566,22 +1571,28 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     `src/runtime/transaction_tests/emergency_session_tests.rs`, `src/session_state_neighbour_tests.rs`,
     `src/interfacility/state_tests.rs`, `crates/oa-ifc/tests/state.rs`.
 - **OA-REG-157** An engine that serves with a standby on another machine shows nothing as accepted that the standby would not have after a
-  takeover. Whoever hears the other machine gives the session three things (`OtherCopy`, from `SessionLog::other_copy`): the records of the log
-  the other has received, those it has on its disk, each counted from the first, and whether the engine serves alone. Numbers only rise.
+  takeover. Whoever hears the other machine gives the session three things (`OtherCopy`, from `SessionLog::other_copy`): how far the other has
+  received the log, how far it has it on its disk, and whether the engine serves alone. A place in the log is the bytes of all its files up to
+  there, as the keeper of the copy counts them (OA-REG-151). Numbers only rise.
   - **First wait.** An entry takes effect when the flush that recorded it is on this disk and on the other's.
   - **Second wait.** A frame after an entry's outcome, or after a command or a sign-in that takes effect at once, goes to the displays when the
     other has received the record that says so (`FrameHold`). Only the newest frame is held, those it replaced are counted as missed for every
-    display (`Server::miss`), and it goes as soon as the number is there. A frame with no such outcome since the last that could go does not
-    wait, and nor does a cutoff, a track or an alert.
-  - **Alone** ends both waits at once. Saying so is the seat's act, after it has it written.
+    display (`Server::miss`), and it goes as soon as the other has what was written when it was made, whatever was entered since. A frame with no
+    such outcome since the last that could go does not wait, and nor does a cutoff, a track or an alert.
+  - **Alone** ends both waits at once. Saying so is the seat's act, after it has it written in this engine's own record. When it ends, both waits
+    apply again first, then the other has to have on its disk all that the log held at that moment, and only then the record says so no more.
   - **Limits of the waits.** An entry that waited 5 s is refused as before (OA-REG-116), and the refusal waits for the other as an outcome does.
-    A frame is held 1.5 s at the most; past that the engine sends no frame until the other has the records or it is alone, and says so on a
+    A frame is held 1.5 s at the most; past that the engine sends no frame until the other has what is needed or it is alone, and says so on a
     line, since it does not know whether it may serve. An outcome that a stopped log did not take is never had by the other, so nothing is shown
     after it unless the engine is alone.
+  - **The programs.** `regional-scale-load --serve` and `--standby` with a seat take `--other-copy SOCKET.answers`, the socket at which the sender
+    of this engine's own log on its own machine says the keeper's two numbers (OA-REG-151); refused without `--seat`. For a standby it is the
+    link of the log it writes, which it serves from. A thread sets the numbers, the seat is told of the copy, and frames are held by `FrameHold`,
+    with `NO_CONFIRMATION` on the error stream. A program with the option says at its end how many frames waited and how long, in the middle and
+    at the 99th of 100. Without the option nothing changes.
   - A session never asked for its `OtherCopy` behaves as before, byte for byte.
-  - **Limits.** No program asks for it yet: the serving program does not hold its frames by it and nothing sets the numbers, which is the
-    supervisor's piece of row w5-04. The link's program (OA-REG-151) says bytes and not records, so what sets them has to turn the one into
-    the other. An alert that begins in a held frame is late by the wait, under 250 ms at the 99th of 100 over 20 ms each way, as tested with a
+  - **Limits.** A supervisor gives no engine the option (row w5-04). A log begun from a state (OA-REG-156) lacks the files before it, and the
+    keeper takes no copy of it: a standby on another machine has no state files and follows from the first record. An alert that begins in a held frame is late by the wait, under 250 ms at the 99th of 100 over 20 ms each way, as tested with a
     thread for the link. Entries that a restart or a takeover finds recorded take effect without the wait, the engine then being alone.
   - **Source.** Ours.
   - **Hazard.** HZ-DISPLAY-004.

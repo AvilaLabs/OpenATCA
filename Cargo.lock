@@ -628,6 +628,7 @@ dependencies = [
  "oa-fresh-day",
  "oa-geo",
  "oa-hold",
+ "oa-log-link",
  "oa-malloc-tune",
  "oa-msaw",
  "oa-reference-adapter",
