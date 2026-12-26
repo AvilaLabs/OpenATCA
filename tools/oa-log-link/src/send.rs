@@ -36,7 +36,7 @@ const SAID_MOST: usize = 256;
 
 #[path = "send_state.rs"]
 mod state;
-use state::{Begun, Going};
+use state::{Ahead, Begun, Going};
 
 /// How the bytes are sent. A test sends small messages, or slowly.
 #[derive(Clone, Copy, Debug)]
@@ -172,13 +172,15 @@ struct Session<'a> {
     /// The state on the way, and the number of the newest the copy has.
     state: Option<Going>,
     state_sent: u32,
+    /// The pieces of a state that are in the link.
+    ahead: Ahead,
     /// It has been said that the copy cannot begin yet.
     waiting_said: bool,
 }
 
 /// The files that grow, with their lengths when looked at, in the order they are sent in.
 struct Snapshot {
-    chain: Option<(String, u64)>,
+    chains: Vec<(String, u64)>,
     logs: Vec<(String, u64)>,
     evidence: Vec<(String, u64)>,
 }
@@ -220,8 +222,8 @@ impl Session<'_> {
             };
             logs.push((wire, length));
         }
-        // The chain after the log: what the log says of it was on the chain before.
-        let chain = self.length(names::CHAIN)?;
+        // The chains after the log: what the log says of one was on it before.
+        let chains = self.chains()?;
         let mut evidence = Vec::new();
         for number in 0..logs.len() {
             let number = u32::try_from(number).map_or(u32::MAX, |n| first.saturating_add(n));
@@ -231,10 +233,21 @@ impl Session<'_> {
             }
         }
         Ok(Snapshot {
-            chain: chain.map(|length| (names::CHAIN.to_owned(), length)),
+            chains,
             logs,
             evidence,
         })
+    }
+
+    /// The audit chains that are there, with their lengths.
+    fn chains(&mut self) -> Result<Vec<(String, u64)>, End> {
+        let mut chains = Vec::new();
+        for wire in [names::CHAIN, names::QUARANTINE] {
+            if let Some(length) = self.length(wire)? {
+                chains.push((wire.to_owned(), length));
+            }
+        }
+        Ok(chains)
     }
 
     /// Sends the file `wire` to `length`, from what the keeper has of it.
@@ -258,7 +271,8 @@ impl Session<'_> {
             })?;
             at = at.saturating_add(u64::try_from(size).unwrap_or(u64::MAX));
             self.sent.insert(wire.to_owned(), at);
-            self.grew |= matches!(Name::of(self.log, wire), Some(Name::Log(_) | Name::Chain));
+            let name = Name::of(self.log, wire);
+            self.grew |= name.is_some_and(|n| matches!(n, Name::Log(_)) || n.is_chain());
         }
         Ok(())
     }
@@ -316,8 +330,8 @@ impl Session<'_> {
         let Begun::From(first) = self.begun else {
             // What the first file of the log stands on goes before it.
             self.weather()?;
-            if let Some(length) = self.length(names::CHAIN)? {
-                self.grow(names::CHAIN, length)?;
+            for (wire, length) in self.chains()? {
+                self.grow(&wire, length)?;
             }
             return self.begin_copy();
         };
@@ -329,7 +343,7 @@ impl Session<'_> {
         if std::mem::take(&mut self.first) || now.logs.iter().any(grew) {
             self.weather()?;
         }
-        if let Some((wire, length)) = &now.chain {
+        for (wire, length) in &now.chains {
             self.grow(wire, *length)?;
         }
         // Each file of the log gets its start, in the order of their numbers, before any gets the rest.
@@ -341,7 +355,7 @@ impl Session<'_> {
         for (wire, length) in &now.logs {
             self.grow(wire, *length)?;
         }
-        for (wire, length) in now.chain.iter().chain(&now.evidence) {
+        for (wire, length) in now.chains.iter().chain(&now.evidence) {
             // One that is there and empty is made empty.
             if *length == 0 && !self.sent.contains_key(wire) {
                 self.say(&Message::Data {
@@ -492,14 +506,22 @@ fn say_unsent(folder: &Path, log: &str, said: &mut BTreeSet<String>) {
     }
 }
 
-/// Reads what the keeper says while the files are sent: each pair, then why the connection ended.
-fn listen_to(mut from: UnixStream) -> io::Result<Receiver<Result<(u64, u64), End>>> {
+/// What the keeper says while the files are sent.
+enum Heard {
+    Pair(u64, u64),
+    /// It has taken a piece of a state.
+    Took,
+}
+
+/// Reads what the keeper says: each word, then why the connection ended.
+fn listen_to(mut from: UnixStream) -> io::Result<Receiver<Result<Heard, End>>> {
     let (tell, told) = channel();
     std::thread::Builder::new()
         .name("keeper".into())
         .spawn(move || loop {
             let heard = match Message::read(&mut from) {
-                Ok(Message::Pair { received, synced }) => Ok((received, synced)),
+                Ok(Message::Pair { received, synced }) => Ok(Heard::Pair(received, synced)),
+                Ok(Message::Took) => Ok(Heard::Took),
                 Ok(Message::Refused { again, why }) => Err(refused(again, why)),
                 Ok(_) => Err(End::Never("the keeper says what it should not".into())),
                 Err(bad) => Err(End::Again(bad.to_string())),
@@ -527,7 +549,8 @@ fn connected(
         let mut ended = None;
         loop {
             match told.try_recv() {
-                Ok(Ok((received, synced))) => said.put(received, synced),
+                Ok(Ok(Heard::Pair(received, synced))) => said.put(received, synced),
+                Ok(Ok(Heard::Took)) => session.ahead.took(),
                 Ok(Err(end)) => ended = Some(end),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
@@ -613,6 +636,7 @@ pub fn send(
                     begun: Begun::No,
                     state: None,
                     state_sent: 0,
+                    ahead: Ahead::default(),
                     waiting_said: false,
                 };
                 let ended = connected(&mut session, &mut said, &mut unsent, stop);

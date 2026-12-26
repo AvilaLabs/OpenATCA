@@ -50,6 +50,8 @@ pub enum Message {
     /// To a keeper that has no file of the log: the number of the first it will get, and the bytes the
     /// sender's log had in its own files before that one, which count as had by the copy.
     Begin { first: u32, before: u64 },
+    /// The keeper has taken a piece of a state out of the link.
+    Took,
 }
 
 /// Why no message was had.
@@ -131,6 +133,7 @@ impl Message {
                 body.extend(before.to_le_bytes());
                 10
             }
+            Self::Took => 11,
         };
         (kind, body)
     }
@@ -191,6 +194,7 @@ impl Message {
                 first: u32::from_le_bytes(*take(rest, 4)?.first_chunk()?),
                 before: number(rest)?,
             },
+            11 => Self::Took,
             _ => return None,
         };
         rest.is_empty().then_some(message)

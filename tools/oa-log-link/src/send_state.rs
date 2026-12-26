@@ -5,14 +5,54 @@
 use super::{read_whole, End, Session};
 use crate::names::{self, Name};
 use crate::wire::{Message, MOST_STATE};
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// The first line of a list of the files before (the session's `input_log_set`, which a test holds
 /// this to).
 const LIST: &str = "OABEFORE1";
+
+/// The bytes of a state in one message. A byte of the log waits behind the pieces that are in the link, so
+/// they are small and few.
+const PIECE: u64 = 4 * 1024;
+/// The most pieces that are on their way at once, over a link that keeps up: what a log byte waits behind
+/// when such a link slows.
+const MOST_AHEAD: u32 = 16;
+/// A piece answered this much later than the fastest was has waited behind others.
+const QUEUED: Duration = Duration::from_millis(20);
+
+/// The pieces of a state that the keeper has not yet said it took, and how many may be: one more after each
+/// that comes back about as fast as the fastest, half as many after one that had to wait.
+#[derive(Default)]
+pub(super) struct Ahead {
+    sent: VecDeque<Instant>,
+    most: u32,
+    fastest: Option<Duration>,
+}
+
+impl Ahead {
+    fn room(&self) -> bool {
+        u32::try_from(self.sent.len()).unwrap_or(u32::MAX) < self.most.max(1)
+    }
+
+    pub(super) fn took(&mut self) {
+        let Some(sent) = self.sent.pop_front() else {
+            return;
+        };
+        let took = sent.elapsed();
+        let fastest = self.fastest.map_or(took, |f| f.min(took));
+        self.fastest = Some(fastest);
+        self.most = if took <= fastest.saturating_add(QUEUED) {
+            self.most.max(1).saturating_add(1).min(MOST_AHEAD)
+        } else {
+            (self.most / 2).max(1)
+        };
+    }
+}
 
 /// A state on its way.
 pub(super) struct Going {
@@ -80,8 +120,7 @@ impl Session<'_> {
             self.begun = Begun::Starting(start);
         }
         if self.state.is_some() {
-            self.state_piece()?;
-            return Ok(true);
+            return self.state_piece();
         }
         if let Begun::Starting(start) = std::mem::take(&mut self.begun) {
             if let Some(list) = &start.list {
@@ -193,12 +232,14 @@ impl Session<'_> {
         Ok(behind)
     }
 
-    /// The next piece of the state on the way.
-    fn state_piece(&mut self) -> Result<(), End> {
-        let Some(going) = self.state.as_mut() else {
-            return Ok(());
+    /// The next piece of the state on the way, unless as many are in the link as may be. Whether it
+    /// went.
+    fn state_piece(&mut self) -> Result<bool, End> {
+        let room = self.ahead.room();
+        let Some(going) = self.state.as_mut().filter(|_| room) else {
+            return Ok(false);
         };
-        let most = u64::try_from(self.options.chunk).unwrap_or(u64::MAX);
+        let most = u64::try_from(self.options.chunk).map_or(PIECE, |chunk| chunk.min(PIECE));
         let size = usize::try_from(most.min(going.total - going.at)).unwrap_or(0);
         let mut bytes = vec![0; size];
         let failed = |e: io::Error| End::Again(format!("a state: {e}"));
@@ -219,7 +260,9 @@ impl Session<'_> {
             total,
             offset,
             bytes,
-        })
+        })?;
+        self.ahead.sent.push_back(Instant::now());
+        Ok(true)
     }
 
     /// One piece of the newest state the copy has not, of the `files` files of the log from `first`
@@ -233,8 +276,6 @@ impl Session<'_> {
                 open_state(&self.folder.join(state_wire(self.log, number)), number)
             });
         }
-        let going = self.state.is_some();
-        self.state_piece()?;
-        Ok(going)
+        self.state_piece()
     }
 }

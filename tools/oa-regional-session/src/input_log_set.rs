@@ -20,6 +20,7 @@ use crate::training::TRAINING_RECORD_KIND;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 #[path = "input_log_set_before.rs"]
 mod before;
@@ -39,6 +40,21 @@ pub(crate) const NEXT_HEADER_BYTES: usize = 8 + 32 + 4 + 1 + 8 + 32;
 pub const FILES_REFUSED: &str = "the files of the log do not go together: ";
 /// How the reason starts when a log ends in the record that it goes on and the file is not there.
 pub const NEXT_NOT_THERE: &str = "truncated: the log goes on in a file that is not there";
+
+/// What [`files_every`] was told.
+static EVERY_NS: OnceLock<i64> = OnceLock::new();
+
+/// Has each log of this process go on in a new file each `seconds` of its session rather than as its
+/// writer would, and so take its states that often: for tests of a machine that begins at a state. Said
+/// once, before the first log.
+pub fn files_every(seconds: u32) {
+    let _ = EVERY_NS.set(i64::from(seconds).saturating_mul(1_000_000_000));
+}
+
+/// The nanoseconds [`files_every`] was told, if it was.
+pub(crate) fn every_ns() -> Option<i64> {
+    EVERY_NS.get().copied()
+}
 
 /// The name of file `number` of the log at `log`, whose first file, number 0, is `log` itself.
 pub fn numbered(log: &Path, number: u32) -> PathBuf {

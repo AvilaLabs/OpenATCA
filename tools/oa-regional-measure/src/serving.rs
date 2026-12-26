@@ -120,6 +120,12 @@ impl ServingArgs {
             "--other-copy" => self.other_copy = Some(path()?),
             "--supervise" => self.supervise = Some(path()?),
             "--standby" => self.standby = Some((path()?, path()?)),
+            // Not in the usage text: for the tests of a machine that joins late.
+            "--files-every" => {
+                let seconds = rest.next().and_then(|text| text.parse().ok());
+                let seconds = seconds.ok_or("--files-every needs seconds")?;
+                oa_regional_session::input_log_set::files_every(seconds);
+            }
             "--feed-from" => {
                 let second = rest.next().and_then(|text| text.parse().ok());
                 self.feed_from = Some(second.ok_or("--feed-from needs a wall second")?);

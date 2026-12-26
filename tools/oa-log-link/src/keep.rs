@@ -486,7 +486,7 @@ fn sync_round(dir: &Path, files: &Mutex<Files>, sync: ToDisk) -> Result<(u64, u6
         (behind, std::mem::take(&mut files.named))
     };
     // The chain before the log that says how far it goes.
-    behind.sort_by_key(|(name, ..)| *name != Name::Chain);
+    behind.sort_by_key(|(name, ..)| !name.is_chain());
     if named {
         on_disk(files, oa_sealed::open(dir).and_then(|dir| sync(&dir)))?;
     }
@@ -613,7 +613,12 @@ fn take(kept: &mut Kept, stream: &UnixStream) -> Result<(), End> {
                 let log = kept.log.as_deref().unwrap_or_default();
                 let of_state = matches!(Name::of(log, &name), Some(Name::State(_)));
                 let part = if of_state { &mut state } else { &mut part };
-                kept.whole(part, &name, total, offset, &bytes)
+                let done = kept.whole(part, &name, total, offset, &bytes);
+                // A sender that is gone needs no word; the read of its link says so.
+                if of_state && done.is_ok() {
+                    let _ = tell(&writer, &Message::Took);
+                }
+                done
             }
             Ok(Message::Begin { first, before }) => kept.begin_at(first, before),
             Ok(Message::Gone) => kept.gone(),
@@ -781,6 +786,22 @@ mod tests {
         }
         assert!(Message::read(&mut heard).is_err(), "a second round");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // Derivation: a mark whose two numbers cannot be read says nothing of where the copy begins; taken as 0,0
+    // the keeper would count too few bytes of a copy begun at a state. The copy is left as it is.
+    // REQ: OA-REG-151
+    #[test]
+    fn a_mark_of_the_copy_that_cannot_be_read_is_refused() {
+        for mark in ["2\tmany\n", "2\n", "1 2 3\n"] {
+            let dir = std::env::temp_dir().join(format!("oa-keep-{}-mark", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            let mut kept = Kept::open(&dir, File::sync_all).unwrap();
+            fs::write(dir.join(format!("{LOG}{}", names::COPY)), mark).unwrap();
+            let refused = kept.begin(LOG).unwrap_err().why;
+            assert!(refused.contains("cannot be read"), "{mark:?}: {refused}");
+            fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     // Derivation: once the copy is marked whole a standby may go on from it and write its chain there.

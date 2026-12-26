@@ -25,6 +25,7 @@ struct Held {
     hold: Option<FrameHold>,
     since: Option<Instant>,
     waits_ms: Vec<u128>,
+    given_up: usize,
 }
 
 impl Held {
@@ -132,6 +133,7 @@ impl Mirror {
             }
             Looked::GaveUp => {
                 held.since = None;
+                held.given_up = held.given_up.saturating_add(1);
                 server.miss();
                 eprintln!("regional-scale-load: {NO_CONFIRMATION}");
             }
@@ -140,7 +142,9 @@ impl Mirror {
 
     /// The line that says how long the frames that waited did.
     pub(crate) fn line(&self) -> String {
-        let mut waits = lock(&self.held).waits_ms.clone();
+        let held = lock(&self.held);
+        let (mut waits, given_up) = (held.waits_ms.clone(), held.given_up);
+        drop(held);
         waits.sort_unstable();
         let at = |per_100: usize| {
             let place = waits.len().saturating_mul(per_100) / 100;
@@ -150,10 +154,11 @@ impl Mirror {
                 .unwrap_or(0)
         };
         format!(
-            "held\tframes {}\tmiddle ms {}\t99th ms {}",
+            "held\tframes {}\tmiddle ms {}\t99th ms {}\tlongest ms {}\tgiven up {given_up}",
             waits.len(),
             at(50),
-            at(99)
+            at(99),
+            waits.last().copied().unwrap_or(0)
         )
     }
 }

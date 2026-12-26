@@ -1283,12 +1283,12 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 - **OA-REG-151** The log of a session served from two machines, over a link. `oa-log-link` (`tools/oa-log-link`, whose README gives the commands) keeps a
   copy of the live session's files on the other machine, and a standby there follows the copy as it follows a live log (OA-REG-137). The engine and the
   standby's session are not changed, and no engine depends on either program.
-  - **What is sent.** The log with its numbered files, the evidence beside each and the entry audit chain, which only grow and are sent from the byte the
+  - **What is sent.** The log with its numbered files, the evidence beside each and the audit chains (`entry-audit.log`, and `quarantine.audit` where there is one), which only grow and are sent from the byte the
     copy has; the end marks `.durable`, `.stopped`, `.successor` and `.panic` and the weather files, which are made whole and get their names by a rename.
     Nothing else is sent; a file of neither kind is said once. A file on the wire is named by its name alone, never a path.
   - **What a copy begins with.** To a copy with no file of the log the sender gives the newest complete state of the log (OA-REG-156), the list of the
     files before that state's file (`<log>.before`: the sender's own list, with its own files up to there added) and then the log's files from
-    that number on, with their evidence; the chain whole and the weather files as ever. With no state yet the copy begins at the first file. A log
+    that number on, with their evidence; the chains whole and the weather files as ever. With no state yet the copy begins at the first file. A log
     that began from a state is found by its list, and begins at the state it began from until it has a newer one; until a state of it can be read
     the sender says so and tries again. The state and the list are whole and on the copy's disk before the first file of the log has its name, so
     a standby finds either no log or one it can begin from.
@@ -1296,7 +1296,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     before it have, the keeper keeps that with its `.copy` mark, and counts them as had once it has a file of the log.
   - **Later states** are sent as they are made, one piece when no byte of the log waits, so that a standby started again on the copy begins near
     the end. A state cut off by the link is sent again from its start, and has no name until it is whole. A state made while another is on its
-    way is passed over, and none is sent once the engine is gone.
+    way is passed over, and none is sent once the engine is gone. A state goes in pieces of 4 KiB, the keeper says when it has taken each,
+    and the sender has at once only as many on their way as are answered within 20 ms of the fastest, so that a byte of the log waits in the
+    link behind a piece or two, however slow the link is.
   - **Order.** A mark comes only after every byte that was in the growing files when it was seen; the chain and the weather files come before the bytes of
     the log that name them. The header of a numbered file comes before the record of the file before it that says the log goes on (OA-REG-076),
     and its records only after all of that file.
@@ -1319,8 +1321,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     keeps the sender from finding it free. A weather file the live store removes stays in the copy. A file of the log is not made in the copy while it is
     empty. The files before the one a copy begins at are not sent, at the start or later: the whole record is then on the two machines' disks
     together and not on each, and a reader that needs one of them says where it is (OA-REG-156). The list names folders of the sender's machine.
-    A piece of a state already in the link's buffers is ahead of the log bytes written after it. The quarantine chain is not sent, so a state
-    of a session that has recorded a release is refused by a standby of the copy. The programs open no network port; bytes between machines are for the gateway of row w5-08.
+    A piece of a state already in the link's buffers is ahead of the log bytes written after it. A release from quarantine is made by a
+    batch run that names the path of its chain, and a served session makes none; the chain is sent, and a standby finds it, only where that path
+    is `quarantine.audit` beside the log. The programs open no network port; bytes between machines are for the gateway of row w5-08.
     A session has one standby: with one on each machine the sender can find the lock free in the moment before the local one takes it, and then both go
     on, which the witness is to prevent. A keeper started again after a failed sync does not know of it, and its copy is to be given up.
   - **Source.** Ours.

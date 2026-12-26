@@ -9,6 +9,14 @@ use common::switches::{connect, enter, next_frame, send};
 use common::{now, signal, Engine, SMALL};
 use oa_display_interface as dif;
 use oa_display_stream::Client;
+use oa_log_link::names::Name;
+use oa_regional_measure::serving::served_runtime;
+use oa_regional_session::cli::ModelSource;
+use oa_regional_session::input_log::InputSide;
+use oa_regional_session::input_log_file::{evidence_path, open_evidence, open_log, replay_check};
+use oa_regional_session::operator::served::{Console, FromDisplay};
+use oa_regional_session::scale_load::LoadVariant;
+use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -48,9 +56,10 @@ fn until(what: &str, mut there: impl FnMut() -> bool) {
     }
 }
 
-/// A link: what connects through it is carried, each piece after the delay, until the link is cut.
+/// A link: what connects through it is carried, each piece after the delay, until the link is cut. With a
+/// rate in the third place, in bytes a second, it takes no more than that from each side.
 #[derive(Clone, Default)]
-struct Link(Arc<AtomicBool>, Arc<AtomicU64>);
+struct Link(Arc<AtomicBool>, Arc<AtomicU64>, Arc<AtomicU64>);
 
 impl Link {
     fn cut(&self, cut: bool) {
@@ -73,7 +82,11 @@ impl Link {
     }
 
     fn copy(&self, mut from: UnixStream, mut to: UnixStream) {
-        let (cut, late) = (Arc::clone(&self.0), Arc::clone(&self.1));
+        let (cut, late, rate) = (
+            Arc::clone(&self.0),
+            Arc::clone(&self.1),
+            Arc::clone(&self.2),
+        );
         from.set_read_timeout(Some(Duration::from_millis(10)))
             .unwrap();
         // What is read waits its time on a thread of its own, so that no piece waits for the one before.
@@ -92,13 +105,20 @@ impl Link {
         std::thread::spawn(move || {
             let mut bytes = vec![0; 1 << 16];
             while !cut.load(Ordering::SeqCst) {
-                match from.read(&mut bytes) {
+                // A slow link takes little at a time, and the rest waits in the sender's buffers.
+                let rate = rate.load(Ordering::SeqCst);
+                let most = if rate == 0 { bytes.len() } else { 1 << 12 };
+                match from.read(&mut bytes[..most]) {
                     Ok(0) => break,
                     Ok(read) => {
                         let due =
                             Instant::now() + Duration::from_millis(late.load(Ordering::SeqCst));
                         if on_the_way.send((due, bytes[..read].to_vec())).is_err() {
                             break;
+                        }
+                        if rate > 0 {
+                            let read = u64::try_from(read).unwrap_or(u64::MAX);
+                            std::thread::sleep(Duration::from_micros(read * 1_000_000 / rate));
                         }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
@@ -647,10 +667,10 @@ fn with_displays(site: &mut Site) {
     site.more = vec!["--controllers".into(), site.path("controllers")];
 }
 
-/// Which of `names` the entry chain of the engine that stood by does not have as signed in. Its log is no
-/// proof: it has the request before the entry is accepted.
-fn lacks(site: &Site, names: &[String]) -> Vec<String> {
-    let chain = site.dir.join("own").join("entry-audit.log");
+/// Which of `names` the entry chain of the engine that stood by, in `folder`, does not have as signed in. Its
+/// log is no proof: it has the request before the entry is accepted.
+fn lacks(folder: &Path, names: &[String]) -> Vec<String> {
+    let chain = folder.join("entry-audit.log");
     let mut records = Vec::new();
     if chain.exists() {
         let end = oa_audit_log::shell::chain_end(&chain).unwrap();
@@ -696,7 +716,7 @@ fn loss(run: usize, untold: bool) -> (Vec<String>, Vec<String>) {
     goes_on_after(&mut two, first.made_ms);
     kill(&mut two);
     let accepted = accepted.lock().unwrap().clone();
-    let lacking = lacks(&site, &accepted);
+    let lacking = lacks(&site.dir.join("own"), &accepted);
     (accepted, lacking)
 }
 
@@ -803,7 +823,7 @@ fn seat_two_folders_after_alone_the_standby_has_every_entry_or_does_not_take_ove
         kill(&mut two);
         if rest(&mut two).iter().any(|line| line.starts_with("taken")) {
             won += 1;
-            let lacking = lacks(&site, &["C042".into()]);
+            let lacking = lacks(&site.dir.join("own"), &["C042".into()]);
             assert!(lacking.is_empty(), "run {run}: {lacking:?}");
         }
     }
@@ -899,4 +919,420 @@ fn seat_two_folders_how_long_a_frame_waits_at_ten_thousand_aircraft() {
         accepted.lock().unwrap().len()
     ));
     kill(&mut two);
+}
+
+/// The numbers of the files of the log `name` in `folder`, of its states with `states`, in order.
+fn numbers(folder: &Path, name: &str, states: bool) -> Vec<u32> {
+    let Ok(found) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let found = found.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    let numbers = found.filter_map(|file| match Name::of(name, &file)? {
+        Name::Log(number) if !states => Some(number),
+        Name::State(number) if states => Some(number),
+        _ => None,
+    });
+    let mut numbers: Vec<u32> = numbers.collect();
+    numbers.sort_unstable();
+    numbers
+}
+
+/// Each life of an engine of a session has a folder of its own for its log (OA-REG-151): life 1 serves from the
+/// first record, each later one begins empty as the standby of the one that serves, and follows the copy that
+/// the log link keeps of that one's log.
+struct Machines {
+    site: Site,
+    /// The link from the log of each life, from life 1.
+    links: Vec<Link>,
+    /// Stops the sender of each life's log.
+    stops: Vec<Arc<AtomicBool>>,
+    /// The lives whose log has a copy.
+    copied: BTreeSet<usize>,
+    /// The last cutoff of each life's feed.
+    last: &'static str,
+    /// The rate, in bytes a second, the link from life 1 has from the start of the next standby; 0 for none.
+    slow: u64,
+}
+
+impl Machines {
+    fn new(name: &str, every: &str) -> Self {
+        let mut site = Site::new(name);
+        with_displays(&mut site);
+        site.more.extend(["--files-every".into(), every.into()]);
+        Self {
+            site,
+            links: Vec::new(),
+            stops: Vec::new(),
+            copied: BTreeSet::new(),
+            last: LAST,
+            slow: 0,
+        }
+    }
+
+    fn folder(&self, life: usize) -> PathBuf {
+        self.site.dir.join(format!("f{life}"))
+    }
+
+    fn copy(&self, life: usize) -> PathBuf {
+        self.site.dir.join(format!("c{life}"))
+    }
+
+    /// The name of the log of `life`.
+    fn name(life: usize) -> &'static str {
+        match life {
+            1 => "live.oalog",
+            _ => "session.oalog",
+        }
+    }
+
+    fn display(&self, life: usize) -> Client {
+        connect(&self.site.dir.join(format!("d{life}.sock")))
+    }
+
+    /// The next life, of `engine`, with the sender of its log and `args`.
+    fn life(&mut self, engine: u8, args: &[&str]) -> (usize, Engine) {
+        let life = self.links.len() + 1;
+        let (link, stop) = (Link::default(), Arc::new(AtomicBool::new(false)));
+        let socket = self.site.dir.join(format!("to{life}"));
+        link.relay(&socket, self.site.dir.join(format!("k{life}")));
+        let (folder, theirs, going) = (self.folder(life), socket.clone(), Arc::clone(&stop));
+        std::thread::spawn(move || {
+            while !folder.exists() && !going.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            oa_log_link::send::send(&folder, &theirs, Default::default(), &going)
+        });
+        self.links.push(link);
+        self.stops.push(stop);
+        let seat = self.site.seat(engine);
+        let answers = self.site.path(&format!("to{life}.answers"));
+        let displays = self.site.path(&format!("d{life}.sock"));
+        let mut args = args.to_vec();
+        args.extend(["--seat", &seat, "--other-copy", &answers]);
+        args.extend(["--displays", &displays]);
+        args.extend(self.site.more.iter().map(String::as_str));
+        let engine = Engine::start(&args, &self.site.load, &self.site.from, self.last);
+        (life, engine)
+    }
+
+    /// Life 1: engine 1 serving, ALONE with no other engine there.
+    fn first(&mut self) -> Engine {
+        std::fs::create_dir(self.folder(1)).unwrap();
+        let log = self.folder(1).join(Self::name(1));
+        let (_, mut one) = self.life(1, &["--serve", log.to_str().unwrap()]);
+        one.frame(&mut Vec::new()).unwrap();
+        one
+    }
+
+    /// Starts `engine` with nothing, as a machine that has no record of the session, to stand by the life
+    /// `serving`: gives it in step, and ALONE is over.
+    fn follow(&mut self, engine: u8, serving: usize) -> (usize, Engine) {
+        let (life, two) = self.stand_by(engine, serving);
+        self.site.in_step();
+        (life, two)
+    }
+
+    /// Starts `engine` with nothing to stand by the life `serving`, once the copy it follows has begun.
+    fn stand_by(&mut self, engine: u8, serving: usize) -> (usize, Engine) {
+        let other = self.site.dir.join((3 - engine).to_string());
+        until("ALONE", || {
+            self.site.says(other.to_str().unwrap(), "alone 1")
+        });
+        let _ = std::fs::remove_dir_all(self.site.dir.join(engine.to_string()));
+        let (copy, name) = (self.copy(serving), Self::name(serving));
+        self.links[0].2.store(self.slow, Ordering::SeqCst);
+        if self.copied.insert(serving) {
+            let (dir, keeper) = (copy.clone(), self.site.dir.join(format!("k{serving}")));
+            std::thread::spawn(move || oa_log_link::keep::keep(&dir, &keeper));
+        }
+        timed("a copy begun", || !numbers(&copy, name, false).is_empty());
+        let followed = copy.join(name);
+        let own = self.folder(self.links.len() + 1);
+        let args = [
+            "--standby",
+            followed.to_str().unwrap(),
+            own.to_str().unwrap(),
+        ];
+        self.life(engine, &args)
+    }
+
+    /// The machine of `life` is lost: its link and its engine. The standby `two`, of `second`, takes over,
+    /// and the gap is printed.
+    fn lose(&self, life: usize, engine: &mut Engine, two: &mut Engine) {
+        self.links[life - 1].cut(true);
+        self.stops[life - 1].store(true, Ordering::SeqCst);
+        kill(engine);
+        let said = rest(engine);
+        two.line("taken").unwrap();
+        let next = two.frame(&mut Vec::new()).unwrap();
+        if let Some(last) = frames(&said).last() {
+            say(format!(
+                "two machines: engine of life {life} lost, gap {} ms",
+                next.made_ms - last
+            ));
+        }
+    }
+}
+
+/// Signs `name` in at position 1 and out again, each entry accepted.
+fn signs(display: &mut Client, seq: &mut u64, name: &str) {
+    let mut claimed = [0; 8];
+    claimed[..name.len()].copy_from_slice(name.as_bytes());
+    let lines = [
+        (format!("SIGNIN 1 {name}"), (0, [0; 8])),
+        ("ACTOR 1".into(), (1, claimed)),
+        ("SIGNOUT 1".into(), (1, claimed)),
+    ];
+    for (line, claim) in lines {
+        *seq += 1;
+        let (state, words) = enter(display, *seq, &line, claim);
+        assert_eq!(state, dif::ENTRY_ACCEPTED, "{line}: {words}");
+    }
+}
+
+/// The next sign-in of a session, at the engine of `life`: its name is kept in `signed`.
+fn next_sign_in(machines: &Machines, life: usize, signed: &mut Vec<String>, seq: &mut u64) {
+    let name = format!("C{:03}", signed.len());
+    signs(&mut machines.display(life), seq, &name);
+    signed.push(name);
+}
+
+// Derivation: engine 1 serves ALONE past two states with a sign-in before them and one after. A machine with
+// nothing has its copy begin at a state, which is not the first file (a copy of all of the log would have it),
+// comes in step and is then the engine that serves, with each sign-in in its chain, those before the state
+// too. Its standby is started again, with a new folder for its log: it begins at the newest state that the copy
+// has by then, not at the one the copy began at.
+// REQ: OA-REG-151, OA-REG-156
+#[test]
+fn seat_two_machines_one_with_nothing_begins_at_a_state_and_takes_over() {
+    let _one_at_a_time = alone();
+    let mut machines = Machines::new("late", "4");
+    let (mut signed, mut seq) = (Vec::new(), 0);
+    let mut one = machines.first();
+    let states = |machines: &Machines| numbers(&machines.folder(1), "live.oalog", true);
+    next_sign_in(&machines, 1, &mut signed, &mut seq);
+    until("two states", || states(&machines).len() >= 2);
+    next_sign_in(&machines, 1, &mut signed, &mut seq);
+    let (life, mut two) = machines.follow(2, 1);
+    let copy = machines.copy(1);
+    let began = numbers(&copy, "live.oalog", false)[0];
+    say(format!("two machines: the copy began at file {began}"));
+    assert!(began >= 2 && !copy.join("live.oalog").exists(), "{began}");
+    next_sign_in(&machines, 1, &mut signed, &mut seq);
+    kill(&mut two);
+    until("ALONE", || machines.site.says("1", "alone 1"));
+    let newest = || numbers(&copy, "live.oalog", true).last().copied().unwrap();
+    let before = newest();
+    until("a newer state", || newest() > before);
+    let sent = newest();
+    let (again, mut two) = {
+        let own = machines.folder(life + 1);
+        let followed = copy.join("live.oalog");
+        let args = [
+            "--standby",
+            followed.to_str().unwrap(),
+            own.to_str().unwrap(),
+        ];
+        machines.life(2, &args)
+    };
+    machines.site.in_step();
+    let from = numbers(&machines.folder(again), "session.oalog", false)[0];
+    say(format!(
+        "two machines: the standby started again began at file {from}, the newest sent was {sent}"
+    ));
+    assert!(from >= sent && from > began, "{from} {sent} {began}");
+    next_sign_in(&machines, 1, &mut signed, &mut seq);
+    machines.lose(1, &mut one, &mut two);
+    assert_eq!(
+        lacks(&machines.folder(again), &signed),
+        Vec::<String>::new()
+    );
+    next_sign_in(&machines, again, &mut signed, &mut seq);
+}
+
+/// Replays the log at `log` from the first record of its session, over the folders its list names, against the
+/// evidence each engine wrote; the records compared. The runtime is built as the engines' was, with their
+/// `controllers`.
+fn replayed(log: &Path, scratch: &Path, controllers: &Path) -> usize {
+    std::fs::create_dir(scratch).unwrap();
+    let mut runtime = served_runtime(LoadVariant::Conus, true).unwrap();
+    let mut take = |_: &mut Vec<FromDisplay>| {};
+    let model = ModelSource::Synthetic;
+    Console::new(&mut runtime, model, Some(controllers), &mut take).unwrap();
+    let live = open_evidence(&evidence_path(log)).unwrap();
+    let mut side = InputSide::in_dir(scratch);
+    replay_check(&mut runtime, &mut side, open_log(log).unwrap(), live).unwrap()
+}
+
+// Derivation: engine 1 is lost and engine 2 serves, with a log that began at a state; engine 1 comes back with
+// nothing as its standby, engine 2 is lost and engine 1 serves; and once more the other way. Three switches. The
+// last engine's chain has every sign-in of the session, and its log, with the lists of the files before it,
+// replays from the first record to the live evidence: the last picture too.
+// REQ: OA-REG-151, OA-REG-156, OA-REG-144
+#[test]
+fn seat_two_machines_three_switches_lose_no_entry_and_the_record_replays_whole() {
+    let _one_at_a_time = alone();
+    let mut machines = Machines::new("switches", "4");
+    let (mut signed, mut seq) = (Vec::new(), 0);
+    let mut serving = machines.first();
+    let mut at = 1;
+    until("a state", || {
+        !numbers(&machines.folder(1), "live.oalog", true).is_empty()
+    });
+    for engine in [2, 1, 2] {
+        next_sign_in(&machines, at, &mut signed, &mut seq);
+        let (life, mut standby) = machines.follow(engine, at);
+        let copy = machines.copy(at);
+        let began = numbers(&copy, Machines::name(at), false)[0];
+        say(format!(
+            "two machines: the copy of life {at} began at file {began}"
+        ));
+        assert!(began >= 1, "{began}");
+        next_sign_in(&machines, at, &mut signed, &mut seq);
+        machines.lose(at, &mut serving, &mut standby);
+        (serving, at) = (standby, life);
+    }
+    next_sign_in(&machines, at, &mut signed, &mut seq);
+    assert_eq!(lacks(&machines.folder(at), &signed), Vec::<String>::new());
+    serving.tell("close");
+    let _ = rest(&mut serving);
+    let log = machines.folder(at).join(Machines::name(at));
+    let dir = &machines.site.dir;
+    let records = replayed(&log, &dir.join("replay"), &dir.join("controllers"));
+    say(format!(
+        "two machines: {records} records replayed from the first, three switches, {} sign-ins",
+        signed.len()
+    ));
+}
+
+/// Entries for 40 s at engine 1 with a standby in step, over a link of the logs of `rate` bytes a second, with
+/// states each `every` seconds. A rate of 0 is taken from the size of the first state: a quarter of it in 5 s.
+/// The line of the frames that waited, and the rate.
+fn waits_over_a_slow_link(every: &str, rate: u64) -> (String, u64) {
+    let mut machines = Machines::new(&format!("slow-{every}"), every);
+    let mut one = machines.first();
+    let folder = machines.folder(1);
+    let states = || numbers(&folder, "live.oalog", true);
+    let rate = if rate == 0 {
+        until("a state", || !states().is_empty());
+        let state = folder.join(format!("live.oalog.{:06}.state", states()[0]));
+        std::fs::metadata(state).unwrap().len() / 20
+    } else {
+        rate
+    };
+    // The standby joins over the slow link: the sender knows it from the first piece.
+    machines.slow = rate;
+    let (_, mut two) = machines.stand_by(2, 1);
+    timed("in step", || {
+        machines.site.says("1", "alone 0") && machines.site.says("2", "alone 0")
+    });
+    let accepted = Arc::new(Mutex::new(Vec::new()));
+    let theirs = Arc::clone(&accepted);
+    let socket = machines.site.dir.join("d1.sock");
+    let entering =
+        std::thread::spawn(move || entries(&mut connect(&socket), &theirs, Duration::ZERO));
+    let before = states().len();
+    std::thread::sleep(Duration::from_secs(40));
+    let made = states().len() - before;
+    let alone = machines.site.says("1", "alone 1");
+    one.tell("close");
+    let said = rest(&mut one);
+    entering.join().unwrap();
+    kill(&mut two);
+    let held = said.iter().find(|line| line.starts_with("held")).unwrap();
+    say(format!(
+        "two machines: states each {every} s ({made} made), link {rate} bytes a second, ALONE at the end \
+         {alone}, {} entries: {held}",
+        accepted.lock().unwrap().len()
+    ));
+    (held.clone(), rate)
+}
+
+/// The number that follows `name` on the line of the frames that waited.
+fn held_number(line: &str, name: &str) -> u64 {
+    let cell = line.split('\t').find_map(|cell| cell.strip_prefix(name));
+    cell.unwrap().trim().parse().unwrap()
+}
+
+// Derivation: the link carries a quarter of a state in 5 s, so a state is 20 s on its way, and states are made
+// each 10 s: one is on its way all the time. The sender has a piece or two of 4 KiB in the link ahead of a log
+// byte, which this link carries in about 100 ms: no frame waits longer than without a state by more than that and
+// the play between two runs on a loaded machine. With 64 KiB ahead of it a frame waited 1.5 s here and was given up.
+// REQ: OA-REG-151, OA-REG-157
+#[test]
+fn seat_two_machines_no_frame_waits_longer_for_a_state_on_its_way() {
+    let _one_at_a_time = alone();
+    let (with, rate) = waits_over_a_slow_link("10", 0);
+    let (without, _) = waits_over_a_slow_link("900", rate);
+    for (name, play) in [("longest ms ", 600), ("given up ", 0)] {
+        let (with, without) = (held_number(&with, name), held_number(&without, name));
+        assert!(
+            with <= without + play,
+            "{name}{with} with, {without} without"
+        );
+    }
+}
+
+/// As [`until`], for the parts of a measurement that take minutes: the time it took.
+fn timed(what: &str, mut there: impl FnMut() -> bool) -> u128 {
+    let start = Instant::now();
+    while !there() {
+        assert!(start.elapsed() < Duration::from_secs(600), "not: {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    start.elapsed().as_millis()
+}
+
+// How long an empty engine takes to stand by a session about 15 minutes old at 10,000 aircraft, in its parts,
+// and how long a frame then waits for the copy over 330 s of entries, in which a state of the session, sent
+// whole, is on its way. No bound: a measurement.
+#[test]
+#[ignore = "a measurement; run in release"]
+fn seat_two_machines_how_long_an_empty_engine_takes_to_stand_by() {
+    let _one_at_a_time = alone();
+    let mut machines = Machines::new("join", "300");
+    machines.site.load = vec!["--aircraft", "10000", "--variant", "conus", "--render"];
+    // The first 900 s of the session at 40 ms a second, so that it is 15 minutes old in under a minute.
+    let more = ["--feed-fast", "40", "900"].map(String::from);
+    machines.site.more.extend(more);
+    machines.last = "3000";
+    let mut one = machines.first();
+    let folder = machines.folder(1);
+    let states = || numbers(&folder, "live.oalog", true);
+    timed("three states", || states().len() >= 3);
+    let state = folder.join(format!("live.oalog.{:06}.state", states()[2]));
+    let size = std::fs::metadata(state).unwrap().len();
+    let begun = Instant::now();
+    let (life, mut two) = machines.stand_by(2, 1);
+    let sent = begun.elapsed().as_millis();
+    let own = machines.folder(life);
+    timed("the state read", || {
+        !numbers(&own, "session.oalog", false).is_empty()
+    });
+    let read = begun.elapsed().as_millis();
+    timed("in step", || {
+        machines.site.says("1", "alone 0") && machines.site.says("2", "alone 0")
+    });
+    let in_step = begun.elapsed().as_millis();
+    say(format!(
+        "two machines: state of {size} bytes; the copy begun after {sent} ms, the state read after \
+         {read} ms, ALONE over after {in_step} ms"
+    ));
+    let accepted = Arc::new(Mutex::new(Vec::new()));
+    let theirs = Arc::clone(&accepted);
+    let socket = machines.site.dir.join("d1.sock");
+    let entering =
+        std::thread::spawn(move || entries(&mut connect(&socket), &theirs, Duration::ZERO));
+    let before = states().len();
+    std::thread::sleep(Duration::from_secs(330));
+    let made = states().len() - before;
+    one.tell("close");
+    let said = rest(&mut one);
+    entering.join().unwrap();
+    kill(&mut two);
+    let held = said.iter().find(|line| line.starts_with("held")).unwrap();
+    say(format!(
+        "two machines: {made} states made and sent, {} entries accepted: {held}",
+        accepted.lock().unwrap().len()
+    ));
 }

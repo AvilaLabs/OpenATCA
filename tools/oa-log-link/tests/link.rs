@@ -429,6 +429,8 @@ fn the_names_sent_are_the_session_s_own() {
     assert_eq!(of(successor_path(log)), Some(Name::Mark(names::SUCCESSOR)));
     assert_eq!(of(panic_path(log)), Some(Name::Mark(".panic")));
     assert_eq!(Name::of(LOG, ENTRY_AUDIT_FILE), Some(Name::Chain));
+    // Where a standby looks for the other chain.
+    assert_eq!(Name::of(LOG, "quarantine.audit"), Some(Name::Quarantine));
     assert_eq!(
         lock_path(log),
         PathBuf::from(format!("{LOG}{}", names::LOCK))
@@ -476,6 +478,8 @@ fn a_session_sent_while_it_is_written_is_the_same_on_the_other_side() {
     let mut live = Live::new(&dir, 30, Some(16));
     live.weather();
     live.step();
+    // The other audit chain, of a session with a release from quarantine.
+    std::fs::write(dir.at("live").join("quarantine.audit"), b"rows").unwrap();
     let _keeper = keeper(&dir);
     let _sender = sender(&dir, "keep.sock");
     for second in 2..=20 {
@@ -493,6 +497,7 @@ fn a_session_sent_while_it_is_written_is_the_same_on_the_other_side() {
     assert!(numbered(&path, 2).exists(), "three files");
     assert_eq!(end, total(&path));
     same(&dir);
+    assert!(dir.at("copy").join("quarantine.audit").exists());
     assert_eq!(
         names_of(&dir.at("live").join(format!("{LOG}.weather"))).len(),
         3

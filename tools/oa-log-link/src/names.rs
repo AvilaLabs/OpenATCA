@@ -7,6 +7,9 @@ use std::path::PathBuf;
 pub const LOG_END: &str = ".oalog";
 /// The entry audit chain beside the log.
 pub const CHAIN: &str = "entry-audit.log";
+/// The chain of the releases from quarantine, where a session keeps it beside its log, which is where a
+/// standby looks for it.
+pub const QUARANTINE: &str = "quarantine.audit";
 /// The end of the name of the lock beside a log.
 pub const LOCK: &str = ".lock";
 /// The ends of the names of the keeper's two marks beside the log of a copy (the session's
@@ -36,6 +39,7 @@ pub enum Name {
     Log(u32),
     Evidence(u32),
     Chain,
+    Quarantine,
     /// An end mark, by the end of its name.
     Mark(&'static str),
     /// A weather file, by the digest its name is.
@@ -49,8 +53,10 @@ pub enum Name {
 impl Name {
     /// What `wire` names beside the log `log`; `None` for a name that is not on the list.
     pub fn of(log: &str, wire: &str) -> Option<Self> {
-        if wire == CHAIN {
-            return Some(Self::Chain);
+        match wire {
+            CHAIN => return Some(Self::Chain),
+            QUARANTINE => return Some(Self::Quarantine),
+            _ => {}
         }
         if wire.len() == 64 && wire.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
             return Some(Self::Weather);
@@ -92,6 +98,7 @@ impl Name {
             Self::Log(n) => Some(numbered(n)),
             Self::Evidence(n) => Some(numbered(n) + EVIDENCE),
             Self::Chain => Some(CHAIN.to_owned()),
+            Self::Quarantine => Some(QUARANTINE.to_owned()),
             Self::Mark(mark) => Some(format!("{log}{mark}")),
             Self::State(n) => Some(numbered(n) + STATE),
             Self::Before => Some(format!("{log}{BEFORE}")),
@@ -101,7 +108,12 @@ impl Name {
 
     /// Whether the file only grows; the others are made whole.
     pub fn grows(self) -> bool {
-        matches!(self, Self::Log(_) | Self::Evidence(_) | Self::Chain)
+        matches!(self, Self::Log(_) | Self::Evidence(_)) || self.is_chain()
+    }
+
+    /// Whether the file is an audit chain, which the log says how far it goes.
+    pub fn is_chain(self) -> bool {
+        matches!(self, Self::Chain | Self::Quarantine)
     }
 
     /// Where the file named `wire` is, from the folder of the log.
