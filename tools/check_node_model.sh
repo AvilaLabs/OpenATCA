@@ -4,7 +4,7 @@
 # variant must fail with a counterexample, and each reachability check must be violated (the
 # model is not vacuous). Needs Java 21 and the TLA+ tools jar; set JAVA and TLA2TOOLS to override.
 # One TLC run at a time, in the foreground. Prints one line for each run and exits non-zero if any
-# run does not end as expected. Three more searches of ServingLease take far longer than the rest: `full` runs them
+# run does not end as expected. Four more searches of ServingLease take far longer than the rest: `full` runs them
 # too, and the name of one of them runs it alone. The two with two faults are run in parts, one for each pair of
 # kinds of fault: the name and a pair, as `ServingLease_TwoFaults link+end`, runs one part, as the workflow does
 # when asked by hand, and `parts` shows at small bounds that the parts together are the whole. TLC_WORKERS and
@@ -52,7 +52,7 @@ run() { # name cfg expectation (pass, or the invariant that must be violated) [m
   fi
 }
 
-large="ServingLease_TwoFaults ServingLease_TwoFaultsEntry ServingLease_AnyDelay"
+large="ServingLease_TwoFaults ServingLease_TwoFaultsEntry ServingLease_AnyDelay ServingLease_Past"
 kinds="link cut stop lose end"
 pairs=$(set -- $kinds; while [ $# -gt 0 ]; do for k in "$@"; do echo "$1+$k"; done; shift; done)
 
@@ -198,9 +198,8 @@ done
 # each rule switched off fails, and a takeover and ALONE are reached.
 run ServingLease "$spec/ServingLease.cfg" pass ServingLease
 # One order past the rule (OA-REG-144): never two, and nothing confirmed lost but by the order itself; a machine
-# that starts again waits for the other engine, and a mistaken order ends once the two can talk.
-run ServingLease_Past "$spec/ServingLease_Past.cfg" pass ServingLease
-run ServingLease_PastLate "$spec/ServingLease_PastLate.cfg" pass ServingLease
+# that starts again waits for the other engine, and a mistaken order ends once the two can talk. The search of
+# the order with two faults and an entry is large (ServingLease_Past).
 run ServingLease_Mistake "$spec/ServingLease_Mistake.cfg" pass ServingLease
 run ServingLease_WeakGate "$spec/ServingLease_WeakGate.cfg" OneServes ServingLease
 run ServingLease_WeakGateWitness "$spec/ServingLease_WeakGateWitness.cfg" OneServes ServingLease
@@ -219,6 +218,7 @@ if [ "${1:-}" = full ]; then
     done
   done
   run ServingLease_AnyDelay "$spec/ServingLease_AnyDelay.cfg" pass ServingLease
+  run ServingLease_Past "$spec/ServingLease_Past.cfg" pass ServingLease
 fi
 run ServingLease_Begin "$spec/ServingLease_Begin.cfg" pass ServingLease
 sed "s/^INVARIANTS.*/INVARIANTS NeverTakesOver/" "$spec/ServingLease_Begin.cfg" > "$spec/lease-begin.cfg"
@@ -230,6 +230,7 @@ run ServingLease_WeakStart "$spec/ServingLease_WeakStart.cfg" OneServes ServingL
 run ServingLease_WeakRun "$spec/ServingLease_WeakRun.cfg" OneServes ServingLease
 run ServingLease_WeakBlank "$spec/ServingLease_WeakBlank.cfg" OneServes ServingLease
 run ServingLease_WeakEntry "$spec/ServingLease_WeakEntry.cfg" NoConfirmedLost ServingLease
+run ServingLease_PastLate "$spec/ServingLease_PastLate.cfg" pass ServingLease
 for reach in NeverTakesOver NeverAlone AloneNeverBehind; do
   sed "s/^INVARIANTS.*/INVARIANTS $reach/" "$spec/ServingLease.cfg" > "$spec/lease-$reach.cfg"
   run "lease-reach-$reach" "$spec/lease-$reach.cfg" "$reach" ServingLease

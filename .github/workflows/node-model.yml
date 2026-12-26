@@ -2,7 +2,7 @@ name: node model
 # The TLA+ models of the node's record (docs/tla, OA-NOD-024 and OA-NOD-032) and ServingLease, of who serves from two
 # machines (OA-REG-143): each must pass, each weakened variant must
 # fail, and each thing a model must be able to reach must be reached. About three minutes.
-# Runs when a model or its script changes, and by hand. By hand with `full`, the three large searches of
+# Runs when a model or its script changes, and by hand. By hand with `full`, the large searches of
 # ServingLease run too, after a change of that model: the two with two faults in fifteen parts each, one job a part
 # with up to five hours and a half, and a check at small bounds that the parts are the whole. No more than fifteen
 # of those jobs run at once, which leaves runners for the other workflows.
@@ -54,7 +54,7 @@ jobs:
         search: ${{ fromJSON(inputs.full && '["ServingLease_TwoFaults", "ServingLease_TwoFaultsEntry"]' || '["parts"]') }}
         pair: ${{ fromJSON(inputs.full && '["link+link", "link+cut", "link+stop", "link+lose", "link+end", "cut+cut",
           "cut+stop", "cut+lose", "cut+end", "stop+stop", "stop+lose", "stop+end", "lose+lose", "lose+end", "end+end"]' || '["all"]') }}
-        include: ${{ fromJSON(inputs.full && '[{"search":"ServingLease_AnyDelay"},{"search":"parts"}]' || '[]') }}
+        include: ${{ fromJSON(inputs.full && '[{"search":"ServingLease_AnyDelay"},{"search":"ServingLease_Past"},{"search":"parts"}]' || '[]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     steps:
