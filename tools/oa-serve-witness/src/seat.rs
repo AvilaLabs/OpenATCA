@@ -14,6 +14,9 @@ pub const SILENT: Duration = Duration::from_secs(1);
 /// An order past the rule is refused while the other engine has answered within this.
 pub const PAST_AFTER: Duration = Duration::from_secs(5);
 
+/// What an order past the rule says of a seat with nothing to order.
+const NO_RECORD: &str = "this seat has no record";
+
 /// The two others an engine asks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Peer {
@@ -76,8 +79,13 @@ pub struct Seat {
     stands_by: bool,
     /// Its machine has started since its record was last its own: see [`Seat::gate`].
     gated: bool,
+    /// No engine runs behind it: see [`Seat::holds_only`].
+    idle: bool,
     other_engine: Other,
     witness: Other,
+    /// When the other engine last asked this one. One that stands by asks nothing while its yes binds it,
+    /// so this is how it hears that the other is there.
+    asked_by_other: Option<Duration>,
 }
 
 impl Seat {
@@ -98,8 +106,10 @@ impl Seat {
             begins: None,
             stands_by: false,
             gated: false,
+            idle: false,
             other_engine: Other::default(),
             witness: Other::default(),
+            asked_by_other: None,
         }
     }
 
@@ -125,6 +135,36 @@ impl Seat {
 
     pub fn gated(&self) -> bool {
         self.gated
+    }
+
+    /// For the seat of a machine that runs no engine, before anything is asked. It answers as a voter,
+    /// and asks both others only to hear their records: each question names no session of theirs, so it is
+    /// never a yes, binds nobody and takes nothing.
+    pub fn holds_only(&mut self) {
+        self.idle = true;
+    }
+
+    pub fn idle(&self) -> bool {
+        self.idle
+    }
+
+    /// The witness's last answer, as how long ago at `now` and its record of this session.
+    pub fn witness_heard(&self, now: Duration) -> Option<(Duration, Option<Record>)> {
+        let record = self.witness.record_of(self.voter.record?.session);
+        Some((now.saturating_sub(self.witness.answered?), record))
+    }
+
+    /// Notes a question of the engine `by` that came at `now`.
+    pub fn was_asked(&mut self, by: u8, now: Duration) {
+        if by != self.engine {
+            self.asked_by_other = Some(now);
+        }
+    }
+
+    /// How long ago at `now` the other engine's seat was last heard, by an answer or a question of its own.
+    pub fn other_heard(&self, now: Duration) -> Option<Duration> {
+        let last = self.other_engine.answered.max(self.asked_by_other)?;
+        Some(now.saturating_sub(last))
     }
 
     /// What an answer says beyond its yes or no, before [`Seat::answered`] takes it. A record there of an
@@ -164,17 +204,10 @@ impl Seat {
         wall: u64,
         log: u64,
     ) -> Result<Record, &'static str> {
-        let held = self.voter.record.ok_or("this seat has no record")?;
-        if self.serves(now) {
-            return Err("this engine serves");
+        if let Some(why) = self.past_refused(now, wall, log) {
+            return Err(why);
         }
-        let answered = self.other_engine.answered;
-        if answered.is_some_and(|at| now.saturating_sub(at) < PAST_AFTER) {
-            return Err("the other engine answers: order the switch at its machine");
-        }
-        if wall < log || wall < crate::rule::order_time(held.term).unwrap_or(0) {
-            return Err("the clock of this machine is behind its log: set it first");
-        }
+        let held = self.voter.record.ok_or(NO_RECORD)?;
         let highest = [self.other_engine, self.witness]
             .iter()
             .filter_map(|other| other.record_of(held.session))
@@ -194,6 +227,22 @@ impl Seat {
         self.other_engine.asked = None;
         self.witness.asked = None;
         Ok(record)
+    }
+
+    /// Why [`Seat::order_past`] would be refused at `now`, none when it would not.
+    pub fn past_refused(&self, now: Duration, wall: u64, log: u64) -> Option<&'static str> {
+        let Some(held) = self.voter.record else {
+            return Some(NO_RECORD);
+        };
+        if self.serves(now) {
+            Some("this engine serves")
+        } else if self.other_heard(now).is_some_and(|ago| ago < PAST_AFTER) {
+            Some("the other engine answers: order the switch at its machine")
+        } else if wall < log || wall < crate::rule::order_time(held.term).unwrap_or(0) {
+            Some("the clock of this machine is behind its log: set it first")
+        } else {
+            None
+        }
     }
 
     /// For the first engine of a session, one started to serve with no record. It asks the witness
@@ -274,6 +323,8 @@ impl Seat {
             return None;
         }
         let (session, term, alone, enrol) = match self.voter.record {
+            Some(held) if self.idle => (held.session.map(|byte| !byte), 1, false, false),
+            None if self.idle => return None,
             Some(held) if self.gated => {
                 if peer != Peer::Engine {
                     return None;
@@ -1093,5 +1144,54 @@ mod tests {
             Seat::new(2, 9, None).order_past(ms(0), 1_000, 0),
             Err("this seat has no record")
         );
+    }
+
+    // Derivation: a seat with no engine asks both others under no session of theirs, so the witness says no
+    // and no voter binds itself, while it hears their records. It takes the record of an order from such an
+    // answer. A holder's seat that only holds never serves by an answer.
+    // REQ: OA-REG-143, OA-REG-144
+    #[test]
+    fn a_seat_with_no_engine_asks_nothing_that_is_a_yes_and_hears_the_records() {
+        let mut idle = Seat::new(1, 7, Some(record(1, 1, false)));
+        idle.holds_only();
+        let witness = Witness::new(Some(record(1, 1, false)));
+        for (at, peer) in [(ms(2_000), Peer::Witness), (ms(2_100), Peer::Engine)] {
+            let asked = idle.ask(peer, at).unwrap();
+            assert_eq!(witness.judge(&asked, at), Err(No::OtherSession));
+            let order = record(ordered_term(2, 1_000, 0).unwrap(), 2, true);
+            let answer = Answer {
+                no: Some(No::OtherSession),
+                record: Some(order),
+                number: asked.number,
+                whole: false,
+            };
+            let taken = idle.heard(peer, &answer, at);
+            assert_eq!(taken, (peer == Peer::Witness).then_some(order));
+            assert_eq!(idle.answered(peer, &answer, at, at), None);
+            let heard = match peer {
+                Peer::Witness => idle.witness_heard(at + ms(40)).map(|(ago, _)| ago),
+                Peer::Engine => idle.other_heard(at + ms(40)),
+            };
+            assert_eq!(heard, Some(ms(40)));
+        }
+        let mut new = Seat::new(2, 7, None);
+        new.holds_only();
+        assert_eq!(new.ask(Peer::Witness, ms(0)), None);
+        assert_eq!(
+            new.past_refused(ms(0), 9, 9),
+            Some("this seat has no record")
+        );
+        assert_eq!(
+            standby().past_refused(ms(0), 8, 9),
+            Some("the clock of this machine is behind its log: set it first")
+        );
+        // A standby that asks nothing is refused while the other engine asks it, and not for its own number.
+        let mut stands = standby();
+        stands.was_asked(2, ms(0));
+        assert_eq!(stands.past_refused(ms(100), 9, 9), None);
+        stands.was_asked(1, ms(100));
+        let answers = Some("the other engine answers: order the switch at its machine");
+        assert_eq!(stands.past_refused(ms(5_099), 9, 9), answers);
+        assert_eq!(stands.past_refused(ms(5_100), 9, 9), None);
     }
 }

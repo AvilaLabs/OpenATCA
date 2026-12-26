@@ -40,6 +40,19 @@ pub fn gone_path(log: &Path) -> PathBuf {
     beside(log, ".gone")
 }
 
+/// Marks the copy `log` whole, as its keeper does when the sender has said that the engine is gone: here
+/// an operator has said so (OA-REG-144). The caller has ended the keeper.
+pub fn mark_gone(log: &Path) -> Result<(), String> {
+    let path = gone_path(log);
+    oa_sealed::refuse(&path)?;
+    let made = || {
+        File::create(&path)?;
+        let folder = path.parent().ok_or(std::io::ErrorKind::NotFound)?;
+        oa_sealed::open(folder)?.sync_all()
+    };
+    made().map_err(|error: std::io::Error| format!("{}: {error}", path.display()))
+}
+
 /// Takes the lock of `log` for its writer, before the log is there to be read. It is held until the
 /// file returned is dropped.
 pub(crate) fn hold(log: &Path) -> Result<File, String> {

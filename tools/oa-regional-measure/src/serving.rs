@@ -47,13 +47,14 @@ use oa_regional_session::scale_run::{centre_for, new_runtime_with_ca_preset, pro
 use oa_regional_session::served_again::{serve_again, Again, Run};
 use oa_regional_session::standby::{leave_order, serve, stand_by_from_state, Own};
 use oa_regional_session::ReceiptBatch;
+use oa_serve_witness::chair::Chair;
 use std::cell::Cell;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, SyncSender};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 /// The conflict alert preset of a served session: that of the switch drill's engines, one box over the
@@ -99,6 +100,8 @@ pub struct ServingArgs {
     feed_clip: Option<(PathBuf, u32)>,
     /// The seat of this engine, as `--seat` gave it.
     seat: Option<String>,
+    /// Run no engine: hold the seat (`serving_seat::hold`), as a supervisor of one of two machines has it.
+    hold_seat: bool,
     /// Where the sender of this engine's log says what the other machine has of it.
     other_copy: Option<PathBuf>,
     /// What a supervisor of one of two machines needs beside the seat.
@@ -133,6 +136,8 @@ impl ServingArgs {
             "--displays" => self.displays = Some(path()?),
             "--controllers" => self.controllers = Some(path()?),
             "--supervised" => self.supervised = true,
+            // Not in the usage text: a supervisor's.
+            "--hold-seat" => self.hold_seat = true,
             "--seat" => self.seat = rest.next(),
             "--other-copy" => self.other_copy = Some(path()?),
             "--log-link" => self.pair.log_link = Some(path()?),
@@ -187,6 +192,8 @@ impl ServingArgs {
         };
         let ended = if self.other_copy.is_some() && self.seat.is_none() {
             Err("--other-copy goes with --seat".to_owned())
+        } else if self.hold_seat {
+            self.hold()
         } else if let Some(dir) = &self.supervise {
             self.supervised(dir, load, last, render)
         } else if let Some(log) = &self.serve {
@@ -208,6 +215,15 @@ impl ServingArgs {
                 ExitCode::from(1)
             }
         })
+    }
+
+    /// Holds the seat with no engine until the input is closed.
+    fn hold(&self) -> Result<ExitCode, String> {
+        let given = self.seat.as_deref().ok_or("--hold-seat needs --seat")?;
+        let told = Told::listen(self.supervised);
+        let over = || told.alone.load(Ordering::Acquire) || told.close.load(Ordering::Acquire);
+        serving_seat::hold(given, &told.chair, &over)?;
+        Ok(ExitCode::SUCCESS)
     }
 
     /// What takes the entries of the session of `runtime`, which has had no input, from its displays;
@@ -398,7 +414,11 @@ impl ServingArgs {
                 } else {
                     ""
                 };
-                says.line(format!("follows\t{}{order}", second_of(applied)));
+                let in_step = match seated.is_some_and(Seated::in_step) {
+                    true => "\tin step",
+                    false => "",
+                };
+                says.line(format!("follows\t{}{order}{in_step}", second_of(applied)));
             }
         };
         let own_log = own_dir.join(oa_regional_session::standby::LOG_FILE);
@@ -467,6 +487,9 @@ impl ServingArgs {
     fn seated<'a>(&self, told: &'a Told, standby: bool) -> Result<Option<Seated<'a>>, String> {
         let open = |given| serving_seat::open(given, standby);
         let chair = self.seat.as_deref().map(open).transpose()?;
+        if let Some(chair) = &chair {
+            let _ = told.chair.set(Arc::clone(chair));
+        }
         Ok(chair.map(|chair| Seated::new(chair, &told.switch)))
     }
 
@@ -729,6 +752,8 @@ struct Told {
     no_standby: AtomicBool,
     /// No supervisor holds the input: none did, or it is closed.
     alone: AtomicBool,
+    /// The seat of this process, for the words of an order past the rule.
+    chair: OnceLock<Arc<Chair>>,
 }
 
 impl Told {
@@ -752,7 +777,14 @@ impl Told {
                             .store(word == NO_STANDBY, Ordering::Release);
                         heard.standby.store(word == STANDBY, Ordering::Release);
                     }
-                    _ => {}
+                    word => {
+                        let words = word.strip_prefix("past ");
+                        let chair = heard.chair.get().map(Arc::as_ref);
+                        if let Some(line) = words.and_then(|words| serving_seat::past(chair, words))
+                        {
+                            let _ = writeln!(std::io::stdout(), "{line}");
+                        }
+                    }
                 }
             }
             heard.alone.store(true, Ordering::Release);

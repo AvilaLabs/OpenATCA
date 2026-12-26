@@ -29,6 +29,8 @@ pub(crate) struct Seated<'a> {
     said: Arc<AtomicBool>,
     /// Whether the mark that it has come to serve was made, once it was tried.
     marked: OnceLock<bool>,
+    /// As a standby, whether it was in step when it last looked.
+    in_step: AtomicBool,
 }
 
 /// Says once that the right to serve is lost, and when: at that moment, whatever the session is doing.
@@ -66,6 +68,74 @@ pub(crate) fn open(given: &str, standby: bool) -> Result<Arc<Chair>, String> {
     Ok(chair)
 }
 
+/// The answer to the supervisor's words of an order past the rule (OA-REG-144), `check LOG` for what an
+/// order would meet and `go LOG` to give it: `LOG` is the time of the newest thing in the log it goes on
+/// with, in seconds since 1970. `chair` is none while this program is still taking its seat.
+pub(crate) fn past(chair: Option<&Chair>, words: &str) -> Option<String> {
+    let (verb, log) = words.split_once(' ')?;
+    let log = log.parse().ok()?;
+    let Some(chair) = chair else {
+        return Some(format!(
+            "past\t{verb}\tno\tthe seat is not open yet: order it again"
+        ));
+    };
+    let wall = u64::try_from(read_stamp().wall_ms / 1_000).unwrap_or(0);
+    let done = match verb {
+        "check" => chair.past_refused(wall, log),
+        // Asked again: another program may hold the seat by now, and it has to have listened too.
+        "go" => (chair.past_refused(wall, log)).and_then(|()| chair.order_past(wall, log)),
+        _ => return None,
+    };
+    let heard = chair.other_heard();
+    let heard = heard.map_or_else(|| "-".to_owned(), |ago| ago.as_secs().to_string());
+    Some(match done {
+        Ok(()) => format!("past\t{verb}\tok\t{heard}"),
+        Err(why) => format!("past\t{verb}\tno\t{why}"),
+    })
+}
+
+/// What a seat with no engine says of the witness, which ends no gate.
+fn witness_line(chair: &Chair) -> String {
+    use oa_serve_witness::rule::{generation, order_time, utc};
+    let mine = chair.record().map_or(0, |r| generation(r.term));
+    let says = match chair.witness_says() {
+        None => "the witness cannot be reached".to_owned(),
+        Some(Some(r)) if generation(r.term) > mine => {
+            let at = order_time(r.term).unwrap_or(0);
+            format!("the witness knows of the order of {}", utc(at))
+        }
+        Some(_) => "the witness knows of no order".to_owned(),
+    };
+    format!("witness\t{says}")
+}
+
+/// Holds the seat that `given` says for a machine whose supervisor runs no engine on it, until `over` says
+/// that the input is closed: says what the witness says, when that changes.
+pub(crate) fn hold(
+    given: &str,
+    chair: &OnceLock<Arc<Chair>>,
+    over: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    let (folder, engine, other, witness) = parts(given)?;
+    let held = Chair::open_idle(&folder, engine, &other, &witness)?;
+    let _ = chair.set(Arc::clone(&held));
+    let mut said = String::new();
+    // Not before the witness has had time to answer.
+    let mut due = Instant::now() + SAYS_EVERY;
+    while !over() {
+        std::thread::sleep(SAYS_EVERY / 20);
+        if Instant::now() < due {
+            continue;
+        }
+        let says = witness_line(&held);
+        if says != said && writeln!(std::io::stdout(), "{says}").is_ok() {
+            said = says;
+        }
+        due = Instant::now() + SAYS_EVERY / 4;
+    }
+    Ok(())
+}
+
 /// Says on the error stream, once a second, that no yes has come.
 struct Waiting(Instant);
 
@@ -87,7 +157,13 @@ impl<'a> Seated<'a> {
             switch,
             said: Arc::default(),
             marked: OnceLock::new(),
+            in_step: AtomicBool::new(false),
         }
+    }
+
+    /// Whether, as a standby, it was in step when it last looked.
+    pub(crate) fn in_step(&self) -> bool {
+        self.in_step.load(Ordering::Acquire)
     }
 
     /// Marks the log `log` of this process as one that has come to serve, once. An engine that cannot does
@@ -187,6 +263,7 @@ impl Seat for Seated<'_> {
         if self.switch.load(Ordering::Acquire) {
             self.chair.order();
         }
+        self.in_step.store(in_step, Ordering::Release);
         self.chair.set_ready(in_step);
     }
 

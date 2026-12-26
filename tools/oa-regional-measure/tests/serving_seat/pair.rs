@@ -2,6 +2,8 @@
 //! programs of the log link under it, the witness a thread, and relays between the machines that are cut.
 //! Every gap is printed. In every test the frames both engines made show that two never served at once.
 
+mod order;
+
 use super::*;
 use oa_display_kit::{DisplayUnderTest, Reply};
 use oa_display_stream::{serve_display, FromEngine, Paths};

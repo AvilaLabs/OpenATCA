@@ -462,3 +462,19 @@ fn alone_is_asked_for_a_silent_copy_and_ends_only_once_it_has_caught_up() {
     until("ALONE is over", || !written());
     assert!(!told() && three.a.serves());
 }
+
+// Derivation: a chair with no engine on a record that names it and says ALONE does not come to serve. The
+// first line of an order is not answered in its first five seconds, which it says.
+// REQ: OA-REG-144
+#[test]
+fn a_chair_with_no_engine_never_serves_and_answers_an_order_only_when_it_has_listened() {
+    let dir = Fresh::new("idle");
+    let nowhere = dir.join("nowhere");
+    given(&dir.join("a"), 1, 1, true);
+    let chair = Chair::open_idle(&dir.join("a"), 1, &nowhere, &nowhere).unwrap();
+    assert_eq!(chair.wait_mine(Duration::from_millis(100)), Ok(false));
+    assert!(!chair.lost_it());
+    assert_eq!(chair.other_heard(), None);
+    let early = chair.past_refused(2, 1).unwrap_err();
+    assert!(early.ends_with("order it again in 5 s"), "{early}");
+}

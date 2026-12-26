@@ -92,6 +92,7 @@ pub mod input_log_identity;
 pub mod input_log_more;
 #[cfg(test)]
 mod input_log_more_codec_tests;
+pub mod input_log_newest;
 #[cfg(test)]
 mod input_log_overlap_tests;
 #[cfg(test)]

@@ -4,8 +4,13 @@
 //! there are, ends one that hangs, says that a run has ended, and takes an operator's order where the
 //! engine serves. The decisions are functions of their own, first; the rest runs the processes. Shell.
 //!
+//! While no engine runs here a program that holds the seat and reads no log (`--hold-seat`) does, so that
+//! the other machine hears this one. An operator's order past the rule is in [`order`].
+//!
 //! In `DIR` each life of the engine has its log in a folder of its own, `DIR/<n>`, and each copy of the
 //! other's is in `DIR/copies/<n>`. No folder is used again for another log and none is removed.
+
+mod order;
 
 use crate::serving::HAND_OVER;
 use crate::supervisor::{
@@ -30,6 +35,10 @@ const STANDBY_SILENT: Duration = Duration::from_secs(10);
 const ENDING_WITHIN: Duration = Duration::from_secs(10);
 /// How long the sender is left to send what a session that has ended last wrote.
 const LAST_BYTES: Duration = Duration::from_millis(500);
+/// The longest wait from one new copy folder to the next, while no standby comes in step.
+const COPIES_AT_MOST: Duration = Duration::from_secs(600);
+/// The number under which the lines of the program that holds the seat come; lives count from 1.
+const HOLDER: usize = 0;
 
 /// How long a supervisor waits for a log of the other engine before it resumes its own engine's. An engine
 /// started again at once could get back its own yes before the standby has asked, and the picture would
@@ -53,6 +62,8 @@ pub struct Found {
     pub waited: Duration,
     /// The last resume here ended `not mine`.
     pub not_mine: bool,
+    /// The seat's record was last its own in another start of this machine (`Seat::gate`).
+    pub gated: bool,
 }
 
 /// What is to be started.
@@ -69,6 +80,14 @@ pub enum Start {
 }
 
 pub fn starts(found: &Found) -> Start {
+    match by_the_record(found) {
+        // It waits for the other engine before it may serve: the seat is held until it has answered.
+        Start::Resume if found.gated => Start::Wait,
+        start => start,
+    }
+}
+
+fn by_the_record(found: &Found) -> Start {
     let mine = found.record.filter(|r| r.engine == found.engine);
     let may_resume = mine.is_some() && found.own_log && !found.not_mine;
     if mine.is_some_and(|r| r.alone) {
@@ -116,7 +135,11 @@ pub fn gone_on_with(dir: &Path, lives: usize) -> Option<usize> {
 /// What a supervisor says while it starts nothing.
 pub fn waits_for(found: &Found) -> &'static str {
     let mine = found.record.filter(|r| r.engine == found.engine);
-    if mine.is_some_and(|r| r.alone) {
+    if found.gated && found.engine == 1 {
+        "this machine was started again: waiting to hear engine 2"
+    } else if found.gated {
+        "this machine was started again: waiting to hear engine 1"
+    } else if mine.is_some_and(|r| r.alone) {
         "its record says that it serves ALONE and there is no log here to go on with: no log of the other \
          engine is taken, and an operator is needed"
     } else {
@@ -135,6 +158,63 @@ pub fn said_run(line: &str) -> Option<u64> {
     let mut cells = line.split('\t');
     (cells.next() == Some("run")).then_some(())?;
     cells.nth(1)?.parse().ok()
+}
+
+/// The wait after a new copy folder, when the one before it was `last`.
+pub fn copies_wait(last: Duration) -> Duration {
+    (last * 2).clamp(START_AGAIN, COPIES_AT_MOST)
+}
+
+/// Whether what `stat -f -c "%a %b"` says of a file system leaves a tenth of it free; true for what it
+/// cannot be read from.
+pub fn tenth_free(said: &str) -> bool {
+    let mut words = said.split_ascii_whitespace();
+    let mut number = || words.next()?.parse::<u128>().ok();
+    number()
+        .zip(number())
+        .is_none_or(|(free, all)| free * 10 >= all)
+}
+
+/// Whether the file system of `dir` has a tenth of it free.
+fn room(dir: &Path) -> bool {
+    // seal-allow: asks the system for the free blocks of a folder this program keeps
+    let mut stat = Command::new("stat");
+    let said = stat.args(["-f", "-c", "%a %b"]).arg(dir).output();
+    said.ok()
+        .is_none_or(|said| tenth_free(&String::from_utf8_lossy(&said.stdout)))
+}
+
+/// The new copy folders of the keeper: one that is due waits longer each time until a standby has come in
+/// step, so that one that fails again and again does not fill the disk.
+#[derive(Default)]
+struct Renewal {
+    due: bool,
+    made: Option<Instant>,
+    wait: Duration,
+    /// When it was last said that there is no room.
+    full: Option<Instant>,
+}
+
+impl Renewal {
+    /// Whether the folder that is due is to be made now, in `dir`.
+    fn now(&mut self, dir: &Path) -> bool {
+        if !self.due || self.made.is_some_and(|at| at.elapsed() < self.wait) {
+            return false;
+        }
+        if !room(dir) {
+            if self.full.is_none_or(|at| at.elapsed() >= SAYS_EVERY) {
+                println!(
+                    "no new copy: less than a tenth of the disk of {} is free",
+                    dir.display()
+                );
+                self.full = Some(Instant::now());
+            }
+            return false;
+        }
+        (self.due, self.made) = (false, Some(Instant::now()));
+        self.wait = copies_wait(self.wait);
+        true
+    }
 }
 
 /// The word that the run `run` of the engine here has ended, for the witness and the other engine. None
@@ -311,6 +391,15 @@ struct Machine<'a> {
     none_since: Instant,
     started: Option<Instant>,
     said: Option<Instant>,
+    /// The program that holds the seat while there is no engine, and when it was last started.
+    holder: Option<Engine>,
+    held: Option<Instant>,
+    /// What that program last said of the witness.
+    witness: Option<String>,
+    /// An order past the rule that was typed, and the log it goes on with once it is given.
+    past: Option<order::Past>,
+    ordered: Option<PathBuf>,
+    renewal: Renewal,
 }
 
 /// Whether the folder holds a log that can be followed or gone on with: a file of it.
@@ -340,7 +429,13 @@ impl Pair<'_> {
     /// Keeps the engine of this machine until its session ends.
     pub fn run(&self) -> Result<ExitCode, String> {
         let (seat, ..) = &self.seat;
-        if UnixStream::connect(seat.join(SOCKET)).is_ok() {
+        // The holder of a supervisor that has just ended takes a moment to see that it has.
+        let asked = Instant::now();
+        while UnixStream::connect(seat.join(SOCKET)).is_ok() {
+            if asked.elapsed() < Duration::from_secs(1) {
+                std::thread::sleep(LOOK);
+                continue;
+            }
             return Err(format!(
                 "{}: an engine is still there on this seat; no second one is started",
                 seat.display()
@@ -374,7 +469,15 @@ impl Pair<'_> {
             none_since: Instant::now(),
             started: None,
             said: None,
+            holder: None,
+            held: None,
+            witness: None,
+            past: None,
+            ordered: None,
+            renewal: Renewal::default(),
         };
+        // First of all, before any log is looked at.
+        machine.hold()?;
         machine.until_the_end(&events)
     }
 }
@@ -394,6 +497,7 @@ impl Machine<'_> {
                     }
                 }
                 Ok(Event::Order) => self.order(),
+                Ok(Event::Past(past)) => self.order_past(past),
                 // The session is to end: a well ended engine that was not to hand over ends it.
                 Ok(Event::Close) => self.life.iter_mut().for_each(|life| {
                     tell(&mut life.engine, "close");
@@ -404,6 +508,9 @@ impl Machine<'_> {
             self.carry();
             if self.life.is_none() {
                 self.start()?;
+            }
+            if self.life.is_none() {
+                self.hold()?;
             }
             self.judge_silence()?;
         }
@@ -424,6 +531,9 @@ impl Machine<'_> {
             println!("keep\t{}\tended by itself", self.copy);
             self.new_copy();
         }
+        if self.renewal.now(self.of.dir) {
+            self.renew_copy();
+        }
         let copy = self.of.copy(self.copy);
         let args = [copy.as_path(), self.of.from_other.as_path()];
         self.keeper
@@ -437,8 +547,12 @@ impl Machine<'_> {
         }
     }
 
-    /// The keeper gets a new, empty folder.
+    /// The keeper is due a new, empty folder.
     fn new_copy(&mut self) {
+        self.renewal.due = true;
+    }
+
+    fn renew_copy(&mut self) {
         self.keeper.stop();
         self.copy += 1;
         let stale = self.record().is_none_or(|r| r.engine != self.of.seat.1);
@@ -450,6 +564,37 @@ impl Machine<'_> {
         }
     }
 
+    /// Starts the program that holds the seat, if it does not run.
+    fn hold(&mut self) -> Result<(), String> {
+        // Looked at here: the end of its output may also be that of one that was ended before it.
+        let ended = |holder: &mut Engine| holder.child.try_wait().ok().flatten().is_some();
+        if self.holder.as_mut().is_some_and(ended) {
+            println!("seat\t{HOLDER}\tended by itself");
+            self.holder = None;
+        }
+        let lately = self.held.is_some_and(|at| at.elapsed() < START_AGAIN);
+        if self.holder.is_some() || lately {
+            return Ok(());
+        }
+        let program = std::env::current_exe().map_err(|error| format!("this program: {error}"))?;
+        // seal-allow: starts this program again to hold the seat; its options are this program's own
+        let mut command = Command::new(program);
+        command.arg("--hold-seat").args(&self.of.options);
+        let holder = Engine::start(command, HOLDER, &self.send)?;
+        println!("seat\t{HOLDER}\t{}", holder.child.id());
+        (self.holder, self.held) = (Some(holder), Some(Instant::now()));
+        Ok(())
+    }
+
+    /// Ends the program that holds the seat, for an engine's program that is about to.
+    fn unhold(&mut self) {
+        if let Some(mut holder) = self.holder.take() {
+            let _ = holder.child.kill();
+            let _ = holder.child.wait();
+            self.held = None;
+        }
+    }
+
     /// Starts the engine, when it is time and there is something to start it as.
     fn start(&mut self) -> Result<(), String> {
         if self.started.is_some_and(|at| at.elapsed() < START_AGAIN) {
@@ -458,7 +603,6 @@ impl Machine<'_> {
         let copy = self.of.copy(self.copy);
         if copy.join(format!("{LOG_FILE}.gone")).exists() {
             self.new_copy();
-            return Ok(());
         }
         let own = gone_on_with(self.of.dir, self.lives);
         let found = Found {
@@ -466,16 +610,21 @@ impl Machine<'_> {
             engine: self.of.seat.1,
             begin: self.begin,
             own_log: own.is_some(),
-            other_log: holds_log(&copy),
+            // A copy that is to be left for a new one is followed by nobody.
+            other_log: !self.renewal.due && holds_log(&copy),
             waited: self.none_since.elapsed(),
             not_mine: self.not_mine,
+            gated: !folder::of_this_start(&self.of.seat.0),
         };
-        let start = starts(&found);
+        let start = match self.ordered {
+            Some(_) => Start::Resume,
+            None => starts(&found),
+        };
         if start == Start::Wait {
             if self.none_since.elapsed() >= WAITS_FOR_THE_OTHER
                 && self.said.is_none_or(|at| at.elapsed() >= SAYS_EVERY)
             {
-                println!("{}", waits_for(&found));
+                self.say_waits(&found);
                 self.said = Some(Instant::now());
             }
             return Ok(());
@@ -493,15 +642,19 @@ impl Machine<'_> {
         } else {
             std::fs::create_dir(&folder).map_err(|e| format!("the log's folder: {e}"))?;
             command.arg("--serve").arg(folder.join(LOG_FILE));
-            if let Some(last) = own.filter(|_| start == Start::Resume) {
-                command
-                    .arg("--resume")
-                    .arg(self.of.folder(last).join(LOG_FILE));
+            let own = own.map(|last| self.of.folder(last).join(LOG_FILE));
+            if let Some(old) = self
+                .ordered
+                .clone()
+                .or(own.filter(|_| start == Start::Resume))
+            {
+                command.arg("--resume").arg(old);
             }
         }
         command.args(&self.of.options);
         // The sender of the life before has had since its end to send what it had.
         self.sender.stop();
+        self.unhold();
         let engine = Engine::start(command, number, &self.send)?;
         println!("engine\t{number}\t{start:?}\t{}", engine.child.id());
         (self.lives, self.started, self.said) = (number, Some(Instant::now()), None);
@@ -516,8 +669,33 @@ impl Machine<'_> {
         Ok(())
     }
 
+    /// What it waits for, what the witness says, and the line that goes past the other engine.
+    fn say_waits(&self, found: &Found) {
+        println!("{}", waits_for(found));
+        if found.record.is_none() {
+            return;
+        }
+        if let Some(witness) = &self.witness {
+            println!("{witness}");
+        }
+        let other = 3 - found.engine;
+        println!(
+            "to go on without engine {other}, once a person has confirmed that machine {other} is off, \
+             type: serve past {other}"
+        );
+    }
+
     fn heard(&mut self, number: usize, line: &str) {
         println!("{number}\t{line}");
+        if line.starts_with("past\t") {
+            self.past_answered(line);
+        }
+        if let Some(witness) = line.strip_prefix("witness\t") {
+            self.witness = Some(witness.to_owned());
+        }
+        if line.starts_with("follows\t") && line.ends_with("\tin step") {
+            self.renewal.wait = Duration::ZERO;
+        }
         let Some(life) = self
             .life
             .as_mut()
@@ -529,6 +707,8 @@ impl Machine<'_> {
         life.watched.line(line, Instant::now());
         if line.starts_with("frame\t") {
             (life.told_silent, self.not_mine) = (false, false);
+            // It has served: a restart finds its own log.
+            self.ordered = None;
         }
     }
 
@@ -659,6 +839,7 @@ mod tests {
             other_log,
             waited: Duration::from_millis(ms),
             not_mine,
+            gated: false,
         };
         for (given, due) in [
             (found(record(1, true), true, true, 0, false), Start::Resume),
@@ -819,9 +1000,41 @@ mod tests {
             other_log: false,
             waited: Duration::ZERO,
             not_mine: false,
+            gated: false,
         };
         assert!(waits_for(&found(record(1, true))).ends_with("an operator is needed"));
         assert!(waits_for(&found(record(2, true))).starts_with("waiting for a log"));
+    }
+
+    // Derivation: a machine that was started again may not serve before the other engine has answered, so no
+    // restart is begun; a standby is, once a log is there. The wait between new copies doubles from 5 s to
+    // 10 minutes, and under a tenth free there is no room.
+    // REQ: OA-REG-140, OA-REG-144
+    #[test]
+    fn a_machine_started_again_waits_and_new_copies_come_ever_slower() {
+        let found = |alone, other_log| Found {
+            record: record(1, alone),
+            engine: 1,
+            begin: false,
+            own_log: true,
+            other_log,
+            waited: Duration::from_secs(60),
+            not_mine: false,
+            gated: true,
+        };
+        assert_eq!(starts(&found(true, false)), Start::Wait);
+        assert_eq!(starts(&found(false, false)), Start::Wait);
+        assert_eq!(starts(&found(false, true)), Start::Standby);
+        assert!(waits_for(&found(true, false)).ends_with("waiting to hear engine 2"));
+        let mut wait = Duration::ZERO;
+        let waits: Vec<u64> = (0..9)
+            .map(|_| {
+                wait = copies_wait(wait);
+                wait.as_secs()
+            })
+            .collect();
+        assert_eq!(waits, [5, 10, 20, 40, 80, 160, 320, 600, 600]);
+        assert!(tenth_free("10 100\n") && !tenth_free("9 100\n") && tenth_free(""));
     }
 
     // REQ: OA-REG-143

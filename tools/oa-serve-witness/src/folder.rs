@@ -82,6 +82,16 @@ pub fn read(dir: &Path) -> Result<Option<Record>, String> {
     Ok(read_whole(dir)?.map(|(record, _)| record))
 }
 
+/// Whether the record of the folder was last its own in this start of the machine, or there is none.
+/// An engine's seat that finds it was not is gated (`Seat::gate`).
+pub fn of_this_start(dir: &Path) -> bool {
+    match read_whole(dir) {
+        Ok(None) => true,
+        Ok(Some((_, start))) => start.is_some() && start == boot_id(),
+        Err(_) => false,
+    }
+}
+
 /// The record and the start of the machine that the file has with it.
 fn read_whole(dir: &Path) -> Result<Option<(Record, Option<String>)>, String> {
     let path = dir.join("record");

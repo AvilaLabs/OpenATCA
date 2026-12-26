@@ -10,7 +10,7 @@
 
 use crate::folder::{boot_id, Folder};
 use crate::rule::{Ended, No, Record, Ticket};
-use crate::seat::{Peer, Seat, SERVES, SILENT};
+use crate::seat::{Peer, Seat, PAST_AFTER, SERVES, SILENT};
 use crate::serve::{self, Door, Voter};
 use crate::wire::{Answer, Request, ANSWERS, GREETS};
 use std::io::{self, Read, Write};
@@ -130,6 +130,7 @@ impl State {
             .record()
             .is_some_and(|r| r.engine == engine && r.alone);
         let serves = !self.over
+            && !self.seat.idle()
             && self.failed.is_none()
             && self.taken.is_none()
             && self.seat.serves(now.awake)
@@ -185,6 +186,14 @@ impl State {
     }
 }
 
+/// What a chair is opened for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum For {
+    Engine,
+    Standby,
+    Nobody,
+}
+
 /// The seat of one engine while its program runs.
 pub struct Chair {
     engine: u8,
@@ -203,7 +212,7 @@ impl Chair {
         other: &Path,
         witness: &Path,
     ) -> Result<Arc<Self>, String> {
-        Self::opened(folder, engine, other, witness, false)
+        Self::opened(folder, engine, other, witness, For::Engine)
     }
 
     /// As `open`, for the program of a standby (`Seat::stands_by`): a record that names this engine and says
@@ -214,7 +223,18 @@ impl Chair {
         other: &Path,
         witness: &Path,
     ) -> Result<Arc<Self>, String> {
-        Self::opened(folder, engine, other, witness, true)
+        Self::opened(folder, engine, other, witness, For::Standby)
+    }
+
+    /// As `open`, for a machine that runs no engine (`Seat::holds_only`): it answers, says its record and
+    /// takes an order, and never comes to serve.
+    pub fn open_idle(
+        folder: &Path,
+        engine: u8,
+        other: &Path,
+        witness: &Path,
+    ) -> Result<Arc<Self>, String> {
+        Self::opened(folder, engine, other, witness, For::Nobody)
     }
 
     fn opened(
@@ -222,7 +242,7 @@ impl Chair {
         engine: u8,
         other: &Path,
         witness: &Path,
-        stands_by: bool,
+        opened_for: For,
     ) -> Result<Arc<Self>, String> {
         if !matches!(engine, 1 | 2) {
             return Err(format!("engine {engine}: an engine is 1 or 2"));
@@ -234,7 +254,10 @@ impl Chair {
             .map_err(|e| format!("/dev/urandom: {e}"))?
             .max(1);
         let mut seat = Seat::new(engine, run, record);
-        if stands_by {
+        if opened_for == For::Nobody {
+            seat.holds_only();
+        }
+        if opened_for == For::Standby {
             let refused = |why| format!("{}: {why}", folder.display());
             seat.stands_by().map_err(refused)?;
         }
@@ -410,6 +433,36 @@ impl Chair {
         state.seat.hand_over_refused(now.awake)
     }
 
+    /// Why an order past the rule would be refused now (`Seat::past_refused`). It is not answered before
+    /// this program has had [`PAST_AFTER`] to hear the other engine.
+    pub fn past_refused(&self, wall: u64, log: u64) -> Result<(), String> {
+        let now = self.now();
+        if let Some(left) = PAST_AFTER.checked_sub(now.awake).filter(|t| !t.is_zero()) {
+            return Err(format!(
+                "this seat has not listened for the other engine long enough: order it again in {} s",
+                left.as_secs() + 1
+            ));
+        }
+        let state = self.lock()?;
+        let refused = state.seat.past_refused(now.awake, wall, log);
+        refused.map_or(Ok(()), |why| Err(why.into()))
+    }
+
+    /// How long ago the other engine was last heard, none when it has not been since this chair was opened.
+    pub fn other_heard(&self) -> Option<Duration> {
+        let now = self.now().awake;
+        let state = self.lock().ok()?;
+        state.seat.other_heard(now)
+    }
+
+    /// The witness's record of this session in its last answer; none when it has not answered lately.
+    pub fn witness_says(&self) -> Option<Option<Record>> {
+        let now = self.now().awake;
+        let state = self.lock().ok()?;
+        let (ago, record) = state.seat.witness_heard(now)?;
+        (ago < SILENT).then_some(record)
+    }
+
     /// An order past the rule (`Seat::order_past`, which says what `wall` and `log` are): writes its record,
     /// and only then may the engine serve. An error is why nothing was ordered.
     pub fn order_past(&self, wall: u64, log: u64) -> Result<(), String> {
@@ -577,7 +630,7 @@ impl Chair {
         };
         let newer = theirs
             .filter(|r| r.session == mine.session && r.engine != self.engine && r.term > mine.term);
-        if mine.engine == self.engine && !state.served {
+        if mine.engine == self.engine && !state.served && !state.seat.idle() {
             state.taken = newer.map(|r| r.term).or(state.taken);
         }
     }
@@ -604,6 +657,7 @@ impl Voter for Chair {
         let failed = state.failed.is_some();
         let (number, result) = match request {
             Request::Question(asked) => {
+                state.seat.was_asked(asked.engine, now.awake);
                 let result = match state.seat.judge(asked, now.awake) {
                     _ if failed => Err(No::Disk),
                     Err(no) => Err(no),

@@ -83,6 +83,9 @@ pub(crate) enum Event {
     Ended(usize),
     /// An operator orders the switch.
     Order,
+    /// An operator orders that the engine here serve past the rule of OA-REG-143, and names the engine it
+    /// goes past. Only the supervisor of one of two machines takes it.
+    Past(u8),
     /// An operator closes the session. Only the supervisor of one of two machines takes it.
     Close,
 }
@@ -144,6 +147,8 @@ pub(crate) fn hear_orders(orders: Sender<Event>) {
             let event = match line.trim() {
                 "switch" => Event::Order,
                 "close" => Event::Close,
+                "serve past 1" => Event::Past(1),
+                "serve past 2" => Event::Past(2),
                 _ => continue,
             };
             if orders.send(event).is_err() {
@@ -312,7 +317,7 @@ impl Kept<'_> {
                     }
                 }
                 Ok(Event::Order) => self.order = Some(Instant::now()),
-                Ok(Event::Close) => {}
+                Ok(Event::Close | Event::Past(_)) => {}
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return Err("no engine is heard".into()),
             }

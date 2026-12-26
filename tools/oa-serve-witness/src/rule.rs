@@ -54,7 +54,7 @@ pub fn shown(term: u64) -> String {
 
 /// `YYYY-MM-DDTHH:MM:SSZ` for the seconds since 1970 (the civil calendar by 400-year eras of March
 /// years).
-fn utc(secs: u64) -> String {
+pub fn utc(secs: u64) -> String {
     let (days, of_day) = (secs / 86_400, secs % 86_400);
     let z = days + 719_468;
     let (era, doe) = (z / 146_097, z % 146_097);
