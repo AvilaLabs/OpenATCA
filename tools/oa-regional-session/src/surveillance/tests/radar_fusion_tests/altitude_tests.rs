@@ -621,7 +621,7 @@ fn levels(second: i64) -> Vec<(ObservedTrack, TrafficBlockPolicy)> {
 fn level_frame(s: &mut Surveillance, second: i64) -> (Vec<u32>, Vec<String>) {
     let (tracks, policies): (Vec<_>, Vec<_>) = levels(second).into_iter().unzip();
     s.frames = second as usize;
-    let marks = altitude_deviation_marks(s, &tracks, &policies);
+    let marks = altitude_deviation_marks(s, &tracks, &policies, (0, None));
     let tagged = marks.iter().map(|mark| mark.address).collect();
     (tagged, s.notice_alt.clone())
 }
