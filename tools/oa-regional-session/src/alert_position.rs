@@ -23,7 +23,11 @@ enum Holding {
 
 fn holding(flight: &dif::FlightRecord, held: &[[u8; 8]]) -> Holding {
     let offered = flight.handoff_state != oa_flight::HO_NONE;
-    if flight.doubt & oa_flight::DOUBT_OWNER != 0 || flight.join == dif::JOIN_CODE_UNCONFIRMED {
+    let unconfirmed = matches!(
+        flight.join,
+        dif::JOIN_CODE_UNCONFIRMED | dif::JOIN_ADDRESS_UNCONFIRMED
+    );
+    if flight.doubt & oa_flight::DOUBT_OWNER != 0 || unconfirmed {
         Holding::Unsure
     } else if held.contains(&flight.owner) || (offered && held.contains(&flight.handoff_to)) {
         Holding::Ours
@@ -70,7 +74,17 @@ impl AlertPositions {
             return;
         };
         self.aircraft.clear();
-        let joined = frame.flights.iter().filter(|flight| flight.key != 0);
+        // A plan that only states an aircraft's address says nothing beside one that is its own.
+        let aside = |flight: &dif::FlightRecord| {
+            flight.join == dif::JOIN_ADDRESS_UNCONFIRMED
+                && frame.flights.iter().any(|other| {
+                    other.key == flight.key && other.join != dif::JOIN_ADDRESS_UNCONFIRMED
+                })
+        };
+        let joined = frame
+            .flights
+            .iter()
+            .filter(|flight| flight.key != 0 && !aside(flight));
         self.aircraft
             .extend(joined.map(|flight| (flight.key, holding(flight, held))));
         self.aircraft.sort_unstable_by_key(|(address, _)| *address);
@@ -358,5 +372,22 @@ mod tests {
         assert!(ours(&[others], &[open(3, MINE)]));
         assert!(!ours(&[others], &[open(3, ALSO_MINE)]));
         assert!(!ours(&[others], &[open(4, MINE)]));
+    }
+
+    // A plan that only states an aircraft's address is no doubt about the one that is its own, and
+    // alone it leaves the alert open to every position.
+    // REQ: OA-FLT-090
+    #[test]
+    fn a_plan_only_stating_an_address_says_nothing_beside_the_aircrafts_own() {
+        let own = flight(1, OTHER);
+        let stating = |owner| dif::FlightRecord {
+            join: dif::JOIN_ADDRESS_UNCONFIRMED,
+            ..flight(1, owner)
+        };
+        let alerts = [alert(dif::NET_CONFLICT_ALERT, 1, 0)];
+        let held: &[[u8; 8]] = &[MINE];
+        let both = [own, stating(MINE)];
+        assert_eq!(marked(&both, &alerts, Some(held), &[]), [false]);
+        assert_eq!(marked(&[stating(OTHER)], &alerts, Some(held), &[]), [true]);
     }
 }

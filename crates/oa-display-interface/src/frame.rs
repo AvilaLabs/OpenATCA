@@ -277,12 +277,16 @@ pub struct TrailPoint {
 
 /// `FlightRecord::join`: the plan is not joined to a track.
 pub const JOIN_NONE: u8 = 0;
-/// The plan is joined by the aircraft address.
+/// The plan is the track's by the aircraft address, and the session takes it as that aircraft's.
 pub const JOIN_ADDRESS: u8 = 1;
 /// The plan is joined by an assigned beacon code the position check confirmed.
 pub const JOIN_CODE_CONFIRMED: u8 = 2;
 /// The plan is joined by an assigned beacon code not yet confirmed.
 pub const JOIN_CODE_UNCONFIRMED: u8 = 3;
+/// The plan states the address of the track the key names, and the session does not take it as that
+/// aircraft's (proposed, another callsign, not fresh, or several plans): a display must not draw it
+/// as the aircraft's.
+pub const JOIN_ADDRESS_UNCONFIRMED: u8 = 4;
 
 /// `FlightRecord::altitude` value when no altitude is stated.
 pub const NO_ALTITUDE: i32 = i32::MIN;

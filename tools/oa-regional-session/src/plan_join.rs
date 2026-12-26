@@ -14,7 +14,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::flight::FlightDriver;
+use oa_flight::{Claimants, Flight};
+
+use crate::flight::{
+    plan_view_live, FlightDriver, FlightViewResult, FlightViewStatus, SharedFlightView,
+};
 
 /// How old the last report of a track's code may be, at a frame, for it to count as what the
 /// aircraft reports now: three scans of 12 s, the age a code may have to count in the radar
@@ -77,18 +81,92 @@ pub struct LivePlan {
     pub address: u32,
     /// The assigned beacon code; 0 when none.
     pub code: u16,
+    /// Active or departed in the facility; a plan not under way is proposed.
+    pub underway: bool,
 }
 
 /// What one track is joined to. 12 bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TrackJoin {
     pub key: u32,
-    /// The one live plan that states the track's address, or [`NO_SLOT`].
+    /// The plan the track's address names (OA-FLT-090), or [`NO_SLOT`].
     pub by_address: u32,
     /// The plan the track's code joins it to, or [`NO_SLOT`].
     pub by_code: u32,
-    /// How many live plans state the address (a second makes the address join none).
+    /// How many live plans state the address, in any live state.
     pub address_claims: u8,
+}
+
+impl TrackJoin {
+    /// Whether several plans state the address and none of them is the one it names.
+    pub fn open(&self) -> bool {
+        self.address_claims > 1 && self.by_address == NO_SLOT
+    }
+}
+
+/// The plan the track's address names among those that state it (OA-FLT-090): the one under way,
+/// whatever is proposed beside it; with none under way the only one, when the track reports now the
+/// discrete code that plan was assigned.
+fn address_plan(plans: &[LivePlan], track: &TrackCode) -> u32 {
+    let mut under = plans.iter().filter(|plan| plan.underway);
+    match (under.next(), under.next(), plans) {
+        (Some(plan), None, _) => plan.slot,
+        (None, _, [only])
+            if track.state == CodeState::Current
+                && track.code == only.code
+                && oa_flight::code_is_discrete(only.code) =>
+        {
+            only.slot
+        }
+        _ => NO_SLOT,
+    }
+}
+
+/// Whether the facility holds the flight under way: its plan view is active or departed.
+pub(crate) fn underway(flight: &Flight, centre: &[u8; 4]) -> bool {
+    oa_flight::view_of(flight, centre)
+        .is_some_and(|view| matches!(view.state, oa_flight::ST_ACTIVE | oa_flight::ST_DEPARTED))
+}
+
+/// How many of the claimants of an address decide which plan it names, `claimed` keeping them:
+/// those under way when any is, as a proposed plan beside them does not count (OA-FLT-090), else
+/// as [`Claimants::deciding`] says.
+pub(crate) fn deciding_claimants(
+    claimed: &mut Vec<Flight>,
+    found: Claimants,
+    centre: &[u8; 4],
+) -> usize {
+    if !claimed.iter().any(|flight| underway(flight, centre)) {
+        return found.deciding();
+    }
+    claimed.retain(|flight| underway(flight, centre));
+    claimed.len()
+}
+
+/// Fills `out`, emptied first, with the plans the facility (the plan views of `centre`) holds live,
+/// in table order: each one's place, its ICAO address (0 when none or anonymous) and its assigned
+/// beacon code (0 when none). One walk of the table; nothing is counted. `out` is the caller's
+/// reserved buffer (OA-FLT-083).
+fn live_plans_into(driver: &FlightDriver, centre: [u8; 4], out: &mut Vec<LivePlan>) {
+    out.clear();
+    for (slot, flight) in driver.table.flights.iter().enumerate() {
+        if flight.key.kind == oa_flight::KEY_FREE || !plan_view_live(flight, &centre) {
+            continue;
+        }
+        let Ok(slot) = u32::try_from(slot) else {
+            break;
+        };
+        out.push(LivePlan {
+            slot,
+            address: if flight.address <= ICAO_ADDRESS_MAX {
+                flight.address
+            } else {
+                0
+            },
+            code: flight.beacon,
+            underway: underway(flight, &centre),
+        });
+    }
 }
 
 /// A join made by code: kept between frames so that its end can be counted.
@@ -274,6 +352,24 @@ impl PlanJoin {
             .is_some_and(|row| row.address_claims > 0 || row.by_code != NO_SLOT)
     }
 
+    /// Whether a flight view found by address keeps a code join's plan off the track: it does,
+    /// but for a proposed plan the join does not take as the address's (OA-FLT-090).
+    pub(crate) fn address_holds(
+        &self,
+        address: u32,
+        result: &FlightViewResult,
+        views: &[SharedFlightView],
+    ) -> bool {
+        let proposed = views
+            .first()
+            .is_some_and(|view| view.plan_state == oa_flight::ST_PROPOSED);
+        result.status == FlightViewStatus::Found
+            && !(proposed
+                && self
+                    .row(address)
+                    .is_some_and(|row| row.by_address == NO_SLOT))
+    }
+
     /// The plan the track is joined to, by address first: its place in the flight table.
     pub fn plan_of(&self, key: u32) -> Option<u32> {
         let row = self.row(key)?;
@@ -302,7 +398,7 @@ impl PlanJoin {
         mut tally: Option<&mut JoinTally>,
     ) -> JoinFrame {
         let mut f = JoinFrame::default();
-        crate::flight::live_plans_into(driver, centre, &mut self.plans);
+        live_plans_into(driver, centre, &mut self.plans);
         self.tracks.sort_unstable_by_key(|t| t.key);
         f.plans_live = count(self.plans.len());
         f.tracks = count(self.tracks.len());
@@ -343,10 +439,7 @@ impl PlanJoin {
                 )
             };
             let claims = end - first;
-            let by_address = match (claims, self.plans.get(first)) {
-                (1, Some(plan)) => plan.slot,
-                _ => NO_SLOT,
-            };
+            let by_address = address_plan(self.plans.get(first..end).unwrap_or_default(), t);
             self.rows.push(TrackJoin {
                 key: t.key,
                 by_address,

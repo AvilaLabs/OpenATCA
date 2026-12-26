@@ -662,11 +662,11 @@ wording therefore stay ours, and a source found in one of those documents replac
   - **Current.** A track reports a code only if it was given within `ADOPT_CODE_AGE_NS` (36 s, three scans of 12 s, the age
     the radar fusion already takes a code to be current) of the cutoff, and only if the sources agree: a code older than
     that, in the future, or held as at odds between two sources at one time is no report. Ours, the bound as the fusion's.
-  - **Address wins.** A track whose address exactly one live plan states is joined to that plan by the address, and a code
+  - **Address wins.** A track whose address names a plan (OA-FLT-090) is joined to it by the address, and a code
     join to another plan for that track is refused and counted as a conflict. A plan whose own address names a live track
     is joined only to that track: a code that picks another track for it is a disagreement, refused and counted as a
     conflict, and the plan's address track stands. A plan whose address names no live track may join by code, and counts
-    as one the address cannot check. A track whose address several plans state has no address join and may join by code.
+    as one the address cannot check. A track whose address names no plan has no address join and may join by code.
     The conflict alert and the other products ask one question, whether the track has a joined plan: an address stated by
     one or several live plans, or a code join. Ours.
   - **Ending.** A code join ends at the first cutoff at which any reason of it is gone: the track reports another code or
@@ -896,3 +896,21 @@ wording therefore stay ours, and a source found in one of those documents replac
   - **Memory and work.** One row of about 80 bytes a hold. One pass over the tracks a cutoff, and for each held one a trajectory.
   - **Tests.** `hold_fix_time_tests.rs`; `hold_watch_tests.rs`; `runtime/hold_entries_tests.rs`; `tests/operator_holds.rs`
     (`a_hold_with_no_efc_is_told_of_from_five_minutes_before_the_fix_until_the_efc_is_entered`).
+- **OA-FLT-090** A plan that is only proposed does not take an aircraft from the plan it is flying (row w5-03).
+  - **Which plan the address names.** Of the live plans that state an address, the active and departed ones decide when
+    there is any, and proposed ones beside them do not count: one of them is the track's, two or more leave it open. With
+    none under way, a proposed plan is named only when it is the only plan at the address and the track reports, now, the
+    discrete code that plan was assigned; a departure clearance gives the code, so the aircraft about to fly the plan
+    reports it. Otherwise the proposed plan takes no address join, refuses or hides no other plan's code join, and is no
+    other flight for a tag. Ours.
+  - **Where.** The join of the cutoff, the flight view of an address (so the block, commands by callsign and the
+    emergency marks and point-outs of the flying plan) and the tags. A point-out of a plan under way counts the plans
+    under way at its address.
+  - **A plan held.** Whether an aircraft has a plan does not change: every live plan that states its address counts, so
+    no conflict alert is lost (OA-FLT-083).
+  - **The interface.** The join by address is given only for the plan the engine draws on the track. A plan that states
+    the track's address and is not that one is given as unconfirmed (`JOIN_ADDRESS_UNCONFIRMED`), with the key; the
+    alert position takes it as doubt only when the aircraft has no other plan.
+  - **Limits.** A proposed plan with no assigned code, or with a code that is not discrete, is drawn on no aircraft
+    until the feed calls it active.
+  - **Tests.** `plan_join_tests.rs`, `runtime/transaction_tests/beacon_join_tests.rs`, `alert_position.rs`.

@@ -2,6 +2,7 @@
 //! Shell (RULESET B1, B3, B7): timestamps and event identity are checked here; state transitions,
 //! stamps, refusal counts and conflicts belong to `oa-flight`.
 
+use crate::plan_join::{deciding_claimants, underway};
 use oa_flight::{
     flight_get, flight_is_live, flights_apply, flights_claiming_address, flights_len, flights_new,
     flights_sharing_tfms, key_gufi, op_new, Alt, Flight, FlightConfig, FlightTable, Outcome, Stamp,
@@ -597,7 +598,7 @@ pub fn flight_pointouts(driver: &FlightDriver) -> &oa_flight::PointOutBook {
 
 /// What the flight of a point-out is now, for ending the point-outs it no longer fits: its owner,
 /// handoff state, plan, address, and how many flights claim that address: of a flying flight the
-/// claimants that decide ([`oa_flight::Claimants::deciding`]), of one not flying every claimant,
+/// claimants that decide ([`deciding_claimants`], a proposed one beside one under way aside),
 /// so that its mark is not put on the block of one that flies. A read: no query is counted. `None` when the flight is not in the table or holds no view for the centre.
 pub(crate) fn flight_pointout_ground(
     driver: &FlightDriver,
@@ -606,7 +607,7 @@ pub(crate) fn flight_pointout_ground(
     let flight = flight_get(&driver.table, &key_gufi(subject.gufi))?;
     let view = view_for_flight(&flight, subject.centre)?;
     let mut claimed = Vec::new();
-    let claimants =
+    let found =
         flights_claiming_address(&driver.table, view.address, &mut claimed, driver.capacity);
     Some((
         oa_flight::PoBasis {
@@ -615,10 +616,12 @@ pub(crate) fn flight_pointout_ground(
             plan_id: view.plan_id,
             address: view.address,
         },
-        if oa_flight::flight_is_flying(&flight) {
-            claimants.deciding()
+        if underway(&flight, &subject.centre) {
+            deciding_claimants(&mut claimed, found, &subject.centre)
+        } else if oa_flight::flight_is_flying(&flight) {
+            found.deciding()
         } else {
-            claimants.total
+            found.total
         },
     ))
 }
@@ -1352,7 +1355,7 @@ pub fn flight_views_for_address(
     let mut claimed = Vec::new();
     let claimant_info =
         flights_claiming_address(&driver.table, address, &mut claimed, driver.capacity);
-    let claimants = claimant_info.deciding();
+    let claimants = deciding_claimants(&mut claimed, claimant_info, &centre);
     if claimants == 0 {
         driver.stats.unknown_flight_queries = driver.stats.unknown_flight_queries.saturating_add(1);
         return view_result(FlightViewStatus::UnknownFlight, 0, 0);
@@ -1457,42 +1460,13 @@ pub fn claimed_addresses(driver: &FlightDriver, out: &mut Vec<u32>) {
 
 /// Whether a plan view is one the facility holds live: proposed, active or departed. A dropped,
 /// completed or cancelled plan holds nothing (OA-FLT-083).
-fn plan_view_live(flight: &Flight, centre: &[u8; 4]) -> bool {
+pub(crate) fn plan_view_live(flight: &Flight, centre: &[u8; 4]) -> bool {
     oa_flight::view_of(flight, centre).is_some_and(|view| {
         matches!(
             view.state,
             oa_flight::ST_PROPOSED | oa_flight::ST_ACTIVE | oa_flight::ST_DEPARTED
         )
     })
-}
-
-/// Fills `out`, emptied first, with the plans the facility (the plan views of `centre`) holds live,
-/// in table order: each one's place, its ICAO address (0 when none or anonymous) and its assigned
-/// beacon code (0 when none). One walk of the table; nothing is counted. `out` is the caller's
-/// reserved buffer (OA-FLT-083).
-pub(crate) fn live_plans_into(
-    driver: &FlightDriver,
-    centre: [u8; 4],
-    out: &mut Vec<crate::plan_join::LivePlan>,
-) {
-    out.clear();
-    for (slot, flight) in driver.table.flights.iter().enumerate() {
-        if flight.key.kind == oa_flight::KEY_FREE || !plan_view_live(flight, &centre) {
-            continue;
-        }
-        let Ok(slot) = u32::try_from(slot) else {
-            break;
-        };
-        out.push(crate::plan_join::LivePlan {
-            slot,
-            address: if flight.address <= ICAO_ADDRESS_MAX {
-                flight.address
-            } else {
-                0
-            },
-            code: flight.beacon,
-        });
-    }
 }
 
 /// The view at `centre` of the flight at a table place, when the place still holds the plan of

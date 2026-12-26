@@ -2,7 +2,8 @@
 //! The join of flight plans to tracks by address and by assigned beacon code (OA-FLT-083).
 
 use crate::flight::{
-    flight_apply_event, flight_driver_new_bounded, FlightDriver, FlightDriverConfig,
+    flight_apply_event, flight_driver_new_bounded, flight_views_for_address, FlightDriver,
+    FlightDriverConfig, FlightViewStatus,
 };
 use crate::input::{EventKind, FlightOperation, Identity, NormalizedEvent, SourceKind};
 use crate::plan_join::{CodeState, JoinFrame, JoinTally, PlanJoin, TrackCode, LIST_MAX, NO_SLOT};
@@ -67,9 +68,14 @@ impl Plans {
 
     /// An active plan of flight `gufi`, with the address and the code it states, if any.
     fn plan(&mut self, gufi: u128, address: Option<u32>, code: Option<u16>) {
+        self.plan_in(2, gufi, address, code);
+    }
+
+    /// As [`Self::plan`] with the plan's status: 1 proposed, 2 active.
+    fn plan_in(&mut self, status: u8, gufi: u128, address: Option<u32>, code: Option<u16>) {
         let mut plan_id = *b"PLAN00000000";
         plan_id[4..].copy_from_slice(format!("{gufi:08}").as_bytes());
-        self.apply(gufi, 0, FlightOperation::SetPlan { plan_id, status: 2 });
+        self.apply(gufi, 0, FlightOperation::SetPlan { plan_id, status });
         if let Some(address) = address {
             self.apply(gufi, address, FlightOperation::SetAddress);
         }
@@ -593,4 +599,68 @@ fn a_plan_opened_again_after_another_took_its_address_and_code_is_on_no_aircraft
     assert_eq!((f.by_address, f.by_code, f.by_both), (0, 0, 0));
     assert_eq!(j.row(A).unwrap().address_claims, 2);
     assert_eq!(j.plan_of(A), None);
+}
+
+// Derivation: flight 1 is active, states no address and holds 4123; flight 2 is its next leg,
+// proposed, at the address of the track that reports 4123. Flight 2 takes no address join, so the
+// code join of flight 1 is not refused; the track is still one with a plan. Were the proposed plan
+// joined by the address, the code join would be a conflict and flight 2 the track's.
+// REQ: OA-FLT-090
+#[test]
+fn a_proposed_next_leg_does_not_keep_the_flying_plans_code_join_off_the_track() {
+    let mut plans = Plans::new();
+    plans.plan(1, None, Some(CODE));
+    plans.plan_in(1, 2, Some(A), None);
+    let mut j = join();
+    let f = frame(&mut j, &plans, &[track(A, CODE)], None);
+    assert_eq!((f.by_address, f.by_code, f.conflicts), (0, 1, 0));
+    let row = j.row(A).unwrap();
+    assert_eq!((row.by_address, row.by_code), (NO_SLOT, plans.slot_of(1)));
+}
+
+// Derivation: an active plan and a proposed one state one address. The active one is the track's;
+// two active ones stay open, as two proposed ones do.
+// REQ: OA-FLT-090
+#[test]
+fn a_proposed_plan_beside_one_under_way_does_not_count() {
+    let mut plans = Plans::new();
+    plans.plan(1, Some(A), None);
+    plans.plan_in(1, 2, Some(A), None);
+    plans.plan_in(1, 3, Some(B), None);
+    plans.plan_in(1, 4, Some(B), None);
+    let mut j = join();
+    frame(&mut j, &plans, &[silent(A), silent(B)], None);
+    assert_eq!(j.row(A).unwrap().by_address, plans.slot_of(1));
+    assert!(!j.row(A).unwrap().open());
+    assert_eq!(j.row(B).unwrap().by_address, NO_SLOT);
+    assert!(j.row(B).unwrap().open());
+    let mut views = Vec::with_capacity(16);
+    let found = flight_views_for_address(&mut plans.d, A, CENTRE, i64::MAX, &mut views);
+    assert_eq!(
+        (found.status, found.claimants, views.len()),
+        (FlightViewStatus::Found, 1, 1)
+    );
+    assert_eq!(views[0].gufi, 1);
+}
+
+// Derivation: a proposed plan alone at its address. A track that reports no code, another code or
+// the plan's code long ago is not joined to it by the address, and is still a track with a plan
+// for the conflict alert. One that reports the plan's code now is.
+// REQ: OA-FLT-090
+#[test]
+fn a_proposed_plan_alone_joins_by_address_only_under_its_assigned_code() {
+    let mut plans = Plans::new();
+    plans.plan_in(1, 1, Some(A), Some(CODE));
+    let mut j = join();
+    let stale = TrackCode {
+        state: CodeState::Stale,
+        ..track(A, CODE)
+    };
+    for said in [silent(A), track(A, 0o2222), stale] {
+        frame(&mut j, &plans, &[said], None);
+        assert_eq!(j.row(A).unwrap().by_address, NO_SLOT, "{said:?}");
+        assert!(j.joined(A));
+    }
+    frame(&mut j, &plans, &[track(A, CODE)], None);
+    assert_eq!(j.row(A).unwrap().by_address, plans.slot_of(1));
 }

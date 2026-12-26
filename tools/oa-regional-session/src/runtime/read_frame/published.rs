@@ -4,23 +4,39 @@
 use oa_display_interface as dif;
 
 use super::{frame_links, RegionalRuntime};
-use crate::flight::SharedFlightView;
+use crate::flight::{plan_gufi, SharedFlightView};
 use crate::plan_join::NO_SLOT;
 
-/// How the plan of `view` is joined to a track, and the track's key: by the address the plan
-/// states, by its assigned beacon code with the position check confirming it, or by the code
-/// with the check not (yet) confirming it. None joined has no key.
+/// How the plan of `view` is joined to a track, and the track's key. By the address: only the
+/// plan the session takes as that track's (the frame's corroborated plan); a plan whose address
+/// names a track and is not that one is unconfirmed. Else by its assigned beacon code, with the
+/// position check confirming it or not (yet). None joined has no key.
 pub(crate) fn join_of(rt: &RegionalRuntime, view: &SharedFlightView) -> (u8, u32) {
     let Some(buffers) = rt.frame_buffers.as_ref() else {
         return (dif::JOIN_NONE, 0);
     };
-    if view.address != 0 {
-        let by_address = buffers
+    let named = (view.address != 0)
+        .then(|| buffers.join.row(view.address))
+        .flatten();
+    if let Some(row) = named {
+        let drawn =
+            frame_links(buffers).any(|link| link.key == view.address && link.gufi == view.gufi);
+        let by_address =
+            row.by_address != NO_SLOT && plan_gufi(&rt.flights, row.by_address) == Some(view.gufi);
+        let by_code = buffers
             .join
-            .row(view.address)
-            .is_some_and(|row| row.address_claims == 1 && row.by_address != NO_SLOT);
-        if by_address {
+            .code_joins()
+            .iter()
+            .any(|join| join.gufi == view.gufi);
+        if drawn && (by_address || !by_code) {
             return (dif::JOIN_ADDRESS, view.address);
+        }
+        let live = matches!(
+            view.plan_state,
+            oa_flight::ST_PROPOSED | oa_flight::ST_ACTIVE | oa_flight::ST_DEPARTED
+        );
+        if !drawn && live {
+            return (dif::JOIN_ADDRESS_UNCONFIRMED, view.address);
         }
     }
     match buffers

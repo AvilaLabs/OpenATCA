@@ -4740,7 +4740,7 @@ fn refuse_joins_over_tags(runtime: &mut RegionalRuntime, join: &crate::plan_join
             .into_iter()
             .filter(|slot| *slot != crate::plan_join::NO_SLOT)
             .any(|slot| flight::plan_gufi(&runtime.flights, slot).is_some_and(|g| g != gufi));
-        refused += u32::from(names_other || row.address_claims > 1);
+        refused += u32::from(names_other || row.open());
     }
     for _ in 0..refused {
         surveillance::surveillance_control_mut(&mut runtime.surveillance).note_join_refused();
@@ -4806,7 +4806,7 @@ fn tag_facts(runtime: &RegionalRuntime, key: u32, gufi: u128) -> crate::track_co
                 }
             }
         }
-        facts.target_other |= row.address_claims > 1;
+        facts.target_other |= row.open();
     }
     for row in buffers.join.rows().iter().filter(|row| row.key != key) {
         if [row.by_address, row.by_code]
@@ -6408,7 +6408,7 @@ fn execute(
                     },
                     observed,
                 )
-                .filter(|_| !unassociated && result.status != FlightViewStatus::Found)
+                .filter(|_| !unassociated && !join.address_holds(observed.address, &result, &views))
             };
             let by_code = code_view.is_some();
             let result = if by_code {

@@ -27,17 +27,20 @@ fn plan_batch() -> ReceiptBatch {
 }
 
 /// A cutoff `at_s` seconds on: two reports of the aircraft, carrying `squawk` when given.
-fn batch(at_s: i64, squawk: Option<&str>) -> ReceiptBatch {
+fn batch(at_s: i64, squawk: Option<&str>, callsign: Option<&str>) -> ReceiptBatch {
     let receipt_ns = BASE + at_s * SEC;
     let squawk = squawk
         .map(|code| format!("\tSQUAWK\t{code}"))
+        .unwrap_or_default();
+    let callsign = callsign
+        .map(|name| format!("\tCALLSIGN\t{name}"))
         .unwrap_or_default();
     let events = [receipt_ns - SEC, receipt_ns]
         .into_iter()
         .enumerate()
         .map(|(n, source_ns)| {
             let line = format!(
-                "v1\t{receipt_ns}\t{source_ns}\t{}\tSURVEILLANCE\t00000000000000000000000000000000\t{AIRCRAFT:06x}\tZAU\tPOS\t410000000\t-870000000\t10000\t0\t0\t0\tACCURACY\t10000\t2000\t0\tOK{squawk}",
+                "v1\t{receipt_ns}\t{source_ns}\t{}\tSURVEILLANCE\t00000000000000000000000000000000\t{AIRCRAFT:06x}\tZAU\tPOS\t410000000\t-870000000\t10000\t0\t0\t0{callsign}\tACCURACY\t10000\t2000\t0\tOK{squawk}",
                 100 + at_s * 2 + i64::try_from(n).unwrap()
             );
             parse_event_line(&line).expect("position line")
@@ -56,12 +59,12 @@ fn batch(at_s: i64, squawk: Option<&str>) -> ReceiptBatch {
 fn scenario() -> Vec<ReceiptBatch> {
     vec![
         plan_batch(),
-        batch(2, Some("4123")),
-        batch(4, Some("5555")),
-        batch(6, Some("4123")),
-        batch(8, Some("4123")),
-        batch(30, None),
-        batch(50, None),
+        batch(2, Some("4123"), None),
+        batch(4, Some("5555"), None),
+        batch(6, Some("4123"), None),
+        batch(8, Some("4123"), None),
+        batch(30, None, None),
+        batch(50, None, None),
     ]
 }
 
@@ -261,4 +264,77 @@ fn the_presentation_frame_carries_the_join_kind_and_the_held_code() {
     let stale = seen.last().unwrap().0.unwrap();
     assert_eq!(stale.0, 0o4123);
     assert_eq!(stale.1, oa_display_interface::BEACON_STALE);
+}
+
+/// The flight events of a plan at the aircraft's address: its status (1 proposed, 2 active), and
+/// its callsign when one is given.
+fn addressed(gufi: u128, status: u8, callsign: Option<&str>) -> Vec<String> {
+    let head =
+        format!("v1\t{BASE}\t{BASE}\t{gufi}\tFLIGHT\t{gufi:032x}\t{AIRCRAFT:06x}\tZAU\tFLIGHT");
+    let mut lines = vec![
+        format!("{head}\tPLAN\tPLAN{gufi:08}\t{status}"),
+        format!("{head}\tADDRESS"),
+    ];
+    lines.extend(callsign.map(|name| format!("{head}\tIDENTITY\t{name}\tKORD\tKLGA")));
+    lines
+}
+
+/// The join the frame gives for the flight of `gufi` after the plans and two cutoffs of the
+/// aircraft, which broadcasts `callsign` and squawks 4123.
+fn join_given(lines: &[String], callsign: &str, gufi: u128) -> (u8, u32) {
+    let mut runtime = runtime_with_centre(*b"ZAU\0");
+    let plans = ReceiptBatch {
+        events: lines
+            .iter()
+            .map(|line| parse_event_line(line).expect("plan line"))
+            .collect(),
+        ..plan_batch()
+    };
+    regional_step(&mut runtime, &plans).expect("plans");
+    for at in [2, 4] {
+        regional_step(&mut runtime, &batch(at, Some("4123"), Some(callsign))).expect("cutoff");
+    }
+    let frame = runtime.presentation_frame().expect("a frame");
+    let flight = frame
+        .flights
+        .iter()
+        .find(|f| f.gufi == gufi.to_be_bytes())
+        .expect("the flight is in the frame");
+    (flight.join, flight.key)
+}
+
+// Derivation: an active plan states the aircraft's address. Under the plan's callsign it is the
+// aircraft's; under another one the block does not draw it, and the frame says unconfirmed.
+// REQ: OA-FLT-090, OA-DIF-005
+#[test]
+fn a_plan_whose_aircraft_broadcasts_another_name_is_not_given_as_joined() {
+    let lines = addressed(1, 2, Some("AAL1"));
+    let joined = (oa_display_interface::JOIN_ADDRESS, AIRCRAFT);
+    let unconfirmed = (oa_display_interface::JOIN_ADDRESS_UNCONFIRMED, AIRCRAFT);
+    assert_eq!(join_given(&lines, "AAL1", 1), joined);
+    assert_eq!(join_given(&lines, "UAL2", 1), unconfirmed);
+}
+
+// Derivation: the active plan holds 4123 and states no address; its next leg is proposed at the
+// aircraft's address. The frame gives the active one by its code and the next leg as unconfirmed.
+// REQ: OA-FLT-090, OA-DIF-005
+#[test]
+fn a_next_leg_is_not_given_as_the_aircraft_that_flies_the_leg_before_it() {
+    let gufi = 2;
+    let mut lines = vec![
+        format!("v1\t{BASE}\t{BASE}\t1\tFLIGHT\t{GUFI:032x}\t000000\tZAU\tFLIGHT\tPLAN\tPLAN00000007\t2"),
+        format!("v1\t{BASE}\t{BASE}\t2\tFLIGHT\t{GUFI:032x}\t000000\tZAU\tFLIGHT\tBEACON\t4123"),
+    ];
+    lines.extend(addressed(gufi, 1, None));
+    let (join, key) = join_given(&lines, "AAL1", GUFI);
+    assert!(
+        join == oa_display_interface::JOIN_CODE_CONFIRMED
+            || join == oa_display_interface::JOIN_CODE_UNCONFIRMED,
+        "{join}"
+    );
+    assert_eq!(key, AIRCRAFT);
+    assert_eq!(
+        join_given(&lines, "AAL1", gufi),
+        (oa_display_interface::JOIN_ADDRESS_UNCONFIRMED, AIRCRAFT)
+    );
 }
