@@ -17,6 +17,7 @@ use oa_fresh_day::feeds::{
 };
 use oa_fresh_day::grade::Own;
 use oa_fresh_day::judges;
+use oa_fresh_day::own_path::judge_paths;
 use oa_fresh_day::shadow::{
     compare_flight_data, compare_handoffs, compare_tracks, compare_with_stars, hole,
     ours_in_reference, parse_flights, samples, Cover, RefFlags, Report, Table, WARMUP_S,
@@ -342,6 +343,7 @@ fn compare_sfdps(
             &RefFlags::default(),
             report,
         );
+        judge_paths(&positions, frames, adsb, report);
         compare_flight_data(eram, table, report);
         compare_handoffs(eram, table, report);
         if let Some((gufi_of, clash)) = gufis.as_ref().filter(|_| !stars.is_empty()) {
@@ -476,6 +478,7 @@ fn run(a: &Args, at: usize, feeds: &mut Option<Feeds>) -> Result<(), String> {
             &flags,
             &mut report,
         );
+        judge_paths(&records, &frames, adsb, &mut report);
         let mut ours = samples(&frames);
         ours.retain(|s| s.time_ms >= warm_ms);
         ours_in_reference(&ours, &tracks, adsb, &cover, &mut report);

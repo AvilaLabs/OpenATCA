@@ -17,6 +17,7 @@ pub mod day_compare;
 pub mod feeds;
 pub mod grade;
 pub mod judges;
+pub mod own_path;
 pub mod shadow;
 mod shadow_lost;
 mod shadow_unfed;
