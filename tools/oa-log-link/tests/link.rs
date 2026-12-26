@@ -24,7 +24,7 @@ use oa_regional_session::operator::ENTRY_AUDIT_FILE;
 use oa_regional_session::runtime::{regional_adaptation_sha256, RegionalRuntime};
 use oa_regional_session::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
 use oa_regional_session::scale_run::{centre_for, new_runtime, profile_for};
-use oa_regional_session::standby::{stand_by, stand_by_from_state, Own};
+use oa_regional_session::standby::{ordered_path, stand_by, stand_by_from_state, Own};
 use oa_regional_session::weather::store_of;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
@@ -425,6 +425,7 @@ fn the_names_sent_are_the_session_s_own() {
         Some(Name::Evidence(2))
     );
     assert_eq!(of(durable_path(log)), Some(Name::Mark(".durable")));
+    assert_eq!(of(ordered_path(log)), Some(Name::Mark(".ordered")));
     assert_eq!(of(stop_path(log)), Some(Name::Mark(".stopped")));
     assert_eq!(of(successor_path(log)), Some(Name::Mark(names::SUCCESSOR)));
     assert_eq!(of(panic_path(log)), Some(Name::Mark(".panic")));
@@ -625,6 +626,103 @@ fn a_copy_that_differs_or_is_whole_is_refused_by_name_and_not_touched() {
     }
 }
 
+// Derivation: the folder of a live log is copied byte for byte into another, which is what a log of another
+// life looks like at its most alike: same name, same bytes. Its sender is refused, the copy is as it was,
+// and the keeper ends, so that whoever runs it gives the next one a new folder. A sender of the first
+// folder is taken again.
+// REQ: OA-REG-151
+#[test]
+fn the_log_of_another_life_is_refused_however_alike_and_the_keeper_ends() {
+    let dir = Fresh::new("lives");
+    let mut live = Live::new(&dir, 30, None);
+    live.log.sync_beside_step();
+    (1..=5).for_each(|_| live.step());
+    let mut keeping = keeper(&dir);
+    {
+        let _sender = sender(&dir, "keep.sock");
+        same(&dir);
+    }
+    let other = Fresh::new("lives-again");
+    std::fs::create_dir_all(other.at("live")).unwrap();
+    for (path, bytes) in sent_files(&dir.at("live")) {
+        let to = other.at("live").join(path);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, bytes).unwrap();
+    }
+    let held = || (names_of(&dir.at("copy")), sent_files(&dir.at("copy")));
+    let before = held();
+    {
+        let _sender = sender(&dir, "keep.sock");
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(
+            keeping.0.try_wait().unwrap().is_none(),
+            "the same life again"
+        );
+    }
+    let mut second = program("send", &other.at("live"), &dir.at("keep.sock"));
+    let mut second = Running(second.stderr(Stdio::piped()).spawn().unwrap());
+    wait_for("the keeper to end", || {
+        keeping.0.try_wait().unwrap().is_some()
+    });
+    let mut said = [0; 512];
+    let read = second.0.stderr.take().unwrap().read(&mut said).unwrap();
+    let said = String::from_utf8_lossy(&said[..read]);
+    assert!(said.contains("another life of this log"), "{said}");
+    assert_eq!(held(), before);
+}
+
+// Derivation: the sockets of a keeper and of a sender are removed, as a supervisor does that goes on
+// without them. Both end, and another pair listens at the same names.
+// REQ: OA-REG-151
+#[test]
+fn a_keeper_and_a_sender_whose_socket_is_taken_from_them_end() {
+    let dir = Fresh::new("left");
+    let mut live = Live::new(&dir, 30, None);
+    live.log.sync_beside_step();
+    live.step();
+    let (mut keeping, mut sending) = (keeper(&dir), sender(&dir, "keep.sock"));
+    same(&dir);
+    for socket in ["keep.sock", "keep.sock.answers"] {
+        std::fs::remove_file(dir.at(socket)).unwrap();
+    }
+    wait_for("both to end", || {
+        let ended = |running: &mut Running| running.0.try_wait().unwrap().is_some();
+        ended(&mut keeping) && ended(&mut sending)
+    });
+    let (_keeper, _sender) = (keeper(&dir), sender(&dir, "keep.sock"));
+    live.step();
+    same(&dir);
+}
+
+// Derivation: a sender says hello and sends a chain, as one does before any file of the log, and dies. The
+// sender of another life is refused and the keeper ends, as for a log.
+// REQ: OA-REG-151
+#[test]
+fn a_copy_that_has_only_a_chain_is_of_one_life_already() {
+    let dir = Fresh::new("chain");
+    let mut keeping = keeper(&dir);
+    let mut first = greeted(&dir);
+    let chain = Message::Data {
+        name: "entry-audit.log".into(),
+        offset: 0,
+        bytes: b"a chain".to_vec(),
+    };
+    chain.send(&mut first).unwrap();
+    wait_for("the chain", || {
+        dir.at("copy").join("entry-audit.log").exists()
+    });
+    drop(first);
+    // A keeper that still has the connection before closes a new one, so the other is heard when it has not.
+    wait_for("the keeper to end", || {
+        if let Ok(mut other) = UnixStream::connect(dir.at("keep.sock")) {
+            other.set_read_timeout(Some(LIMIT)).unwrap();
+            let _ = Message::Hello(LOG.into(), [2; 16]).send(&mut other);
+            let _ = Message::read(&mut other);
+        }
+        keeping.0.try_wait().unwrap().is_some()
+    });
+}
+
 /// A connection to the keeper that has said hello and has all it has to say.
 fn greeted(dir: &Fresh) -> UnixStream {
     let mut greeted = None;
@@ -632,7 +730,7 @@ fn greeted(dir: &Fresh) -> UnixStream {
         let mut stream = UnixStream::connect(dir.at("keep.sock")).unwrap();
         stream.set_read_timeout(Some(LIMIT)).unwrap();
         // A keeper that still has the connection before closes this one.
-        let _ = Message::Hello(LOG.into()).send(&mut stream);
+        let _ = Message::Hello(LOG.into(), [1; 16]).send(&mut stream);
         loop {
             match Message::read(&mut stream) {
                 Ok(Message::Have { .. }) => {}
@@ -688,7 +786,7 @@ fn a_peer_that_says_what_it_may_not_is_refused_and_the_keeper_goes_on() {
     second.set_read_timeout(Some(LIMIT)).unwrap();
     assert!(refusal(&mut second).contains("connected already"));
     drop(first);
-    let marks = [format!("{LOG}.copy"), format!("{LOG}.lock")];
+    let marks = [".copy", ".life", ".lock"].map(|end| format!("{LOG}{end}"));
     assert_eq!(names_of(&dir.at("copy")), marks);
     let mut live = Live::new(&dir, 30, None);
     (1..=3).for_each(|_| live.step());

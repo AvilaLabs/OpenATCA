@@ -3,13 +3,12 @@
 //! seat says at that moment that it may serve. Shell (B1, B3, B7).
 
 use oa_regional_session::commands::read_stamp;
-use oa_regional_session::standby::leave_unmarked;
-use oa_regional_session::standby::Seat;
+use oa_regional_session::standby::{leave_unmarked, mark_served, Seat};
 use oa_serve_witness::chair::Chair;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 /// The status of a process that was not to serve: it had no right to, or lost it.
@@ -28,6 +27,8 @@ pub(crate) struct Seated<'a> {
     pub(crate) switch: &'a AtomicBool,
     /// It has said that the right is lost.
     said: Arc<AtomicBool>,
+    /// Whether the mark that it has come to serve was made, once it was tried.
+    marked: OnceLock<bool>,
 }
 
 /// Says once that the right to serve is lost, and when: at that moment, whatever the session is doing.
@@ -41,19 +42,28 @@ fn say_stopped(said: &AtomicBool) {
     }
 }
 
-/// Takes the seat that `given` says, as `--seat` has it.
-pub(crate) fn open(given: &str) -> Result<Arc<Chair>, String> {
+/// The folder, engine and two sockets of `--seat`.
+pub(crate) fn parts(given: &str) -> Result<(PathBuf, u8, PathBuf, PathBuf), String> {
     let parts: Vec<&str> = given.split(',').collect();
     let [folder, engine, other, witness] = parts[..] else {
         return Err("--seat needs FOLDER,1|2,OTHER_SOCKET,WITNESS_SOCKET".into());
     };
     let engine = engine.parse().map_err(|_| "--seat: an engine is 1 or 2")?;
-    Chair::open(
-        Path::new(folder),
-        engine,
-        Path::new(other),
-        Path::new(witness),
-    )
+    Ok((folder.into(), engine, other.into(), witness.into()))
+}
+
+/// Takes the seat that `given` says, as `--seat` has it, for a standby or not.
+pub(crate) fn open(given: &str, standby: bool) -> Result<Arc<Chair>, String> {
+    let (folder, engine, other, witness) = parts(given)?;
+    let open = if standby {
+        Chair::open_standby
+    } else {
+        Chair::open
+    };
+    let chair = open(&folder, engine, &other, &witness)?;
+    // What its supervisor sends to the voters when this run has ended (OA-REG-143).
+    let _ = writeln!(std::io::stdout(), "run\t{engine}\t{}", chair.run());
+    Ok(chair)
 }
 
 /// Says on the error stream, once a second, that no yes has come.
@@ -76,7 +86,26 @@ impl<'a> Seated<'a> {
             chair,
             switch,
             said: Arc::default(),
+            marked: OnceLock::new(),
         }
+    }
+
+    /// Marks the log `log` of this process as one that has come to serve, once. An engine that cannot does
+    /// not serve, and its log is not marked closed.
+    pub(crate) fn comes_to_serve(&self, log: &Path) -> bool {
+        *self.marked.get_or_init(|| {
+            let made = mark_served(log);
+            if let Err(error) = &made {
+                eprintln!("regional-scale-load: seat: {}: {error}", log.display());
+                leave_unmarked();
+            }
+            made.is_ok()
+        })
+    }
+
+    /// Whether it did not serve because that mark could not be made.
+    pub(crate) fn unmarked(&self) -> bool {
+        self.marked.get() == Some(&false)
     }
 
     /// Runs `close` and says `stopped` at the moment the right to serve is lost. From then on the logs
@@ -159,6 +188,10 @@ impl Seat for Seated<'_> {
             self.chair.order();
         }
         self.chair.set_ready(in_step);
+    }
+
+    fn ordered(&self) {
+        self.chair.order();
     }
 
     fn mine(&self) -> Result<bool, String> {

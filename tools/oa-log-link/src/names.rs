@@ -16,6 +16,10 @@ pub const LOCK: &str = ".lock";
 /// `log_lock` reads them): that it is a copy, and that its engine is gone and it is whole.
 pub const COPY: &str = ".copy";
 pub const GONE: &str = ".gone";
+/// The end of the name of the keeper's note of which life of the log the copy is of.
+pub const LIFE: &str = ".life";
+/// The end of the name of an engine's own mark that it has come to serve, which is never sent.
+pub const SERVED: &str = ".served";
 /// The end of the name of the folder of weather files beside a log.
 pub const WEATHER: &str = ".weather";
 /// The end of the name of an evidence file.
@@ -24,8 +28,10 @@ const EVIDENCE: &str = ".evidence";
 const STATE: &str = ".state";
 /// The end of the name of the list beside a log of the files before its own.
 pub const BEFORE: &str = ".before";
-/// The ends of the names of the end marks.
-pub const MARKS: [&str; 4] = [".durable", ".stopped", ".successor", ".panic"];
+/// The ends of the names of the end marks, the mark of an ordered switch among them. They are looked at in
+/// this order and sent in the other: that order is written before the log is closed, so one who sees it
+/// closed sees the order too, and has it first.
+pub const MARKS: [&str; 5] = [".durable", ".stopped", ".successor", ".panic", ".ordered"];
 /// The mark a standby of the copy makes itself when it goes on from it.
 pub const SUCCESSOR: &str = ".successor";
 /// The bytes of the header of a numbered file, which it has from the moment it has its number.

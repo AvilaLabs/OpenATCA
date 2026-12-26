@@ -69,6 +69,9 @@ pub struct Seat {
     number: u64,
     /// The number of the session this engine was started to begin.
     begins: Option<[u8; 16]>,
+    /// It was opened to stand by, and has neither said yes to the other engine nor taken the session: a
+    /// record that names it is not one it holds anything by.
+    stands_by: bool,
     other_engine: Other,
     witness: Other,
 }
@@ -89,6 +92,7 @@ impl Seat {
             other_is_whole: false,
             number: 0,
             begins: None,
+            stands_by: false,
             other_engine: Other::default(),
             witness: Other::default(),
         }
@@ -113,6 +117,19 @@ impl Seat {
         }
         self.begins = Some(session);
         true
+    }
+
+    /// For the seat of a standby, before it has asked anything. Until it has said yes to the other engine it
+    /// asks nobody while its record names itself: its log is not the one that record was written for. Not on
+    /// a record that says ALONE, by which alone it would have the right to serve.
+    pub fn stands_by(&mut self) -> Result<(), &'static str> {
+        if self.mine().is_some_and(|held| held.alone) {
+            return Err(
+                "its record says that it serves ALONE: only a resume of its log may use it",
+            );
+        }
+        self.stands_by = true;
+        Ok(())
     }
 
     /// The record, when it names this engine.
@@ -144,6 +161,7 @@ impl Seat {
     /// A yes went to the other engine's `run` at `now`, with `written` on the disk.
     pub fn said_yes(&mut self, written: Option<Record>, run: u64, now: Duration) {
         self.voter.said_yes(written, run, now);
+        self.stands_by = false;
         self.lease_until = Duration::ZERO;
     }
 
@@ -170,6 +188,7 @@ impl Seat {
         let (session, term, alone, enrol) = match self.voter.record {
             None if peer == Peer::Witness => (self.begins?, 1, true, true),
             None => return None,
+            Some(held) if held.engine == self.engine && self.stands_by => return None,
             Some(held) if held.engine == self.engine => {
                 let (term, alone, enrol) = self.ask_as_holder(peer, held, now);
                 (held.session, term, alone, enrol)
@@ -291,6 +310,7 @@ impl Seat {
             self.other_engine.quiet_since = sent_at;
             self.witness.quiet_since = sent_at;
             self.ordered = false;
+            self.stands_by = false;
         }
         self.voter.record = Some(record);
         self.lease_until = self.lease_until.max(sent_at.saturating_add(SERVES));
@@ -334,18 +354,33 @@ impl Seat {
         self.voter.record
     }
 
+    /// Why an ordered switch cannot be made at `now`, none when it can. Not while this one is ALONE, or
+    /// the other's record says so: it would not ask.
+    pub fn hand_over_refused(&self, now: Duration) -> Option<&'static str> {
+        let Some(held) = self.mine().filter(|_| self.serves(now)) else {
+            return Some("this engine does not serve");
+        };
+        let other = self.other_engine.record_of(held.session);
+        if held.alone {
+            Some("this engine serves ALONE")
+        } else if !self.other_engine.answered_within_silent(now) {
+            Some("the other engine does not answer")
+        } else if other.is_none_or(|theirs| theirs.alone) {
+            Some("the other engine's record says ALONE or is of no session")
+        } else if !self.other_is_in_step(held, now) {
+            Some("the other engine is not in step")
+        } else {
+            None
+        }
+    }
+
     /// An ordered switch: the next term, with the other engine's name. `Some` is the record to write,
-    /// after which this engine serves no more and the other has its yes by asking. Not while this one is
-    /// ALONE, or the other's record says so: it would not ask.
+    /// after which this engine serves no more and the other has its yes by asking.
     pub fn hand_over(&mut self, now: Duration) -> Option<Record> {
-        let held = self.mine()?;
-        let other_alone = self
-            .other_engine
-            .record_of(held.session)
-            .is_none_or(|theirs| theirs.alone);
-        if !self.serves(now) || held.alone || other_alone || !self.other_is_in_step(held, now) {
+        if self.hand_over_refused(now).is_some() {
             return None;
         }
+        let held = self.mine()?;
         self.voter.record = Some(Record {
             term: held.term.checked_add(1)?,
             engine: if self.engine == 1 { 2 } else { 1 },
@@ -678,6 +713,45 @@ mod tests {
         assert_eq!(seat.end_alone(ms(200)), None, "ALONE only, no lease");
     }
 
+    // Derivation: engine 1 stands by on a record that still names it. Its own questions coming first: it asks
+    // nobody, however long, until it has said yes to engine 2; then it asks as any standby. Engine 2's
+    // question coming first: the same after it. One whose record named the other takes over and then asks as
+    // the holder. A record that says ALONE is refused.
+    // REQ: OA-REG-144
+    #[test]
+    fn a_standby_on_a_record_that_names_itself_asks_nobody_until_it_has_said_yes() {
+        let named = || {
+            let mut seat = Seat::new(1, 7, Some(record(1, 1, false)));
+            assert_eq!(seat.stands_by(), Ok(()));
+            seat.ready = true;
+            seat
+        };
+        let free = ms(5_000) + crate::rule::BINDS;
+        for asks_first in [true, false] {
+            let mut seat = named();
+            if asks_first {
+                for at in [ms(0), ms(5_000)] {
+                    assert_eq!(seat.ask(Peer::Engine, at), None);
+                    assert_eq!(seat.ask(Peer::Witness, at), None);
+                }
+            }
+            let written = seat.judge(&from_other(2, 2), ms(5_000)).unwrap();
+            seat.said_yes(written, 5, ms(5_000));
+            assert_eq!(seat.record(), Some(record(2, 2, false)));
+            let asked = seat.ask(Peer::Witness, free).unwrap();
+            assert_eq!((asked.term, asked.alone), (3, false));
+        }
+
+        let mut seat = standby();
+        assert_eq!(seat.stands_by(), Ok(()));
+        agreed(&mut seat, Peer::Witness, free, free);
+        assert_eq!(seat.record(), Some(record(2, 2, false)));
+        assert!(seat.ask(Peer::Engine, free).is_some(), "it holds it now");
+
+        let mut alone = Seat::new(1, 8, Some(record(1, 1, true)));
+        assert!(alone.serves(ms(0)) && alone.stands_by().is_err());
+    }
+
     // REQ: OA-REG-144
     #[test]
     fn a_hand_over_names_the_other_only_when_it_is_in_step_and_neither_says_alone() {
@@ -699,7 +773,17 @@ mod tests {
         mine_alone.other_engine.record = Some(Some(record(1, 1, false)));
         assert_eq!(mine_alone.hand_over(ms(200)), None);
 
+        for (seat, now, why) in [
+            (in_step(false), 200, "the other engine is not in step"),
+            (in_step(true), 1_100, "the other engine does not answer"),
+            (alone_and_heard(true, 1), 200, "this engine serves ALONE"),
+            (standby(), 200, "this engine does not serve"),
+        ] {
+            assert_eq!(seat.hand_over_refused(ms(now)), Some(why));
+        }
+
         let mut seat = in_step(true);
+        assert_eq!(seat.hand_over_refused(ms(200)), None);
         assert_eq!(seat.hand_over(ms(200)), Some(record(2, 2, false)));
         assert!(!seat.serves(ms(200)));
         assert_eq!(

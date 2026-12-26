@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub trait Seat {
     /// Told at each look while it follows: whether it is in step, so that it may ask for the session.
     fn follows(&self, in_step: bool);
+    /// The engine that serves has left the order of a switch beside its log (OA-REG-144).
+    fn ordered(&self);
     /// Whether the session is its own at this moment. An error is why this process must end.
     fn mine(&self) -> Result<bool, String>;
 }
@@ -59,6 +61,49 @@ impl<'a> Seated<'a> {
         }
         self.seat.follows(judged.in_step && !self.own_stopped.get());
     }
+}
+
+/// The mark beside a log that its engine leaves before it closes the session for an ordered switch, so
+/// that a standby on another machine, which nobody tells, does not take the close for the session's end.
+pub fn ordered_path(log: &std::path::Path) -> std::path::PathBuf {
+    let mut path = log.as_os_str().to_owned();
+    path.push(".ordered");
+    path.into()
+}
+
+/// Leaves that mark.
+pub fn leave_order(log: &std::path::Path) -> std::io::Result<()> {
+    let path = ordered_path(log);
+    oa_sealed::refuse_io(&path)?;
+    std::fs::File::create(path).map(drop)
+}
+
+/// The mark beside a log that its engine leaves, with a seat, once it has come to serve: after its yes,
+/// before its first frame and before any entry is confirmed. A restart goes on only from a log that has it,
+/// never from one half rebuilt or from a standby's.
+pub fn served_path(log: &std::path::Path) -> std::path::PathBuf {
+    let mut path = log.as_os_str().to_owned();
+    path.push(".served");
+    path.into()
+}
+
+/// Leaves that mark, and has it on the disk with its name.
+pub fn mark_served(log: &std::path::Path) -> std::io::Result<()> {
+    let path = served_path(log);
+    oa_sealed::refuse_io(&path)?;
+    std::fs::File::create(&path)?;
+    let folder = path.parent().ok_or(std::io::ErrorKind::NotFound)?;
+    oa_sealed::open(folder)?.sync_all()
+}
+
+/// Looks whether a log is closed and then whether a switch was ordered, in that order: the order is written
+/// first, so one who sees the log closed sees the order too.
+pub(crate) fn closed_then_ordered(
+    closed: impl FnOnce() -> bool,
+    ordered: impl FnOnce() -> bool,
+) -> (bool, bool) {
+    let closed = closed();
+    (closed, ordered())
 }
 
 /// Set once the engine of this process has lost the right to serve.

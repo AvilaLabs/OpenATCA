@@ -210,6 +210,7 @@ fn a_standby_with_a_seat_is_in_step_by_what_it_had_when_the_live_log_last_gave_a
         fn follows(&self, in_step: bool) {
             self.0.set(in_step);
         }
+        fn ordered(&self) {}
         fn mine(&self) -> Result<bool, String> {
             Ok(false)
         }
@@ -954,3 +955,14 @@ fn a_standby_refuses_a_log_with_a_fault_and_one_of_a_training_session() {
 
 #[path = "standby_state_tests.rs"]
 mod from_state;
+
+// Derivation: the engine writes its order and then closes its log, and both come between the two looks of
+// its standby, here at the first of them. However they fall, a log seen closed is seen with its order.
+// REQ: OA-REG-144
+#[test]
+fn a_log_seen_closed_after_an_ordered_switch_is_seen_with_the_order() {
+    let written = std::cell::Cell::new(false);
+    let look = || written.replace(true);
+    let (closed, ordered) = crate::standby_seat::closed_then_ordered(look, look);
+    assert!(!closed || ordered);
+}

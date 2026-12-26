@@ -38,6 +38,7 @@ pub mod serving;
 pub mod serving_feed;
 mod serving_seat;
 pub mod supervisor;
+pub mod supervisor_pair;
 pub mod update_summary;
 pub mod whole_nas;
 pub mod whole_nas_airspace;

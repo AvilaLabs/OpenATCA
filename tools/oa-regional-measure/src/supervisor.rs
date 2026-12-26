@@ -23,25 +23,25 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 /// How long an engine that serves may say no frame before it is taken to hang.
-const SILENT: Duration = Duration::from_millis(2_500);
+pub(crate) const SILENT: Duration = Duration::from_millis(2_500);
 /// The time from one cutoff to the next: a standby that is older than this may hang as well.
 const CUTOFF: Duration = Duration::from_secs(1);
 /// How long an ordered switch waits for the standby to be in step before it is refused.
 const ORDER_WAIT: Duration = Duration::from_secs(3);
 /// The shortest time from one start of a standby to the next, so that one that cannot run is not started
 /// again and again.
-const START_AGAIN: Duration = Duration::from_secs(5);
+pub(crate) const START_AGAIN: Duration = Duration::from_secs(5);
 /// How long the engine that serves may have no standby in step before it is said. To join a session takes
 /// time: 13 to 32 s were measured for one of five minutes.
-const UNCOVERED: Duration = Duration::from_secs(60);
+pub(crate) const UNCOVERED: Duration = Duration::from_secs(60);
 /// How often the times are looked at.
-const LOOK: Duration = Duration::from_millis(20);
+pub(crate) const LOOK: Duration = Duration::from_millis(20);
 
 /// The newest line of an engine: the receipt second it has, and when it said so.
 #[derive(Clone, Copy, Debug)]
-struct Sight {
-    second: i64,
-    at: Instant,
+pub(crate) struct Sight {
+    pub(crate) second: i64,
+    pub(crate) at: Instant,
 }
 
 /// Whether a standby last seen at `standby` can go on from an engine last seen at `live`.
@@ -53,7 +53,7 @@ fn in_step(live: Sight, standby: Option<Sight>, now: Instant) -> bool {
 
 /// What the silence of the engine that serves calls for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Silence {
+pub enum Silence {
     /// It is not silent, or it has made no frame yet.
     None,
     /// It hangs, and the standby is in step: it is ended.
@@ -76,13 +76,15 @@ fn silence(live: Option<Sight>, standby: Option<Sight>, now: Instant) -> Silence
 }
 
 /// What reaches the supervisor.
-enum Event {
+pub(crate) enum Event {
     /// A line of the engine of this number.
     Line(usize, String),
     /// The engine has closed its output: it is ending.
     Ended(usize),
     /// An operator orders the switch.
     Order,
+    /// An operator closes the session. Only the supervisor of one of two machines takes it.
+    Close,
 }
 
 /// What an engine is started for, with the number of the engine whose log it goes on from.
@@ -97,10 +99,71 @@ enum Of {
 }
 
 /// An engine it started. Dropping it does not end the process.
-struct Engine {
-    number: usize,
-    child: Child,
-    last: Option<Sight>,
+pub(crate) struct Engine {
+    pub(crate) number: usize,
+    pub(crate) child: Child,
+    pub(crate) last: Option<Sight>,
+}
+
+impl Engine {
+    /// Starts `command` as engine `number`: its input is held for [`tell`], and its lines and the end of
+    /// its output come to `events`.
+    pub(crate) fn start(
+        mut command: Command,
+        number: usize,
+        events: &Sender<Event>,
+    ) -> Result<Self, String> {
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("start engine {number}: {error}"))?;
+        let said = child.stdout.take().ok_or("an engine with no output")?;
+        let events = events.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(said).lines().map_while(Result::ok) {
+                if events.send(Event::Line(number, line)).is_err() {
+                    return;
+                }
+            }
+            let _ = events.send(Event::Ended(number));
+        });
+        Ok(Self {
+            number,
+            child,
+            last: None,
+        })
+    }
+}
+
+/// Listens for an operator's `switch` on the input of this program, on a thread of its own.
+pub(crate) fn hear_orders(orders: Sender<Event>) {
+    std::thread::spawn(move || {
+        // seal-allow: the words of whoever started this program, on its own input; no file
+        for line in std::io::stdin().lines().map_while(Result::ok) {
+            let event = match line.trim() {
+                "switch" => Event::Order,
+                "close" => Event::Close,
+                _ => continue,
+            };
+            if orders.send(event).is_err() {
+                return;
+            }
+        }
+    });
+}
+
+/// The highest number that names something in `dir`; 0 for none.
+pub(crate) fn highest_number(dir: &Path) -> Result<usize, String> {
+    let failed = |e: std::io::Error| format!("{}: {e}", dir.display());
+    let mut highest = 0;
+    // seal-allow: the names in a folder this program keeps; nothing in them is read
+    for entry in std::fs::read_dir(dir).map_err(failed)? {
+        let name = entry.map_err(failed)?.file_name();
+        let number = name.to_str().and_then(|name| name.parse().ok());
+        highest = highest.max(number.unwrap_or(0));
+    }
+    Ok(highest)
 }
 
 /// What the engines are started with.
@@ -157,13 +220,7 @@ impl Supervised<'_> {
             return Err(format!("{}: the session was closed", log.display()));
         }
         // Past every folder there is: an engine that did not come to serve has left one too.
-        let mut highest = last;
-        // seal-allow: the names in the folder this program keeps; nothing in them is read
-        for entry in std::fs::read_dir(self.dir).map_err(failed)? {
-            let name = entry.map_err(failed)?.file_name();
-            let number = name.to_str().and_then(|name| name.parse().ok());
-            highest = highest.max(number.unwrap_or(0));
-        }
+        let highest = highest_number(self.dir)?.max(last);
         Ok((highest + 1, Of::Again(last)))
     }
 
@@ -183,48 +240,22 @@ impl Supervised<'_> {
                 command.arg("--resume").arg(self.log(last));
             }
         }
-        let mut child = command
-            .args(&self.options)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(|error| format!("start engine {number}: {error}"))?;
-        let said = child.stdout.take().ok_or("an engine with no output")?;
-        let events = events.clone();
-        std::thread::spawn(move || {
-            for line in BufReader::new(said).lines().map_while(Result::ok) {
-                if events.send(Event::Line(number, line)).is_err() {
-                    return;
-                }
-            }
-            let _ = events.send(Event::Ended(number));
-        });
+        command.args(&self.options);
+        let engine = Engine::start(command, number, events)?;
         let role = if let Of::Standby(_) = of {
             "stands by"
         } else {
             "serves"
         };
-        println!("engine\t{number}\t{role}\t{}", child.id());
-        Ok(Engine {
-            number,
-            child,
-            last: None,
-        })
+        println!("engine\t{number}\t{role}\t{}", engine.child.id());
+        Ok(engine)
     }
 
     /// Runs the session until its feed ends, or until it has no engine left.
     pub fn run(&self) -> Result<ExitCode, String> {
         let (first, of) = self.open()?;
         let (send, events) = channel();
-        let orders = send.clone();
-        std::thread::spawn(move || {
-            // seal-allow: the words of whoever started this program, on its own input; no file
-            for line in std::io::stdin().lines().map_while(Result::ok) {
-                if line.trim() == "switch" && orders.send(Event::Order).is_err() {
-                    return;
-                }
-            }
-        });
+        hear_orders(send.clone());
         let live = self.start(first, of, &send)?;
         let mut kept = Kept {
             of: self,
@@ -264,7 +295,7 @@ struct Kept<'a> {
 }
 
 /// Says one word to an engine. One that is gone does not hear it, and its end is seen by itself.
-fn tell(engine: &mut Engine, word: &str) {
+pub(crate) fn tell(engine: &mut Engine, word: &str) {
     if let Some(input) = engine.child.stdin.as_mut() {
         let _ = writeln!(input, "{word}");
     }
@@ -281,6 +312,7 @@ impl Kept<'_> {
                     }
                 }
                 Ok(Event::Order) => self.order = Some(Instant::now()),
+                Ok(Event::Close) => {}
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return Err("no engine is heard".into()),
             }

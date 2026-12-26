@@ -2,9 +2,9 @@
 //! that serves go through relays of the test, which are cut.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use oa_serve_witness::chair::{Chair, LogCopy};
+use oa_serve_witness::chair::{tell_ended, Chair, LogCopy};
 use oa_serve_witness::folder::Folder;
-use oa_serve_witness::rule::{Question, Record, Ticket};
+use oa_serve_witness::rule::{Ended, No, Question, Record, Ticket};
 use oa_serve_witness::serve;
 use oa_serve_witness::wire::{Request, ANSWERS, GREETS};
 use std::io::{Read, Write};
@@ -12,7 +12,7 @@ use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// No test waits for a time: each waits for what it asks for, and this long at most.
@@ -109,6 +109,8 @@ struct Three {
     witness: PathBuf,
     a: Arc<Chair>,
     b: Arc<Chair>,
+    /// What engine 2's program says of its place; none when it hangs.
+    says: Arc<Mutex<Option<bool>>>,
     /// Between the two engines, and between engine 1 and the witness.
     engines: Link,
     far: Link,
@@ -132,7 +134,17 @@ fn three(name: &str) -> Three {
     assert!(a.record().unwrap().alone);
     let b = Chair::open(&dir.join("b"), 2, &to_a, &witness).unwrap();
     until("engine 2 is enrolled", || b.record().is_some());
-    b.set_ready(true);
+    // A standby says its place at each look, or it is no longer taken to be ready.
+    let says = Arc::new(Mutex::new(Some(true)));
+    let (theirs, chair) = (Arc::clone(&says), Arc::downgrade(&b));
+    std::thread::spawn(move || {
+        while let Some(chair) = chair.upgrade() {
+            if let Some(ready) = *theirs.lock().unwrap() {
+                chair.set_ready(ready);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
     let alone = |chair: &Chair| chair.record().is_some_and(|r| r.alone);
     until("ALONE is over", || !alone(&a) && !alone(&b));
     assert!(!b.serves());
@@ -141,6 +153,7 @@ fn three(name: &str) -> Three {
         witness,
         a,
         b,
+        says,
         engines,
         far,
         lost,
@@ -174,6 +187,60 @@ fn cut_off_the_engine_that_serves_is_told_before_the_other_serves_and_does_not_s
     });
     assert_eq!(three.a.wait_mine(Duration::from_secs(2)), Ok(false));
     assert!(three.b.serves());
+}
+
+// Derivation: engine 1's questions bind the witness to its run, so engine 2 cut off from engine 1 is
+// refused. The word for another run frees nobody. The word for that run is taken, and a word to a socket
+// that nobody answers is given up after two seconds.
+// REQ: OA-REG-143
+#[test]
+fn the_word_that_a_run_has_ended_is_taken_for_that_run_and_given_up_when_nobody_answers() {
+    let three = three("ended");
+    let record = three.a.record().unwrap();
+    let word = |run| Ended {
+        session: record.session,
+        number: 9,
+        engine: 1,
+        run,
+    };
+    let told = |run| tell_ended(&three.witness, word(run)).unwrap().no;
+    assert_eq!(told(three.a.run().wrapping_add(1)), Some(No::OtherRun));
+    assert_eq!(told(three.a.run()), None);
+    let asked = Instant::now();
+    assert_eq!(tell_ended(&three.dir.join("nowhere"), word(1)), None);
+    assert!(asked.elapsed() >= Duration::from_secs(2));
+}
+
+// Derivation: with engine 2 in step there is somebody behind engine 1; once engine 2 says that it is not
+// whole there is nobody, and the time counts; in step again, it starts anew.
+// REQ: OA-REG-144
+#[test]
+fn the_engine_that_serves_counts_how_long_it_has_had_nobody_behind_it() {
+    let three = three("unbacked");
+    let short = Duration::from_millis(500);
+    until("backed", || three.a.unbacked() < short);
+    *three.says.lock().unwrap() = Some(false);
+    until("nobody behind", || {
+        three.a.unbacked() > Duration::from_secs(1)
+    });
+    *three.says.lock().unwrap() = Some(true);
+    until("backed again", || three.a.unbacked() < short);
+}
+
+// Derivation: engine 2 says that it is in step and then nothing, as one that hangs does while its seat's
+// threads go on. Past 2.5 s it is nobody behind engine 1, and with engine 1 cut off it does not take the
+// session. Saying its place again, it does.
+// REQ: OA-REG-144
+#[test]
+fn a_standby_that_says_nothing_is_not_given_the_session() {
+    let three = three("stale");
+    *three.says.lock().unwrap() = None;
+    until("aged", || three.a.unbacked() > Duration::from_secs(1));
+    three.engines.cut(true);
+    three.far.cut(true);
+    assert_eq!(three.b.wait_mine(Duration::from_secs(3)), Ok(false));
+    *three.says.lock().unwrap() = Some(true);
+    assert_eq!(three.b.wait_mine(LIMIT), Ok(true));
 }
 
 // REQ: OA-REG-144

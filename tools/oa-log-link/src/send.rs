@@ -8,13 +8,13 @@
 //! - a weather file goes before the bytes of the log that name it, and the audit chain before the log;
 //! - that the engine is gone goes after all of these.
 
-use crate::keep::{listen, tail_of};
+use crate::keep::{listen, socket_of, tail_of};
 use crate::names::{self, names_in, Name};
-use crate::wire::{Message, CHUNK, MOST_WHOLE};
+use crate::wire::{Life, Message, CHUNK, MOST_WHOLE};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -74,6 +74,8 @@ fn link(e: io::Error) -> End {
 /// socket (tools/oa-log-link/README.md).
 struct Said {
     file: PathBuf,
+    /// Its socket for those who listen, and that socket's number on the disk.
+    own: (PathBuf, Option<u64>),
     listener: UnixListener,
     listeners: Vec<UnixStream>,
     pair: Option<[u8; 16]>,
@@ -86,7 +88,9 @@ impl Said {
             name.push(end);
             PathBuf::from(name)
         };
-        let listener = listen(&beside(".answers"))?;
+        let answers = beside(".answers");
+        let listener = listen(&answers)?;
+        let number = socket_of(&answers);
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         let file = beside(".pair");
         match fs::remove_file(&file) {
@@ -95,10 +99,19 @@ impl Said {
         }
         Ok(Self {
             file,
+            own: (answers, number),
             listener,
             listeners: Vec::new(),
             pair: None,
         })
+    }
+
+    /// An error once another program has its socket, or nobody: whoever ran it has gone on without it.
+    fn still_own(&self) -> Result<(), End> {
+        let (path, number) = &self.own;
+        (socket_of(path) == *number)
+            .then_some(())
+            .ok_or_else(|| End::Never("its socket is no longer its own".into()))
     }
 
     /// Each word of the keeper goes to whoever waits, so that one who hears none knows that the keeper or the
@@ -369,7 +382,7 @@ impl Session<'_> {
         for (wire, length) in &now.evidence {
             self.grow(wire, *length)?;
         }
-        for (wire, bytes) in marks {
+        for (wire, bytes) in marks.into_iter().rev() {
             if self.marks.get(&wire) != Some(&bytes) {
                 self.whole(&wire, &bytes)?;
                 self.marks.insert(wire, bytes);
@@ -463,6 +476,21 @@ fn engine_gone(path: &Path) -> bool {
     }
 }
 
+/// What tells the folder of one life of a log from any other: its place on the disk and when it was made.
+/// Not its name or its bytes, which another life can share.
+fn life_of(folder: &Path) -> io::Result<Life> {
+    // seal-allow: the number and times of a session's own folder; nothing in it is read
+    let of = std::fs::metadata(folder)?;
+    let made = of.created()?.duration_since(std::time::UNIX_EPOCH);
+    let made = u64::try_from(made.unwrap_or_default().as_nanos()).unwrap_or(u64::MAX);
+    let mut life = [0; 16];
+    let bytes = of.ino().to_le_bytes().into_iter().chain(made.to_le_bytes());
+    for (to, from) in life.iter_mut().zip(bytes) {
+        *to = from;
+    }
+    Ok(life)
+}
+
 /// The log of the folder, once it is there.
 fn log_of(folder: &Path, stop: &AtomicBool) -> Result<Option<String>, String> {
     while !stop.load(Ordering::Acquire) {
@@ -488,7 +516,8 @@ fn log_of(folder: &Path, stop: &AtomicBool) -> Result<Option<String>, String> {
 /// Says each file of the folder that is of neither kind, once.
 fn say_unsent(folder: &Path, log: &str, said: &mut BTreeSet<String>) {
     let weather = format!("{log}{}", names::WEATHER);
-    let beside = [format!("{log}{}", names::LOCK), weather.clone()];
+    let own = [names::LOCK, names::SERVED].map(|end| format!("{log}{end}"));
+    let beside = [&own[..], std::slice::from_ref(&weather)].concat();
     let mut names = names_in(folder).unwrap_or_default();
     // A state or a list still being written has a name of its writer's.
     names.retain(|name| {
@@ -541,7 +570,8 @@ fn connected(
     unsent: &mut BTreeSet<String>,
     stop: &AtomicBool,
 ) -> Result<(), End> {
-    session.say(&Message::Hello(session.log.to_owned()))?;
+    let life = life_of(session.folder).map_err(|e| End::Again(format!("the folder: {e}")))?;
+    session.say(&Message::Hello(session.log.to_owned(), life))?;
     session.have()?;
     let told = listen_to(session.link.try_clone().map_err(link)?).map_err(link)?;
     let (mut asked_at, mut looked_at) = (None::<Instant>, None::<Instant>);
@@ -568,6 +598,7 @@ fn connected(
             asked_at = Some(Instant::now());
         }
         if due(looked_at) {
+            said.still_own()?;
             say_unsent(session.folder, session.log, unsent);
             looked_at = Some(Instant::now());
         }
@@ -614,6 +645,9 @@ pub fn send(
     };
     let (mut unsent, mut last) = (BTreeSet::new(), String::new());
     while !stop.load(Ordering::Acquire) {
+        if let Err(End::Never(why)) = said.still_own() {
+            return Err(why);
+        }
         let why = match UnixStream::connect(socket) {
             Err(e) => format!("{}: {e}", socket.display()),
             Ok(stream) => {

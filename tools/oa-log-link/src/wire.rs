@@ -13,10 +13,13 @@ pub const MOST_WHOLE: u64 = 8 * 1024 * 1024;
 /// The longest state of a session, which is made whole under a bound of its own.
 pub const MOST_STATE: u64 = 256 * 1024 * 1024;
 
+/// Which life of a log a sender has (`send::life_of`).
+pub type Life = [u8; 16];
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Message {
     /// The sender's first: the name of its log.
-    Hello(String),
+    Hello(String, Life),
     /// What the keeper has of one file: its length, and the digest of the last [`CHUNK`] bytes of one
     /// that grows.
     Have {
@@ -83,8 +86,9 @@ impl Message {
     fn parts(&self) -> (u8, Vec<u8>) {
         let mut body = Vec::new();
         let kind = match self {
-            Self::Hello(log) => {
+            Self::Hello(log, life) => {
                 named(&mut body, log);
+                body.extend(life);
                 1
             }
             Self::Have { name, length, tail } => {
@@ -162,7 +166,7 @@ impl Message {
     fn parse(kind: u8, mut body: &[u8]) -> Option<Self> {
         let rest = &mut body;
         let message = match kind {
-            1 => Self::Hello(name(rest)?),
+            1 => Self::Hello(name(rest)?, *take(rest, 16)?.first_chunk()?),
             2 => Self::Have {
                 name: name(rest)?,
                 length: number(rest)?,

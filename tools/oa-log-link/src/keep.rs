@@ -5,12 +5,12 @@
 //! succeed and the bytes not be there.
 
 use crate::names::{self, names_in, Name};
-use crate::wire::{Bad, Message, CHUNK, MOST_STATE, MOST_WHOLE};
+use crate::wire::{Bad, Life, Message, CHUNK, MOST_STATE, MOST_WHOLE};
 use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
 use std::net::Shutdown;
-use std::os::unix::fs::{DirBuilderExt, FileExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -103,6 +103,8 @@ struct Kept {
     held: Option<File>,
     /// The number of the first file of the log the copy gets.
     first: u32,
+    /// A sender came with another life of the log: the keeper takes nothing more.
+    other_life: bool,
     files: Arc<Mutex<Files>>,
     sync: ToDisk,
 }
@@ -120,6 +122,7 @@ impl Kept {
             log: None,
             held: None,
             first: 0,
+            other_life: false,
             files: Arc::default(),
             sync,
         };
@@ -273,8 +276,32 @@ impl Kept {
         Ok(())
     }
 
+    /// Whether the copy has anything that is of one life of its log: a file that grows, or a state. The chains
+    /// and a state come before the first file of the log.
+    fn of_a_life(&self, log: &str) -> Result<bool, End> {
+        let state = |wire: &String| matches!(Name::of(log, wire), Some(Name::State(_)));
+        let names = names_in(&self.dir).map_err(End::disk)?;
+        Ok(!lock(&self.files).growing.is_empty() || names.iter().any(state))
+    }
+
+    /// A copy that has anything of one life of its log is of that life: the files of another are never joined
+    /// to it, however alike they are.
+    fn same_life(&mut self, log: &str, life: Life) -> Result<(), End> {
+        let said: String = life.iter().map(|byte| format!("{byte:02x}")).collect();
+        let path = self.beside(log, names::LIFE);
+        if !self.of_a_life(log)? {
+            return self.mark_with(log, names::LIFE, &said);
+        }
+        let held = oa_sealed::read(path).map_err(End::disk)?;
+        if held != said.as_bytes() {
+            self.other_life = true;
+            return Err(End::no("the copy is of another life of this log"));
+        }
+        Ok(())
+    }
+
     /// Answers a sender's first message with what the copy has.
-    fn hello(&mut self, log: &str, to: &mut UnixStream) -> Result<(), End> {
+    fn hello(&mut self, log: &str, life: Life, to: &mut UnixStream) -> Result<(), End> {
         if !names::is_log(log) {
             return Err(End::no(format!("{log:?} is not the name of a log")));
         }
@@ -287,6 +314,7 @@ impl Kept {
             }
             Some(_) => {}
         }
+        self.same_life(log, life)?;
         if self.beside(log, names::GONE).exists() {
             return Err(End::no(WHOLE));
         }
@@ -574,11 +602,11 @@ fn take(kept: &mut Kept, stream: &UnixStream) -> Result<(), End> {
     };
     let mut reader = stream;
     let mut writer = stream.try_clone().map_err(End::disk)?;
-    let Message::Hello(log) = Message::read(&mut reader).map_err(link)? else {
+    let Message::Hello(log, life) = Message::read(&mut reader).map_err(link)? else {
         return Err(End::no("a sender says hello first"));
     };
     // A refusal is said to the sender, which would else come again and again.
-    kept.hello(&log, &mut writer)
+    kept.hello(&log, life, &mut writer)
         .inspect_err(|end| refuse(&mut writer, end))?;
     let writer = Arc::new(Mutex::new(writer));
     let (ask, asked) = channel();
@@ -667,17 +695,32 @@ pub(crate) fn listen(path: &Path) -> Result<UnixListener, String> {
     Ok(listener)
 }
 
+/// The number on the disk of the socket at `path`: none when it is gone, and another once somebody else
+/// listens there.
+pub(crate) fn socket_of(path: &Path) -> Option<u64> {
+    // seal-allow: the number of a socket this program made; nothing is read
+    fs::symlink_metadata(path).ok().map(|of| of.ino())
+}
+
 /// Keeps the copy in `dir` for the sender that connects to `socket`, one at a time, until the program is
-/// ended. It returns only when it cannot go on.
+/// ended. It returns only when it cannot go on, or when the socket at `socket` is no longer its own.
 pub fn keep(dir: &Path, socket: &Path) -> Result<(), String> {
     let kept = Kept::open(dir, File::sync_all)?;
     let listener = listen(socket)?;
+    let own = socket_of(socket);
     let (lost, why) = sync_channel(1);
     std::thread::Builder::new()
         .name("accept".into())
         .spawn(move || accept(&listener, kept, &lost))
         .map_err(|e| format!("the thread of the socket: {e}"))?;
-    Err(why.recv().unwrap_or_else(|_| "the socket ended".into()))
+    loop {
+        match why.recv_timeout(PAIR_EVERY) {
+            Err(RecvTimeoutError::Timeout) if socket_of(socket) == own => {}
+            Err(RecvTimeoutError::Timeout) => return Err("its socket is no longer its own".into()),
+            Err(RecvTimeoutError::Disconnected) => return Err("the socket ended".into()),
+            Ok(why) => return Err(why),
+        }
+    }
 }
 
 /// Gives each sender in turn its thread, and says on `lost` that the copy takes nothing more.
@@ -708,6 +751,10 @@ fn accept(listener: &UnixListener, kept: Kept, lost: &SyncSender<String>) {
                 if let Ok(mut kept) = kept.lock() {
                     if let Err(end) = take(&mut kept, &stream) {
                         eprintln!("oa-log-link: {}", end.why);
+                        if kept.other_life {
+                            // Its supervisor gives the next keeper a new folder.
+                            let _ = lost.try_send(end.why);
+                        }
                     }
                     if let Err(end) = kept.sound() {
                         // The channel holds the one reason there can be.

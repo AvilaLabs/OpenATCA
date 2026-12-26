@@ -4,6 +4,8 @@
 //! are cut. Every gap is printed.
 
 mod common;
+#[path = "serving_seat/pair.rs"]
+mod pair;
 
 use common::switches::{connect, enter, next_frame, send};
 use common::{now, signal, Engine, SMALL};
@@ -57,9 +59,15 @@ fn until(what: &str, mut there: impl FnMut() -> bool) {
 }
 
 /// A link: what connects through it is carried, each piece after the delay, until the link is cut. With a
-/// rate in the third place, in bytes a second, it takes no more than that from each side.
+/// rate in the third place, in bytes a second, it takes no more than that from each side. With the fourth set
+/// it drops the word that a run has ended.
 #[derive(Clone, Default)]
-struct Link(Arc<AtomicBool>, Arc<AtomicU64>, Arc<AtomicU64>);
+struct Link(
+    Arc<AtomicBool>,
+    Arc<AtomicU64>,
+    Arc<AtomicU64>,
+    Arc<AtomicBool>,
+);
 
 impl Link {
     fn cut(&self, cut: bool) {
@@ -87,6 +95,7 @@ impl Link {
             Arc::clone(&self.1),
             Arc::clone(&self.2),
         );
+        let dropped = Arc::clone(&self.3);
         from.set_read_timeout(Some(Duration::from_millis(10)))
             .unwrap();
         // What is read waits its time on a thread of its own, so that no piece waits for the one before.
@@ -110,6 +119,8 @@ impl Link {
                 let most = if rate == 0 { bytes.len() } else { 1 << 12 };
                 match from.read(&mut bytes[..most]) {
                     Ok(0) => break,
+                    // A word is written in one piece.
+                    Ok(_) if dropped.load(Ordering::SeqCst) && bytes.starts_with(b"OAWE") => {}
                     Ok(read) => {
                         let due =
                             Instant::now() + Duration::from_millis(late.load(Ordering::SeqCst));
@@ -472,6 +483,29 @@ fn seat_an_ordered_switch_gives_the_session_to_the_standby_at_once() {
     let next = two.frame(&mut Vec::new()).unwrap();
     let gap = next.made_ms - frames(&first).last().copied().unwrap_or(seen);
     say(format!("ordered switch: gap {gap} ms"));
+    assert!(gap < 2_000, "{gap} ms");
+    assert!(site.says("2", "engine 2"));
+}
+
+// Derivation: the order is given to the engine that serves and to nobody else, so the standby has it only
+// from the mark beside the log: without the mark it takes the closed log for the end of the session and
+// ends. A standby that is given the order says that it does not serve.
+// REQ: OA-REG-144
+#[test]
+fn seat_the_order_given_to_the_engine_that_serves_alone_switches() {
+    let _one_at_a_time = alone();
+    let site = Site::new("hand-over");
+    let (mut one, mut two, seen) = site.pair();
+    two.tell("hand over");
+    let refused = two.line("SWITCH REFUSED").unwrap();
+    assert!(refused.ends_with("this engine does not serve"), "{refused}");
+    one.tell("hand over");
+    let first = rest(&mut one);
+    assert_eq!(one.child.wait().unwrap().code(), Some(0), "{first:?}");
+    two.line("taken").unwrap();
+    let next = two.frame(&mut Vec::new()).unwrap();
+    let gap = next.made_ms - frames(&first).last().copied().unwrap_or(seen);
+    say(format!("hand over: gap {gap} ms"));
     assert!(gap < 2_000, "{gap} ms");
     assert!(site.says("2", "engine 2"));
 }
@@ -878,11 +912,8 @@ fn seat_two_folders_the_gaps_of_a_kill_a_cut_a_stop_and_an_ordered_switch() {
                 std::thread::sleep(Duration::from_secs(3));
                 assert!(signal("-CONT", &process));
             }
-            _ => {
-                two.tell("switch");
-                one.tell("switch");
-                one.tell("close");
-            }
+            // The link carries the mark that tells the standby of the order.
+            _ => one.tell("hand over"),
         }
         let said = rest(&mut one);
         two.line("taken").unwrap();
