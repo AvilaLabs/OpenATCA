@@ -788,3 +788,90 @@ fn a_plan_over_before_it_was_held_and_a_message_never_fed_are_classes_of_their_o
     compare_flight_data(&[late], &held, &mut report);
     assert_eq!(report.figures[2].unexplained(), 1);
 }
+
+fn handoff(t_ms: i64, gufi: u128, event: u8, unit: &[u8; 2]) -> Eram {
+    let mut m = eram(t_ms, gufi);
+    m.handoff_event = event;
+    m.receiving = Some(unit8(b"ZTL", unit));
+    m.accepting = Some(unit8(b"ZTL", unit));
+    m.transferring = Some(unit8(b"ZJX", b"12"));
+    m
+}
+
+// Derivation: flight 1's offer is retracted 400 ms later, flight 2's is taken by another unit
+// 600 ms later, flight 3's is stamped before an update already received, flight 4's is retracted
+// 1.1 s later, which the record could have shown.
+// REQ: OA-MEAS-007
+#[test]
+fn an_offer_gone_before_the_record_was_read_is_named_by_what_ended_it() {
+    let mut stale = handoff(100_100, 3, oa_fixm::HANDOFF_INITIATION, b"34");
+    stale.ts_ms = 99_000;
+    let rows = [
+        handoff(100_000, 1, oa_fixm::HANDOFF_INITIATION, b"34"),
+        handoff(100_400, 1, oa_fixm::HANDOFF_RETRACTION, b"34"),
+        handoff(100_000, 2, oa_fixm::HANDOFF_INITIATION, b"34"),
+        handoff(100_600, 2, oa_fixm::HANDOFF_ACCEPTANCE, b"56"),
+        handoff(100_095, 3, oa_fixm::HANDOFF_UPDATE, b"56"),
+        stale,
+        handoff(100_000, 4, oa_fixm::HANDOFF_INITIATION, b"34"),
+        handoff(101_100, 4, oa_fixm::HANDOFF_RETRACTION, b"34"),
+    ];
+    let lines = (1..=4)
+        .map(|g| ours_line(50_000, g, 0, "ZJX/12", 0))
+        .collect();
+    let mut report = Report::default();
+    compare_handoffs(&rows, &Table::new(lines), &mut report);
+    let offers = &report.figures[2];
+    assert_eq!(offers.classes.get(&Class::OfferWithdrawn), Some(&1));
+    assert_eq!(offers.classes.get(&Class::OfferTaken), Some(&1));
+    assert_eq!(offers.classes.get(&Class::OutOfOrder), Some(&1));
+    // Flight 3's other offer and flight 4's.
+    assert_eq!(offers.unexplained(), 2);
+}
+
+// Derivation: flight 1's offer is shown and, 4 s later, the receiving unit has the flight; flight
+// 2's receiving unit has it without the offer ever shown.
+// REQ: OA-MEAS-007
+#[test]
+fn an_offer_shown_and_completed_before_the_sample_is_its_own_class_and_one_never_shown_is_not() {
+    let rows = [
+        handoff(100_000, 1, oa_fixm::HANDOFF_INITIATION, b"34"),
+        handoff(100_000, 2, oa_fixm::HANDOFF_INITIATION, b"34"),
+    ];
+    let mut offered = ours_line(100_500, 1, 0, "ZJX/12", oa_flight::HO_OFFERED);
+    offered.handoff_to = "ZTL/34".into();
+    let lines = vec![
+        offered,
+        ours_line(104_000, 1, 0, "ZTL/34", 0),
+        ours_line(104_000, 2, 0, "ZTL/34", 0),
+    ];
+    let mut report = Report::default();
+    compare_handoffs(&rows, &Table::new(lines), &mut report);
+    let events = &report.figures[0];
+    assert_eq!(events.classes.get(&Class::DoneInLag), Some(&1));
+    assert_eq!(events.unexplained(), 1);
+}
+
+// Derivation: the message names sector 12; unit 34 takes control 500 ms later, and 5 s after
+// the message our record shows 34. The same record with no such message is unexplained.
+// REQ: OA-MEAS-008
+#[test]
+fn a_unit_that_took_control_before_the_sample_is_its_own_class() {
+    let mut first = eram(100_000, 1);
+    first.controlling = Some(unit8(b"ZJX", b"12"));
+    let take = handoff(100_500, 1, oa_fixm::HANDOFF_TAKE_CONTROL, b"34");
+    let table = Table::new(vec![ours_line(100_600, 1, 0, "ZTL/34", 0)]);
+    for (rows, class) in [
+        (vec![first, take], Class::ControlTakenInLag),
+        (vec![first], Class::Unexplained),
+    ] {
+        let mut report = Report::default();
+        compare_flight_data(&rows, &table, &mut report);
+        let unit = report
+            .figures
+            .iter()
+            .find(|f| f.output.starts_with("flight data: controlling unit"))
+            .expect("the unit figure");
+        assert_eq!(unit.classes.get(&class), Some(&1));
+    }
+}

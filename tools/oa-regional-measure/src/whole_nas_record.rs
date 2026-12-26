@@ -25,6 +25,12 @@
 //!   units, and the doubt bits. A flight is written when first seen, so a flight that never
 //!   changes is one line. The table the session shows is read as it is; nothing is added to it.
 //!
+//! * `joins.tsv` (row w5-03), written at the end of a run that tallies its associations: a line for
+//!   each span of cutoffs a plan stood on a track, with how: `address` (the address join), `pick`
+//!   (the plan's code alone named the track, whether or not it was joined), `joined` (a code join
+//!   the position check confirmed) and `refused` (a pick the plan's address refused and the check
+//!   confirmed). The GUFI, the track's address, the first and last cutoff in Unix ns.
+//!
 //! The terrain, final-monitor and Mode C alerts are not in `alerts.tsv` yet: the day runs
 //! terrain warning without terrain, and the others have no real adaptation values.
 //!
@@ -38,6 +44,7 @@ use oa_deflate::GzipWriter;
 use oa_regional_session::flight::SharedFlightView;
 use oa_regional_session::step_io::stall_point;
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -48,6 +55,24 @@ pub const ALERTS_HEADER: &str = "state\taddr_a\taddr_b\tstart_ns\tend_ns\tpeak_n
 
 /// The header of `flights.tsv`.
 pub const FLIGHTS_HEADER: &str = "time_ns\tgufi\taddr\tcentre\tcallsign\tplan_state\tassigned_form\tassigned_a_ft\tassigned_b_ft\tinterim_form\tinterim_a_ft\towner\thandoff_state\thandoff_from\thandoff_to\thandoff_accepted_by\tdoubt\n";
+
+/// The text of `joins.tsv`: where the tally saw each plan, by each way it can reach a track.
+fn joins_text(join: &oa_regional_session::plan_join::JoinTally) -> String {
+    let mut text = String::from("kind\tgufi\taddr\tfirst_ns\tlast_ns\n");
+    for (kind, spans) in [
+        ("address", &join.by_address_spans),
+        ("pick", &join.pick_spans),
+        ("joined", &join.confirm.joined_spans),
+        ("refused", &join.confirm.refused_spans),
+    ] {
+        for ((gufi, key), times) in &spans.0 {
+            for (first, last) in times {
+                let _ = writeln!(text, "{kind}\t{gufi:032x}\t{key:06X}\t{first}\t{last}");
+            }
+        }
+    }
+    text
+}
 
 /// The grader's files, as the record writer holds them. A7.2: cold struct.
 struct Files {
@@ -403,6 +428,13 @@ impl DayRecorder {
         runtime: &oa_regional_session::runtime::RegionalRuntime,
     ) -> Result<u64, String> {
         let open = oa_regional_session::measure_access::ca_open_all(runtime);
+        let tally = oa_regional_session::runtime::regional_association_tally(runtime)?;
+        if let Some(tally) = tally {
+            let path = lock(&self.files).dir.join("joins.tsv");
+            create(&path)?
+                .write_all(joins_text(&tally.join).as_bytes())
+                .map_err(|e| format!("joins.tsv: {e}"))?;
+        }
         self.finish(writer, &open)
     }
 

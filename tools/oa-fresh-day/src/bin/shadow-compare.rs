@@ -15,6 +15,8 @@ use oa_fresh_day::feeds::{
     adsb_times, eram_rows, recordings_for, sfdps_text_gufis, stars_records, AdsbTimes, Eram,
     ReadCounts, Stars, Window,
 };
+use oa_fresh_day::grade::Own;
+use oa_fresh_day::judges;
 use oa_fresh_day::shadow::{
     compare_flight_data, compare_handoffs, compare_tracks, compare_with_stars, hole,
     ours_in_reference, parse_flights, samples, Cover, RefFlags, Report, Table, WARMUP_S,
@@ -353,6 +355,28 @@ fn compare_sfdps(
     Ok(Some(sfdps_names))
 }
 
+/// Writes `judged.txt` and `judged-wrong.tsv` beside the report: each plan the run's record says
+/// stood on a track, judged by the aircraft's broadcast name and ERAM's position, and what the
+/// messages with no plan status are of. Nothing without SFDPS or a record of joins.
+fn judge_joins(
+    a: &Args,
+    feeds: &Feeds,
+    adsb: &AdsbTimes,
+    table: &Table,
+    frames: &[(i64, Vec<(u32, Own)>)],
+) -> Result<(), String> {
+    let joins = a.run.join("joins.tsv");
+    let Some(sfdps) = feeds.sfdps.as_ref().filter(|_| joins.is_file()) else {
+        return Ok(());
+    };
+    let text = oa_sealed::read_to_string(&joins).map_err(|e| format!("joins.tsv: {e}"))?;
+    let drawn = judges::parse_joins(&text)?;
+    let (mut counts, wrong) = judges::judge(&drawn, table, adsb, &sfdps.rows, frames);
+    counts.push_str(&judges::no_status(&sfdps.rows, table, a.centre.feed_code()));
+    std::fs::write(a.out.join("judged.txt"), counts).map_err(|e| e.to_string())?;
+    std::fs::write(a.out.join("judged-wrong.tsv"), wrong).map_err(|e| e.to_string())
+}
+
 /// Compares the run of the centre at place `at` of `--center`, reading the feeds of its window
 /// into `feeds` when they are not those held.
 fn run(a: &Args, at: usize, feeds: &mut Option<Feeds>) -> Result<(), String> {
@@ -491,6 +515,7 @@ fn run(a: &Args, at: usize, feeds: &mut Option<Feeds>) -> Result<(), String> {
     );
 
     std::fs::create_dir(&a.out).map_err(|e| format!("{}: {e}", a.out.display()))?;
+    judge_joins(a, feeds, adsb, &table, &frames)?;
     std::fs::write(a.out.join("report.txt"), report.text()).map_err(|e| e.to_string())?;
     std::fs::write(a.out.join("differences.tsv"), report.differences_tsv())
         .map_err(|e| e.to_string())?;

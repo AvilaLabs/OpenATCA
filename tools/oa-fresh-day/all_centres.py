@@ -185,6 +185,27 @@ def wrong_table(results, centers):
     return "".join(f"{line}\n" for line in out)
 
 
+def judged_table(results, centers):
+    """The comparator's `judged.txt` of each center: the sum of each line, and each center's count
+    of plans a judge called wrong."""
+    sums, wrong = {}, {}
+    for center in centers:
+        judged = results / center / "judged.txt"
+        if judged.is_file():
+            for line in judged.read_text().splitlines():
+                key, count = line.rsplit("\t", 1)
+                sums[key] = sums.get(key, 0) + int(count)
+                kind, *cells = key.split("\t")
+                if kind == "judged" and "wrong" in cells[1] and ":" not in cells[1]:
+                    of = wrong.setdefault(cells[0], {})
+                    of[center] = of.get(center, 0) + int(count)
+    out = [f"{key}\t{count}" for key, count in sorted(sums.items())]
+    for group, of in sorted(wrong.items()):
+        said = ", ".join(f"{center} {count}" for center, count in of.items())
+        out.append(f"a judge says wrong\t{group}\t{said}")
+    return "".join(f"\n{line}" for line in out) + "\n" if out else ""
+
+
 def traced(differences):
     """The flights of the handoffs lost, and of the unexplained handoffs, offers and flight data."""
     gufis = []
@@ -289,6 +310,7 @@ def main():
             shutil.rmtree(a.records / center)
     shutil.rmtree(a.records / "feed", ignore_errors=True)
     text = table(a.out, centers, a.no_traffic) + wrong_table(a.out, centers)
+    text += judged_table(a.out, centers)
     (a.out / "country.txt").write_text(text)
     print(text, end="")
     return 1 if failed else 0

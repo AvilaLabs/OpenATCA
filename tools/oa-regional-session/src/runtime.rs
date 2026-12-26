@@ -6316,7 +6316,7 @@ fn execute(
     surveillance::surveillance_track_codes(
         &runtime.surveillance,
         batch.receipt_ns,
-        buffers.join.tracks_mut(),
+        buffers.join.tracks_at(batch.receipt_ns),
     );
     {
         let mut workspace = runtime

@@ -423,6 +423,11 @@ pub struct ConfirmTally {
     pub plan_outcomes: BTreeMap<u128, [u32; OUTCOMES]>,
     /// Each agreeing plan that sat outside the corridor, for the diagnosis of why.
     pub far_plans: BTreeMap<u128, FarPlan>,
+    /// The time of the cutoff being counted, set by the join of the same cutoff.
+    pub now_ns: i64,
+    /// Where a confirmed code join put each plan, and where the check confirmed a refused pick.
+    pub joined_spans: crate::plan_join::Spans,
+    pub refused_spans: crate::plan_join::Spans,
 }
 
 impl Default for ConfirmTally {
@@ -442,6 +447,9 @@ impl Default for ConfirmTally {
             disagree_buckets: [0; BUCKETS],
             plan_outcomes: BTreeMap::new(),
             far_plans: BTreeMap::new(),
+            now_ns: 0,
+            joined_spans: crate::plan_join::Spans::default(),
+            refused_spans: crate::plan_join::Spans::default(),
         }
     }
 }
@@ -583,6 +591,14 @@ impl CodeConfirm {
             let Some(judged) = row.judged else { continue };
             let confirmed = judged.outcome.confirmed();
             let bucket = bucket_of(judged.route_m);
+            if confirmed {
+                let spans = if row.pick {
+                    &mut t.refused_spans
+                } else {
+                    &mut t.joined_spans
+                };
+                spans.add(row.gufi, row.key, t.now_ns);
+            }
             if row.pick {
                 t.disagree_frames[0] += u64::from(confirmed);
                 t.disagree_frames[1] += 1;

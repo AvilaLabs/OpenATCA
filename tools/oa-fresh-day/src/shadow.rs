@@ -75,6 +75,10 @@ pub enum Class {
     EndedBeforeHeld,
     AfterLastUpdate,
     OfferReplaced,
+    OfferWithdrawn,
+    OfferTaken,
+    DoneInLag,
+    ControlTakenInLag,
     Unexplained,
 }
 
@@ -116,6 +120,18 @@ impl Class {
             Class::AfterLastUpdate => "received after the last update of the run",
             Class::OfferReplaced => {
                 "replaced within 1.5 s by another offer or update, which the record shows"
+            }
+            Class::OfferWithdrawn => {
+                "retracted within a second of the offer, between two reads of the record"
+            }
+            Class::OfferTaken => {
+                "another unit took the flight within a second of the offer, between two reads"
+            }
+            Class::DoneInLag => {
+                "the offer was shown and completed before the record was read, 5 s after it"
+            }
+            Class::ControlTakenInLag => {
+                "the unit we show took control before the record was read, 5 s after the message"
             }
             Class::Unexplained => "unexplained",
         }
@@ -1243,6 +1259,11 @@ fn sample_field(
     if ok {
         run.fig.agree += 1;
     } else {
+        if class == Class::Unexplained && matches!(field, Field::Owner) {
+            if taken_in_lag(msgs, m, held, t_check) {
+                class = Class::ControlTakenInLag;
+            }
+        }
         if class == Class::Unexplained {
             class = unfed_class(msgs, m, held.is_some(), ours, report).unwrap_or(class);
         }
@@ -1255,6 +1276,45 @@ fn sample_field(
             detail,
         });
     }
+}
+
+/// Whether the unit our record shows at `t_check` took control, by a message of this copy,
+/// after `m` and before the record was read.
+fn taken_in_lag(msgs: &[&Eram], m: &Eram, held: Option<&Ours>, t_check: i64) -> bool {
+    let Some(h) = held else { return false };
+    msgs.iter().any(|n| {
+        n.centre == m.centre
+            && n.recv_ms > m.recv_ms
+            && n.recv_ms <= t_check
+            && matches!(
+                n.handoff_event,
+                oa_fixm::HANDOFF_ACCEPTANCE | oa_fixm::HANDOFF_TAKE_CONTROL
+            )
+            && n.accepting.is_some_and(|u| unit_sector(&u) == h.owner)
+    })
+}
+
+/// Whether the offer `m` was shown, and by `t_check` the receiving unit had the flight.
+fn done_in_lag(
+    m: &Eram,
+    held: Option<&Ours>,
+    lines: &[Ours],
+    to: Option<&str>,
+    t_check: i64,
+) -> bool {
+    let offer = matches!(
+        m.handoff_event,
+        oa_fixm::HANDOFF_INITIATION | oa_fixm::HANDOFF_UPDATE
+    );
+    let Some(to) = to.filter(|_| offer) else {
+        return false;
+    };
+    held.is_some_and(|h| h.handoff_state == oa_flight::HO_NONE && h.owner == to)
+        && lines.iter().any(|l| {
+            (m.recv_ms - 1000..=t_check).contains(&l.time_ms)
+                && l.handoff_state == oa_flight::HO_OFFERED
+                && l.handoff_to == to
+        })
 }
 
 /// The flight data of the session set against what ERAM published (SFDPS): the assigned altitude,
@@ -1412,6 +1472,8 @@ pub fn compare_handoffs(rows: &[Eram], ours: &Table, report: &mut Report) {
                 && offer_only_in_other_copy(msgs, i, own)
             {
                 Class::OfferInOtherCopy
+            } else if done_in_lag(m, held, ours.lines_of(*gufi), to.as_deref(), t_check) {
+                Class::DoneInLag
             } else {
                 unfed_class(msgs, m, held.is_some(), ours, report).unwrap_or(Class::Unexplained)
             };

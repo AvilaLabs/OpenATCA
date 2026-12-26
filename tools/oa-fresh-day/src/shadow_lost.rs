@@ -16,6 +16,35 @@ const AGAIN_MS: i64 = 60_000;
 const OFFERED_BEFORE_MS: i64 = 600_000;
 /// The record is read once a second, so an offer another replaced inside this need not be in it.
 const REPLACED_MS: i64 = 1_500;
+/// The record is read once a second: what ended an offer inside this may have left no line of it.
+const READ_MS: i64 = 1_000;
+
+/// Why the record never showed the offer at place `at` of the flight's messages, when this copy
+/// says: it was stamped older than a handoff message already received, or it was retracted, or
+/// another unit took the flight, before the record could be read.
+fn gone_at_once(msgs: &[&Eram], at: usize, m: &Eram, unit: &str) -> Option<Class> {
+    let own = |n: &&&Eram| n.centre == m.centre && n.handoff_event != 0;
+    if msgs.iter().take(at).filter(own).any(|p| p.ts_ms > m.ts_ms) {
+        return Some(Class::OutOfOrder);
+    }
+    let next = msgs
+        .iter()
+        .skip(at + 1)
+        .filter(own)
+        .take_while(|n| n.recv_ms - m.recv_ms <= READ_MS);
+    for n in next {
+        match n.handoff_event {
+            oa_fixm::HANDOFF_RETRACTION => return Some(Class::OfferWithdrawn),
+            oa_fixm::HANDOFF_ACCEPTANCE | oa_fixm::HANDOFF_TAKE_CONTROL
+                if n.accepting.is_some_and(|u| unit_sector(&u) != unit) =>
+            {
+                return Some(Class::OfferTaken)
+            }
+            _ => {}
+        }
+    }
+    None
+}
 
 fn is_offer(m: &Eram, own: [u8; 4]) -> bool {
     m.centre == own
@@ -137,7 +166,7 @@ pub(crate) fn lost_handoffs(
                     let class = if replaced(msgs, m, &unit, lines) {
                         Class::OfferReplaced
                     } else {
-                        Class::Unexplained
+                        gone_at_once(msgs, i, m, &unit).unwrap_or(Class::Unexplained)
                     };
                     let cold = &mut cold_offers;
                     miss(report, &mut offers, (msgs, ours), m, &unit, cold, class);

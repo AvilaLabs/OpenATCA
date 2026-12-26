@@ -108,7 +108,7 @@ fn frame(
     tracks: &[TrackCode],
     tally: Option<&mut JoinTally>,
 ) -> JoinFrame {
-    let into = join.tracks_mut();
+    let into = join.tracks_at(0);
     into.extend_from_slice(tracks);
     join.compute(&plans.d, CENTRE, tally)
 }

@@ -682,6 +682,9 @@ wording therefore stay ours, and a source found in one of those documents replac
     (right; wrong, a track having the plan's address and the code naming another; no track at the address; no address,
     which cannot be judged), and the product's joins by the address and by a confirmed code; `all_centres.py` sums the
     lines over the centers (row w5-03).
+    The record says which plan stood on which track and by which join (`joins.tsv`), and `shadow-compare` judges each
+    by two things the join does not read, the flight name the aircraft broadcasts and ERAM's published position of the
+    flight against the track (`judged.txt`).
   - **Measured (12 December 2026, 15:30 to 16:30 UTC, ZJX, SFDPS plans kept local; row w2-75 first made with two runs that agreed, then remade after the route store was keyed by the plan and the ends of a route were judged by the airports: two further runs, the second with the plans listed).**
     Of the 599 plans joined by code, 390 were confirmed at some cutoff and 209 never (341 and 258 before the two changes:
     the key gave 361 and 238, the ends 390 and 209). Track-cutoffs of code joins by outcome: on the route 171,979, near an

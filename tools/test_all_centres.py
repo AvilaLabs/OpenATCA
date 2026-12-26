@@ -62,6 +62,23 @@ class SplitTest(unittest.TestCase):
             report += f"compared {compared}\tagree 1\tunexplained 0\n"
         self.assertEqual(all_centres.figures(report)["altitude"]["compared"], 7)
 
+    # REQ: OA-MEAS-007
+    def test_the_judged_lines_are_summed_and_each_center_with_a_wrong_one_is_named(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            for center, wrong in (("ZJX", 2), ("ZTL", 0)):
+                folder = Path(scratch) / center
+                folder.mkdir()
+                said = "judged\tcode alone\tboth right\t5\n"
+                if wrong:
+                    said += f"judged\tcode alone\tboth wrong\t{wrong}\n"
+                (folder / "judged.txt").write_text(said)
+            got = all_centres.judged_table(Path(scratch), ["ZJX", "ZTL"])
+        self.assertEqual(
+            got,
+            "\njudged\tcode alone\tboth right\t10\njudged\tcode alone\tboth wrong\t2"
+            "\na judge says wrong\tcode alone\tZJX 2\n",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
