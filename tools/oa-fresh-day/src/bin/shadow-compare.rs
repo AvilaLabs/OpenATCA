@@ -22,6 +22,7 @@ use oa_fresh_day::shadow::{
     compare_flight_data, compare_handoffs, compare_tracks, compare_with_stars, hole,
     ours_in_reference, parse_flights, samples, Cover, RefFlags, Report, Table, WARMUP_S,
 };
+use oa_fresh_day::shadow_scope::handoffs_on_scope;
 use oa_fresh_day::stdds_extract::{read_tracks, Track};
 use oa_fresh_day::tracks_file::read_frames;
 use std::collections::HashMap;
@@ -374,7 +375,17 @@ fn judge_joins(
     let text = oa_sealed::read_to_string(&joins).map_err(|e| format!("joins.tsv: {e}"))?;
     let drawn = judges::parse_joins(&text)?;
     let (mut counts, wrong) = judges::judge(&drawn, table, adsb, &sfdps.rows, frames);
-    counts.push_str(&judges::no_status(&sfdps.rows, table, a.centre.feed_code()));
+    let own = a.centre.feed_code();
+    counts.push_str(&judges::no_status(&sfdps.rows, table, own));
+    let window = frames.first().zip(frames.last());
+    let window = window.map_or((0, 0), |(a, b)| (a.0 / 1_000_000, b.0 / 1_000_000));
+    counts.push_str(&handoffs_on_scope(
+        &drawn,
+        &sfdps.rows,
+        table,
+        adsb,
+        (own, window),
+    ));
     std::fs::write(a.out.join("judged.txt"), counts).map_err(|e| e.to_string())?;
     std::fs::write(a.out.join("judged-wrong.tsv"), wrong).map_err(|e| e.to_string())
 }

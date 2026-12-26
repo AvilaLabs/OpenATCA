@@ -20,6 +20,7 @@ pub mod judges;
 pub mod own_path;
 pub mod shadow;
 mod shadow_lost;
+pub mod shadow_scope;
 mod shadow_unfed;
 pub mod stdds_extract;
 pub mod tracks_file;
