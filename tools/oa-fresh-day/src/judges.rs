@@ -5,7 +5,7 @@
 //!
 //! Also what the feed's messages that name a controlling unit and no plan status are of.
 
-use crate::feeds::{AdsbTimes, Eram};
+use crate::feeds::{AdsbTimes, Eram, Named};
 use crate::grade::{distance_nm, interpolate, Own, POSITION_NM};
 use crate::shadow::{callsign, ended, unit_sector, Table};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -89,9 +89,21 @@ impl Sides<'_> {
         at.map_or((String::new(), None), |l| (plain(&l.callsign), l.addr))
     }
 
-    fn name(&self, plan: &str, addr: u32) -> Say {
+    /// Wrong when the aircraft broadcast names during a span and none was the plan's: the name of
+    /// another leg of the hour or the day says nothing of this one.
+    fn name(&self, plan: &str, addr: u32, spans: &[(i64, i64)]) -> Say {
         let names = self.adsb.names.get(&addr)?;
-        (!plan.is_empty()).then(|| names.iter().any(|n| callsign(n) == plan))
+        if plan.is_empty() {
+            return None;
+        }
+        let said = spans.iter().filter_map(|&span| {
+            let mut during = broadcast(names, span, 0);
+            if during.is_empty() {
+                during = broadcast(names, span, NAME_NEAR_MS);
+            }
+            (!during.is_empty()).then(|| during.iter().any(|n| callsign(n) == plan))
+        });
+        said.reduce(|all, right| all && right)
     }
 
     /// Right when at least half of ERAM's positions inside the spans are within the position
@@ -127,26 +139,39 @@ impl Sides<'_> {
     }
 }
 
+/// With no name broadcast during a span, one this near before or after it says what flew.
+const NAME_NEAR_MS: i64 = 60_000;
+
+/// The names broadcast from `near_ms` before the span to `near_ms` after it.
+fn broadcast(names: &[Named], (first, last): (i64, i64), near_ms: i64) -> Vec<&[u8; 8]> {
+    let near = |n: &&Named| n.first_ms <= last + near_ms && n.last_ms >= first - near_ms;
+    names.iter().filter(near).map(|n| &n.name).collect()
+}
+
 /// The spans of each plan on each track.
 type Pairs = BTreeMap<(u128, u32), Vec<(i64, i64)>>;
 
 /// The groups a plan on a track is counted in.
-const GROUPS: [&str; 5] = [
+const GROUPS: [&str; 7] = [
     "code alone",
     "code and position check",
     "product, by the address",
     "product, by a confirmed code, plan with no address",
     "product, by a confirmed code, plan with another address",
+    "drawn on the scope",
+    "given as joined by the interface",
 ];
 
 /// The pairs of each group, with their spans.
-fn grouped(drawn: &[Drawn], sides: &Sides<'_>) -> [Pairs; 5] {
-    let mut out: [Pairs; 5] = Default::default();
+fn grouped(drawn: &[Drawn], sides: &Sides<'_>) -> [Pairs; 7] {
+    let mut out: [Pairs; 7] = Default::default();
     for d in drawn {
         let groups: &[usize] = match d.kind.as_str() {
             "pick" => &[0],
             "refused" => &[1],
             "address" => &[2],
+            "drawn" => &[5],
+            "published" => &[6],
             "joined" => match sides.plan(d.gufi, d.last_ms).1 {
                 None => &[1, 3],
                 Some(a) if a != d.addr => &[1, 4],
@@ -172,7 +197,11 @@ fn evidence(sides: &Sides<'_>, gufi: u128, addr: u32, spans: &[(i64, i64)]) -> S
     let last = spans.iter().map(|s| s.1).max().unwrap_or(0);
     let state = sides.table.at(gufi, last).map_or(0, |l| l.plan_state);
     let names = sides.adsb.names.get(&addr).map_or(String::new(), |names| {
-        names.iter().map(callsign).collect::<Vec<_>>().join(",")
+        let during = spans
+            .iter()
+            .flat_map(|&s| broadcast(names, s, NAME_NEAR_MS));
+        let during: BTreeSet<String> = during.map(callsign).collect();
+        during.into_iter().collect::<Vec<_>>().join(",")
     });
     let inside = |times: Option<&Vec<i64>>| {
         times
@@ -227,7 +256,7 @@ pub fn judge(
         for ((gufi, addr), spans) in &pairs {
             let last = spans.iter().map(|s| s.1).max().unwrap_or(0);
             let (plan_name, plan_addr) = sides.plan(*gufi, last);
-            let name = sides.name(&plan_name, *addr);
+            let name = sides.name(&plan_name, *addr, spans);
             let place = sides.place(*gufi, *addr, spans);
             let said = cell(name, place);
             *cells.entry(said.to_string()).or_default() += 1;

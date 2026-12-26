@@ -49,6 +49,14 @@ fn message(recv_ms: i64, gufi: u128) -> Eram {
     }
 }
 
+fn named(name: &[u8; 8], first_ms: i64, last_ms: i64) -> Named {
+    Named {
+        name: *name,
+        first_ms,
+        last_ms,
+    }
+}
+
 fn at(time_ms: i64, lat_e7: i32) -> Own {
     Own {
         time_ns: time_ms * 1_000_000,
@@ -75,7 +83,7 @@ fn a_plan_is_judged_by_the_broadcast_name_and_erams_position_in_the_group_of_its
     let table = Table::new(vec![line(1, Some(0xa)), line(2, None), line(3, Some(0xd))]);
     let mut adsb = AdsbTimes::default();
     for (addr, name) in [(0xa, b"TST1    "), (0xb, b"OTHER   "), (0xc, b"TST3    ")] {
-        adsb.names.insert(addr, vec![*name]);
+        adsb.names.insert(addr, vec![named(name, 0, 30_000)]);
         adsb.all.insert(addr, vec![15_000]);
     }
     let mut rows = vec![message(15_000, 1), message(15_000, 2)];
@@ -137,4 +145,31 @@ fn the_messages_that_name_a_unit_and_no_status_are_counted_by_what_the_table_hel
     ] {
         assert!(out.contains(&expected), "{expected:?} not in {out}");
     }
+}
+
+// Derivation: one aircraft flies leg TST1 until 600 s and broadcasts TST2 from 1,500 s. Its second
+// plan is drawn during the first leg: wrong by name, though the aircraft broadcasts that name later
+// in the window. The first plan, drawn in a silence just after its name, is right by it.
+// REQ: OA-FLT-083
+#[test]
+fn a_plan_of_the_next_leg_drawn_during_the_first_is_wrong_by_name() {
+    let text = "kind\tgufi\taddr\tfirst_ns\tlast_ns\n\
+        drawn\t00000000000000000000000000000002\t00000A\t100000000000\t200000000000\n\
+        published\t00000000000000000000000000000001\t00000A\t620000000000\t640000000000\n";
+    let drawn = parse_joins(text).unwrap();
+    let table = Table::new(vec![line(1, Some(0xa)), line(2, Some(0xa))]);
+    let mut adsb = AdsbTimes::default();
+    let legs = vec![
+        named(b"TST1    ", 0, 600_000),
+        named(b"TST2    ", 1_500_000, 2_000_000),
+    ];
+    adsb.names.insert(0xa, legs);
+    let (counts, wrong) = judge(&drawn, &table, &adsb, &[], &[]);
+    for expected in [
+        "judged\tdrawn on the scope\tonly the name, wrong\t1\n",
+        "judged\tgiven as joined by the interface\tonly the name, right\t1\n",
+    ] {
+        assert!(counts.contains(expected), "{expected:?} not in {counts}");
+    }
+    assert_eq!(wrong.lines().count(), 1, "{wrong}");
 }
