@@ -16,13 +16,13 @@ use oa_fresh_day::feeds::{
     ReadCounts, Stars, Window,
 };
 use oa_fresh_day::grade::Own;
+use oa_fresh_day::judges;
 use oa_fresh_day::shadow::{
     compare_flight_data, compare_handoffs, compare_tracks, compare_with_stars, hole,
     ours_in_reference, parse_flights, samples, Cover, RefFlags, Report, Table, WARMUP_S,
 };
 use oa_fresh_day::stdds_extract::{read_tracks, Track};
 use oa_fresh_day::tracks_file::read_frames;
-use oa_fresh_day::{judges, why};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -349,7 +349,7 @@ fn compare_sfdps(
                 "SFDPS text GUFIs (FDPS_GUFI) paired with the UUID: {}, clashing {clash}",
                 gufi_of.len()
             ));
-            compare_with_stars(stars, eram, gufi_of, table, report);
+            compare_with_stars(stars, eram, gufi_of, (table, &adsb.names), report);
         }
     }
     Ok(Some(sfdps_names))
@@ -516,16 +516,6 @@ fn run(a: &Args, at: usize, feeds: &mut Option<Feeds>) -> Result<(), String> {
 
     std::fs::create_dir(&a.out).map_err(|e| format!("{}: {e}", a.out.display()))?;
     judge_joins(a, feeds, adsb, &table, &frames)?;
-    let facts = why::facts(
-        &report.differences,
-        &why::Inputs {
-            adsb,
-            stars: feeds.stars(at),
-            sfdps: feeds.sfdps.as_ref().map_or(&[], |s| s.rows.as_slice()),
-            frames: &frames,
-        },
-    );
-    std::fs::write(a.out.join("why.tsv"), facts).map_err(|e| e.to_string())?;
     std::fs::write(a.out.join("report.txt"), report.text()).map_err(|e| e.to_string())?;
     std::fs::write(a.out.join("differences.tsv"), report.differences_tsv())
         .map_err(|e| e.to_string())?;

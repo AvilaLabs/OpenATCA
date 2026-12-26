@@ -1,0 +1,171 @@
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use super::*;
+
+const ZJX_CODE: [u8; 4] = *b"ZJX\0";
+
+fn heard(addr: u32, seconds: &[i64]) -> AdsbTimes {
+    let mut a = AdsbTimes::default();
+    a.all
+        .insert(addr, seconds.iter().map(|s| s * 1000).collect());
+    a
+}
+
+fn eastbound(time_ms: i64) -> (Track, Own) {
+    let record = Track {
+        time_ms,
+        lat_e7: 300_000_000,
+        lon_e7: -800_000_000,
+        alt_ft: Some(30_000),
+        vx_e2: Some(20_000),
+        vy_e2: Some(0),
+        vvert: None,
+        addr: Some(9),
+        track_num: None,
+        beacon: None,
+        adsb: Some(false),
+        src: *b"A80\0",
+    };
+    let own = Own {
+        time_ns: time_ms * 1_000_000,
+        lat_e7: 300_000_000,
+        lon_e7: -800_000_000,
+        alt_ft: 30_000,
+        east_mmps: 0,
+        north_mmps: 102_889,
+    };
+    (record, own)
+}
+
+fn message(recv_s: i64, address: Option<u32>, feet: i32) -> Eram {
+    Eram {
+        recv_ms: recv_s * 1000,
+        ts_ms: recv_s * 1000,
+        gufi: 1,
+        centre: ZJX_CODE,
+        callsign: *b"TST1\0\0\0\0",
+        address,
+        status: 2,
+        assigned_form: if feet == 0 {
+            0
+        } else {
+            oa_fixm::ALT_FORM_SIMPLE
+        },
+        assigned_ft: feet,
+        assigned_hi_ft: 0,
+        controlling: None,
+        handoff_event: 0,
+        receiving: None,
+        transferring: None,
+        accepting: None,
+        position: None,
+        velocity_dkt: None,
+    }
+}
+
+fn line(addr: Option<u32>, feet: i32) -> Ours {
+    Ours {
+        time_ms: 0,
+        gufi: 1,
+        addr,
+        centre: "ZJX".into(),
+        callsign: "TST1".into(),
+        plan_state: 2,
+        assigned_form: if feet == 0 { 0 } else { oa_flight::ALT_SIMPLE },
+        assigned_a: feet,
+        assigned_b: 0,
+        interim_form: 0,
+        interim_a: 0,
+        owner: "-".into(),
+        handoff_state: 0,
+        handoff_from: "-".into(),
+        handoff_to: "-".into(),
+        handoff_accepted: "-".into(),
+        doubt: 0,
+    }
+}
+
+// REQ: OA-MEAS-007
+#[test]
+fn a_record_before_the_second_report_has_no_track_to_be_beside() {
+    assert_eq!(
+        no_track(&heard(9, &[101]), 9, 100_000),
+        Some(Class::NoReportYet)
+    );
+    assert_eq!(
+        no_track(&heard(9, &[30]), 9, 100_000),
+        Some(Class::NoReportYet)
+    );
+    assert_eq!(
+        no_track(&heard(9, &[99]), 9, 100_000),
+        Some(Class::Unconfirmed)
+    );
+    assert_eq!(
+        no_track(&heard(9, &[90, 100]), 9, 100_000),
+        Some(Class::Unconfirmed)
+    );
+    assert_eq!(no_track(&heard(9, &[90, 98]), 9, 100_000), None);
+}
+
+// REQ: OA-MEAS-007
+#[test]
+fn a_sample_stars_has_no_record_beside_is_named_by_what_was_looked_up() {
+    let adsb = heard(9, &[95]);
+    for (addr, t_s, elsewhere, class) in [
+        (NON_ICAO | 9, 100, false, Class::NoIcaoAddress),
+        (9, 106, true, Class::OursCoasting),
+        (9, 100, true, Class::StarsOtherTimes),
+        (9, 100, false, Class::StarsNever),
+    ] {
+        assert_eq!(not_recorded(&adsb, addr, t_s * 1000, elsewhere), class);
+    }
+}
+
+// Derivation: the record flies east and our track north, both at 200 kt. The aircraft reported
+// both headings within 15 s only in the first case.
+// REQ: OA-MEAS-007
+#[test]
+fn two_trackers_that_each_hold_a_value_the_aircraft_reported_differ_in_time() {
+    let (record, own) = eastbound(100_000);
+    let mut adsb = AdsbTimes::default();
+    adsb.gs.insert(9, vec![(92_000, 2000)]);
+    adsb.trk.insert(9, vec![(92_000, 3599), (104_000, 900)]);
+    assert_eq!(own_times(&adsb, 9, &record, &own), Some(Class::OwnTimes));
+    adsb.trk.insert(9, vec![(104_000, 900)]);
+    assert_eq!(own_times(&adsb, 9, &record, &own), None);
+}
+
+// REQ: OA-MEAS-007
+#[test]
+fn an_address_only_eram_uses_is_the_feeds_and_one_we_hold_against_it_is_not() {
+    let rows = [message(10, Some(0xa), 0)];
+    let published = Published::new(&rows, ZJX_CODE);
+    let names = Names::from([(0xb, vec![*b"TST1\0\0\0\0"])]);
+    let of =
+        |held: u32| published.address_class(&[&line(Some(held), 0)], (0xb, "TST1", 20_000), &names);
+    assert_eq!(of(0xa), Class::FeedAddressOther);
+    assert_eq!(of(0xc), Class::Unexplained);
+    assert!(published.first_after("TST1", 12_000));
+    assert!(!published.first_after("TST1", 20_000));
+}
+
+// REQ: OA-MEAS-007
+#[test]
+fn an_altitude_of_stars_is_placed_in_what_eram_published_only_when_ours_is_the_newest() {
+    let rows = [
+        message(10, None, 30_000),
+        message(20, None, 32_000),
+        message(200, None, 34_000),
+    ];
+    let published = Published::new(&rows, ZJX_CODE);
+    let of =
+        |held: i32, theirs: i32| published.altitude_class(&[&line(None, held)], theirs, 100_000);
+    assert_eq!(of(32_000, 30_000), Some(Class::StarsAltitudeEarlier));
+    assert_eq!(of(32_000, 34_000), Some(Class::StarsAltitudeLater));
+    assert_eq!(of(32_000, 9_000), Some(Class::StarsAltitudeOwn));
+    assert_eq!(of(30_000, 32_000), None);
+    assert_eq!(
+        published.altitude_class(&[&line(None, 0)], 30_000, 5_000),
+        Some(Class::NoneAssignedYet)
+    );
+}

@@ -674,7 +674,13 @@ fn stars_and_our_join_agree_on_an_address_and_a_plan_with_no_address_in_the_feed
     let mut sfdps_row = eram(1_000, 2);
     sfdps_row.callsign = *b"TST2\0\0\0\0";
     let mut report = Report::default();
-    compare_with_stars(&stars, &[sfdps_row], &HashMap::new(), &table, &mut report);
+    compare_with_stars(
+        &stars,
+        &[sfdps_row],
+        &HashMap::new(),
+        (&table, &HashMap::new()),
+        &mut report,
+    );
     let join = &report.figures[0];
     assert_eq!((join.compared, join.agree), (4, 2));
     assert_eq!(join.classes.get(&Class::NoAddressInFeed), Some(&1));
@@ -721,14 +727,14 @@ fn a_stars_plan_with_an_sfdps_gufi_is_joined_by_it_and_not_by_callsign() {
         ocr: 0,
     };
     let mut report = Report::default();
-    compare_with_stars(&[s], &[], &gufi_of, &table, &mut report);
+    compare_with_stars(&[s], &[], &gufi_of, (&table, &HashMap::new()), &mut report);
     // The flight is found by GUFI though its callsign is another; the owner is a centre unit.
     assert_eq!(report.figures[1].agree, 1);
     assert_eq!(report.figures[2].agree, 1);
     // The same record with a GUFI the capture lacks is a class, whatever the callsign says.
     s.gufi_key = Some(text_key(b"us.fdps.absent"));
     let mut report = Report::default();
-    compare_with_stars(&[s], &[], &gufi_of, &table, &mut report);
+    compare_with_stars(&[s], &[], &gufi_of, (&table, &HashMap::new()), &mut report);
     assert_eq!(
         report.figures[1].classes.get(&Class::NotInCapture),
         Some(&1)
@@ -880,11 +886,15 @@ fn a_unit_that_took_control_before_the_sample_is_its_own_class() {
 // Derivation: STARS shows a terminal position holding the track at 100 s and 200 s. ERAM named
 // ZJX 12 at 1 s and names a terminal unit at 230 s, so the first sample finds us showing what ERAM
 // named and the second is inside a minute of the change. We show another unit than ERAM's for the
-// second flight, and ERAM names none for the third.
+// second flight, and ERAM names none for the third. The fourth's newest unit is `???`, so we keep
+// the unit before it and mark it in doubt.
 // REQ: OA-MEAS-008
 #[test]
 fn an_ownership_difference_is_classed_by_what_eram_had_published() {
+    let mut doubted = ours_line(1_000, 4, 0, "ZJX/12", 0);
+    doubted.doubt = oa_flight::DOUBT_OWNER;
     let lines = vec![
+        doubted,
         ours_line(1_000, 1, 0, "ZJX/12", 0),
         ours_line(1_000, 2, 0, "ZJX/99", 0),
         ours_line(1_000, 3, 0, "ZJX/12", 0),
@@ -898,12 +908,14 @@ fn an_ownership_difference_is_classed_by_what_eram_had_published() {
         named(1_000, 1, b"ZJX", b"12"),
         named(230_000, 1, b"F11", b"1A"),
         named(1_000, 2, b"ZJX", b"12"),
+        named(1_000, 4, b"???", b"1A"),
     ];
     let mut gufi_of = HashMap::new();
     let mut stars = Vec::new();
     for (gufi, key, t_s) in [
         (1u128, "a", 100),
         (1, "a", 200),
+        (4, "d", 100),
         (2, "b", 100),
         (3, "c", 100),
     ] {
@@ -922,13 +934,20 @@ fn an_ownership_difference_is_classed_by_what_eram_had_published() {
         });
     }
     let mut report = Report::default();
-    compare_with_stars(&stars, &rows, &gufi_of, &Table::new(lines), &mut report);
+    compare_with_stars(
+        &stars,
+        &rows,
+        &gufi_of,
+        (&Table::new(lines), &HashMap::new()),
+        &mut report,
+    );
     let own = &report.figures[2];
     for class in [
         Class::EramKeepsCentre,
         Class::UnitChangeNear,
         Class::Unexplained,
         Class::NoUnitPublished,
+        Class::OwnerUnknown,
     ] {
         assert_eq!(own.classes.get(&class), Some(&1), "{class:?}");
     }

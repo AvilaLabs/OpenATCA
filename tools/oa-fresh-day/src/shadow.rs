@@ -8,7 +8,9 @@
 //! session) or `consistency` (the reference is an input, so agreement is a check of our handling,
 //! not evidence about the world).
 
+use crate::causes::{self, Names};
 use crate::centre::Centre;
+pub use crate::class::Class;
 use crate::feeds::{AdsbTimes, Eram, Stars};
 use crate::grade::{
     angle_between, compare, gross, report as grade_text, speed_track, speeds_kt, Outcome, Own,
@@ -50,109 +52,6 @@ pub const SAMPLE_S: i64 = 60;
 pub const FIND_S: i64 = 30;
 /// ERAM naming STARS's holder this near a sample is the same change of hands seen at two times.
 const UNIT_NEAR_MS: i64 = 60_000;
-
-/// The closed list of explanations. About the input data and the known limits of the session,
-/// never about its results (FRESH_DAY.md, "Differences that are not differences").
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Class {
-    Coasting,
-    ReferenceSpeedOff,
-    ReferenceTrackOff,
-    NoMeasure,
-    NoneAssigned,
-    Ground,
-    NoAdsb,
-    InputGap,
-    VfrCode,
-    OutsideCover,
-    OtherCentre,
-    NotInCapture,
-    OutOfOrder,
-    FieldMalformed,
-    NoOfferPublished,
-    NoAddressInFeed,
-    FormNotCompared,
-    OfferInOtherCopy,
-    EndedOnFirstSight,
-    EndedBeforeHeld,
-    AfterLastUpdate,
-    OfferReplaced,
-    OfferWithdrawn,
-    OfferTaken,
-    DoneInLag,
-    ControlTakenInLag,
-    NoUnitPublished,
-    UnitChangeNear,
-    EramKeepsCentre,
-    EramNamesTerminal,
-    Unexplained,
-}
-
-impl Class {
-    pub fn name(self) -> &'static str {
-        match self {
-            Class::Coasting => "reference track coasting, position not measured",
-            Class::NoneAssigned => "STARS assigned altitude zero, none assigned",
-            Class::ReferenceSpeedOff => {
-                "reference speed more than 20 kt from the aircraft's own ADS-B ground speed"
-            }
-            Class::ReferenceTrackOff => {
-                "reference track angle more than 15 degrees from the aircraft's own ADS-B track"
-            }
-            Class::NoMeasure => {
-                "reference record of a track starting or ending, zero velocity and altitude"
-            }
-            Class::Ground => "ground",
-            Class::NoAdsb => "no ADS-B",
-            Class::InputGap => "input gap",
-            Class::VfrCode => "VFR code 1200, not tracked by STARS",
-            Class::OutsideCover => "outside radar cover (cell and altitude band)",
-            Class::OtherCentre => "flight of another centre, not kept by design",
-            Class::NotInCapture => "callsign not in the SFDPS capture",
-            Class::OutOfOrder => "feed message out of order",
-            Class::FieldMalformed => "field malformed in the feed",
-            Class::NoOfferPublished => "no offer naming the unit was published",
-            Class::NoAddressInFeed => "plan carries no Mode S address in the feed",
-            Class::FormNotCompared => "altitude form not compared",
-            Class::OfferInOtherCopy => {
-                "the offer is in another centre's copy of the flight, not kept by design"
-            }
-            Class::EndedOnFirstSight => {
-                "plan completed, cancelled or dropped on first sight, no plan to end"
-            }
-            Class::EndedBeforeHeld => {
-                "every message of the plan until then ended it, and the session held it only later"
-            }
-            Class::AfterLastUpdate => "received after the last update of the run",
-            Class::OfferReplaced => {
-                "replaced within 1.5 s by another offer or update, which the record shows"
-            }
-            Class::OfferWithdrawn => {
-                "retracted within a second of the offer, between two reads of the record"
-            }
-            Class::OfferTaken => {
-                "another unit took the flight within a second of the offer, between two reads"
-            }
-            Class::DoneInLag => {
-                "the offer was shown and completed before the record was read, 5 s after it"
-            }
-            Class::ControlTakenInLag => {
-                "the unit we show took control before the record was read, 5 s after the message"
-            }
-            Class::NoUnitPublished => "ERAM has named no controlling unit for the flight",
-            Class::UnitChangeNear => {
-                "ERAM names the holder STARS shows within 60 s before or after the sample"
-            }
-            Class::EramKeepsCentre => {
-                "ERAM names a centre, which we show, while a terminal position holds the track"
-            }
-            Class::EramNamesTerminal => {
-                "ERAM names a terminal unit, which we show, while STARS has the centre holding"
-            }
-            Class::Unexplained => "unexplained",
-        }
-    }
-}
 
 /// On what basis a figure was made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -653,7 +552,11 @@ pub fn compare_tracks(
                 return;
             };
             fig.compared += 1;
-            let class = input_class(adsb, addr, record.time_ms).unwrap_or(Class::Unexplained);
+            let class = input_class(adsb, addr, record.time_ms)
+                .filter(|c| *c == Class::Ground)
+                .or_else(|| causes::no_track(adsb, addr, record.time_ms))
+                .or_else(|| input_class(adsb, addr, record.time_ms))
+                .unwrap_or(Class::Unexplained);
             fig.differ(class);
             listed.push(Difference {
                 output: fig.output,
@@ -712,12 +615,12 @@ pub fn compare_tracks(
                 },
             ) {
                 c
-            } else {
-                record
-                    .addr
-                    .filter(|a| *a != 0)
-                    .and_then(|a| input_class(adsb, a, record.time_ms))
+            } else if let Some(a) = record.addr.filter(|a| *a != 0) {
+                input_class(adsb, a, record.time_ms)
+                    .or_else(|| causes::own_times(adsb, ours_addr, record, &own))
                     .unwrap_or(Class::Unexplained)
+            } else {
+                Class::NoAddress
             };
             fig.differ(class);
             listed.push(Difference {
@@ -882,7 +785,7 @@ pub fn ours_in_reference(
         } else if !cover.covers(s.lat_e7, s.lon_e7, s.alt_ft) {
             Class::OutsideCover
         } else {
-            Class::Unexplained
+            causes::not_recorded(adsb, s.addr, s.time_ms, by_addr.contains_key(&s.addr))
         };
         fig.differ(class);
         report.list(Difference {
@@ -1592,13 +1495,19 @@ impl<'a> StarsFlights<'a> {
                 continue;
             };
             let at = units.partition_point(|u| u.0 <= t_ms);
+            let named = at.checked_sub(1).and_then(|i| units.get(i));
+            if f.doubt & oa_flight::DOUBT_OWNER != 0
+                && named.is_some_and(|n| n.1.starts_with("???/"))
+            {
+                return Class::OwnerUnknown;
+            }
             let near = units
                 .iter()
                 .any(|u| (u.0 - t_ms).abs() <= UNIT_NEAR_MS && held(&u.1) == centre);
             if near {
                 return Class::UnitChangeNear;
             }
-            let Some(named) = at.checked_sub(1).and_then(|i| units.get(i)) else {
+            let Some(named) = named else {
                 continue;
             };
             if named.1 != f.owner {
@@ -1693,7 +1602,7 @@ pub fn compare_with_stars(
     stars: &[Stars],
     sfdps: &[Eram],
     gufi_of: &HashMap<u64, u128>,
-    ours: &Table,
+    (ours, names): (&Table, &Names),
     report: &mut Report,
 ) {
     let mut join = Figure::new(
@@ -1709,6 +1618,7 @@ pub fn compare_with_stars(
         Basis::Independent,
     );
     let lookup = StarsFlights::new(sfdps, report.centre.feed_code(), ours, gufi_of);
+    let published = causes::Published::new(sfdps, report.centre.feed_code());
     let mut seen: HashSet<(String, i64)> = HashSet::new();
     let (mut via_gufi, mut via_call, mut zero_alt, mut nonzero_alt) = (0u64, 0u64, 0u64, 0u64);
     for s in stars {
@@ -1726,9 +1636,9 @@ pub fn compare_with_stars(
             via_call += 1;
         }
         let name = if acid.is_empty() { key } else { acid };
-        stars_join(&mut join, s, &found, &name, report);
+        stars_join(&mut join, s, (&found, &published, names), &name, report);
         if let Some(theirs) = s.assigned_ft {
-            stars_altitude(&mut alt, s, theirs, &found, &name, report);
+            stars_altitude(&mut alt, s, theirs, (&found, &published), &name, report);
             if theirs == 0 {
                 zero_alt += 1;
             } else {
@@ -1749,14 +1659,26 @@ pub fn compare_with_stars(
     report.figures.extend([join, alt, own]);
 }
 
-fn stars_join(join: &mut Figure, s: &Stars, found: &Found<'_>, name: &str, report: &mut Report) {
+fn stars_join(
+    join: &mut Figure,
+    s: &Stars,
+    (found, published, names): (&Found<'_>, &causes::Published, &Names),
+    name: &str,
+    report: &mut Report,
+) {
     let Some(theirs) = s.track.addr.filter(|a| *a != 0) else {
         return;
     };
     join.compared += 1;
     let (class, detail) = if found.flights.is_empty() {
+        let later =
+            found.missing == Class::Unexplained && published.first_after(name, s.track.time_ms);
         (
-            found.missing,
+            if later {
+                Class::PublishedLater
+            } else {
+                found.missing
+            },
             "STARS holds a plan with an address, the session holds no flight for it".to_string(),
         )
     } else if found.flights.iter().any(|f| f.addr == Some(theirs)) {
@@ -1767,7 +1689,7 @@ fn stars_join(join: &mut Figure, s: &Stars, found: &Found<'_>, name: &str, repor
         return;
     } else {
         (
-            Class::Unexplained,
+            published.address_class(&found.flights, (theirs, name, s.track.time_ms), names),
             format!(
                 "ours hold {}",
                 found
@@ -1793,7 +1715,7 @@ fn stars_altitude(
     alt: &mut Figure,
     s: &Stars,
     theirs: i32,
-    found: &Found<'_>,
+    (found, published): (&Found<'_>, &causes::Published),
     name: &str,
     report: &mut Report,
 ) {
@@ -1809,7 +1731,12 @@ fn stars_altitude(
             found.missing
         }
     } else {
-        altitude_class(&found.flights, theirs)
+        match altitude_class(&found.flights, theirs) {
+            c @ (Class::Unexplained | Class::FormNotCompared) => published
+                .altitude_class(&found.flights, theirs, s.track.time_ms)
+                .unwrap_or(c),
+            c => c,
+        }
     };
     alt.differ(class);
     report.list(Difference {
