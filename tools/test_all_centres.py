@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """The split of an SFDPS recording into one for each center (tools/oa-fresh-day/all_centres.py)."""
+import argparse
 import gzip
 import struct
 import sys
@@ -34,6 +35,29 @@ class SplitTest(unittest.TestCase):
             got = {c: gzip.decompress((Path(scratch) / "out" / c / feed.name).read_bytes()) for c in ("ZJX", "ZTL")}
         self.assertEqual(got["ZJX"], frames[1] + frames[3] + frames[4])
         self.assertEqual(got["ZTL"], frames[2] + frames[3] + frames[4])
+
+    # REQ: OA-MEAS-007
+    def test_a_center_whose_record_is_whole_is_not_run_again_and_a_failure_is_named(self):
+        ran = []
+
+        def session(a, center, clip, feed):
+            ran.append(center)
+            (a.records / center).mkdir(exist_ok=True)
+            if center == "ZTL":
+                raise OSError("fell")
+
+        kept, all_centres.run_session = all_centres.run_session, session
+        try:
+            with tempfile.TemporaryDirectory() as scratch:
+                a = argparse.Namespace(records=Path(scratch), sfdps_file=Path("feed"), at_once=2)
+                (a.records / "ZAB").mkdir()
+                (a.records / "ZAB" / "whole").write_text("")
+                got = all_centres.run_sessions(a, ["ZAB", "ZJX", "ZTL"], "clip")
+                self.assertEqual(got, (["ZAB", "ZJX"], ["ZTL"]))
+                self.assertEqual(sorted(ran), ["ZJX", "ZTL"])
+                self.assertEqual([all_centres.whole(a, c) for c in ("ZJX", "ZTL")], [True, False])
+        finally:
+            all_centres.run_session = kept
 
     # REQ: OA-MEAS-007
     def test_the_wrong_aircraft_counts_are_a_line_a_center_and_their_sum(self):

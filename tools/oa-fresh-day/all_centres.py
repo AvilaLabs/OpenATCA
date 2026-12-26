@@ -5,12 +5,14 @@ The SFDPS recording is split in one reading into one for each center, which its 
 (`regional-scale-load --whole-nas --center`); the records are then compared together
 (`shadow-compare --center ID,ID`), which reads each feed once, and deleted. `report.txt` and
 `differences.tsv` stay under --out, which holds FAA data and stays out of the repository. One
-process runs at a time.
+process runs at a time unless --at-once says more sessions. Started again after a fall with the
+same folders, it runs no center whose record or report is whole.
 With --no-traffic the sessions are given one report of each second of the ADS-B cut, which steps
 them through the window; no figure of aircraft, time, memory or bytes of a center comes from that.
 Needs OPENATCA_DATA.
 """
 import argparse
+import concurrent.futures
 import gzip
 import re
 import shutil
@@ -220,9 +222,40 @@ def traced(differences):
     return gufis
 
 
+def whole(a, center):
+    """Whether the center's session ended well and left its record under --records."""
+    return (a.records / center / "whole").is_file()
+
+
+def run_sessions(a, centers, clip):
+    """The sessions of `centers`, --at-once at a time, those whose record is whole not run again.
+    Gives the centers with a whole record and those whose session failed, each in order."""
+
+    def one(center):
+        if not whole(a, center):
+            run_session(a, center, clip, a.records / "feed" / center / a.sfdps_file.name)
+            (a.records / center / "whole").write_text("")
+
+    failed = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=a.at_once) as pool:
+        running = {pool.submit(one, center): center for center in centers}
+        for done in concurrent.futures.as_completed(running):
+            center, error = running[done], done.exception()
+            if error is None:
+                print(f"{center} run", flush=True)
+            elif isinstance(error, (subprocess.CalledProcessError, OSError)):
+                failed.append(center)
+                print(f"{center} failed: {type(error).__name__}, see its log", flush=True)
+            else:
+                raise error
+    return [c for c in centers if c not in failed], [c for c in centers if c in failed]
+
+
 def run_session(a, center, clip, feed):
-    """The session of one center, its record under --records."""
+    """The session of one center, its record under --records, in place of one a fall left."""
     record = a.records / center
+    if record.exists():
+        shutil.rmtree(record)
     record.mkdir(parents=True)
     snapshot = a.airspace / f"{center.lower()}-{a.release}.snap"
     load = [a.load, "--whole-nas", "--daily", "--clip", clip, "--snapshot", snapshot]
@@ -276,6 +309,7 @@ def main():
     p.add_argument("--centers", default=",".join(CENTERS))
     p.add_argument("--no-traffic", action="store_true")
     p.add_argument("--trace", action="store_true", help="keep the trace of what is lost or unexplained")
+    p.add_argument("--at-once", type=int, default=1, help="sessions run at the same time")
     a = p.parse_args()
     a.records.mkdir(parents=True, exist_ok=True)
     a.out.mkdir(parents=True, exist_ok=True)
@@ -285,16 +319,8 @@ def main():
     if a.no_traffic:
         clip = a.records / "no-traffic.oaf"
         thin(a.clip, clip, int(a.window.split(",")[0]))
-    split(a.sfdps_file, a.records / "feed", wanted, a.window)
-    failed, ran = [], []
-    for center in wanted:
-        try:
-            run_session(a, center, clip, a.records / "feed" / center / a.sfdps_file.name)
-            ran.append(center)
-            print(f"{center} run", flush=True)
-        except (subprocess.CalledProcessError, OSError) as error:
-            failed.append(center)
-            print(f"{center} failed: {type(error).__name__}, see its log", flush=True)
+    split(a.sfdps_file, a.records / "feed", [c for c in wanted if not whole(a, c)], a.window)
+    ran, failed = run_sessions(a, wanted, clip)
     if ran:
         try:
             compare(a, ran, clip)
