@@ -45,8 +45,9 @@ use std::fmt::Write;
 mod book;
 mod flash_split;
 pub use book::Book;
+use book::Report;
 #[cfg(test)]
-use book::{Report, RECENT_REPORTS};
+use book::RECENT_REPORTS;
 pub use flash_split::Altitude;
 use flash_split::{altitude_drawn, FlashSplit};
 
