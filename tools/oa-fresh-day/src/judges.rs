@@ -229,14 +229,14 @@ pub fn judge(
 /// how many state each plan status, and of the flights with one that states none, how many our
 /// table held by then, never, or only later, and how many had ended before it.
 pub fn no_status(rows: &[Eram], table: &Table, centre: [u8; 4]) -> String {
-    let unit = centre.get(1..).unwrap_or(&[]);
     let mut statuses: BTreeMap<u8, u64> = BTreeMap::new();
     let mut over: BTreeSet<u128> = BTreeSet::new();
     let mut flights: BTreeMap<u128, [bool; 4]> = BTreeMap::new();
     for m in rows.iter().filter(|m| m.centre == centre) {
+        // The centre's code and a unit's identifier are both zero padded to four bytes.
         let named = m
             .controlling
-            .is_some_and(|c| c.starts_with(unit) && !unit_sector(&c).ends_with('/'));
+            .is_some_and(|c| c.starts_with(&centre) && !unit_sector(&c).ends_with('/'));
         if named {
             *statuses.entry(m.status).or_default() += 1;
             if m.status == 0 {

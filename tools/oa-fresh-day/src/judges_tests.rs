@@ -3,7 +3,7 @@
 use super::*;
 use crate::shadow::Ours;
 
-const KZJX: [u8; 4] = *b"KZJX";
+const ZJX_CODE: [u8; 4] = *b"ZJX\0";
 
 fn line(gufi: u128, addr: Option<u32>) -> Ours {
     Ours {
@@ -32,7 +32,7 @@ fn message(recv_ms: i64, gufi: u128) -> Eram {
         recv_ms,
         ts_ms: recv_ms,
         gufi,
-        centre: KZJX,
+        centre: ZJX_CODE,
         callsign: [0; 8],
         address: None,
         status: 0,
@@ -125,7 +125,7 @@ fn the_messages_that_name_a_unit_and_no_status_are_counted_by_what_the_table_hel
     rows[4].controlling = unit(b"ZTL");
     let mut held = line(1, None);
     held.time_ms = 15_000;
-    let out = no_status(&rows, &Table::new(vec![held]), KZJX);
+    let out = no_status(&rows, &Table::new(vec![held]), ZJX_CODE);
     let flights = "status\tflights with a message of no status,";
     for expected in [
         "status\tmessages that state status 0\t2\n".to_string(),
