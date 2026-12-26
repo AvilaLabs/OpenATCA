@@ -29,14 +29,18 @@
 (* that never comes back. The order writes a term above what that engine  *)
 (* knows, its own name and ALONE, and asks nobody. NoConfirmedLost may    *)
 (* fail by it and by nothing else: what the order leaves behind is taken  *)
-(* out of conf. After another start of its machine an engine is Gated: it  *)
-(* serves once another has answered with nothing newer. GateAll: every    *)
-(* engine, and not only one whose record says that it serves ALONE.       *)
-(* ByEngine: only the other engine's answer counts, not the witness's.    *)
-(* Yield: one that hears a newer record naming the other takes it and     *)
-(* gives up, and a voter takes a question that says ALONE with a higher   *)
-(* term although it holds the other ALONE. Mistake: the order is given    *)
-(* while the other engine is cut off and not off.                         *)
+(* out of conf. After another start of its machine an engine is Gated: it *)
+(* asks nobody for the session and serves nothing until it has heard      *)
+(* enough. GateAll: every engine, and not only one whose record says that *)
+(* it serves ALONE. ByEngine: only an answer of the other engine with a   *)
+(* record counts, and a record there that names that one, at no lower     *)
+(* term, is taken. FALSE: an answer of either with no higher term counts. *)
+(* Yield: one that hears a newer record that says the other serves ALONE  *)
+(* takes it, and a voter takes a question that says ALONE with a higher   *)
+(* term although it holds the other ALONE. Not every newer record: one that *)
+(* serves ALONE may see one that names the other, whose yes was lost.     *)
+(* Mistake: the order is given while the other engine is cut off and not  *)
+(* off.                                                                   *)
 (*                                                                        *)
 (* Prompt = TRUE: whatever can be done is done before the clock goes on,  *)
 (* so SomebodyServes can be asked. Prompt = FALSE: everything may be late.*)
@@ -148,6 +152,9 @@ Init ==
   /\ word = [e \in Eng |-> [v \in Node |-> 0]] /\ late = NoneLate
   /\ stale = [e \in Eng |-> FALSE] /\ ord = 0 /\ both = 0
 
+\* Whether the record x of another says to e that the other serves ALONE since e's own.
+Newer(e, x) == /\ rec[e].h # "none" /\ x.h = Oth(e) /\ x.alone
+               /\ x.t > rec[e].t \/ (x.t = rec[e].t /\ ~rec[e].alone)
 \* Whether v says yes to e's term t.
 Yes(v, e, t, enrol, alone) ==
   \/ Yield /\ alone /\ rec[v].h = Oth(e) /\ rec[v].alone /\ rec[v].t < t
@@ -162,10 +169,8 @@ Ask(e, v) ==
   /\ Reach(e,v) /\ ch[e][v].ph = "none" /\ rec[e].h = e /\ (rec[v].h = "none" => Serving(e))
   /\ Gated(e) => v = Oth(e)
   /\ \E t \in rec[e].t..MaxT, want \in BOOLEAN :
-      \* It goes above its own term only by one, on hearing its own term with the other's name.
-      /\ Yield => \/ t = rec[e].t
-                  \/ rec[v].h = e /\ t = rec[v].t
-                  \/ rec[v].h = Oth(e) /\ rec[v].t = rec[e].t /\ t = rec[e].t + 1 /\ ~Gated(e)
+      /\ Gated(e) => t = rec[e].t
+      /\ Yield => ~Newer(e, rec[v])   \* it takes that record instead
       /\ (rec[e].alone => want)
       /\ (rec[v].h = "none" /\ v \in Eng => want)   \* its log is lost as well
       /\ Prompt => /\ want = (rec[e].alone \/ \E x \in Voters(e) : ~Reach(e,x) \/ (x \in Eng /\ rec[x].h = "none"))
@@ -250,21 +255,21 @@ Pair(e) ==
   /\ rec' = [rec EXCEPT ![e].alone = FALSE]
   /\ UNCHANGED <<lease, prom, up, link, ch, faults, log, conf, dark, slow, run, on, bound, word, late>>
 
-\* The answer of v, yes or no, has a newer record that names the other: e takes it and gives up.
+\* The answer of v, yes or no, has a newer record that says the other serves ALONE: e takes it.
 Learn(e, v) ==
-  /\ Yield /\ Reach(e,v) /\ rec[e].h # "none" /\ rec[v].h = Oth(e) /\ rec[v].t > rec[e].t
+  /\ Yield /\ Reach(e,v) /\ Newer(e, rec[v])
   /\ rec' = [rec EXCEPT ![e] = rec[v]] /\ lease' = [lease EXCEPT ![e] = 0]
   /\ UNCHANGED <<prom, up, link, ch, faults, log, conf, dark, slow, run, on, bound, word, late>>
 
-\* The gate ends: v has answered with nothing newer than e has.
+\* The gate ends on an answer of v.
 Clear(e, v) ==
   /\ Past /\ stale[e] /\ Reach(e,v) /\ (ByEngine => v = Oth(e))
-  /\ IF ByEngine
-     THEN ~(rec[v].h = Oth(e) /\ (rec[v].t > rec[e].t \/ (rec[e].h = e /\ rec[v].t = rec[e].t)))
-     ELSE rec[v].t <= rec[e].t
+  /\ IF ByEngine THEN rec[v].h # "none" ELSE rec[v].t <= rec[e].t
+  /\ IF ByEngine /\ rec[e].h # "none" /\ rec[v].h = Oth(e) /\ rec[v].t >= rec[e].t
+     THEN rec' = [rec EXCEPT ![e] = rec[v]] /\ lease' = [lease EXCEPT ![e] = 0]
+     ELSE UNCHANGED <<rec, lease>>
   /\ stale' = [stale EXCEPT ![e] = FALSE]
-  /\ UNCHANGED <<rec, lease, prom, up, link, ch, faults, log, conf, dark, slow, run, on, bound, word, late,
-                 ord, both>>
+  /\ UNCHANGED <<prom, up, link, ch, faults, log, conf, dark, slow, run, on, bound, word, late, ord, both>>
 
 \* A person's order past the rule, at the machine of e. It knows the witness's term if it can ask it.
 Order(e) ==
@@ -386,8 +391,10 @@ Spec == Init /\ [][Next]_vars
 OneServes == ~(Serving("a") /\ Serving("b"))
 NoConfirmedLost == \A e \in Eng : Serving(e) => log[e] >= conf
 SomebodyServes == dark <= DarkMax
-\* An engine that serves ALONE is never behind a newer record that names the other.
-AloneNeverOutrun == \A e \in Eng : Serving(e) /\ rec[e].alone =>
+\* Without an order, one that serves ALONE never hears that the other does since.
+AloneNeverBehindAlone == \A e \in Eng : Serving(e) /\ rec[e].alone => \A v \in Voters(e) : ~Newer(e, rec[v])
+\* A reach check: it may be behind a newer record that does not say ALONE.
+AloneNeverBehind == \A e \in Eng : Serving(e) /\ rec[e].alone =>
                        \A v \in Voters(e) : ~(rec[v].h = Oth(e) /\ rec[v].t > rec[e].t)
 BothEnd == both = 0
 NeverOrdered == ord = 0

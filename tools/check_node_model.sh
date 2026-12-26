@@ -35,7 +35,7 @@ run() { # name cfg expectation (pass, or the invariant that must be violated) [m
       echo "ok   $name: passes ($states, $(grep -o "depth of the complete state graph search is [0-9]*" "$log" | awk '{print "depth " $NF}'))"
     else
       # The trace, which is what says why, and the end.
-      echo "FAIL $name: expected no error"; grep "^Progress" "$log" | tail -3; sed -n '/^Error:/,$p' "$log" | head -500; tail -5 "$log"; fail=1
+      echo "FAIL $name: expected no error"; grep "^Progress" "$log" | tail -3; sed -n '/^Error:/,$p' "$log" | head -3000; tail -5 "$log"; fail=1
     fi
   elif [ "$expect" = deadlock ]; then
     if grep -q "Deadlock reached." "$log"; then
@@ -229,8 +229,9 @@ run ServingLease_WeakAlone "$spec/ServingLease_WeakAlone.cfg" OneServes ServingL
 run ServingLease_WeakStart "$spec/ServingLease_WeakStart.cfg" OneServes ServingLease
 run ServingLease_WeakRun "$spec/ServingLease_WeakRun.cfg" OneServes ServingLease
 run ServingLease_WeakBlank "$spec/ServingLease_WeakBlank.cfg" OneServes ServingLease
+run ServingLease_PastThree "$spec/ServingLease_PastThree.cfg" pass ServingLease
 run ServingLease_WeakEntry "$spec/ServingLease_WeakEntry.cfg" NoConfirmedLost ServingLease
-for reach in NeverTakesOver NeverAlone; do
+for reach in NeverTakesOver NeverAlone AloneNeverBehind; do
   sed "s/^INVARIANTS.*/INVARIANTS $reach/" "$spec/ServingLease.cfg" > "$spec/lease-$reach.cfg"
   run "lease-reach-$reach" "$spec/lease-$reach.cfg" "$reach" ServingLease
 done
