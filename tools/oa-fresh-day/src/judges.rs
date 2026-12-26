@@ -162,6 +162,30 @@ fn grouped(drawn: &[Drawn], sides: &Sides<'_>) -> [BTreeMap<(u128, u32), Vec<(i6
     out
 }
 
+/// What the cause of a wrong verdict is found by: the plan's name and state, the names the
+/// aircraft broadcast, and how many of its reports inside the spans were on the ground, of how
+/// many.
+fn evidence(sides: &Sides<'_>, gufi: u128, addr: u32, spans: &[(i64, i64)]) -> String {
+    let last = spans.iter().map(|s| s.1).max().unwrap_or(0);
+    let state = sides.table.at(gufi, last).map_or(0, |l| l.plan_state);
+    let names = sides.adsb.names.get(&addr).map_or(String::new(), |names| {
+        names.iter().map(callsign).collect::<Vec<_>>().join(",")
+    });
+    let inside = |times: Option<&Vec<i64>>| {
+        times
+            .into_iter()
+            .flatten()
+            .filter(|t| spans.iter().any(|s| (s.0..=s.1).contains(t)))
+            .count()
+    };
+    format!(
+        "{}\t{state}\t{names}\t{}\t{}",
+        sides.plan(gufi, last).0,
+        inside(sides.adsb.ground.get(&addr)),
+        inside(sides.adsb.all.get(&addr))
+    )
+}
+
 /// The counts, `judged` lines of group, cell and number, and a line for each pair a judge called
 /// wrong.
 pub fn judge(
@@ -215,7 +239,8 @@ pub fn judge(
                 }
             }
             if name == Some(false) || place == Some(false) {
-                let _ = writeln!(wrong, "{group}\t{gufi:032x}\t{addr:06X}\t{said}");
+                let why = evidence(&sides, *gufi, *addr, spans);
+                let _ = writeln!(wrong, "{group}\t{gufi:032x}\t{addr:06X}\t{said}\t{why}");
             }
         }
         for (said, n) in cells {
