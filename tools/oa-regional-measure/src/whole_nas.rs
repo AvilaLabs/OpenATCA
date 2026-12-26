@@ -1341,10 +1341,9 @@ pub fn run_whole_nas_file(config: &WholeNasConfig, clip: &Path) -> Result<WholeN
 /// is ZAU1.
 const FLIGHT_CENTRE_ZAU: [u8; 4] = *b"ZAU\0";
 
-/// Whether an event goes on to the runtime: a flight event of the centre `flight_centre` is kept
-/// and given the runtime's code `centre`; a flight event of another centre is dropped (SFDPS
-/// carries every centre's copy of a flight); a feed-state row, which is about the whole feed, and
-/// every other event pass unchanged.
+/// Whether an event goes on to the runtime: a flight event of the centre `flight_centre` is kept,
+/// recoded to the runtime's `centre`; one of another centre is dropped (SFDPS carries every
+/// centre's copy); a feed-state row, about the whole feed, and every other event pass unchanged.
 fn keep_own_flight(event: &mut NormalizedEvent, flight_centre: [u8; 4], centre: [u8; 4]) -> bool {
     // A filed route text is the flight's own, of the Route source: kept and recoded with it.
     let flight_item = event.source == crate::input::SourceKind::Flight
@@ -1360,9 +1359,8 @@ fn keep_own_flight(event: &mut NormalizedEvent, flight_centre: [u8; 4], centre: 
 }
 
 /// [`run_whole_nas_file`] with recorded SFDPS files streamed beside the clip (OA-RPL-002), so the
-/// runtime has flight plans to join to the tracks (OA-REG-002). Only the flights of the run's own
-/// centre are kept, recoded to the runtime's code; a feed-state row passes unchanged. With no
-/// file the run is the one without plans and `plans` is `None`.
+/// runtime has flight plans to join to the tracks (OA-REG-002), those of its own centre
+/// ([`keep_own_flight`]). With no file the run is the one without plans and `plans` is `None`.
 pub fn run_whole_nas_file_with_plans(
     config: &WholeNasConfig,
     clip: &Path,
@@ -1383,8 +1381,6 @@ pub fn run_whole_nas_days_with_plans(
     receive_window_s: Option<(i64, i64)>,
 ) -> Result<WholeNasRun, String> {
     crate::whole_nas_days::check_consecutive(clips)?;
-    // The importer's whole-day cap (10 million normalized events) is for a day; an hour of SFDPS
-    // is read as a window, which needs the clip too and skips every frame outside it.
     let window_ns =
         receive_window_s.map(|(a, b)| (a.saturating_mul(SECOND_NS), b.saturating_mul(SECOND_NS)));
     let mut inputs: Vec<StreamInput> = clips
@@ -1406,6 +1402,7 @@ pub fn run_whole_nas_days_with_plans(
         });
     let tally = std::cell::RefCell::new(crate::whole_nas_plans::PlanTally::default());
     let other_owner = std::cell::Cell::new(0u64);
+    let read = std::cell::RefCell::new(crate::whole_nas_plans::ReadTally::default());
     let mut run = run_whole_nas_events_marked(config, |sink, input_end| {
         stream_normalized_events_days_marked(
             &inputs,
@@ -1420,7 +1417,9 @@ pub fn run_whole_nas_days_with_plans(
                         crate::input::FlightOperation::SetOwnerFromFeed { .. }
                     )
                 );
-                if !keep_own_flight(&mut event, flight_centre, centre) {
+                let kept = keep_own_flight(&mut event, flight_centre, centre);
+                read.borrow_mut().count(&event, kept);
+                if !kept {
                     if owner_change {
                         other_owner.set(other_owner.get().saturating_add(1));
                     }
@@ -1438,6 +1437,7 @@ pub fn run_whole_nas_days_with_plans(
     if !sfdps.is_empty() {
         run.plans = Some(tally.into_inner().counts());
     }
+    eprint!("{}", read.into_inner().lines());
     run.other_copy_owner_changes = other_owner.get();
     Ok(run)
 }

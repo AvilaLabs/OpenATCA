@@ -14,7 +14,8 @@
 //! and changes none of them. Wall time is not read here (RULESET B6).
 
 use crate::input::{EventKind, FlightOperation, NormalizedEvent, SourceKind};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::mem::Discriminant;
 
 /// What the feed carried, while it is read. A7.2: cold struct.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -29,6 +30,55 @@ pub struct PlanTally {
     route_events: u64,
     /// The plans a filed route text was read for.
     route_gufis: BTreeSet<u128>,
+}
+
+/// The events a run's reading made, by what they are and whether the run kept them: what the
+/// reader's cap of events counts, another centre's copy of a flight with it. A7.2: cold struct.
+#[derive(Clone, Debug, Default)]
+pub struct ReadTally(HashMap<ReadKind, (String, u64)>);
+
+/// An event's kind, its flight operation when it is one, and whether the run keeps it.
+type ReadKind = (
+    Discriminant<EventKind>,
+    Option<Discriminant<FlightOperation>>,
+    bool,
+);
+
+impl ReadTally {
+    /// Counts one event as read; `kept` is whether it goes on to the runtime.
+    pub fn count(&mut self, event: &NormalizedEvent, kept: bool) {
+        let operation = match &event.kind {
+            EventKind::Flight(operation) => Some(operation),
+            _ => None,
+        };
+        let key = (
+            std::mem::discriminant(&event.kind),
+            operation.map(std::mem::discriminant),
+            kept,
+        );
+        let named = || {
+            // The variant's name is what stands before its fields.
+            let said =
+                operation.map_or_else(|| format!("{:?}", event.kind), |o| format!("Flight {o:?}"));
+            let name = said.split(['(', '{']).next().unwrap_or_default().trim();
+            let kept = if kept { "kept" } else { "another centre's" };
+            format!("{name}\t{kept}")
+        };
+        let of = self.0.entry(key).or_insert_with(|| (named(), 0));
+        of.1 = of.1.saturating_add(1);
+    }
+
+    /// A line for each kind, in name order, and their sum.
+    pub fn lines(&self) -> String {
+        let of: BTreeMap<&str, u64> = self.0.values().map(|(k, n)| (k.as_str(), *n)).collect();
+        let sum = of.values().fold(0u64, |a, n| a.saturating_add(*n));
+        let mut out: String = of
+            .iter()
+            .map(|(kind, n)| format!("events read\t{kind}\t{n}\n"))
+            .collect();
+        out.push_str(&format!("events read\tall\tall\t{sum}\n"));
+        out
+    }
 }
 
 /// The counts of a run's plans. A7.2: cold struct.
@@ -691,6 +741,33 @@ pub fn plan_lines(p: &PlanCounts) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Derivation: two reports of one kind kept and one of another centre's flight event: a line
+    // each kind, and the sum of the three.
+    // REQ: OA-REG-097
+    #[test]
+    fn the_events_read_are_counted_by_kind_and_by_whether_the_run_keeps_them() {
+        let line = |seq: u32, tail: &str| {
+            crate::input::parse_event_line(&format!("v1\t1000\t1000\t{seq}\t{tail}"))
+                .unwrap_or_else(|e| panic!("{e:?}"))
+        };
+        let zero = "00000000000000000000000000000000";
+        let position = format!(
+            "SURVEILLANCE\t{zero}\tABC101\tZAU1\tPOS\t410000000\t-870000000\t10000\t0\t0\t0"
+        );
+        let plan =
+            "FLIGHT\t00000000000000000000000000000007\t000000\tZAU1\tFLIGHT\tPLAN\tPLAN00000007\t2";
+        let mut read = ReadTally::default();
+        read.count(&line(1, &position), true);
+        read.count(&line(2, &position), true);
+        read.count(&line(3, plan), false);
+        assert_eq!(
+            read.lines(),
+            "events read\tFlight SetPlan\tanother centre's\t1\n\
+             events read\tPosition\tkept\t2\n\
+             events read\tall\tall\t3\n"
+        );
+    }
     use crate::input::{parse_event_line, Identity};
 
     #[allow(clippy::expect_used)]
