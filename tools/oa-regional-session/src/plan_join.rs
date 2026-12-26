@@ -12,7 +12,7 @@
 //! [`PlanJoin::joined`]. Whether a code join may also draw the plan and enable route and level
 //! conformance is the position check of [`crate::plan_confirm`] (OA-FLT-084).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::flight::FlightDriver;
 
@@ -26,6 +26,25 @@ pub const NO_SLOT: u32 = u32::MAX;
 
 /// The most wrong joins the tally lists with their reasons.
 pub const LIST_MAX: usize = 20;
+
+/// Two cutoffs further apart than this end one span and begin the next.
+const SPAN_GAP_NS: i64 = 2_500_000_000;
+
+/// The cutoffs at which each plan (GUFI) stood on each track (key), as spans of run time: what a
+/// run's record says of which aircraft carried which flight's data (row w5-03).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Spans(pub BTreeMap<(u128, u32), Vec<(i64, i64)>>);
+
+impl Spans {
+    /// Notes that the plan stood on the track at the cutoff `now_ns`.
+    pub fn add(&mut self, gufi: u128, key: u32, now_ns: i64) {
+        let spans = self.0.entry((gufi, key)).or_default();
+        match spans.last_mut() {
+            Some(last) if now_ns - last.1 <= SPAN_GAP_NS => last.1 = now_ns,
+            _ => spans.push((now_ns, now_ns)),
+        }
+    }
+}
 
 /// What a track says of its Mode 3/A code at a frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,6 +177,9 @@ pub struct JoinTally {
     pub ended_stale: u64,
     pub ended_track_gone: u64,
     pub ended_other: u64,
+    /// Where the address join put each plan, and where its code alone picked (refused picks too).
+    pub by_address_spans: Spans,
+    pub pick_spans: Spans,
     /// What the position check made of the code joins (OA-FLT-084).
     pub confirm: crate::plan_confirm::ConfirmTally,
 }
@@ -176,6 +198,8 @@ pub struct PlanJoin {
     picks: Vec<CodeJoin>,
     previous: Vec<CodeJoin>,
     last: JoinFrame,
+    /// The time of the cutoff whose tracks are held.
+    now_ns: i64,
 }
 
 impl PlanJoin {
@@ -191,6 +215,7 @@ impl PlanJoin {
             picks: Vec::with_capacity(max_tracks),
             previous: Vec::with_capacity(max_tracks),
             last: JoinFrame::default(),
+            now_ns: 0,
         }
     }
 
@@ -210,7 +235,8 @@ impl PlanJoin {
     }
 
     /// The buffer the caller fills with the tracks of the frame, emptied first.
-    pub fn tracks_mut(&mut self) -> &mut Vec<TrackCode> {
+    pub fn tracks_at(&mut self, now_ns: i64) -> &mut Vec<TrackCode> {
+        self.now_ns = now_ns;
         self.tracks.clear();
         &mut self.tracks
     }
@@ -264,7 +290,7 @@ impl PlanJoin {
     }
 
     /// Joins the plans of `driver` at `centre` to the tracks the caller put in
-    /// [`Self::tracks_mut`]. With a tally, the distinct plans and codes of the run are kept too.
+    /// [`Self::tracks_at`]. With a tally, the distinct plans and codes of the run are kept too.
     pub fn compute(
         &mut self,
         driver: &FlightDriver,
@@ -422,6 +448,9 @@ impl PlanJoin {
                     .and_then(|at| self.tracks.get(at).copied())
             })
             .flatten();
+        if let Some(t) = tally.as_deref_mut() {
+            t.pick_spans.add(gufi, key, self.now_ns);
+        }
         let mut vetoed = false;
         let mut agrees = false;
         if address != 0 {
@@ -528,6 +557,15 @@ impl PlanJoin {
     /// Adds what the frame found to the run's tally.
     fn note(&self, driver: &FlightDriver, f: &JoinFrame, t: &mut JoinTally) {
         t.frames += 1;
+        t.confirm.now_ns = self.now_ns;
+        for row in &self.rows {
+            if let Some(gufi) = (row.by_address != NO_SLOT)
+                .then(|| crate::flight::plan_gufi(driver, row.by_address))
+                .flatten()
+            {
+                t.by_address_spans.add(gufi, row.key, self.now_ns);
+            }
+        }
         for p in &self.plans {
             let Some(gufi) = crate::flight::plan_gufi(driver, p.slot) else {
                 continue;

@@ -580,6 +580,8 @@ pub struct AdsbTimes {
     /// The track angle the aircraft itself reported (ADS-B airborne velocity), 0.1 degree, with
     /// the report time (ms): the arbiter of a track-angle difference between two trackers.
     pub trk: std::collections::HashMap<u32, Vec<(i64, u16)>>,
+    /// The flight names the aircraft broadcast, each once.
+    pub names: std::collections::HashMap<u32, Vec<[u8; 8]>>,
     /// The distinct seconds (Unix s) with a report of any aircraft, in time order: where the clip
     /// has a hole of its own.
     pub any_s: Vec<i64>,
@@ -641,6 +643,12 @@ fn add_reports(
             out.any_s.push(sec);
         }
         out.all.entry(icao).or_default().push(ms);
+        if let Some(name) = reports.callsign.get(i).filter(|n| n.first() != Some(&0)) {
+            let names = out.names.entry(icao).or_default();
+            if !names.contains(name) {
+                names.push(*name);
+            }
+        }
         let ground = reports
             .flags
             .get(i)

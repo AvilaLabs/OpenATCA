@@ -674,7 +674,13 @@ fn stars_and_our_join_agree_on_an_address_and_a_plan_with_no_address_in_the_feed
     let mut sfdps_row = eram(1_000, 2);
     sfdps_row.callsign = *b"TST2\0\0\0\0";
     let mut report = Report::default();
-    compare_with_stars(&stars, &[sfdps_row], &HashMap::new(), &table, &mut report);
+    compare_with_stars(
+        &stars,
+        &[sfdps_row],
+        &HashMap::new(),
+        (&table, &HashMap::new()),
+        &mut report,
+    );
     let join = &report.figures[0];
     assert_eq!((join.compared, join.agree), (4, 2));
     assert_eq!(join.classes.get(&Class::NoAddressInFeed), Some(&1));
@@ -721,14 +727,14 @@ fn a_stars_plan_with_an_sfdps_gufi_is_joined_by_it_and_not_by_callsign() {
         ocr: 0,
     };
     let mut report = Report::default();
-    compare_with_stars(&[s], &[], &gufi_of, &table, &mut report);
+    compare_with_stars(&[s], &[], &gufi_of, (&table, &HashMap::new()), &mut report);
     // The flight is found by GUFI though its callsign is another; the owner is a centre unit.
     assert_eq!(report.figures[1].agree, 1);
     assert_eq!(report.figures[2].agree, 1);
     // The same record with a GUFI the capture lacks is a class, whatever the callsign says.
     s.gufi_key = Some(text_key(b"us.fdps.absent"));
     let mut report = Report::default();
-    compare_with_stars(&[s], &[], &gufi_of, &table, &mut report);
+    compare_with_stars(&[s], &[], &gufi_of, (&table, &HashMap::new()), &mut report);
     assert_eq!(
         report.figures[1].classes.get(&Class::NotInCapture),
         Some(&1)
@@ -787,4 +793,162 @@ fn a_plan_over_before_it_was_held_and_a_message_never_fed_are_classes_of_their_o
     let mut report = Report::default();
     compare_flight_data(&[late], &held, &mut report);
     assert_eq!(report.figures[2].unexplained(), 1);
+}
+
+fn handoff(t_ms: i64, gufi: u128, event: u8, unit: &[u8; 2]) -> Eram {
+    let mut m = eram(t_ms, gufi);
+    m.handoff_event = event;
+    m.receiving = Some(unit8(b"ZTL", unit));
+    m.accepting = Some(unit8(b"ZTL", unit));
+    m.transferring = Some(unit8(b"ZJX", b"12"));
+    m
+}
+
+// Derivation: flight 1's offer is retracted 400 ms later, flight 2's is taken by another unit
+// 600 ms later, flight 3's is stamped before an update already received, flight 4's is retracted
+// 1.1 s later, which the record could have shown.
+// REQ: OA-MEAS-007
+#[test]
+fn an_offer_gone_before_the_record_was_read_is_named_by_what_ended_it() {
+    let mut stale = handoff(100_100, 3, oa_fixm::HANDOFF_INITIATION, b"34");
+    stale.ts_ms = 99_000;
+    let rows = [
+        handoff(100_000, 1, oa_fixm::HANDOFF_INITIATION, b"34"),
+        handoff(100_400, 1, oa_fixm::HANDOFF_RETRACTION, b"34"),
+        handoff(100_000, 2, oa_fixm::HANDOFF_INITIATION, b"34"),
+        handoff(100_600, 2, oa_fixm::HANDOFF_ACCEPTANCE, b"56"),
+        handoff(100_095, 3, oa_fixm::HANDOFF_UPDATE, b"56"),
+        stale,
+        handoff(100_000, 4, oa_fixm::HANDOFF_INITIATION, b"34"),
+        handoff(101_100, 4, oa_fixm::HANDOFF_RETRACTION, b"34"),
+    ];
+    let lines = (1..=4)
+        .map(|g| ours_line(50_000, g, 0, "ZJX/12", 0))
+        .collect();
+    let mut report = Report::default();
+    compare_handoffs(&rows, &Table::new(lines), &mut report);
+    let offers = &report.figures[2];
+    assert_eq!(offers.classes.get(&Class::OfferWithdrawn), Some(&1));
+    assert_eq!(offers.classes.get(&Class::OfferTaken), Some(&1));
+    assert_eq!(offers.classes.get(&Class::OutOfOrder), Some(&1));
+    // Flight 3's other offer and flight 4's.
+    assert_eq!(offers.unexplained(), 2);
+}
+
+// Derivation: flight 1's offer is shown and, 4 s later, the receiving unit has the flight; flight
+// 2's receiving unit has it without the offer ever shown.
+// REQ: OA-MEAS-007
+#[test]
+fn an_offer_shown_and_completed_before_the_sample_is_its_own_class_and_one_never_shown_is_not() {
+    let rows = [
+        handoff(100_000, 1, oa_fixm::HANDOFF_INITIATION, b"34"),
+        handoff(100_000, 2, oa_fixm::HANDOFF_INITIATION, b"34"),
+    ];
+    let mut offered = ours_line(100_500, 1, 0, "ZJX/12", oa_flight::HO_OFFERED);
+    offered.handoff_to = "ZTL/34".into();
+    let lines = vec![
+        offered,
+        ours_line(104_000, 1, 0, "ZTL/34", 0),
+        ours_line(104_000, 2, 0, "ZTL/34", 0),
+    ];
+    let mut report = Report::default();
+    compare_handoffs(&rows, &Table::new(lines), &mut report);
+    let events = &report.figures[0];
+    assert_eq!(events.classes.get(&Class::DoneInLag), Some(&1));
+    assert_eq!(events.unexplained(), 1);
+}
+
+// Derivation: the message names sector 12; unit 34 takes control 500 ms later, and 5 s after
+// the message our record shows 34. The same record with no such message is unexplained.
+// REQ: OA-MEAS-008
+#[test]
+fn a_unit_that_took_control_before_the_sample_is_its_own_class() {
+    let mut first = eram(100_000, 1);
+    first.controlling = Some(unit8(b"ZJX", b"12"));
+    let take = handoff(100_500, 1, oa_fixm::HANDOFF_TAKE_CONTROL, b"34");
+    let table = Table::new(vec![ours_line(100_600, 1, 0, "ZTL/34", 0)]);
+    for (rows, class) in [
+        (vec![first, take], Class::ControlTakenInLag),
+        (vec![first], Class::Unexplained),
+    ] {
+        let mut report = Report::default();
+        compare_flight_data(&rows, &table, &mut report);
+        let classed = report
+            .figures
+            .iter()
+            .filter(|f| f.output.starts_with("flight data: controlling unit"))
+            .map(|f| f.classes.get(&class).copied())
+            .collect::<Vec<_>>();
+        assert_eq!(classed, [Some(1)]);
+    }
+}
+
+// Derivation: STARS shows a terminal position holding the track at 100 s and 200 s. ERAM named
+// ZJX 12 at 1 s and names a terminal unit at 230 s, so the first sample finds us showing what ERAM
+// named and the second is inside a minute of the change. We show another unit than ERAM's for the
+// second flight, and ERAM names none for the third. The fourth's newest unit is `???`, so we keep
+// the unit before it and mark it in doubt.
+// REQ: OA-MEAS-008
+#[test]
+fn an_ownership_difference_is_classed_by_what_eram_had_published() {
+    let mut doubted = ours_line(1_000, 4, 0, "ZJX/12", 0);
+    doubted.doubt = oa_flight::DOUBT_OWNER;
+    let lines = vec![
+        doubted,
+        ours_line(1_000, 1, 0, "ZJX/12", 0),
+        ours_line(1_000, 2, 0, "ZJX/99", 0),
+        ours_line(1_000, 3, 0, "ZJX/12", 0),
+    ];
+    let named = |t, gufi, unit: &[u8; 3], sector: &[u8; 2]| {
+        let mut m = eram(t, gufi);
+        m.controlling = Some(unit8(unit, sector));
+        m
+    };
+    let rows = [
+        named(1_000, 1, b"ZJX", b"12"),
+        named(230_000, 1, b"F11", b"1A"),
+        named(1_000, 2, b"ZJX", b"12"),
+        named(1_000, 4, b"???", b"1A"),
+    ];
+    let mut gufi_of = HashMap::new();
+    let mut stars = Vec::new();
+    for (gufi, key, t_s) in [
+        (1u128, "a", 100),
+        (1, "a", 200),
+        (4, "d", 100),
+        (2, "b", 100),
+        (3, "c", 100),
+    ] {
+        gufi_of.insert(text_key(key.as_bytes()), gufi);
+        stars.push(Stars {
+            track: rec(t_s, 300_000_000, -800_000_000, Some(0xabc001), false),
+            acid: *b"TST1\0\0\0\0",
+            assigned_ft: None,
+            assigned_beacon: None,
+            coast: None,
+            coasting: false,
+            placeholder: false,
+            gufi_key: Some(text_key(key.as_bytes())),
+            cps: *b"1A\0\0",
+            ocr: 0,
+        });
+    }
+    let mut report = Report::default();
+    compare_with_stars(
+        &stars,
+        &rows,
+        &gufi_of,
+        (&Table::new(lines), &HashMap::new()),
+        &mut report,
+    );
+    let own = &report.figures[2];
+    for class in [
+        Class::EramKeepsCentre,
+        Class::UnitChangeNear,
+        Class::Unexplained,
+        Class::NoUnitPublished,
+        Class::OwnerUnknown,
+    ] {
+        assert_eq!(own.classes.get(&class), Some(&1), "{class:?}");
+    }
 }

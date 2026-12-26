@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """The split of an SFDPS recording into one for each center (tools/oa-fresh-day/all_centres.py)."""
+import argparse
 import gzip
 import struct
 import sys
@@ -36,6 +37,29 @@ class SplitTest(unittest.TestCase):
         self.assertEqual(got["ZTL"], frames[2] + frames[3] + frames[4])
 
     # REQ: OA-MEAS-007
+    def test_a_center_whose_record_is_whole_is_not_run_again_and_a_failure_is_named(self):
+        ran = []
+
+        def session(a, center, clip, feed):
+            ran.append(center)
+            (a.records / center).mkdir(exist_ok=True)
+            if center == "ZTL":
+                raise OSError("fell")
+
+        kept, all_centres.run_session = all_centres.run_session, session
+        try:
+            with tempfile.TemporaryDirectory() as scratch:
+                a = argparse.Namespace(records=Path(scratch), sfdps_file=Path("feed"), at_once=2)
+                (a.records / "ZAB").mkdir()
+                (a.records / "ZAB" / "whole").write_text("")
+                got = all_centres.run_sessions(a, ["ZAB", "ZJX", "ZTL"], "clip")
+                self.assertEqual(got, (["ZAB", "ZJX"], ["ZTL"]))
+                self.assertEqual(sorted(ran), ["ZJX", "ZTL"])
+                self.assertEqual([all_centres.whole(a, c) for c in ("ZJX", "ZTL")], [True, False])
+        finally:
+            all_centres.run_session = kept
+
+    # REQ: OA-MEAS-007
     def test_the_wrong_aircraft_counts_are_a_line_a_center_and_their_sum(self):
         with tempfile.TemporaryDirectory() as scratch:
             for center, wrong in (("ZJX", 2), ("ZTL", 3)):
@@ -61,6 +85,23 @@ class SplitTest(unittest.TestCase):
             report += f"== flight data: assigned altitude, {feed} against the session [y]\n"
             report += f"compared {compared}\tagree 1\tunexplained 0\n"
         self.assertEqual(all_centres.figures(report)["altitude"]["compared"], 7)
+
+    # REQ: OA-MEAS-007
+    def test_the_judged_lines_are_summed_and_each_center_with_a_wrong_one_is_named(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            for center, wrong in (("ZJX", 2), ("ZTL", 0)):
+                folder = Path(scratch) / center
+                folder.mkdir()
+                said = "judged\tcode alone\tboth right\t5\n"
+                if wrong:
+                    said += f"judged\tcode alone\tboth wrong\t{wrong}\n"
+                (folder / "judged.txt").write_text(said)
+            got = all_centres.judged_table(Path(scratch), ["ZJX", "ZTL"])
+        self.assertEqual(
+            got,
+            "\njudged\tcode alone\tboth right\t10\njudged\tcode alone\tboth wrong\t2"
+            "\na judge says wrong\tcode alone\tZJX 2\n",
+        )
 
 
 if __name__ == "__main__":

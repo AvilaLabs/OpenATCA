@@ -9,11 +9,14 @@
 //! grader). [`day_compare`] sets two records of the same days against each other, second by second
 //! (row w2-67).
 
+pub mod causes;
 pub mod census;
 pub mod centre;
+pub mod class;
 pub mod day_compare;
 pub mod feeds;
 pub mod grade;
+pub mod judges;
 pub mod shadow;
 mod shadow_lost;
 mod shadow_unfed;

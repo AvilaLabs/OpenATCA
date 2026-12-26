@@ -1,0 +1,311 @@
+//! Whether each plan the session put on a track was put on the plan's own aircraft (row w5-03: no
+//! flight data on a wrong aircraft), judged by two things the join does not read: the flight name
+//! the aircraft itself broadcasts, and where ERAM's published position of the flight says it is.
+//! The session's record says which plan stood on which track, and how (`joins.tsv`).
+//!
+//! Also what the feed's messages that name a controlling unit and no plan status are of.
+
+use crate::feeds::{AdsbTimes, Eram};
+use crate::grade::{distance_nm, interpolate, Own, POSITION_NM};
+use crate::shadow::{callsign, ended, unit_sector, Table};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Write as _;
+
+/// A position of ERAM's is set against our track only with an update of ours this near in time.
+const NEAR_MS: i64 = 6_000;
+
+/// One span of cutoffs a plan stood on a track, one line of `joins.tsv`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Drawn {
+    pub kind: String,
+    pub gufi: u128,
+    pub addr: u32,
+    pub first_ms: i64,
+    pub last_ms: i64,
+}
+
+/// Reads the text of `joins.tsv`.
+pub fn parse_joins(text: &str) -> Result<Vec<Drawn>, String> {
+    text.lines()
+        .enumerate()
+        .skip(1)
+        .map(|(n, line)| {
+            let mut cells = line.split('\t');
+            let mut next = || {
+                cells
+                    .next()
+                    .ok_or(format!("joins.tsv line {}: short", n + 1))
+            };
+            let bad = |_| format!("joins.tsv line {}: not a number", n + 1);
+            Ok(Drawn {
+                kind: next()?.to_string(),
+                gufi: u128::from_str_radix(next()?, 16).map_err(bad)?,
+                addr: u32::from_str_radix(next()?, 16).map_err(bad)?,
+                first_ms: next()?.parse::<i64>().map_err(bad)? / 1_000_000,
+                last_ms: next()?.parse::<i64>().map_err(bad)? / 1_000_000,
+            })
+        })
+        .collect()
+}
+
+/// What one judge says of a plan on a track: `None` when it has nothing to judge by.
+type Say = Option<bool>;
+
+/// The name as both sides are compared: what is before the padding, upper case.
+fn plain(name: &str) -> String {
+    name.trim_matches(['\0', ' ']).to_ascii_uppercase()
+}
+
+/// The cell of the table for what the two judges said.
+fn cell(name: Say, place: Say) -> &'static str {
+    match (name, place) {
+        (Some(true), Some(true)) => "both right",
+        (Some(false), Some(false)) => "both wrong",
+        (Some(true), Some(false)) => "name right, position wrong",
+        (Some(false), Some(true)) => "name wrong, position right",
+        (Some(true), None) => "only the name, right",
+        (Some(false), None) => "only the name, wrong",
+        (None, Some(true)) => "only the position, right",
+        (None, Some(false)) => "only the position, wrong",
+        (None, None) => "both missing",
+    }
+}
+
+/// The two feeds' sides of the judging.
+struct Sides<'a> {
+    table: &'a Table,
+    adsb: &'a AdsbTimes,
+    /// ERAM's positions of each flight: time, latitude, longitude.
+    places: HashMap<u128, Vec<(i64, i32, i32)>>,
+    /// Our track at each address a plan stood on, in time order.
+    tracks: HashMap<u32, Vec<Own>>,
+}
+
+impl Sides<'_> {
+    /// The plan's flight name and address as our table last had them by `t_ms`.
+    fn plan(&self, gufi: u128, t_ms: i64) -> (String, Option<u32>) {
+        let lines = self.table.lines_of(gufi);
+        let at = self.table.at(gufi, t_ms).or(lines.first());
+        at.map_or((String::new(), None), |l| (plain(&l.callsign), l.addr))
+    }
+
+    fn name(&self, plan: &str, addr: u32) -> Say {
+        let names = self.adsb.names.get(&addr)?;
+        (!plan.is_empty()).then(|| names.iter().any(|n| callsign(n) == plan))
+    }
+
+    /// Right when at least half of ERAM's positions inside the spans are within the position
+    /// figure's limit of our track.
+    fn place(&self, gufi: u128, addr: u32, spans: &[(i64, i64)]) -> Say {
+        let track = self.tracks.get(&addr)?;
+        let (mut near, mut far) = (0u32, 0u32);
+        for &(t, lat, lon) in self.places.get(&gufi)? {
+            if !spans
+                .iter()
+                .any(|s| (s.0 - NEAR_MS..=s.1 + NEAR_MS).contains(&t))
+            {
+                continue;
+            }
+            let t_ns = t.saturating_mul(1_000_000);
+            let at = track.partition_point(|o| o.time_ns <= t_ns);
+            let before = at.checked_sub(1).and_then(|i| track.get(i));
+            let after = track.get(at);
+            let close = |o: &&Own| (o.time_ns - t_ns).abs() <= NEAR_MS * 1_000_000;
+            let own = match (before.filter(close), after.filter(close)) {
+                (Some(a), Some(b)) => interpolate(a, b, t_ns),
+                (Some(a), None) => *a,
+                (None, Some(b)) => *b,
+                (None, None) => continue,
+            };
+            if distance_nm((lat, lon), (own.lat_e7, own.lon_e7)) <= POSITION_NM {
+                near += 1;
+            } else {
+                far += 1;
+            }
+        }
+        (near + far > 0).then_some(near >= far)
+    }
+}
+
+/// The spans of each plan on each track.
+type Pairs = BTreeMap<(u128, u32), Vec<(i64, i64)>>;
+
+/// The groups a plan on a track is counted in.
+const GROUPS: [&str; 5] = [
+    "code alone",
+    "code and position check",
+    "product, by the address",
+    "product, by a confirmed code, plan with no address",
+    "product, by a confirmed code, plan with another address",
+];
+
+/// The pairs of each group, with their spans.
+fn grouped(drawn: &[Drawn], sides: &Sides<'_>) -> [Pairs; 5] {
+    let mut out: [Pairs; 5] = Default::default();
+    for d in drawn {
+        let groups: &[usize] = match d.kind.as_str() {
+            "pick" => &[0],
+            "refused" => &[1],
+            "address" => &[2],
+            "joined" => match sides.plan(d.gufi, d.last_ms).1 {
+                None => &[1, 3],
+                Some(a) if a != d.addr => &[1, 4],
+                Some(_) => &[1],
+            },
+            _ => &[],
+        };
+        for &g in groups {
+            if let Some(of) = out.get_mut(g) {
+                of.entry((d.gufi, d.addr))
+                    .or_default()
+                    .push((d.first_ms, d.last_ms));
+            }
+        }
+    }
+    out
+}
+
+/// What the cause of a wrong verdict is found by: the plan's name and state, the names the
+/// aircraft broadcast, and how many of its reports inside the spans were on the ground, of how
+/// many.
+fn evidence(sides: &Sides<'_>, gufi: u128, addr: u32, spans: &[(i64, i64)]) -> String {
+    let last = spans.iter().map(|s| s.1).max().unwrap_or(0);
+    let state = sides.table.at(gufi, last).map_or(0, |l| l.plan_state);
+    let names = sides.adsb.names.get(&addr).map_or(String::new(), |names| {
+        names.iter().map(callsign).collect::<Vec<_>>().join(",")
+    });
+    let inside = |times: Option<&Vec<i64>>| {
+        times
+            .into_iter()
+            .flatten()
+            .filter(|t| spans.iter().any(|s| (s.0..=s.1).contains(t)))
+            .count()
+    };
+    format!(
+        "{}\t{state}\t{names}\t{}\t{}",
+        sides.plan(gufi, last).0,
+        inside(sides.adsb.ground.get(&addr)),
+        inside(sides.adsb.all.get(&addr))
+    )
+}
+
+/// The counts, `judged` lines of group, cell and number, and a line for each pair a judge called
+/// wrong.
+pub fn judge(
+    drawn: &[Drawn],
+    table: &Table,
+    adsb: &AdsbTimes,
+    rows: &[Eram],
+    frames: &[(i64, Vec<(u32, Own)>)],
+) -> (String, String) {
+    let mut places: HashMap<u128, Vec<(i64, i32, i32)>> = HashMap::new();
+    for r in rows {
+        if let Some((t, lat, lon, _)) = r.position {
+            places.entry(r.gufi).or_default().push((t, lat, lon));
+        }
+    }
+    for of in places.values_mut() {
+        of.sort_unstable();
+        of.dedup();
+    }
+    let wanted: BTreeSet<u32> = drawn.iter().map(|d| d.addr).collect();
+    let mut tracks: HashMap<u32, Vec<Own>> = HashMap::new();
+    for (_, frame) in frames {
+        for (addr, own) in frame.iter().filter(|(a, _)| wanted.contains(a)) {
+            tracks.entry(*addr).or_default().push(*own);
+        }
+    }
+    let sides = Sides {
+        table,
+        adsb,
+        places,
+        tracks,
+    };
+    let (mut counts, mut wrong) = (String::new(), String::new());
+    for (group, pairs) in GROUPS.iter().zip(grouped(drawn, &sides)) {
+        let mut cells: BTreeMap<String, u64> = BTreeMap::new();
+        for ((gufi, addr), spans) in &pairs {
+            let last = spans.iter().map(|s| s.1).max().unwrap_or(0);
+            let (plan_name, plan_addr) = sides.plan(*gufi, last);
+            let name = sides.name(&plan_name, *addr);
+            let place = sides.place(*gufi, *addr, spans);
+            let said = cell(name, place);
+            *cells.entry(said.to_string()).or_default() += 1;
+            if let Some(other) = plan_addr.filter(|a| a != addr) {
+                let seen = if adsb.all.contains_key(&other) {
+                    "an aircraft at the plan's address in the hour"
+                } else {
+                    "no aircraft at the plan's address in the hour"
+                };
+                if *group == GROUPS[4] {
+                    *cells.entry(format!("{seen}: {said}")).or_default() += 1;
+                }
+            }
+            if name == Some(false) || place == Some(false) {
+                let why = evidence(&sides, *gufi, *addr, spans);
+                let _ = writeln!(wrong, "{group}\t{gufi:032x}\t{addr:06X}\t{said}\t{why}");
+            }
+        }
+        for (said, n) in cells {
+            let _ = writeln!(counts, "judged\t{group}\t{said}\t{n}");
+        }
+    }
+    (counts, wrong)
+}
+
+/// Of the messages of `centre`'s copy that name a controlling unit of that centre with a sector:
+/// how many state each plan status, and of the flights with one that states none, how many our
+/// table held by then, never, or only later, and how many had ended before it.
+pub fn no_status(rows: &[Eram], table: &Table, centre: [u8; 4]) -> String {
+    let mut statuses: BTreeMap<u8, u64> = BTreeMap::new();
+    let mut over: BTreeSet<u128> = BTreeSet::new();
+    let mut flights: BTreeMap<u128, [bool; 4]> = BTreeMap::new();
+    for m in rows.iter().filter(|m| m.centre == centre) {
+        // The centre's code and a unit's identifier are both zero padded to four bytes.
+        let named = m
+            .controlling
+            .is_some_and(|c| c.starts_with(&centre) && !unit_sector(&c).ends_with('/'));
+        if named {
+            *statuses.entry(m.status).or_default() += 1;
+            if m.status == 0 {
+                let of = flights.entry(m.gufi).or_default();
+                let held = table.at(m.gufi, m.recv_ms).is_some();
+                let ever = !table.lines_of(m.gufi).is_empty();
+                for (seen, now) in
+                    of.iter_mut()
+                        .zip([held, !held && !ever, !held && ever, over.contains(&m.gufi)])
+                {
+                    *seen |= now;
+                }
+            }
+        }
+        if ended(m.status) {
+            over.insert(m.gufi);
+        }
+    }
+    let mut out = String::new();
+    for (status, n) in statuses {
+        let _ = writeln!(out, "status\tmessages that state status {status}\t{n}");
+    }
+    let names = [
+        "held by then",
+        "never held",
+        "held only later",
+        "ended before it",
+    ];
+    for (at, name) in names.iter().enumerate() {
+        let n = flights
+            .values()
+            .filter(|f| f.get(at) == Some(&true))
+            .count();
+        let _ = writeln!(
+            out,
+            "status\tflights with a message of no status, {name}\t{n}"
+        );
+    }
+    out
+}
+
+#[cfg(test)]
+#[path = "judges_tests.rs"]
+mod tests;
