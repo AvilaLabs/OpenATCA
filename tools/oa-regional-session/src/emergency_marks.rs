@@ -28,9 +28,10 @@
 //!   the list names the track it may be, or how many, worked out anew each frame, and only a
 //!   controller moves it.
 //! * Silence is not agreeing: a track that has said no callsign yet does not take the mark, which
-//!   waits for it at most [`WAITS_WITHIN_NS`]. An aircraft that never said one is known by the
-//!   callsign of its flight, when a track says that. With no flight nothing identifies it, and its
-//!   mark never goes on a track by itself.
+//!   waits for it at most [`WAITS_WITHIN_NS`]. What a track says is the callsign it holds: the
+//!   last its reports named, which a report without one leaves standing (OA-REG-085). An aircraft
+//!   that never said one is known by the callsign of its flight, when a track says that. With no
+//!   flight nothing identifies it, and its mark never goes on a track by itself.
 //! * A pilot can be marked by his callsign, with a flight plan, with none, or with several of
 //!   that name: the mark is then tied to none and asks which. The mark with a flight goes on the
 //!   first track the flight is tied to that says its callsign, or that a controller tagged it to;

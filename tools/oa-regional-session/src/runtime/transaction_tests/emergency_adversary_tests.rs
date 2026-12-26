@@ -8,7 +8,8 @@
 //! A mark on another aircraft is a failure whether or not CHECK is up. Two things the engine
 //! cannot see are counted apart and reported, not failed: an address that two aircraft use while
 //! one track of it lives, and another aircraft with the marked one's address or flight that says
-//! its callsign too. The session ending on its own is a failure like any other.
+//! its callsign too: the callsign its track holds, the last one named under its key while the
+//! tracker holds it. The session ending on its own is a failure like any other.
 
 use super::*;
 
@@ -149,8 +150,8 @@ struct World {
     owner: BTreeMap<u32, usize>,
     /// When each address was last delivered.
     fed: BTreeMap<u32, i64>,
-    /// The callsign last delivered under each address.
-    said: BTreeMap<u32, Option<usize>>,
+    /// The last callsign named under each key the tracker holds.
+    said: BTreeMap<u32, usize>,
     /// The aircraft that have used a key while one track of it lived.
     shared: BTreeMap<u32, BTreeSet<usize>>,
     /// The flights each mark has been of, and the keys it has been on.
@@ -405,7 +406,9 @@ impl World {
             }
             self.owner.insert(a.address, i);
             self.fed.insert(a.address, self.now);
-            self.said.insert(a.address, a.call);
+            if let Some(call) = a.call {
+                self.said.insert(a.address, call);
+            }
         }
     }
 
@@ -541,6 +544,7 @@ impl World {
             .clone();
         let held = self.held_keys();
         self.shared.retain(|k, _| held.contains(k));
+        self.said.retain(|k, _| held.contains(k));
         // A radar track is the aircraft whose code it carries.
         for track in &frame.tracks {
             let by_code = (0..AIRCRAFT).find(|&i| code(i) == track.beacon_code);
@@ -906,10 +910,9 @@ impl World {
         }
     }
 
-    /// Whether the track `k` was last given the callsign the mark had when it was lost.
+    /// Whether the track `k` holds the callsign the mark had when it was lost.
     fn says_the_same(&self, seen: &Seen, k: u32) -> bool {
-        let said = self.said.get(&k).copied().flatten();
-        said.is_some_and(|c| {
+        self.said.get(&k).is_some_and(|&c| {
             seen.callsign != [0; 8] && name_of(seen.callsign) == CALLS[c].as_bytes()
         })
     }
@@ -1542,17 +1545,18 @@ fn an_adversary_that_knows_the_aircraft_finds_no_mark_astray() {
     println!("{n} marks waited for a report of a track, the longest {longest} tenths of a second");
     assert!(found.is_empty(), "{report}");
     assert!(n > 0, "no mark waited: the rule is not reached");
-    panic!("shown");
 }
 
 // Derivation: three sequences the adversary once set aside. In 2168 and 5082 a controller's tag tied
 // the mark's flight to an aircraft that calls itself something else, in a frame whose reports the
-// clock gate had held. In 6178, with radar, the plot at the frame's own time gave a radar track a
+// clock gate had held. In 2168 the mark waits for the next report. In 5082 the track holds the name
+// that aircraft gave before, another than the mark's, so the mark is refused it and does not wait.
+// In 6178, with radar, the plot at the frame's own time gave a radar track a
 // row and then ended it into its aircraft's address track, and the session ended (OA-REG-135).
 // REQ: OA-CA-097
 #[test]
 fn the_sequences_the_adversary_once_set_aside_have_no_fault() {
-    for (seed, waited) in [(2168, true), (5082, true), (6178, false)] {
+    for (seed, waited) in [(2168, true), (5082, false), (6178, false)] {
         let (faults, _, waits) = run(seed);
         assert!(faults.is_empty(), "seed {seed}: {faults:?}");
         assert!(waits.0 > 0 || !waited, "seed {seed}: no mark waited");

@@ -58,7 +58,7 @@ use read_frame::mark_links;
 mod presentation;
 pub(crate) mod state_part;
 mod unwaited;
-pub(crate) use flight_refusals::regional_flights_not_taken_told;
+pub(crate) use flight_refusals::{regional_flights_not_taken_told, regional_plan_passed_over};
 pub(crate) use held::{run_held, HeldPass};
 use hold_entries::hold_flight_lookup;
 pub(crate) use hold_entries::regional_hold_told;
@@ -518,7 +518,7 @@ fn flight_identity_matches(
     let Some(observation) = observation else {
         return false;
     };
-    // Callsign is tied to the exact accepted track observation. Flight-message receipt time is a
+    // Callsign is the one the track holds, said as of its newest update. Flight-message receipt time is a
     // separate freshness witness; identity change stamps do not refresh when a message is
     // successfully consumed without changing the identity fields.
     observation.source_ns == track.newest_source_ns
@@ -10518,10 +10518,10 @@ mod transaction_tests {
         );
     }
 
-    // Kills mismatched-call-sign authority and verifies missing-call-sign and terminal views stay advisory.
+    // Kills mismatched-call-sign authority; a nameless report keeps the name, terminal views advise.
     // REQ: OA-REG-002
     #[test]
-    fn flight_identity_requires_co_timed_observation_callsign_at_consumers() {
+    fn flight_identity_requires_the_tracks_callsign_at_consumers() {
         let base = 1_800_000_000_000_000_000i64;
         let first_identity_receipt = base + surveillance::SECOND_NS;
         let unchanged_receipt = base + 2 * surveillance::SECOND_NS;
@@ -10571,15 +10571,15 @@ mod transaction_tests {
             None,
             None,
         );
-        assert_eq!(missing.flight_correlation.matched_observed_tracks, 0);
+        assert_eq!(missing.flight_correlation.matched_observed_tracks, 1);
         assert!(missing
             .controller_views
             .first()
-            .is_some_and(|row| row.identity_present == 0));
+            .is_some_and(|row| row.identity_present == 1));
         assert!(missing
             .surveillance
             .traffic_stats
-            .is_some_and(|stats| stats.full_blocks == 0));
+            .is_some_and(|stats| stats.full_blocks == 1));
 
         let mut terminal = runtime_with_centre(*b"ZAU\0");
         seeded_claim_frame(&mut terminal, &claims, base);
