@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use oa_flight::{Claimants, Flight};
 
 use crate::flight::{
-    plan_view_live, FlightDriver, FlightViewResult, FlightViewStatus, SharedFlightView,
+    live_plans_into, FlightDriver, FlightViewResult, FlightViewStatus, SharedFlightView,
 };
 
 /// How old the last report of a track's code may be, at a frame, for it to count as what the
@@ -141,32 +141,6 @@ pub(crate) fn deciding_claimants(
     }
     claimed.retain(|flight| underway(flight, centre));
     claimed.len()
-}
-
-/// Fills `out`, emptied first, with the plans the facility (the plan views of `centre`) holds live,
-/// in table order: each one's place, its ICAO address (0 when none or anonymous) and its assigned
-/// beacon code (0 when none). One walk of the table; nothing is counted. `out` is the caller's
-/// reserved buffer (OA-FLT-083).
-fn live_plans_into(driver: &FlightDriver, centre: [u8; 4], out: &mut Vec<LivePlan>) {
-    out.clear();
-    for (slot, flight) in driver.table.flights.iter().enumerate() {
-        if flight.key.kind == oa_flight::KEY_FREE || !plan_view_live(flight, &centre) {
-            continue;
-        }
-        let Ok(slot) = u32::try_from(slot) else {
-            break;
-        };
-        out.push(LivePlan {
-            slot,
-            address: if flight.address <= ICAO_ADDRESS_MAX {
-                flight.address
-            } else {
-                0
-            },
-            code: flight.beacon,
-            underway: underway(flight, &centre),
-        });
-    }
 }
 
 /// A join made by code: kept between frames so that its end can be counted.

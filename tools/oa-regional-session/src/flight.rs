@@ -15,11 +15,13 @@ use oa_flight::{
 use crate::input::{EventKind, FlightOperation, HandoffOperation, NormalizedEvent, SourceKind};
 
 mod feed_handoff;
+mod live;
 mod plan;
 mod refusal;
 mod retire;
 pub(crate) mod state;
 pub use feed_handoff::FEED_HANDOFF_BREAKS;
+pub(crate) use live::live_plans_into;
 pub(crate) use plan::flight_new_live_plan;
 pub use plan::flight_table_capacity_refusal;
 use refusal::record_adapter_refusal;
@@ -1460,7 +1462,7 @@ pub fn claimed_addresses(driver: &FlightDriver, out: &mut Vec<u32>) {
 
 /// Whether a plan view is one the facility holds live: proposed, active or departed. A dropped,
 /// completed or cancelled plan holds nothing (OA-FLT-083).
-pub(crate) fn plan_view_live(flight: &Flight, centre: &[u8; 4]) -> bool {
+fn plan_view_live(flight: &Flight, centre: &[u8; 4]) -> bool {
     oa_flight::view_of(flight, centre).is_some_and(|view| {
         matches!(
             view.state,
