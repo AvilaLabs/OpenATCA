@@ -6951,8 +6951,11 @@ fn track_callsign_note(
     source_ns: i64,
 ) {
     let Some(callsign) = callsign else {
-        let _ = source_ns;
-        track_callsign_drop(s, address);
+        // The track goes on with its name: the evidence is as new as this report.
+        if let Some(held) = s.track_callsigns.get_mut(&address) {
+            held.source_ns = held.source_ns.max(source_ns);
+            s.separation.rules.name_held = true;
+        }
         return;
     };
     // One walk of the map for the common case, a report that repeats the callsign held.
