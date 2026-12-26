@@ -19,6 +19,7 @@
 //! | 7 | conflict alert: a pair is also lost by the minima of the place it will be at (OA-CA-070), where it was by those of where it is; and an area inhibit hides a pair with a coasting track only when it also holds the loss predicted with less of the coast allowance (OA-CA-035), where that with all of it was enough |
 //! | 8 | the strip tells of a hold with no EFC or altitude entered from 5 minutes before its fix, which it did not (OA-FLT-087) |
 //! | 9 | the strip says that the flight table is full and how many flights it did not take, which it did not (OA-REG-146) |
+//! | 10 | a report without a callsign leaves the one held, where it dropped it (OA-REG-085); and a plan that states a track's address is its flight before a plan that holds its code (OA-FLT-090) |
 //!
 //! The coast rule was in the program before its number: a log that names 4 to 6 can be of a run that had
 //! it, and its replay then says a change that is none.
@@ -34,7 +35,7 @@ use oa_ca::probe_minima::ProbeMinima;
 pub(crate) const KIND: u8 = 57;
 
 /// The rules of this build.
-pub const PRESENT: u16 = NOT_TAKEN_TOLD;
+pub const PRESENT: u16 = NAMES_HELD;
 
 /// The first rules with the minima of the place ahead and the coast rule of an area inhibit.
 pub(crate) const MEETING: u16 = 7;
@@ -51,6 +52,9 @@ pub(crate) const HOLD_NEAR_FIX: u16 = 8;
 /// The first rules whose strip says that flights are not taken for a full table.
 pub(crate) const NOT_TAKEN_TOLD: u16 = HOLD_NEAR_FIX + 1;
 
+/// The first rules that hold a callsign over reports without one and take the plan by address first.
+pub(crate) const NAMES_HELD: u16 = NOT_TAKEN_TOLD + 1;
+
 /// What a session knows of its rules: the number its log named, and what it has had that earlier rules
 /// judged otherwise.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -62,6 +66,9 @@ pub(crate) struct SessionRules {
     pub(crate) area_inhibit: bool,
     /// Two cutoffs in turn were over 60 s apart: the rules before 3 refused the later one.
     pub(crate) long_gap: bool,
+    /// A report without a callsign left a held one standing: the rules before 10 dropped it. Not
+    /// part of a state: a state of earlier rules is refused.
+    pub(crate) name_held: bool,
 }
 
 pub(crate) fn encode(enc: &mut Enc, number: u16) -> u8 {
@@ -116,7 +123,7 @@ pub(crate) fn set_session_separation(
 
 /// What a replay says first when its log was run under earlier rules that can have judged this
 /// session otherwise, one text for each change; none when they are the present ones or cannot have.
-pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>; 10] {
+pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>; 11] {
     let rules = crate::runtime::regional_rules(runtime);
     let gap = (rules.named < 3 && rules.long_gap).then_some(GAP_RULE_CHANGED);
     let long = runtime.display_report_counts().long > 0;
@@ -128,8 +135,12 @@ pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>;
     let hold = (rules.named < HOLD_NEAR_FIX && told).then_some(HOLD_NEAR_FIX_ADDED);
     let full = crate::runtime::regional_flights_not_taken_told(runtime);
     let full = (rules.named < NOT_TAKEN_TOLD && full).then_some(NOT_TAKEN_ADDED);
+    let named = rules.name_held || crate::runtime::regional_plan_passed_over(runtime);
+    let name = (rules.named < NAMES_HELD && named).then_some(NAMES_HELD_CHANGED);
     let Some(config) = crate::runtime::regional_ca_config_in_use(runtime) else {
-        return [None, None, gap, report, sua, own, None, None, hold, full];
+        return [
+            None, None, gap, report, sua, own, None, None, hold, full, name,
+        ];
     };
     let (horizontal, vertical) = oa_ca::minima_differ(config);
     let alert = rules.area_inhibit || vertical;
@@ -145,6 +156,7 @@ pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>;
         (rules.named < MEETING && rules.area_inhibit).then_some(COAST_RULE_CHANGED),
         hold,
         full,
+        name,
     ]
 }
 
@@ -204,6 +216,11 @@ pub(crate) const NOT_TAKEN_ADDED: &str = "STRIP RULE CHANGED: the log is of rule
 strip did not say that flights were not taken for a full flight table, and its session had such \
 flights. The replay's strip says so (OA-REG-146). The replay's frames and picture differ from the \
 run's while it does.";
+
+pub(crate) const NAMES_HELD_CHANGED: &str = "CALLSIGN AND FLIGHT RULE CHANGED: the log is of rules \
+before 10, under which a report without a callsign dropped the one held, and a plan that held a track's \
+code could be taken over the plan that states its address. The replay holds the callsign (OA-REG-085) and \
+takes the address first (OA-FLT-090). Its blocks, flight data and alerts may differ from the run's.";
 
 #[cfg(test)]
 mod tests {

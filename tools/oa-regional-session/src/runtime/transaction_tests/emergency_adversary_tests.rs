@@ -8,7 +8,8 @@
 //! A mark on another aircraft is a failure whether or not CHECK is up. Two things the engine
 //! cannot see are counted apart and reported, not failed: an address that two aircraft use while
 //! one track of it lives, and another aircraft with the marked one's address or flight that says
-//! its callsign too. The session ending on its own is a failure like any other.
+//! its callsign too: the callsign its track holds, the last one named under its key while the
+//! tracker holds it. The session ending on its own is a failure like any other.
 
 use super::*;
 
@@ -22,7 +23,6 @@ use crate::runtime::{
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Sequences over reported positions alone, and over radar with them.
-static DIAG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 const PLAIN: u64 = 6_000;
 const RADAR: u64 = 1_500;
 /// Sequences in which another aircraft takes a lost one's address before a mark of that one is
@@ -150,8 +150,8 @@ struct World {
     owner: BTreeMap<u32, usize>,
     /// When each address was last delivered.
     fed: BTreeMap<u32, i64>,
-    /// The callsign last delivered under each address.
-    said: BTreeMap<u32, Option<usize>>,
+    /// The last callsign named under each key the tracker holds.
+    said: BTreeMap<u32, usize>,
     /// The aircraft that have used a key while one track of it lived.
     shared: BTreeMap<u32, BTreeSet<usize>>,
     /// The flights each mark has been of, and the keys it has been on.
@@ -183,7 +183,6 @@ struct World {
     waiting: BTreeMap<u32, i64>,
     waits: (u64, i64),
     faults: Vec<(&'static str, String)>,
-    diag_named: BTreeMap<u32, String>,
     history: Vec<String>,
 }
 
@@ -352,7 +351,6 @@ impl World {
             waiting: BTreeMap::new(),
             waits: (0, 0),
             faults: Vec::new(),
-            diag_named: BTreeMap::new(),
             history: Vec::new(),
         }
     }
@@ -408,15 +406,8 @@ impl World {
             }
             self.owner.insert(a.address, i);
             self.fed.insert(a.address, self.now);
-            self.said.insert(a.address, a.call);
-            if let Some(c) = a.call {
-                if DIAG.load(Ordering::Relaxed) != 0 && self.said.len() < 64 {
-                    let at = format!(
-                        "named {:08X} by aircraft {i} call {} at {}",
-                        a.address, CALLS[c], self.now
-                    );
-                    self.diag_named.insert(a.address, at);
-                }
+            if let Some(call) = a.call {
+                self.said.insert(a.address, call);
             }
         }
     }
@@ -553,6 +544,7 @@ impl World {
             .clone();
         let held = self.held_keys();
         self.shared.retain(|k, _| held.contains(k));
+        self.said.retain(|k, _| held.contains(k));
         // A radar track is the aircraft whose code it carries.
         for track in &frame.tracks {
             let by_code = (0..AIRCRAFT).find(|&i| code(i) == track.beacon_code);
@@ -646,28 +638,6 @@ impl World {
                 }
                 let owner = self.owner.get(&k).copied();
                 self.keys.entry(id).or_default().insert(k);
-                if seen.on.is_none() && !by_controller && owner != seen.truth {
-                    let seed = DIAG.load(Ordering::Relaxed);
-                    if seed != 0 {
-                        let held = crate::surveillance::surveillance_held_callsign(
-                            &self.f.runtime.surveillance,
-                            k,
-                        );
-                        println!(
-                            "DIAG {seed} went-on E{id} now {} key {k:08X} owner {owner:?} truth {:?} said {:?} engine-held {:?} mark {:?} owner-says {:?} truth-says {:?} truth-silent {:?} shared {:?} last-{:?}",
-                            self.now,
-                            seen.truth,
-                            self.said.get(&k),
-                            held.map(|h| String::from_utf8(name_of(h))),
-                            String::from_utf8(name_of(seen.callsign)),
-                            owner.map(|o| self.aircraft[o].call.map(|c| CALLS[c])),
-                            seen.truth.map(|o| self.aircraft[o].call.map(|c| CALLS[c])),
-                            seen.truth.map(|o| self.aircraft[o].silent),
-                            self.shared.get(&k),
-                            self.diag_named.get(&k),
-                        );
-                    }
-                }
                 if seen.on.is_none() && !by_controller {
                     self.went_on(&seen, record, k, moved_to);
                     if owner != seen.truth && self.says_the_same(&seen, k) {
@@ -703,34 +673,6 @@ impl World {
                     let detail = format!("was on {k:08X}, now {on:08X?}, raw {}", self.raw);
                     self.note("came off a track the tracker still holds", &detail);
                 }
-            }
-            if on.is_none() && DIAG.load(Ordering::Relaxed) == 5082 {
-                let tracks: Vec<String> = held
-                    .iter()
-                    .map(|&k| {
-                        let name = crate::surveillance::surveillance_held_callsign(
-                            &self.f.runtime.surveillance,
-                            k,
-                        );
-                        format!(
-                            "{k:08X}: owner {:?} held {:?} said {:?}",
-                            self.owner.get(&k),
-                            name.map(|h| String::from_utf8(name_of(h))),
-                            self.said.get(&k),
-                        )
-                    })
-                    .collect();
-                println!(
-                    "DIAG wait E{id} now {} waits {} truth {:?} mark {:?} of_flight {} may-be {:08X} history {} | {}",
-                    self.now,
-                    record.flags & dif::EMERGENCY_WAITS != 0,
-                    seen.truth,
-                    String::from_utf8(name_of(record.callsign)),
-                    seen.of_flight,
-                    record.key,
-                    self.history.len(),
-                    tracks.join("; "),
-                );
             }
             seen.on = on;
             seen.callsign = record.callsign;
@@ -968,10 +910,9 @@ impl World {
         }
     }
 
-    /// Whether the track `k` was last given the callsign the mark had when it was lost.
+    /// Whether the track `k` holds the callsign the mark had when it was lost.
     fn says_the_same(&self, seen: &Seen, k: u32) -> bool {
-        let said = self.said.get(&k).copied().flatten();
-        said.is_some_and(|c| {
+        self.said.get(&k).is_some_and(|&c| {
             seen.callsign != [0; 8] && name_of(seen.callsign) == CALLS[c].as_bytes()
         })
     }
@@ -1932,17 +1873,4 @@ fn last_position_is_true(radar: bool) {
     let north = (f64::from(record.lat_e7) * 1e-7 - heard.lat) * DEG_M;
     let east = (f64::from(record.lon_e7) * 1e-7 - heard.lon) * DEG_M * heard.lat.to_radians().cos();
     assert!(north.hypot(east) < 500.0, "{north} m north, {east} m east");
-}
-
-#[test]
-fn temp_diag_seeds() {
-    for seed in [1216, 1794, 4795, 5082] {
-        DIAG.store(seed, Ordering::Relaxed);
-        let (faults, limits, waits) = run(seed);
-        println!("DIAG seed {seed} limits {limits:?} waits {waits:?}");
-        for (what, at) in faults {
-            println!("DIAG seed {seed} fault {what}: {at}");
-        }
-    }
-    panic!("shown");
 }

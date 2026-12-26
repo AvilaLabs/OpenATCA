@@ -3,9 +3,11 @@
 
 use oa_display_interface as dif;
 
+use super::super::{callsigns_equal, flight_message_is_fresh, known_flight_receipt};
 use super::{frame_links, RegionalRuntime};
 use crate::flight::{plan_gufi, SharedFlightView};
 use crate::plan_join::NO_SLOT;
+use crate::{flight, surveillance};
 
 /// How the plan of `view` is joined to a track, and the track's key. By the address: only the
 /// plan the session takes as that track's (the frame's corroborated plan); a plan whose address
@@ -62,6 +64,27 @@ pub(crate) fn join_of(rt: &RegionalRuntime, view: &SharedFlightView) -> (u8, u32
     }
 }
 
+/// The place in [`crate::plan_join::STATED_KINDS`] of the plan of `view`, which states the address
+/// of a track: drawn, or why not.
+fn stated_as(rt: &RegionalRuntime, view: &SharedFlightView, now_ns: i64) -> Option<usize> {
+    let buffers = rt.frame_buffers.as_ref()?;
+    let row = buffers.join.row(view.address)?;
+    if frame_links(buffers).any(|link| link.key == view.address && link.gufi == view.gufi) {
+        return Some(0);
+    }
+    let held = surveillance::surveillance_held_callsign(&rt.surveillance, view.address);
+    let received = known_flight_receipt(&rt.known_flights, view).ok().flatten();
+    let drop_after_ns = surveillance::tracker_drop_after_ns(&rt.surveillance);
+    Some(match held {
+        Some(name) if name == [0; 8] => 1,
+        Some(name) if !callsigns_equal(&name, &view.callsign) => 2,
+        _ if !flight_message_is_fresh(received, now_ns, drop_after_ns) => 3,
+        _ if flight::flight_plan_key_shared(&rt.flights, view.gufi) => 4,
+        _ if row.open() => 5,
+        _ => 6,
+    })
+}
+
 /// A run that tallies notes, for one frame, where each plan was drawn and where the interface gave
 /// it as joined.
 pub(in super::super) fn note(runtime: &RegionalRuntime, views: &[SharedFlightView], now_ns: i64) {
@@ -81,6 +104,17 @@ pub(in super::super) fn note(runtime: &RegionalRuntime, views: &[SharedFlightVie
         let (join, key) = join_of(runtime, view);
         if matches!(join, dif::JOIN_ADDRESS | dif::JOIN_CODE_CONFIRMED) {
             probe.join.published_spans.add(view.gufi, key, now_ns);
+        }
+        let flying = matches!(
+            view.plan_state,
+            oa_flight::ST_ACTIVE | oa_flight::ST_DEPARTED
+        );
+        if let Some(spans) = flying
+            .then(|| stated_as(runtime, view, now_ns))
+            .flatten()
+            .and_then(|kind| probe.join.stated_spans.get_mut(kind))
+        {
+            spans.add(view.gufi, view.address, now_ns);
         }
     }
 }

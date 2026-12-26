@@ -658,6 +658,7 @@ fn controls_encode(s: &Surveillance, enc: &mut Enc) {
         named,
         area_inhibit,
         long_gap,
+        name_held: _,
     } = s.separation.rules;
     enc.u16(named);
     enc.bool(area_inhibit);
@@ -728,6 +729,7 @@ fn controls_decode(s: &mut Surveillance, dec: &mut Dec<'_>) -> Result<(), CodecE
         named: dec.u16()?,
         area_inhibit: dec.bool()?,
         long_gap: dec.bool()?,
+        name_held: false,
     };
     Ok(())
 }

@@ -154,6 +154,18 @@ pub struct CodeJoin {
     pub gufi: u128,
 }
 
+/// What became of a flying plan that states a track's address: drawn on it, or the first
+/// condition of the drawing that failed.
+pub const STATED_KINDS: [&str; 7] = [
+    "stated-drawn",
+    "stated-no-name",
+    "stated-other-name",
+    "stated-old-message",
+    "stated-key-shared",
+    "stated-several-plans",
+    "stated-other",
+];
+
 /// What one frame found.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct JoinFrame {
@@ -233,6 +245,8 @@ pub struct JoinTally {
     /// it as joined: what a wrong aircraft is counted on (OA-FLT-083).
     pub drawn_spans: Spans,
     pub published_spans: Spans,
+    /// Where a flying plan stated a track's address, by what became of it: see [`STATED_KINDS`].
+    pub stated_spans: [Spans; STATED_KINDS.len()],
     /// Where the address join put each plan, and where its code alone picked (refused picks too).
     pub by_address_spans: Spans,
     pub pick_spans: Spans,
@@ -256,6 +270,8 @@ pub struct PlanJoin {
     last: JoinFrame,
     /// The time of the cutoff whose tracks are held.
     now_ns: i64,
+    /// [`Self::address_holds`] has said no of a plan that was found, at least once.
+    passed_over: std::cell::Cell<bool>,
 }
 
 impl PlanJoin {
@@ -272,6 +288,7 @@ impl PlanJoin {
             previous: Vec::with_capacity(max_tracks),
             last: JoinFrame::default(),
             now_ns: 0,
+            passed_over: std::cell::Cell::new(false),
         }
     }
 
@@ -337,11 +354,17 @@ impl PlanJoin {
         let proposed = views
             .first()
             .is_some_and(|view| view.plan_state == oa_flight::ST_PROPOSED);
-        result.status == FlightViewStatus::Found
-            && !(proposed
-                && self
-                    .row(address)
-                    .is_some_and(|row| row.by_address == NO_SLOT))
+        let found = result.status == FlightViewStatus::Found;
+        let unnamed = self
+            .row(address)
+            .is_some_and(|row| row.by_address == NO_SLOT);
+        let passed = found && proposed && unnamed;
+        self.passed_over.set(self.passed_over.get() || passed);
+        found && !passed
+    }
+
+    pub(crate) fn passed_over(&self) -> bool {
+        self.passed_over.get()
     }
 
     /// The plan the track is joined to, by address first: its place in the flight table.
