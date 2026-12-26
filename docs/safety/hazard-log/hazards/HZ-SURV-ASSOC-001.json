@@ -85,7 +85,8 @@
     "OA-FLT-083",
     "OA-FLT-084",
     "OA-DSP-201",
-    "OA-TRK-491"
+    "OA-TRK-491",
+    "OA-FLT-090"
   ],
   "source_refs": [
     {
@@ -99,6 +100,10 @@
     {
       "document": "docs/requirements/flight-data.md",
       "locator": "OA-FLT-084"
+    },
+    {
+      "document": "docs/requirements/flight-data.md",
+      "locator": "OA-FLT-090"
     }
   ],
   "verification_refs": [
@@ -831,6 +836,31 @@
       "requirement_id": "OA-TRK-445",
       "file": "crates/oa-scope-replay/tests/outage_drill.rs",
       "test_name": "a_radar_whose_registration_is_not_converging_appears_on_a_fresh_scope_with_its_count"
+    },
+    {
+      "requirement_id": "OA-FLT-090",
+      "file": "tools/oa-regional-session/src/plan_join_tests.rs",
+      "test_name": "a_proposed_next_leg_does_not_keep_the_flying_plans_code_join_off_the_track"
+    },
+    {
+      "requirement_id": "OA-FLT-090",
+      "file": "tools/oa-regional-session/src/plan_join_tests.rs",
+      "test_name": "a_proposed_plan_beside_one_under_way_does_not_count"
+    },
+    {
+      "requirement_id": "OA-FLT-090",
+      "file": "tools/oa-regional-session/src/plan_join_tests.rs",
+      "test_name": "a_proposed_plan_alone_joins_by_address_only_under_its_assigned_code"
+    },
+    {
+      "requirement_id": "OA-FLT-090",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/beacon_join_tests.rs",
+      "test_name": "a_plan_whose_aircraft_broadcasts_another_name_is_not_given_as_joined"
+    },
+    {
+      "requirement_id": "OA-FLT-090",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/beacon_join_tests.rs",
+      "test_name": "a_next_leg_is_not_given_as_the_aircraft_that_flies_the_leg_before_it"
     },
     {
       "requirement_id": "OA-FLT-083",
