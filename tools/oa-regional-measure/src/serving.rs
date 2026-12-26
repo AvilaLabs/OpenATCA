@@ -351,7 +351,7 @@ impl ServingArgs {
         };
         let served = serve_again(&again, console, run);
         if let Some(term) = not_mine.get() {
-            says.end(format!("not mine\t{term}"));
+            says.end(format!("not mine\t{}", oa_serve_witness::rule::shown(term)));
             return Ok(ExitCode::from(NOT_MINE));
         }
         let (_, summary) = served.map_err(|why| format!("resume: {why}"))?;

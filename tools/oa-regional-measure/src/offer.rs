@@ -4,6 +4,7 @@
 use crate::mirror::Mirror;
 use oa_display_stream::{Config, Incoming, Server};
 use oa_serve_witness::chair::Chair;
+use oa_serve_witness::rule::shown;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -38,8 +39,10 @@ impl BySeat {
 /// The line, once a term, for a display that has heard a term above `own`. The engine does not step down for
 /// it: whoever can open its socket could then stop it.
 fn higher_term(heard: u64, own: u64, said: &AtomicU64) -> Option<String> {
-    (heard > own && said.fetch_max(heard, Ordering::SeqCst) < heard)
-        .then(|| format!("heard\tterm {heard}\tabove the {own} this engine serves in"))
+    (heard > own && said.fetch_max(heard, Ordering::SeqCst) < heard).then(|| {
+        let (heard, own) = (shown(heard), shown(own));
+        format!("heard\tterm {heard}\tabove the {own} this engine serves in")
+    })
 }
 
 /// Gives `frame`, made at `made` when that was before the path was open, to the displays. With a seat their

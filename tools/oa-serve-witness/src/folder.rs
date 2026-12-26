@@ -1,6 +1,7 @@
 //! The folder the witness, or an engine's seat (`chair`), keeps its record in (shell):
 //!
-//! - `record`: what it holds, as text. Written whole beside itself (`record.part`) and then renamed.
+//! - `record`: what it holds, as text. Written whole beside itself (`record.part`) and then renamed. An
+//!   engine's seat adds which start of its machine the record was last its own in.
 //! - `lock`: held by the program that answers for this folder.
 //! - `witness.sock` or `seat.sock`: where it is asked (`serve`).
 
@@ -19,6 +20,8 @@ const MOST_BYTES: u64 = 4_096;
 pub struct Folder {
     dir: PathBuf,
     _lock: File,
+    /// The start of the machine that each write puts in the record; the witness has none.
+    start: Option<String>,
 }
 
 impl Folder {
@@ -43,19 +46,30 @@ impl Folder {
             }
             Err(TryLockError::Error(e)) => return Err(at(e)),
         }
-        let record = read(dir)?;
+        let (record, start) = read_whole(dir)?.map_or((None, None), |(r, s)| (Some(r), s));
         let folder = Self {
             dir: dir.to_path_buf(),
             _lock: lock,
+            start,
         };
         Ok((folder, record))
+    }
+
+    /// The start of the machine in the record.
+    pub fn start(&self) -> Option<&str> {
+        self.start.as_deref()
+    }
+
+    /// The start of the machine that the writes from now on put in the record.
+    pub fn set_start(&mut self, start: Option<String>) {
+        self.start = start;
     }
 
     /// Puts the record on the disk. It is there only when this has succeeded.
     pub fn write(&self, record: &Record) -> io::Result<()> {
         let part = self.dir.join("record.part");
         let mut file = File::create(&part)?;
-        file.write_all(text(record).as_bytes())?;
+        file.write_all(file_text(record, self.start.as_deref()).as_bytes())?;
         file.sync_all()?;
         fs::rename(&part, self.dir.join("record"))?;
         oa_sealed::open(&self.dir)?.sync_all()
@@ -65,6 +79,11 @@ impl Folder {
 /// The record of the folder, none when there is no file. A file that is not exactly a record is an
 /// error: what was lost cannot be guessed, and an old record would let two engines serve.
 pub fn read(dir: &Path) -> Result<Option<Record>, String> {
+    Ok(read_whole(dir)?.map(|(record, _)| record))
+}
+
+/// The record and the start of the machine that the file has with it.
+fn read_whole(dir: &Path) -> Result<Option<(Record, Option<String>)>, String> {
     let path = dir.join("record");
     let at = |e: io::Error| format!("{}: {e}", path.display());
     let file = match oa_sealed::open(&path) {
@@ -82,25 +101,42 @@ pub fn read(dir: &Path) -> Result<Option<Record>, String> {
     })
 }
 
-/// The record as its file has it.
+/// The record as its file has it, without a start of the machine.
 pub fn text(record: &Record) -> String {
+    file_text(record, None)
+}
+
+fn file_text(record: &Record, start: Option<&str>) -> String {
+    let start = start.map(|start| format!("start {start}\n"));
     format!(
-        "{HEAD}\nsession {:032x}\nterm {}\nengine {}\nalone {}\nend\n",
+        "{HEAD}\nsession {:032x}\nterm {}\nengine {}\nalone {}\n{}end\n",
         u128::from_be_bytes(record.session),
         record.term,
         record.engine,
-        u8::from(record.alone)
+        u8::from(record.alone),
+        start.unwrap_or_default()
     )
 }
 
+/// Another text at each start of the machine; none when it cannot be read.
+pub fn boot_id() -> Option<String> {
+    let mut text = String::new();
+    let file = oa_sealed::open(Path::new("/proc/sys/kernel/random/boot_id")).ok()?;
+    file.take(64).read_to_string(&mut text).ok()?;
+    let id = text.trim();
+    let sound = !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
+    sound.then(|| id.to_owned())
+}
+
 /// Takes the bytes only when writing what was read gives the same bytes.
-fn parse(bytes: &[u8]) -> Option<Record> {
+fn parse(bytes: &[u8]) -> Option<(Record, Option<String>)> {
     let mut lines = std::str::from_utf8(bytes).ok()?.lines().skip(1);
     let mut value = |name: &str| lines.next()?.strip_prefix(name);
     let session = u128::from_str_radix(value("session ")?, 16).ok()?;
     let term = value("term ")?.parse().ok()?;
     let engine = value("engine ")?.parse().ok()?;
     let alone = value("alone ")? == "1";
+    let start = value("start ").map(str::to_owned);
     let record = Record {
         session: session.to_be_bytes(),
         term,
@@ -108,7 +144,8 @@ fn parse(bytes: &[u8]) -> Option<Record> {
         alone,
     };
     let sound = term > 0 && matches!(engine, 1 | 2);
-    (sound && text(&record).as_bytes() == bytes).then_some(record)
+    let same = file_text(&record, start.as_deref()).as_bytes() == bytes;
+    (sound && same && start.as_deref() != Some("")).then_some((record, start))
 }
 
 fn lock_file(dir: &Path) -> io::Result<File> {
@@ -171,6 +208,31 @@ mod tests {
         ] {
             refused(text(&RECORD).replace(from, to).as_bytes());
         }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // REQ: OA-REG-144
+    #[test]
+    fn a_record_with_the_start_of_the_machine_is_read_again_and_one_without_still_is() {
+        let dir = std::env::temp_dir().join(format!("oa-witness-{}-start", std::process::id()));
+        let (mut folder, _) = Folder::open(&dir).unwrap();
+        // As a file written before the line was added.
+        fs::write(dir.join("record"), text(&RECORD)).unwrap();
+        assert_eq!(read_whole(&dir), Ok(Some((RECORD, None))));
+        folder.set_start(Some("0a1b-2c".into()));
+        folder.write(&RECORD).unwrap();
+        drop(folder);
+        let whole = fs::read(dir.join("record")).unwrap();
+        assert!(whole.ends_with(b"alone 1\nstart 0a1b-2c\nend\n"));
+        let (folder, record) = Folder::open(&dir).unwrap();
+        assert_eq!((record, folder.start()), (Some(RECORD), Some("0a1b-2c")));
+        assert_eq!(read(&dir), Ok(Some(RECORD)));
+        // Cut anywhere, it is refused.
+        for length in 0..whole.len() {
+            fs::write(dir.join("record"), &whole[..length]).unwrap();
+            assert!(read(&dir).is_err(), "cut at {length}");
+        }
+        assert!(boot_id().is_some_and(|id| Some(id) == boot_id()));
         fs::remove_dir_all(&dir).unwrap();
     }
 }

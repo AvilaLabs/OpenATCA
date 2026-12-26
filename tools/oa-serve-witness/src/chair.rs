@@ -1,13 +1,14 @@
 //! The chair of an engine of a session served from two machines (shell, row w5-04): `seat` with its
 //! clocks and its record on the disk, the socket `seat.sock` on which the other engine asks it (`serve`),
 //! and a thread for each of the two it asks. The program of an engine serves only while `Chair::serves`
-//! says so at that moment.
+//! says so at that moment. A seat whose record was last its own in another start of the machine is gated
+//! (`Seat::gate`), and the record keeps that start until the gate has ended.
 //!
 //! The lease is looked at by two clocks. `Instant` stops while the machine sleeps and `/proc/uptime`
 //! does not, so a yes holds only while both say that it is young. What binds a voter is by `Instant`
 //! alone: a sleep only makes it longer.
 
-use crate::folder::Folder;
+use crate::folder::{boot_id, Folder};
 use crate::rule::{Ended, No, Record, Ticket};
 use crate::seat::{Peer, Seat, SERVES, SILENT};
 use crate::serve::{self, Door, Voter};
@@ -94,6 +95,8 @@ pub trait LogCopy: Send + Sync {
 struct State {
     seat: Seat,
     folder: Folder,
+    /// This start of the machine.
+    boot: Option<String>,
     door: Door,
     lease: Lease,
     /// It has had the right to serve.
@@ -165,6 +168,11 @@ impl State {
         }
     }
 
+    /// From the next write on the record is this start's own: the gate has ended.
+    fn own_start(&mut self) {
+        self.folder.set_start(self.boot.clone());
+    }
+
     /// Puts a record of the seat on the disk. After a write that failed nothing is known of the disk.
     fn write(&mut self, record: &Record) -> bool {
         match self.folder.write(record) {
@@ -220,7 +228,7 @@ impl Chair {
             return Err(format!("engine {engine}: an engine is 1 or 2"));
         }
         let at = |e: io::Error| format!("{}: {e}", folder.display());
-        let (held, record) = Folder::open(folder)?;
+        let (mut held, record) = Folder::open(folder)?;
         // Another number at each start of the program, never 0.
         let run = serve::random()
             .map_err(|e| format!("/dev/urandom: {e}"))?
@@ -230,6 +238,12 @@ impl Chair {
             let refused = |why| format!("{}: {why}", folder.display());
             seat.stands_by().map_err(refused)?;
         }
+        let boot = boot_id();
+        if record.is_some() && (boot.is_none() || held.start() != boot.as_deref()) {
+            seat.gate();
+        } else {
+            held.set_start(boot.clone());
+        }
         let chair = Arc::new(Self {
             engine,
             run,
@@ -237,6 +251,7 @@ impl Chair {
             state: Mutex::new(State {
                 seat,
                 folder: held,
+                boot,
                 door: Door::new().map_err(|e| format!("/dev/urandom: {e}"))?,
                 lease: Lease::default(),
                 served: false,
@@ -395,6 +410,24 @@ impl Chair {
         state.seat.hand_over_refused(now.awake)
     }
 
+    /// An order past the rule (`Seat::order_past`, which says what `wall` and `log` are): writes its record,
+    /// and only then may the engine serve. An error is why nothing was ordered.
+    pub fn order_past(&self, wall: u64, log: u64) -> Result<(), String> {
+        let mut state = self.lock()?;
+        let now = self.now();
+        state.look(self.engine, now);
+        if state.over || state.failed.is_some() {
+            return Err("this engine has lost the right to serve: start it again".into());
+        }
+        let record = state.seat.order_past(now.awake, wall, log)?;
+        state.own_start();
+        state.taken = None;
+        if !state.write(&record) {
+            return Err(state.failed.clone().unwrap_or_default());
+        }
+        Ok(())
+    }
+
     /// An ordered switch: writes the next term with the other engine's name, and serves no more. False
     /// when it may not, and then nothing has changed.
     pub fn hand_over(&self) -> bool {
@@ -506,6 +539,16 @@ impl Chair {
         state.look(self.engine, now);
         if state.failed.is_some() {
             return;
+        }
+        if let Some(record) = state.seat.heard(peer, answer, now.awake) {
+            if !state.seat.gated() {
+                state.own_start();
+            }
+            if !state.write(&record) {
+                return;
+            }
+            // One that has just given up has lost the right in the same look.
+            state.look(self.engine, self.now());
         }
         if let Some(no) = answer.no {
             self.told_no(&mut state, no, answer.record);

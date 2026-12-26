@@ -4,7 +4,7 @@
 //! An engine's seat (`chair`) answers on its socket by the same threads and the same rule of the tickets.
 
 use crate::folder::Folder;
-use crate::rule::{Newest, No, Record, Ticket, Witness};
+use crate::rule::{shown, Newest, No, Record, Ticket, Witness};
 use crate::wire::{Answer, Request, ASKS};
 use std::fs;
 use std::io::{self, Read, Write};
@@ -170,18 +170,21 @@ impl State {
         } = *after;
         let before = self.witness.record;
         match before {
-            None => self
-                .printer
-                .say(format!("enrolled: engine {engine} serves term {term}")),
+            None => self.printer.say(format!(
+                "enrolled: engine {engine} serves term {}",
+                shown(term)
+            )),
             Some(held) if held.term != term => self
                 .printer
-                .say(format!("term {term}: engine {engine} serves")),
+                .say(format!("term {}: engine {engine} serves", shown(term))),
             Some(_) => {}
         }
         if alone != before.is_some_and(|held| held.alone) {
             let what = if alone { "begun" } else { "ended" };
-            self.printer
-                .say(format!("ALONE {what}: engine {engine}, term {term}"));
+            self.printer.say(format!(
+                "ALONE {what}: engine {engine}, term {}",
+                shown(term)
+            ));
         }
     }
 }
@@ -230,7 +233,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
         Some(r) => format!(
             "engine {} serves term {}{}",
             r.engine,
-            r.term,
+            shown(r.term),
             if r.alone { ", ALONE" } else { "" }
         ),
         None => "no record".into(),

@@ -1,8 +1,8 @@
 name: node model
 # The TLA+ models of the node's record (docs/tla, OA-NOD-024 and OA-NOD-032) and ServingLease, of who serves from two
 # machines (OA-REG-143): each must pass, each weakened variant must
-# fail, and each thing a model must be able to reach must be reached. About three minutes.
-# Runs when a model or its script changes, and by hand. By hand with `full`, the three large searches of
+# fail, and each thing a model must be able to reach must be reached. About twelve minutes.
+# Runs when a model or its script changes, and by hand. By hand with `full`, the large searches of
 # ServingLease run too, after a change of that model: the two with two faults in fifteen parts each, one job a part
 # with up to five hours and a half, and a check at small bounds that the parts are the whole. No more than fifteen
 # of those jobs run at once, which leaves runners for the other workflows.
@@ -19,12 +19,16 @@ on:
         description: Of the large ones only the check that the parts are the whole
         type: boolean
         default: false
+      past:
+        description: Of the large ones only those of the orders past the rule
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   node-model:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: TLA+ tools
@@ -36,22 +40,25 @@ jobs:
           sha256sum "$RUNNER_TEMP/tla2tools.jar"
           echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $RUNNER_TEMP/tla2tools.jar" | sha256sum -c -
       - name: Check the models
+        env:
+          TLC_WORKERS: auto
+          TLC_HEAP: 11g
         run: |
           set -euo pipefail
           export JAVA="$JAVA_HOME_21_X64/bin/java" TLA2TOOLS="$RUNNER_TEMP/tla2tools.jar"
           bash tools/check_node_model.sh | tee "$RUNNER_TEMP/model.out"
           { echo '```'; cat "$RUNNER_TEMP/model.out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
   large:
-    if: ${{ inputs.full || inputs.parts }}
+    if: ${{ inputs.full || inputs.parts || inputs.past }}
     strategy:
       fail-fast: false
       max-parallel: 15
       matrix:
         # GitHub takes no empty list, so the check alone stands in the lists of the searches.
-        search: ${{ fromJSON(inputs.full && '["ServingLease_TwoFaults", "ServingLease_TwoFaultsEntry"]' || '["parts"]') }}
+        search: ${{ fromJSON(inputs.full && '["ServingLease_TwoFaults", "ServingLease_TwoFaultsEntry"]' || inputs.past && '["ServingLease_Past", "ServingLease_PastLate", "ServingLease_MistakeEntry"]' || '["parts"]') }}
         pair: ${{ fromJSON(inputs.full && '["link+link", "link+cut", "link+stop", "link+lose", "link+end", "cut+cut",
           "cut+stop", "cut+lose", "cut+end", "stop+stop", "stop+lose", "stop+end", "lose+lose", "lose+end", "end+end"]' || '["all"]') }}
-        include: ${{ fromJSON(inputs.full && '[{"search":"ServingLease_AnyDelay"},{"search":"parts"}]' || '[]') }}
+        include: ${{ fromJSON(inputs.full && '[{"search":"ServingLease_AnyDelay"},{"search":"ServingLease_Past"},{"search":"ServingLease_PastLate"},{"search":"ServingLease_MistakeEntry"},{"search":"parts"}]' || '[]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     steps:

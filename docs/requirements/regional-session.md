@@ -1177,10 +1177,14 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   | the engine of the record, a lower term | old term |
   | the engine of the record, the same or a higher term | yes; written only when the term or ALONE changes |
   | the other engine, the same or a lower term | old term |
+  | the other engine, a term of a later generation | yes; written, ALONE and bound or not (an order, OA-REG-144) |
   | the other engine, a higher term, the record says ALONE | alone, however long ago |
   | the other engine, a higher term, within 1.6 s of the last yes | bound |
   | the other engine, a higher term | yes; written |
 
+  - **A term** is its generation in the high 40 bits and the term within it in the low 24. A session begins in generation 0 and only an order past the
+    rule (OA-REG-144) begins a later one. Adding one stays inside the generation: with its low half full there is no next term, and it is not asked for.
+    A person is shown the term within the generation, with the time of the order where there was one.
   - **A yes binds** the witness for 1.6 s, counted from the answer: until then it says yes to no other engine. A no changes nothing.
   - **After a start** it says no to the other engine for 1.6 s, since it no longer knows whom it said yes to.
   - **A yes follows the write.** The record is written beside itself, synced, renamed and its folder synced before the yes goes. A write that fails is
@@ -1204,11 +1208,26 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Tests.** `tools/oa-serve-witness/src/rule.rs`, `src/wire.rs`, `src/folder.rs`, `tests/program.rs`.
 - **OA-REG-144** Who of the two engines of a session served from two machines may serve its displays (`tools/oa-serve-witness`, `src/seat.rs`, the
   rule, and `src/chair.rs`, which runs it; `regional-scale-load --serve` and `--standby` with `--seat FOLDER,1|2,OTHER_SOCKET,WITNESS_SOCKET`). Each engine keeps the record of OA-REG-143 and asks the other engine and the witness, one question on its way to each.
-  - **It serves** while its record names it and either says ALONE or a yes is under 1.5 s old, counted from when it asked.
+  - **It serves** while its record names it and either says ALONE or a yes is under 1.5 s old, counted from when it asked, and while it is not waiting
+    after a start of its machine (below).
+  - **A later generation ends it.** One that hears, in any answer, a record of its session of a later generation that names the other engine takes that
+    record and gives up in the same look, ALONE or not; so does one that stands by, which then does not take over. A higher term of its own generation
+    is not such a record: an engine that is ALONE can hear one of a yes whose answer never arrived.
+  - **The order past the rule**, a person's, when the other engine's machine is off: it writes its own name, ALONE and the first term of a new
+    generation, asks no voter, and serves once that is on its disk. The generation is twice the wall time in whole seconds, plus 0 for engine 1 and 1
+    for engine 2, or, where that is not above the highest generation heard, the next above it of the engine's own parity: two engines never write the
+    same one, and the later order has the later one. It is refused while this engine serves, when the other engine has answered in the last 5 s, on a
+    seat with no record, and when this machine's clock is behind the newest thing in the log it would go on with or behind the order of its own record
+    (`Chair::order_past`; no program gives the order yet).
+  - **After a start of its machine** the record was last this engine's own in an earlier one: the file has the machine's `boot_id` in a line `start`,
+    and a file without it, or a `boot_id` that cannot be read, counts as another start. Holder or standby, ALONE or not, the engine then serves nothing
+    and takes nothing over, and asks only the other engine and only for its own term, or, standing by, for term 1, which takes nothing. The other
+    engine's answer with a record of the session ends the wait, and a higher record there that names that engine is taken; the witness's answer does
+    not, since it may never have heard of an order, and an answer with no record does not. It answers questions and says its record meanwhile.
   - **It says yes** to the other engine by the table of OA-REG-143, except that an engine its record names refuses only while it serves. A yes ends its
     own lease. A question under its own engine number is refused.
   - **The engine that serves** asks the higher of its own term and the one in the other's answer, or one above that when the answer named another
-    holder. It asks to be ALONE when its
+    holder, within the generation. It asks to be ALONE when its
     record says so, when the other voter has not answered for 1 s, or while it enrols an engine. It enrols only while it serves. A copy of its log
     that has said nothing for 1 s (OA-REG-157) counts as the other engine being silent: the witness is asked for ALONE, and with the witness silent
     as well nobody is, so that the engine holds its frames and says so.
@@ -1245,18 +1264,24 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **A session begins** with an engine started to serve with no record. It makes a session number, asks the witness alone, with enrol, term 1 and
     ALONE, asks again with the same number until it is answered, writes the record of its yes and serves. The other engine is enrolled by its next
     questions. Any no ends the program with the reason. A standby never begins: with no record it only answers.
-  - **ALONE ends** only while it has a lease, both others answered in the last 1 s, and the other engine names it and has the whole log. With a copy
+  - **ALONE ends** only while it has a lease, both others answered in the last 1 s, and the other engine names it in a record of the same generation
+    and has the whole log: one that has not taken the record of an order is not in step, so it ends no ALONE and is handed no session. With a copy
     of its log it ends only when the copy also has caught up (OA-REG-157), and a copy silent for 1 s keeps it.
   - **An ordered switch** writes the next term with the other's name. Not while either engine's record says ALONE, or unless the other answered in the
-    last 1 s, names this one and has the whole log.
+    last 1 s, names this one in the same generation and has the whole log.
   - **Limits.** What the other engine said of its log may be 1 s old. Between two machines what it lacks is held back by the waits for its copy (OA-REG-157). Whoever can open a socket can
     speak for an engine. An engine that ends between the witness's write of a new session and its own leaves the witness with a session nobody has:
-    the next beginning is refused, and the witness's folder has to be emptied by hand. A witness's folder that is emptied while the other engine
+    the next beginning is refused, and the witness's folder has to be emptied by hand. The wait after a start of the machine costs this: a machine that
+    restarts while the other is not there serves only by an order, witness or no witness, ALONE or not, and a standby whose machine restarted takes
+    nothing over until it has heard the other engine once. An order given while the other engine runs, cut off, has both serve until they can talk: the
+    displays take the higher term, and the one that hears the order gives up. What that one confirmed meanwhile, and what the ordered engine's log
+    lacked, is not in the session from then on. Two orders given at two machines whose clocks are apart by more than the time between the orders go by
+    the clocks, not by which was given last. A witness's folder that is emptied while the other engine
     serves ALONE lets a second session begin. An engine that is ALONE and ends is not taken over. A machine paused as a
     whole is not seen. A restart without a seat asks nobody and is held only by one folder's lock and
     successor's name: with an engine on another machine every restart is to have its seat.
   - **Model.** `docs/tla/ServingLease.tla` (`tools/check_node_model.sh`): two engines, the witness, the three links and the three records, in
-    whole ticks. The bounds below are counts of ticks, terms, faults and entries, not seconds.
+    whole ticks, and up to two orders past the rule, at either engine. The bounds below are counts of ticks, terms, faults and entries, not seconds.
     - **Searched to the end, with no state where two engines serve.** A fault is one link cut, a machine cut off, a machine that stops and
       keeps its record, one that loses its record, or an engine's process that ends; links are mended and what stopped is started again at any time.
       - Any two faults: a yes serves 2 ticks and binds 3, terms to 4, no entry, one clock at a time may lose a tick.
@@ -1266,15 +1291,19 @@ This is a bounded normalized-input composition, not facility, deadline or operat
       - One fault, messages prompt and no question given up for waiting: a yes serves 2 ticks and binds 3, terms to 4, one entry, a clock
         may lose a tick, once from a record of term 1 and once from no record. Also no confirmed entry lacking, and from a record of term 1
         never more than 3 ticks with nobody serving.
+    - **With orders past the rule**, at small bounds (a yes serves 1 tick and binds 1): three stopped machines and two orders, with an entry, no
+      two engines serve and nothing confirmed is lacking but by an order; an order given while the other is cut off and runs, two faults, no entry,
+      two serve only until they can talk. Weakened settings that fail: only one that is ALONE waits after a start, the witness's answer ends the wait,
+      no record of a later generation is taken, and the generation of an order is one above the highest heard.
     - **How two faults were searched.** In fifteen parts for each of the two, one for each pair of the five kinds, a kind with itself too.
     - **What narrows these searches.** In all but the search with any delay whatever can be done is done before the clock goes on, and an engine asks only
       what would be answered yes when it asks. A question may be given up at any time and come ticks later, but none is given up while another
       may still come, with any delay too; cuts and ends may leave several. An ordered switch is only in the search with any delay.
     - **Not searched.** Three faults, or two with any delay; longer leases, more terms or entries; a beginning with two faults or a question
       given up; a pause between the look at the clock and the sending of a frame; an old copy of a record put back; a second session; a wrong
-      engine; an order that goes past the rule. The model is of the rule, not of the code.
+      engine; clocks that are apart; a third order. The model is of the rule, not of the code.
   - **Source.** Ours.
-  - **Tests.** `tools/oa-serve-witness/src/seat.rs`, `src/chair.rs`, `tests/seat_world.rs`, `tests/chair.rs`,
+  - **Tests.** `tools/oa-serve-witness/src/seat.rs`, `src/rule.rs`, `src/folder.rs`, `src/chair.rs`, `tests/seat_world.rs`, `tests/chair.rs`,
     `tools/oa-regional-session/src/standby_tests.rs`, `tools/oa-regional-measure/tests/serving_seat.rs`.
 - **OA-REG-146** While the flight table or its key ledger is full and a flight has been refused for want of room in the
   last 10 minutes, the strip says `FLIGHT TABLE FULL <n> FLIGHTS NOT TAKEN - NO FLIGHT DATA FOR THEM - REPORT TO TECHNICIAN`,

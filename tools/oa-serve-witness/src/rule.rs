@@ -6,6 +6,68 @@ use std::time::Duration;
 /// How long a yes binds the witness: until then it says yes to nobody else.
 pub const BINDS: Duration = Duration::from_millis(1_600);
 
+/// The bits of a term that count within its generation. Those above are the generation: 0 from the
+/// beginning of a session, and a later one for each order past the rule.
+const WITHIN: u32 = 24;
+/// The most a term within its generation is.
+const LAST_WITHIN: u64 = (1 << WITHIN) - 1;
+
+/// The generation of `term`.
+pub fn generation(term: u64) -> u64 {
+    term >> WITHIN
+}
+
+/// The term after `term` in its generation; none when the generation has no more.
+pub fn next(term: u64) -> Option<u64> {
+    (term & LAST_WITHIN < LAST_WITHIN).then_some(term + 1)
+}
+
+/// The first term of an order given at `wall` seconds since 1970 at `engine`, above the generation
+/// `highest`. The generation is twice the time, plus 0 for engine 1 and 1 for engine 2, so that two
+/// engines never write the same one and the later order has the later one; where that is not above
+/// `highest`, the next above it of the engine's own parity. None when a term has no room for it.
+pub fn ordered_term(engine: u8, wall: u64, highest: u64) -> Option<u64> {
+    let own = u64::from(engine == 2);
+    let mut of = wall.checked_mul(2)?.checked_add(own)?;
+    if of <= highest {
+        of = highest.checked_add(1)?;
+        of = of.checked_add((of % 2) ^ own)?;
+    }
+    (of < 1 << (u64::BITS - WITHIN)).then_some(of << WITHIN | 1)
+}
+
+/// When the order was given that began the generation of `term`, in seconds since 1970; none before
+/// any order.
+pub fn order_time(term: u64) -> Option<u64> {
+    Some(generation(term)).filter(|of| *of > 0).map(|of| of / 2)
+}
+
+/// `term` as a person is shown it: the term within its generation, and the time of the order where
+/// there was one.
+pub fn shown(term: u64) -> String {
+    let within = term & LAST_WITHIN;
+    match order_time(term) {
+        None => within.to_string(),
+        Some(at) => format!("{within} after the order of {}", utc(at)),
+    }
+}
+
+/// `YYYY-MM-DDTHH:MM:SSZ` for the seconds since 1970 (the civil calendar by 400-year eras of March
+/// years).
+fn utc(secs: u64) -> String {
+    let (days, of_day) = (secs / 86_400, secs % 86_400);
+    let z = days + 719_468;
+    let (era, doe) = (z / 146_097, z % 146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + u64::from(month <= 2);
+    let (hour, minute, second) = (of_day / 3_600, of_day / 60 % 60, of_day % 60);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
 /// What the witness holds on its disk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Record {
@@ -132,6 +194,9 @@ impl Witness {
         }
         if asked.term <= held.term {
             Err(No::OldTerm)
+        } else if generation(asked.term) > generation(held.term) {
+            // An order gave the other the session: it stands whatever is held for this one.
+            Ok(Some(written))
         } else if held.alone {
             Err(No::Alone)
         } else if bound {
@@ -266,6 +331,68 @@ mod tests {
         for (row, (holds, asked, now, expected)) in rows.into_iter().enumerate() {
             assert_eq!(Witness::new(holds).judge(&asked, now), expected, "{row}");
         }
+    }
+
+    // REQ: OA-REG-144
+    #[test]
+    fn a_later_generation_is_taken_whatever_is_held_and_no_other_term_is() {
+        // Derivation: a term of generation g is g times 2^24 and the term within it. Held: engine 1
+        // in term 3 of generation 2.
+        let of = |generation: u64, within: u64| (generation << 24) + within;
+        let free = ms(10_000);
+        let held = Some(record(of(2, 3), 1, false));
+        let alone = Some(record(of(2, 3), 1, true));
+        let later = question(2, 9, of(3, 1));
+        let taken = Ok(Some(record(of(3, 1), 2, false)));
+        let other_session = Question {
+            session: [8; 16],
+            ..later
+        };
+        let rows = [
+            (alone, later, free, taken),
+            (alone, later, ms(0), taken),
+            (held, later, ms(0), taken),
+            (alone, question(2, 9, of(2, 9)), free, Err(No::Alone)),
+            (held, question(2, 9, of(2, 9)), ms(0), Err(No::Bound)),
+            (held, question(2, 9, of(1, 9)), free, Err(No::OldTerm)),
+            (held, other_session, free, Err(No::OtherSession)),
+            (held, question(1, 7, of(1, 9)), free, Err(No::OldTerm)),
+        ];
+        for (row, (holds, asked, now, expected)) in rows.into_iter().enumerate() {
+            assert_eq!(Witness::new(holds).judge(&asked, now), expected, "{row}");
+        }
+    }
+
+    // REQ: OA-REG-144
+    #[test]
+    fn an_orders_term_goes_by_the_clock_and_above_all_that_was_heard() {
+        // Derivation: twice the seconds, plus one for engine 2, in the bits above the low 24.
+        assert_eq!(ordered_term(1, 1_000, 0), Some((2_000 << 24) + 1));
+        assert_eq!(ordered_term(2, 1_000, 0), Some((2_001 << 24) + 1));
+        // Heard at or above that: the next above it of the engine's own parity.
+        assert_eq!(ordered_term(1, 1_000, 2_000), Some((2_002 << 24) + 1));
+        assert_eq!(ordered_term(1, 1_000, 2_001), Some((2_002 << 24) + 1));
+        assert_eq!(ordered_term(2, 1_000, 2_001), Some((2_003 << 24) + 1));
+        assert_eq!(ordered_term(2, 1_000, 2_002), Some((2_003 << 24) + 1));
+        assert_eq!(ordered_term(1, 1_000, 1_999), Some((2_000 << 24) + 1));
+        assert_eq!(ordered_term(1, 1 << 39, 0), None);
+        assert_eq!(ordered_term(2, 0, (1 << 40) - 1), None);
+        // The low half full is a refusal, not a carry into the next generation.
+        assert_eq!(next((5 << 24) + 1), Some((5 << 24) + 2));
+        assert_eq!(next((5 << 24) + 0x00ff_ffff), None);
+    }
+
+    // REQ: OA-REG-144
+    #[test]
+    fn a_person_is_shown_the_term_within_the_generation_and_when_the_order_was() {
+        assert_eq!(shown(3), "3");
+        // 1,000,000,000 seconds after 1970 is 2001-09-09 01:46:40 UTC, a known instant.
+        let term = ordered_term(2, 1_000_000_000, 0).unwrap();
+        assert_eq!(order_time(term), Some(1_000_000_000));
+        assert_eq!(shown(term), "1 after the order of 2001-09-09T01:46:40Z");
+        // A leap day, and the last second of a year.
+        assert_eq!(utc(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(utc(1_798_761_599), "2026-12-31T23:59:59Z");
     }
 
     // REQ: OA-REG-143

@@ -12,7 +12,7 @@ The folder is made when it is missing, and only its owner can open it. It holds:
 
 | File | What it is |
 |---|---|
-| `record` | the session, the term, which engine serves and whether it serves ALONE, as text |
+| `record` | the session, the term, which engine serves and whether it serves ALONE, as text; in an engine's seat also which start of the machine |
 | `record.part` | a record while it is written; the rename makes it `record` |
 | `lock` | held by the program that answers for the folder; a second one is refused |
 | `witness.sock` | where the engines and their supervisors ask; each connection is given a ticket first |

@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use oa_serve_witness::chair::{tell_ended, Chair, LogCopy};
-use oa_serve_witness::folder::Folder;
+use oa_serve_witness::folder::{boot_id, Folder};
 use oa_serve_witness::rule::{Ended, No, Question, Record, Ticket};
 use oa_serve_witness::serve;
 use oa_serve_witness::wire::{Request, ANSWERS, GREETS};
@@ -279,7 +279,9 @@ fn a_witness_that_holds_a_session_takes_no_second_one() {
 
 /// A record on the disk of a seat or a witness, before it is opened.
 fn given(dir: &Path, term: u64, engine: u8, alone: bool) {
-    let (folder, _) = Folder::open(dir).unwrap();
+    let (mut folder, _) = Folder::open(dir).unwrap();
+    // Written in this start of the machine, unless a test says otherwise.
+    folder.set_start(boot_id());
     folder
         .write(&Record {
             session: [7; 16],
@@ -307,6 +309,77 @@ fn started_again_it_serves_alone_by_its_record_and_never_when_told_that_the_othe
     // Long past the witness's wait, after which a term above the other's would be a yes.
     assert_eq!(old.wait_mine(Duration::from_secs(3)), Ok(false));
     assert_eq!(old.record().map(|r| (r.term, r.engine)), Some((1, 1)));
+}
+
+/// A record as above, from an earlier start of the machine.
+fn given_before(dir: &Path, term: u64, engine: u8, alone: bool) {
+    given(dir, term, engine, alone);
+    let (mut folder, record) = Folder::open(dir).unwrap();
+    folder.set_start(Some("0000".into()));
+    folder.write(&record.unwrap()).unwrap();
+}
+
+/// The start of the machine that the record of `dir` has, read from its file.
+fn start_of(dir: &Path) -> String {
+    let text = std::fs::read_to_string(dir.join("record")).unwrap();
+    let line = text.lines().find_map(|l| l.strip_prefix("start "));
+    line.unwrap_or_default().to_owned()
+}
+
+// REQ: OA-REG-144
+#[test]
+fn after_a_start_of_the_machine_it_waits_for_the_other_engine_and_not_for_the_witness() {
+    let dir = Fresh::new("gated");
+    let nowhere = dir.join("nowhere");
+    given(&dir.join("w"), 1, 1, true);
+    let witness = witness(dir.join("w"));
+    given_before(&dir.join("a"), 1, 1, true);
+    let to_b = dir.join("b").join("seat.sock");
+    let a = Chair::open(&dir.join("a"), 1, &to_b, &witness).unwrap();
+    // ALONE on its record, and with the witness there.
+    assert_eq!(a.wait_mine(Duration::from_secs(3)), Ok(false));
+    assert_eq!(start_of(&dir.join("a")), "0000", "it still waits");
+
+    // Both machines started again at once: each hears the other, and the one of the record serves.
+    given_before(&dir.join("b"), 1, 1, false);
+    let b = Chair::open(
+        &dir.join("b"),
+        2,
+        &dir.join("a").join("seat.sock"),
+        &nowhere,
+    )
+    .unwrap();
+    assert_eq!(a.wait_mine(LIMIT), Ok(true));
+    assert_eq!(Some(start_of(&dir.join("a"))), boot_id());
+    until("engine 2 has heard it", || {
+        Some(start_of(&dir.join("b"))) == boot_id()
+    });
+    assert!(!b.serves());
+}
+
+// REQ: OA-REG-144
+#[test]
+fn an_order_past_the_rule_is_on_the_disk_before_the_engine_serves() {
+    let dir = Fresh::new("past");
+    let nowhere = dir.join("nowhere");
+    given_before(&dir.join("b"), 3, 1, false);
+    let b = Chair::open(&dir.join("b"), 2, &nowhere, &nowhere).unwrap();
+    assert!(!b.serves());
+    let why = b.order_past(1_000, 2_000).unwrap_err();
+    assert!(why.contains("behind its log"), "{why}");
+    b.order_past(2_000, 1_000).unwrap();
+    assert!(b.serves());
+    // Twice the seconds, plus one for engine 2, above the low 24 bits.
+    let written = b.record().unwrap();
+    assert_eq!(
+        (written.term, written.engine, written.alone),
+        ((4_001 << 24) + 1, 2, true)
+    );
+    assert_eq!(
+        oa_serve_witness::folder::read(&dir.join("b")),
+        Ok(Some(written))
+    );
+    assert_eq!(Some(start_of(&dir.join("b"))), boot_id());
 }
 
 // REQ: OA-REG-143

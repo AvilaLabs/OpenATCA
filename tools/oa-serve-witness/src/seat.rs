@@ -3,7 +3,7 @@
 //! file: times are since the program's start, and the record a method returns is put on the disk by
 //! whoever calls it, before anything else is asked of the seat. `docs/tla/ServingLease.tla` is the model.
 
-use crate::rule::{Ended, No, Question, Record, Witness};
+use crate::rule::{generation, next, ordered_term, Ended, No, Question, Record, Witness};
 use crate::wire::Answer;
 use std::time::Duration;
 
@@ -11,6 +11,8 @@ use std::time::Duration;
 pub const SERVES: Duration = Duration::from_millis(1_500);
 /// A voter that has not answered for this long is silent: the engine that serves asks to be ALONE.
 pub const SILENT: Duration = Duration::from_secs(1);
+/// An order past the rule is refused while the other engine has answered within this.
+pub const PAST_AFTER: Duration = Duration::from_secs(5);
 
 /// The two others an engine asks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +74,8 @@ pub struct Seat {
     /// It was opened to stand by, and has neither said yes to the other engine nor taken the session: a
     /// record that names it is not one it holds anything by.
     stands_by: bool,
+    /// Its machine has started since its record was last its own: see [`Seat::gate`].
+    gated: bool,
     other_engine: Other,
     witness: Other,
 }
@@ -93,6 +97,7 @@ impl Seat {
             number: 0,
             begins: None,
             stands_by: false,
+            gated: false,
             other_engine: Other::default(),
             witness: Other::default(),
         }
@@ -104,8 +109,91 @@ impl Seat {
 
     /// Whether it may serve the displays at `now`.
     pub fn serves(&self, now: Duration) -> bool {
-        self.mine()
-            .is_some_and(|held| held.alone || now < self.lease_until)
+        !self.gated
+            && self
+                .mine()
+                .is_some_and(|held| held.alone || now < self.lease_until)
+    }
+
+    /// For a seat whose machine has started since its record was written: a person may have ordered the
+    /// other engine past the rule meanwhile. Until the other engine has answered with a record of the
+    /// session it serves nothing, ALONE or not, takes nothing over, and asks only that engine. Before
+    /// anything is asked.
+    pub fn gate(&mut self) {
+        self.gated = self.voter.record.is_some();
+    }
+
+    pub fn gated(&self) -> bool {
+        self.gated
+    }
+
+    /// What an answer says beyond its yes or no, before [`Seat::answered`] takes it. A record there of an
+    /// order that gave the other engine the session is taken, and this engine gives up. The other
+    /// engine's record ends the gate, and a higher one there that names it is taken too. `Some` is the
+    /// record to write at once.
+    pub fn heard(&mut self, peer: Peer, answer: &Answer, now: Duration) -> Option<Record> {
+        self.other(peer)
+            .asked
+            .filter(|q| q.number == answer.number)?;
+        let held = self.voter.record?;
+        let theirs = answer.record.filter(|r| r.session == held.session)?;
+        let ends_gate = self.gated && peer == Peer::Engine;
+        let takes = theirs.engine != self.engine
+            && (generation(theirs.term) > generation(held.term)
+                || (ends_gate && theirs.term > held.term));
+        if ends_gate {
+            self.gated = false;
+            // A voter it did not ask while it waited is not silent yet.
+            self.other_engine.quiet_since = now;
+            self.witness.quiet_since = now;
+        }
+        if takes {
+            self.voter.record = Some(theirs);
+            self.lease_until = Duration::ZERO;
+        }
+        (takes || ends_gate).then_some(self.voter.record?)
+    }
+
+    /// An order past the rule, which a person gives when the other engine's machine is off: the first term
+    /// of a new generation, this engine, ALONE, with no voter asked. `wall` is the time of this machine
+    /// and `log` that of the newest thing in the log it goes on with, in seconds since 1970. `Ok` is the
+    /// record to write, only after which it serves.
+    pub fn order_past(
+        &mut self,
+        now: Duration,
+        wall: u64,
+        log: u64,
+    ) -> Result<Record, &'static str> {
+        let held = self.voter.record.ok_or("this seat has no record")?;
+        if self.serves(now) {
+            return Err("this engine serves");
+        }
+        let answered = self.other_engine.answered;
+        if answered.is_some_and(|at| now.saturating_sub(at) < PAST_AFTER) {
+            return Err("the other engine answers: order the switch at its machine");
+        }
+        if wall < log || wall < crate::rule::order_time(held.term).unwrap_or(0) {
+            return Err("the clock of this machine is behind its log: set it first");
+        }
+        let highest = [self.other_engine, self.witness]
+            .iter()
+            .filter_map(|other| other.record_of(held.session))
+            .fold(held.term, |high, r| high.max(r.term));
+        let term = ordered_term(self.engine, wall, generation(highest))
+            .ok_or("a term has no room for the generation of this order")?;
+        let record = Record {
+            term,
+            engine: self.engine,
+            alone: true,
+            ..held
+        };
+        self.voter.record = Some(record);
+        self.lease_until = Duration::ZERO;
+        (self.gated, self.stands_by) = (false, false);
+        (self.ready, self.ordered) = (false, false);
+        self.other_engine.asked = None;
+        self.witness.asked = None;
+        Ok(record)
     }
 
     /// For the first engine of a session, one started to serve with no record. It asks the witness
@@ -186,11 +274,21 @@ impl Seat {
             return None;
         }
         let (session, term, alone, enrol) = match self.voter.record {
+            Some(held) if self.gated => {
+                if peer != Peer::Engine {
+                    return None;
+                }
+                // Only for the answer's record. A holder asks its own term; one that stands by asks a
+                // term no record is under, which is never a yes to take anything by.
+                let holds = held.engine == self.engine && !self.stands_by;
+                let term = if holds { held.term } else { 1 };
+                (held.session, term, holds && held.alone, false)
+            }
             None if peer == Peer::Witness => (self.begins?, 1, true, true),
             None => return None,
             Some(held) if held.engine == self.engine && self.stands_by => return None,
             Some(held) if held.engine == self.engine => {
-                let (term, alone, enrol) = self.ask_as_holder(peer, held, now);
+                let (term, alone, enrol) = self.ask_as_holder(peer, held, now)?;
                 (held.session, term, alone, enrol)
             }
             Some(held) => {
@@ -212,8 +310,14 @@ impl Seat {
         Some(question)
     }
 
-    /// The term, ALONE and enrolment of the engine that the record names.
-    fn ask_as_holder(&mut self, peer: Peer, held: Record, now: Duration) -> (u64, bool, bool) {
+    /// The term, ALONE and enrolment of the engine that the record names; none when the generation has
+    /// no term above the other's.
+    fn ask_as_holder(
+        &mut self,
+        peer: Peer,
+        held: Record,
+        now: Duration,
+    ) -> Option<(u64, bool, bool)> {
         let serves = self.serves(now);
         let enrols_engine = serves && self.other_engine.record == Some(None);
         let third = match peer {
@@ -229,15 +333,13 @@ impl Seat {
         };
         let asked = *self.other(peer);
         let term = match asked.record_of(held.session) {
-            Some(theirs) if theirs.engine != self.engine => {
-                held.term.max(theirs.term.saturating_add(1))
-            }
+            Some(theirs) if theirs.engine != self.engine => held.term.max(next(theirs.term)?),
             // A yes that was lost may have left it with a higher term for this engine.
             Some(theirs) => held.term.max(theirs.term),
             None => held.term,
         };
         let enrol = serves && asked.record == Some(None);
-        (term, held.alone || silent || enrols_engine, enrol)
+        Some((term, held.alone || silent || enrols_engine, enrol))
     }
 
     /// The term the standby asks for, if it may ask `peer` now.
@@ -251,7 +353,7 @@ impl Seat {
             .iter()
             .filter_map(|other| other.record_of(held.session))
             .fold(held.term, |high, r| high.max(r.term));
-        Some(known.saturating_add(1))
+        next(known)
     }
 
     /// The question to `peer` will have no answer: its connection is gone.
@@ -319,12 +421,15 @@ impl Seat {
     /// Whether the other engine answered lately, has this engine's name in its record and has the whole
     /// log.
     fn other_is_in_step(&self, held: Record, now: Duration) -> bool {
+        // One that has not taken the record of an order is not in step, whomever its record names.
         self.other_engine.answered_within_silent(now)
             && self.other_is_whole
             && self
                 .other_engine
                 .record_of(held.session)
-                .is_some_and(|theirs| theirs.engine == self.engine)
+                .is_some_and(|theirs| {
+                    theirs.engine == self.engine && generation(theirs.term) == generation(held.term)
+                })
     }
 
     /// Whether both others answered lately and the other engine is in step, as the end of ALONE takes it.
@@ -382,7 +487,7 @@ impl Seat {
         }
         let held = self.mine()?;
         self.voter.record = Some(Record {
-            term: held.term.checked_add(1)?,
+            term: next(held.term)?,
             engine: if self.engine == 1 { 2 } else { 1 },
             ..held
         });
@@ -792,5 +897,201 @@ mod tests {
             "bound and not ready"
         );
         assert!(seat.judge(&from_other(2, 2), ms(300)).is_ok());
+    }
+
+    fn no_with(asked: Question, record: Option<Record>) -> Answer {
+        Answer {
+            no: Some(No::OldTerm),
+            record,
+            number: asked.number,
+            whole: true,
+        }
+    }
+
+    /// Asks `peer` at `at` and takes the answer that has `theirs`, as the chair does.
+    fn told(seat: &mut Seat, peer: Peer, at: Duration, theirs: Option<Record>) -> Option<Record> {
+        let answer = no_with(seat.ask(peer, at).unwrap(), theirs);
+        let heard = seat.heard(peer, &answer, at);
+        assert_eq!(seat.answered(peer, &answer, at, at), None);
+        heard
+    }
+
+    /// The first term of generation 5.
+    const LATER: u64 = (5 << 24) + 1;
+
+    // REQ: OA-REG-144
+    #[test]
+    fn it_gives_up_on_a_record_of_a_later_generation_and_not_on_a_higher_term() {
+        let mut seat = Seat::new(1, 7, Some(record(1, 1, true)));
+        // A higher term of its own generation that names the other: it goes on and asks above it.
+        let higher = Some(record(4, 2, true));
+        assert_eq!(told(&mut seat, Peer::Witness, ms(0), higher), None);
+        assert!(seat.serves(ms(10)));
+        assert_eq!(seat.ask(Peer::Witness, ms(20)).unwrap().term, 5);
+        seat.lost(Peer::Witness);
+        let ordered = record(LATER, 2, true);
+        let heard = told(&mut seat, Peer::Witness, ms(30), Some(ordered));
+        assert_eq!(heard, Some(ordered));
+        assert!(!seat.serves(ms(30)));
+        assert_eq!(seat.record(), Some(ordered));
+
+        // One that stands by takes it too, and then is not one that takes over.
+        let mut seat = standby();
+        let ordered = record(LATER, 1, true);
+        let heard = told(&mut seat, Peer::Engine, ms(2_000), Some(ordered));
+        assert_eq!(heard, Some(ordered));
+        assert_eq!(seat.ask(Peer::Witness, ms(2_100)), None);
+    }
+
+    // REQ: OA-REG-144
+    #[test]
+    fn a_standby_of_an_earlier_generation_ends_no_alone_and_gets_no_session() {
+        let in_step = |seat: &mut Seat, theirs: Record| {
+            agreed(seat, Peer::Witness, ms(100), ms(100));
+            assert_eq!(told(seat, Peer::Engine, ms(100), Some(theirs)), None);
+        };
+        let mut alone = Seat::new(1, 7, Some(record(LATER, 1, true)));
+        in_step(&mut alone, record(1, 1, false));
+        assert_eq!(alone.end_alone(ms(200)), None);
+        in_step(&mut alone, record(LATER, 1, false));
+        assert_eq!(alone.end_alone(ms(200)), Some(record(LATER, 1, false)));
+
+        let mut seat = Seat::new(1, 7, Some(record(LATER, 1, false)));
+        in_step(&mut seat, record(1, 1, false));
+        assert_eq!(
+            seat.hand_over_refused(ms(200)),
+            Some("the other engine is not in step")
+        );
+        in_step(&mut seat, record(LATER, 1, false));
+        assert_eq!(seat.hand_over(ms(200)), Some(record(LATER + 1, 2, false)));
+    }
+
+    // REQ: OA-REG-144
+    #[test]
+    fn gated_it_serves_nothing_until_the_other_engine_has_answered_with_a_record() {
+        let mut seat = Seat::new(1, 8, Some(record(3, 1, true)));
+        seat.gate();
+        assert!(seat.gated() && !seat.serves(ms(0)));
+        assert_eq!(seat.ask(Peer::Witness, ms(0)), None, "not the witness");
+        let asked = seat.ask(Peer::Engine, ms(0)).unwrap();
+        assert_eq!((asked.term, asked.alone, asked.enrol), (3, true, false));
+        seat.lost(Peer::Engine);
+        // A wiped one, and one of another session, end nothing.
+        let other_session = Record {
+            session: [8; 16],
+            ..record(9, 2, true)
+        };
+        for theirs in [None, Some(other_session)] {
+            assert_eq!(told(&mut seat, Peer::Engine, ms(10), theirs), None);
+            assert!(seat.gated() && !seat.serves(ms(10)));
+        }
+        let heard = told(&mut seat, Peer::Engine, ms(20), Some(record(2, 1, false)));
+        assert_eq!(heard, Some(record(3, 1, true)));
+        assert!(!seat.gated() && seat.serves(ms(20)));
+
+        // A higher record there that names the other is taken, of this generation too.
+        let mut seat = Seat::new(1, 8, Some(record(3, 1, true)));
+        seat.gate();
+        let higher = record(4, 2, false);
+        let heard = told(&mut seat, Peer::Engine, ms(0), Some(higher));
+        assert_eq!(heard, Some(higher));
+        assert!(!seat.gated() && !seat.serves(ms(0)));
+
+        // One that stands by asks a term that nothing can be taken by, whatever its record names.
+        for engine in [1, 2] {
+            let mut seat = Seat::new(2, 9, Some(record(3, engine, false)));
+            seat.stands_by().unwrap();
+            seat.gate();
+            let asked = seat.ask(Peer::Engine, ms(0)).unwrap();
+            assert_eq!((asked.term, asked.alone), (1, false), "{engine}");
+        }
+        let mut without = Seat::new(2, 9, None);
+        without.gate();
+        assert!(
+            !without.gated(),
+            "with no record there is nothing to wait with"
+        );
+    }
+
+    // REQ: OA-REG-144
+    #[test]
+    fn two_that_are_both_gated_each_end_the_others_wait_and_the_one_of_the_record_serves() {
+        let mut one = holder();
+        let mut two = Seat::new(2, 9, Some(record(1, 1, false)));
+        one.gate();
+        two.gate();
+        let at = ms(2_000);
+        let from_one = one.ask(Peer::Engine, at).unwrap();
+        let from_two = two.ask(Peer::Engine, at).unwrap();
+        let exchange = |asker: &mut Seat, voter: &mut Seat, asked: Question| {
+            let judged = voter.judge(&asked, at);
+            if let Ok(written) = judged {
+                voter.said_yes(written, asked.run, at);
+            }
+            let answer = voter.answer(judged.err(), asked.number);
+            assert!(asker.heard(Peer::Engine, &answer, at).is_some());
+            if let Some(write) = asker.answered(Peer::Engine, &answer, at, at) {
+                asker.written(write, at);
+            }
+        };
+        exchange(&mut one, &mut two, from_one);
+        exchange(&mut two, &mut one, from_two);
+        assert!(!one.gated() && !two.gated());
+        assert!(one.serves(at) && !two.serves(at));
+    }
+
+    // REQ: OA-REG-144
+    #[test]
+    fn an_order_past_the_rule_is_a_later_generation_and_is_refused_as_it_says() {
+        let behind = Err("the clock of this machine is behind its log: set it first");
+        let mut two = Seat::new(2, 9, Some(record(3, 1, false)));
+        two.gate();
+        assert_eq!(two.order_past(ms(0), 999, 1_000), behind);
+        let first = two.order_past(ms(0), 1_000, 1_000).unwrap();
+        assert_eq!(first, record((2_001 << 24) + 1, 2, true));
+        assert!(!two.gated() && two.serves(ms(0)));
+        assert_eq!(two.order_past(ms(0), 1_001, 0), Err("this engine serves"));
+        // Engine 1 heard nothing of it: its order, given later, is above it all the same.
+        let mut one = holder();
+        one.gate();
+        let second = one.order_past(ms(0), 1_002, 0).unwrap();
+        assert_eq!(second, record((2_004 << 24) + 1, 1, true));
+        assert!(second.term > first.term);
+        // In the second of the first order, what was heard is above the clock's own.
+        let mut same = Seat::new(1, 7, Some(record(1, 1, false)));
+        assert_eq!(
+            told(
+                &mut same,
+                Peer::Witness,
+                ms(0),
+                Some(record(first.term, 1, false))
+            ),
+            None
+        );
+        let next = same.order_past(ms(0), 1_000, 0).unwrap();
+        assert_eq!(next.term, (2_002 << 24) + 1);
+        // Behind the order of its own record.
+        let mut late = Seat::new(2, 9, Some(first));
+        late.gate();
+        assert_eq!(late.order_past(ms(0), 999, 0), behind);
+
+        let mut answered = standby();
+        // A standby asks once its yes of the start no longer binds it.
+        told(
+            &mut answered,
+            Peer::Engine,
+            ms(2_000),
+            Some(record(1, 1, false)),
+        );
+        let end = ms(2_000) + PAST_AFTER;
+        assert_eq!(
+            answered.order_past(end - ms(1), 1_000, 0),
+            Err("the other engine answers: order the switch at its machine")
+        );
+        assert!(answered.order_past(end, 1_000, 0).is_ok());
+        assert_eq!(
+            Seat::new(2, 9, None).order_past(ms(0), 1_000, 0),
+            Err("this seat has no record")
+        );
     }
 }
