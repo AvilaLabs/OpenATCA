@@ -269,13 +269,17 @@ fn the_presentation_frame_carries_the_join_kind_and_the_held_code() {
 /// The flight events of a plan at the aircraft's address: its status (1 proposed, 2 active), and
 /// its callsign when one is given.
 fn addressed(gufi: u128, status: u8, callsign: Option<&str>) -> Vec<String> {
-    let head =
-        format!("v1\t{BASE}\t{BASE}\t{gufi}\tFLIGHT\t{gufi:032x}\t{AIRCRAFT:06x}\tZAU\tFLIGHT");
+    let line = |n: u128, operation: String| {
+        format!(
+            "v1\t{BASE}\t{BASE}\t{}\tFLIGHT\t{gufi:032x}\t{AIRCRAFT:06x}\tZAU\tFLIGHT\t{operation}",
+            gufi * 10 + n
+        )
+    };
     let mut lines = vec![
-        format!("{head}\tPLAN\tPLAN{gufi:08}\t{status}"),
-        format!("{head}\tADDRESS"),
+        line(0, format!("PLAN\tPLAN{gufi:08}\t{status}")),
+        line(1, "ADDRESS".to_string()),
     ];
-    lines.extend(callsign.map(|name| format!("{head}\tIDENTITY\t{name}\tKORD\tKLGA")));
+    lines.extend(callsign.map(|name| line(2, format!("IDENTITY\t{name}\tKORD\tKLGA"))));
     lines
 }
 
