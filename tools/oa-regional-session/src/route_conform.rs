@@ -341,7 +341,7 @@ pub struct RouteConform {
 }
 
 /// The most raised alerts the session keeps a note of.
-pub const RAISED_NOTES: usize = 4000;
+pub const RAISED_NOTES: usize = 24;
 
 /// What one raised alert was raised on, kept for a report to diagnose it (the first
 /// [`RAISED_NOTES`] of a session). Nothing here reaches a frame or a decision.
@@ -460,11 +460,6 @@ impl RouteConform {
 
     pub fn table_full(&self) -> u64 {
         self.table_full
-    }
-
-    pub(crate) fn alerting(&self) -> Vec<u32> {
-        let on = self.slots.iter().filter(|(_, slot)| slot.alert);
-        on.map(|(address, _)| *address).collect()
     }
 
     /// The first alerts raised, at most [`RAISED_NOTES`], in the order raised.

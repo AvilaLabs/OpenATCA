@@ -5671,17 +5671,6 @@ pub(crate) fn route_conform_totals(
 }
 
 /// The first alerts the route conformance raised, empty when it is off.
-pub(crate) fn surveillance_bust_alerting(s: &Surveillance) -> Vec<u32> {
-    s.alt_raised.keys().copied().collect()
-}
-
-pub(crate) fn surveillance_route_alerting(s: &Surveillance) -> Vec<u32> {
-    s.route_conform
-        .as_ref()
-        .map(|route| route.alerting())
-        .unwrap_or_default()
-}
-
 pub(crate) fn route_conform_raised(s: &Surveillance) -> Vec<crate::route_conform::RaisedNote> {
     s.route_conform
         .as_ref()

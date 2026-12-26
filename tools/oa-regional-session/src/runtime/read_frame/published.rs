@@ -97,16 +97,6 @@ pub(in super::super) fn note(runtime: &RegionalRuntime, views: &[SharedFlightVie
     let Some(probe) = workspace.tally_mut() else {
         return;
     };
-    for address in surveillance::surveillance_bust_alerting(&runtime.surveillance) {
-        if let Some(spans) = probe.join.stated_spans.get_mut(7) {
-            spans.add(0, address, now_ns);
-        }
-    }
-    for address in surveillance::surveillance_route_alerting(&runtime.surveillance) {
-        if let Some(spans) = probe.join.stated_spans.get_mut(8) {
-            spans.add(0, address, now_ns);
-        }
-    }
     for link in frame_links(buffers) {
         probe.join.drawn_spans.add(link.gufi, link.key, now_ns);
     }
