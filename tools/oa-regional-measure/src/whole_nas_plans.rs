@@ -746,10 +746,11 @@ mod tests {
     // each kind, and the sum of the three.
     // REQ: OA-REG-097
     #[test]
+    #[allow(clippy::expect_used)]
     fn the_events_read_are_counted_by_kind_and_by_whether_the_run_keeps_them() {
         let line = |seq: u32, tail: &str| {
             crate::input::parse_event_line(&format!("v1\t1000\t1000\t{seq}\t{tail}"))
-                .unwrap_or_else(|e| panic!("{e:?}"))
+                .expect("a whole event line")
         };
         let zero = "00000000000000000000000000000000";
         let position = format!(
