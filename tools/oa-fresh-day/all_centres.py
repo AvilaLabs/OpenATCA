@@ -29,10 +29,13 @@ PAYLOAD = struct.Struct("<4sHHII")
 # The center of a message of the feed.
 CENTRE = re.compile(rb' centre="([A-Z]{3})"')
 
+# A line of the session's run report that counts plans on a wrong aircraft, and its figures.
+WRONG = re.compile(r"^wrong aircraft, (.+) \(plans\): (.+)$", re.M)
+
 # The figures of report.txt the table reads, by the start of the output's name.
 FIGURES = {
     "held": "flight data: flights ERAM published for",
-    "altitude": "flight data: assigned altitude",
+    "altitude": "flight data: assigned altitude, SFDPS",
     "unit": "flight data: controlling unit",
     "status": "flight data: plan status",
     "events": "handoffs: SFDPS events",
@@ -163,6 +166,25 @@ def table(results, centers, no_traffic):
     return "\n".join(out) + "\n"
 
 
+def wrong_table(results, centers):
+    """The session's counts of plans on a wrong aircraft, from each center's `wrong.txt`: a table
+    for each of the ways a plan reaches a track, a line a center and their sum."""
+    found = {}
+    for center in centers:
+        counted = results / center / "wrong.txt"
+        if counted.is_file():
+            for way, figures_said in WRONG.findall(counted.read_text()):
+                names = [re.sub(r" \d+$", "", cell) for cell in figures_said.split(", ")]
+                values = [int(cell.rsplit(" ", 1)[1]) for cell in figures_said.split(", ")]
+                found.setdefault(way, (names, {}))[1][center] = values
+    out = []
+    for way, (names, rows) in found.items():
+        out += ["", f"wrong aircraft, {way}", "\t".join(["center", *names])]
+        out += ["\t".join([c, *map(str, rows[c])]) for c in centers if c in rows]
+        out.append("\t".join(["sum", *(str(sum(v)) for v in zip(*rows.values()))]))
+    return "".join(f"{line}\n" for line in out)
+
+
 def traced(differences):
     """The flights of the handoffs lost, and of the unexplained handoffs, offers and flight data."""
     gufis = []
@@ -255,6 +277,10 @@ def main():
     if ran:
         try:
             compare(a, ran, clip)
+            for center in ran:
+                said = (a.records / f"{center}.log").read_text().splitlines()
+                kept = [line for line in said if line.startswith("wrong aircraft,") or "wrong join:" in line]
+                (a.out / center / "wrong.txt").write_text("".join(f"{line}\n" for line in kept))
         except (subprocess.CalledProcessError, OSError) as error:
             failed += ran
             print(f"comparison failed: {type(error).__name__}, see compare.log", flush=True)
@@ -262,7 +288,7 @@ def main():
         if center not in failed:
             shutil.rmtree(a.records / center)
     shutil.rmtree(a.records / "feed", ignore_errors=True)
-    text = table(a.out, centers, a.no_traffic)
+    text = table(a.out, centers, a.no_traffic) + wrong_table(a.out, centers)
     (a.out / "country.txt").write_text(text)
     print(text, end="")
     return 1 if failed else 0

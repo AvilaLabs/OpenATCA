@@ -182,6 +182,7 @@ fn join_lines(j: &oa_regional_session::plan_join::JoinTally) -> String {
         j.both_unverifiable.len(),
     );
     out.push_str(&confirm_lines(j));
+    out.push_str(&wrong_aircraft_lines(j));
     for d in &j.disagreements {
         out.push_str(&format!(
             "\x20   wrong join: plan {:032x} address {:06X} code {:04o}: {}\n",
@@ -189,6 +190,53 @@ fn join_lines(j: &oa_regional_session::plan_join::JoinTally) -> String {
         ));
     }
     out
+}
+
+/// The plans the assigned code alone, and the code with the position check, put on an aircraft,
+/// judged afterwards by the address the feed gave the plan (row w5-03: no flight data on a wrong
+/// aircraft). The picks are the session's own (OA-FLT-083), made from the code and nothing of the
+/// address, and so is the check (OA-FLT-084); only the sorting is done here. `wrong`: a track had
+/// the plan's address and the code named another. `no track at the address`: the code named a track
+/// of another address while none had the plan's, so it is not judged. `no address`: the feed gives
+/// the plan none, so it cannot be judged; a pick that another plan's address refused is among these
+/// for the code alone, and was not put to the check.
+fn wrong_aircraft_lines(j: &oa_regional_session::plan_join::JoinTally) -> String {
+    let c = &j.confirm;
+    let wrong: BTreeSet<u128> = j.both_disagree.iter().map(|&(gufi, _)| gufi).collect();
+    let confirmed_wrong: BTreeSet<u128> =
+        c.disagree_confirmed.iter().map(|&(gufi, _)| gufi).collect();
+    // Every plan with an address is in one of the three sets; what the code picked besides has none.
+    let addressed = |gufi: &u128| {
+        j.both_agree.contains(gufi) || j.both_unverifiable.contains(gufi) || wrong.contains(gufi)
+    };
+    let no_address: BTreeSet<u128> = j
+        .by_code
+        .iter()
+        .copied()
+        .chain(j.conflicts.iter().map(|&(gufi, _)| gufi))
+        .filter(|gufi| !addressed(gufi))
+        .collect();
+    let unseen = |gufi: &&u128| !j.both_agree.contains(gufi) && !wrong.contains(gufi);
+    let other = j.both_unverifiable.iter().filter(unseen).count();
+    let confirmed_other = c
+        .confirmed_plans
+        .intersection(&j.both_unverifiable)
+        .filter(|gufi| !c.agree_confirmed.contains(gufi))
+        .count();
+    let confirmed_no_address = c.confirmed_plans.iter().filter(|g| !addressed(g)).count();
+    format!(
+        "wrong aircraft, code alone (plans): right {}, wrong {}, both at some cutoff {}, no track at the address {other}, no address {}\n\
+         wrong aircraft, code and position check (plans): right {}, wrong {}, both at some cutoff {}, no track at the address {confirmed_other}, no address {confirmed_no_address}\n\
+         wrong aircraft, as the product runs (plans): joined by the address {}, drawn from a code join: other address {confirmed_other}, no address {confirmed_no_address}\n",
+        j.both_agree.len(),
+        wrong.len(),
+        j.both_agree.intersection(&wrong).count(),
+        no_address.len(),
+        c.agree_confirmed.len(),
+        confirmed_wrong.len(),
+        c.agree_confirmed.intersection(&confirmed_wrong).count(),
+        j.by_address.len(),
+    )
 }
 
 /// The report lines of the position check of the code joins (OA-FLT-084): the plans confirmed and
@@ -788,5 +836,29 @@ mod tests {
             (0, 0, 0)
         );
         assert_eq!((c.tracks, c.tracks_without_plan), (1, 1));
+    }
+
+    // Derivation: plan 1 is picked right; 2 picked wrong, and confirmed wrong; 3 once right and
+    // once wrong; 4 only while no track had its address, and confirmed there; 5 and 6 have no
+    // address (6 refused by another plan's address), 5 confirmed.
+    // REQ: OA-FLT-083
+    #[test]
+    fn a_plan_on_a_wrong_aircraft_is_counted_by_the_code_and_by_the_check() {
+        let mut j = oa_regional_session::plan_join::JoinTally::default();
+        j.both_agree.extend([1, 3]);
+        j.both_disagree.extend([(2, 20), (2, 21), (3, 30)]);
+        j.both_unverifiable.insert(4);
+        j.by_address.extend([1, 2]);
+        j.by_code.extend([1, 3, 4, 5]);
+        j.conflicts.extend([(2, 20), (6, 60)]);
+        j.confirm.agree_confirmed.insert(1);
+        j.confirm.disagree_confirmed.insert((2, 20));
+        j.confirm.confirmed_plans.extend([1, 4, 5]);
+        assert_eq!(
+            wrong_aircraft_lines(&j),
+            "wrong aircraft, code alone (plans): right 2, wrong 2, both at some cutoff 1, no track at the address 1, no address 2\n\
+             wrong aircraft, code and position check (plans): right 1, wrong 1, both at some cutoff 0, no track at the address 1, no address 1\n\
+             wrong aircraft, as the product runs (plans): joined by the address 2, drawn from a code join: other address 1, no address 1\n"
+        );
     }
 }

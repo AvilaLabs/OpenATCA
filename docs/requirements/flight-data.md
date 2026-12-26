@@ -677,7 +677,11 @@ wording therefore stay ours, and a source found in one of those documents replac
   - **Measure.** For each plan with an address and a code, the code alone must pick the track the address picks. The run's
     tally counts the plans where it does, where it picks another track (a wrong join, listed with the first 20 reasons) and
     where the address has no track to compare, and the whole-NAS report prints them with the joins by address, by code and
-    by both, the ambiguous and the refused codes and the conflicts.
+    by both, the ambiguous and the refused codes and the conflicts. It also prints, in distinct plans, what the code alone
+    and the code with the position check of OA-FLT-084 put on a track, sorted by the address the feed gave the plan
+    (right; wrong, a track having the plan's address and the code naming another; no track at the address; no address,
+    which cannot be judged), and the product's joins by the address and by a confirmed code; `all_centres.py` sums the
+    lines over the centers (row w5-03).
   - **Measured (12 December 2026, 15:30 to 16:30 UTC, ZJX, SFDPS plans kept local; row w2-75 first made with two runs that agreed, then remade after the route store was keyed by the plan and the ends of a route were judged by the airports: two further runs, the second with the plans listed).**
     Of the 599 plans joined by code, 390 were confirmed at some cutoff and 209 never (341 and 258 before the two changes:
     the key gave 361 and 238, the ends 390 and 209). Track-cutoffs of code joins by outcome: on the route 171,979, near an
