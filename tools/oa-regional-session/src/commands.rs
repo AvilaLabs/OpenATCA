@@ -1777,7 +1777,11 @@ fn apply_tail(
         &mut current,
     );
     let planned = match (found.status, current.first()) {
-        (FlightViewStatus::Found, Some(view)) if current.len() == 1 && identity(view) == key => {
+        (FlightViewStatus::Found, Some(view))
+            if current.len() == 1
+                && identity(view) == key
+                && prior_for(view, entry.effective) == entry.head.prior =>
+        {
             let actor = unit(request.actor_unit).map_err(refusal);
             actor.and_then(|actor| {
                 if is_pointout(entry.effective) {
@@ -1810,6 +1814,9 @@ fn apply_tail(
         Ok(Planned::Flight(operation)) => {
             let mut authoritative = *event;
             authoritative.kind = EventKind::Flight(operation);
+            authoritative.receipt_ns = entry.cutoff_ms.saturating_mul(1_000_000);
+            // As old as it was at its own cutoff: nothing changes for one that did not wait.
+            authoritative.source_ns += authoritative.receipt_ns - event.receipt_ns;
             flight::flight_apply_event(driver, &authoritative).map_err(|e| {
                 terminal_failure(format!("operator flight operation after record: {e:?}"))
             })
@@ -1829,24 +1836,16 @@ fn apply_tail(
         }
     };
     let accepted = result.as_ref().is_ok_and(outcome_accepted);
-    if !accepted {
+    let came = if accepted {
+        ui::CommandOutcome::Accepted
+    } else {
         late(trace, audit, pending);
-    }
-    let _ = ui::complete_detached(
-        interaction,
-        entry.head,
-        if accepted {
-            ui::CommandOutcome::Accepted
-        } else {
-            ui::CommandOutcome::Refused
-        },
-    );
-    match (accepted, request.intent) {
-        (true, Intent::UndoLast) | (false, _) => {}
-        (true, _) => {
-            let seq = u32::try_from(event.sequence).unwrap_or(0);
-            note_entry(driver, interaction, event, request, seq, entry.cutoff_ms);
-        }
+        ui::CommandOutcome::Refused
+    };
+    let _ = ui::complete_detached(interaction, entry.head, came);
+    if accepted && request.intent != Intent::UndoLast {
+        let seq = u32::try_from(event.sequence).unwrap_or(0);
+        note_entry(driver, interaction, event, request, seq, entry.cutoff_ms);
     }
     result
 }

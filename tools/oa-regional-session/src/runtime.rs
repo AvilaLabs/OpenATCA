@@ -7748,8 +7748,8 @@ pub fn regional_flush_chain(
 }
 
 /// Lets the oldest waiting entry, which must be the one numbered `ticket` and recorded, take
-/// effect. `Err` when it is not, or the controller bridge failed, or it is not a flight-data
-/// entry (see [`regional_apply_entry_result`]).
+/// effect. `Err` when it is not, or it is not a flight-data entry (see
+/// [`regional_apply_entry_result`]).
 pub fn regional_apply_entry(
     runtime: &mut RegionalRuntime,
     ticket: u64,
@@ -7775,24 +7775,23 @@ pub fn regional_apply_entry(
     let Some(entry) = pending.remove_entry(ticket) else {
         return Err(format!("entry {ticket} is not waiting"));
     };
-    let commands::Body::Dispatch(body) = entry.body else {
+    let commands::Body::Dispatch(mut body) = entry.body else {
         return Err(format!("entry {ticket} is not a flight-data entry"));
     };
-    let dispatch = commands::apply_entry(
+    // It takes effect now: the flight data takes nothing older than its newest report.
+    let newest = flight::flight_last_receipt_ns(&runtime.flights).unwrap_or(0);
+    body.cutoff_ms = body
+        .cutoff_ms
+        .max(newest.saturating_add(999_999) / 1_000_000);
+    // Whatever it came to is its answer: an error here would leave the controller with none.
+    Ok(commands::apply_entry(
         &mut runtime.flights,
         &mut runtime.interaction,
         audit,
         pending,
         entry.state,
         body,
-    );
-    if dispatch.terminal_failure {
-        return Err(format!(
-            "controller bridge invariant failure: {}",
-            dispatch.refusal
-        ));
-    }
-    Ok(dispatch)
+    ))
 }
 
 /// Refuses the waiting entry numbered `ticket` with `reason`: its refusal is queued and nothing

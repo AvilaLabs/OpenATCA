@@ -3056,6 +3056,12 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     checkpoint moves only through the logged `ChainFlush` input, and the entry takes effect through the logged
     `EntryApply` input once the flush that holds its record is synced, so the replay of the log appends the same rows
     at the same positions and reaches the same chain.
+  - **In force late.** An entry takes effect with the time of the newest report the flight data has, so one whose
+    record took longer than a cutoff is in force like any other. It is checked again against the flight as it then
+    is: when what it changes no longer has the value it was entered against, or its position no longer has the
+    authority, it is refused with that reason. What it came to is always its answer (`tests/entry_commit.rs`:
+    `an_entry_recorded_after_later_reports_takes_effect`,
+    `an_entry_whose_flight_changed_while_it_was_recorded_is_refused_and_says_so`).
   - **What is on disk first.** The writer writes the record of an input before the rows that follow from it, but only
     the chain is synced with its rows; the log is synced at the next cutoff. In a process that dies the two are there
     in that order. After a power loss a row can be on the chain while the record of its input is not in the log. The
