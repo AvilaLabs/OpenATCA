@@ -1545,6 +1545,7 @@ fn an_adversary_that_knows_the_aircraft_finds_no_mark_astray() {
     println!("{n} marks waited for a report of a track, the longest {longest} tenths of a second");
     assert!(found.is_empty(), "{report}");
     assert!(n > 0, "no mark waited: the rule is not reached");
+    panic!("shown");
 }
 
 // Derivation: three sequences the adversary once set aside. In 2168 and 5082 a controller's tag tied
