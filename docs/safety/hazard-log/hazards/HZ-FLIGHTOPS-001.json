@@ -63,6 +63,7 @@
     "OA-REG-071",
     "OA-REG-072",
     "OA-DSP-118",
+    "OA-FLT-091",
     "OA-FLT-054",
     "OA-FLT-055",
     "OA-FLT-056",
@@ -442,6 +443,11 @@
       "requirement_id": "OA-REG-072",
       "file": "tools/oa-regional-session/tests/runtime.rs",
       "test_name": "unparsed_rows_are_counted_bounded_and_never_stop_the_session"
+    },
+    {
+      "requirement_id": "OA-FLT-091",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/level_bust_tests.rs",
+      "test_name": "a_level_bust_on_a_late_altitude_waits_for_the_feed_and_ninety_seconds_at_the_most"
     },
     {
       "requirement_id": "OA-DSP-118",

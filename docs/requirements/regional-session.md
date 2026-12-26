@@ -3416,7 +3416,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     a frame held an alert marked as the position's. For the holds of number 8 (OA-FLT-087): when the strip told of one. For the flight
     table notice of number 9 (OA-REG-146): when the strip gave it. For the held callsigns and the address-first join of
     number 10 (OA-REG-085, OA-FLT-090): when a report without a callsign left a held one standing, or a proposed plan that
-    states an aircraft's address was passed over for its code. Each change has a line of its own. A log
+    states an aircraft's address was passed over for its code, or a level bust waited on a late feed (OA-FLT-091). Each
+    change has a line of its own. A log
     that names no rules is of an earlier number than 3.
   - **A resumed session.** Its new log is judged as it is written, under the present rules, and names them.
   - **Source.** Ours.

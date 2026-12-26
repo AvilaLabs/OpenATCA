@@ -125,3 +125,21 @@ pub(super) fn altitude_deviation_marks(
         .collect();
     marks
 }
+
+/// The frame's `ALT` marks; with no flight policies there is nothing to judge, and no memory.
+pub(super) fn level_marks(
+    s: &mut Surveillance,
+    tracks: &[ObservedTrack],
+    policies: Option<&[oa_display::core::traffic::TrafficBlockPolicy]>,
+    told: (i64, Option<&dyn Fn(u32) -> bool>),
+) -> Vec<BlockAlertMark> {
+    match policies {
+        Some(policies) => altitude_deviation_marks(s, tracks, policies, told),
+        None => {
+            s.alt_conform.clear();
+            s.alt_raised.clear();
+            s.ground.alt_on_ground = 0;
+            Vec::new()
+        }
+    }
+}

@@ -901,6 +901,22 @@ wording therefore stay ours, and a source found in one of those documents replac
   - **Memory and work.** One row of about 80 bytes a hold. One pass over the tracks a cutoff, and for each held one a trajectory.
   - **Tests.** `hold_fix_time_tests.rs`; `hold_watch_tests.rs`; `runtime/hold_entries_tests.rs`; `tests/operator_holds.rs`
     (`a_hold_with_no_efc_is_told_of_from_five_minutes_before_the_fix_until_the_efc_is_entered`).
+- **OA-FLT-091** A level bust judged against an altitude that reached us late is told only once the feed has been heard
+  as of the leaving (row w5-03; a child of OA-DSP-118, whose decision is unchanged).
+  - **Why.** The SFDPS feed reaches us about a minute after the time it states, so a new altitude given before an
+    aircraft left the old one is often not here yet when the aircraft has left it.
+  - **Which altitude.** The one in force for the flight, when its message stated a time before it reached us. An entry of
+    a controller of this session is stamped as it is made and is judged at once.
+  - **Heard.** The newest source time of any flight message is at or after the first update of the departure that was
+    outside the tolerance. Until then the tag, the strip line and the count wait. They come 90 s after that update at the
+    latest (`LIVE_MAX_AGE_NS`), so a feed that stops hides nothing. An aircraft back within the tolerance, or a new
+    altitude, in the meantime raises nothing.
+  - **Limits.** A true level bust is told up to 90 s later on a late feed. The feed is not in strict order: a message
+    with a newer source time can arrive before the one that states the altitude, and the bust is then told until that
+    one arrives. Where a second flight feed with a shorter delay is read, its messages end the wait too. An altitude
+    entered at the source after the aircraft left is still told. Ours.
+  - **Tests.** `runtime/transaction_tests/level_bust_tests.rs`.
+
 - **OA-FLT-090** A plan that is only proposed does not take an aircraft from the plan it is flying (row w5-03).
   - **Which plan the address names.** Of the live plans that state an address, the active and departed ones decide when
     there is any, and proposed ones beside them do not count: one of them is the track's, two or more leave it open. With

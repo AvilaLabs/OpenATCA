@@ -63,7 +63,9 @@ mod key_rename;
 pub use key_rename::KeyRename;
 mod fused_notes;
 mod level_bust;
-use level_bust::{altitude_deviation_marks, AltConformSlot};
+#[cfg(test)]
+use level_bust::altitude_deviation_marks;
+use level_bust::{level_marks, AltConformSlot};
 mod ground_records;
 mod publish;
 pub(crate) mod rest_state;
@@ -6637,18 +6639,9 @@ fn run_frame_products(
         None
     };
     s.work.admit(crate::frame_work::FrameWork::AlertMarks);
-    let mut altitude_marks = match traffic_block_policies.as_deref() {
-        Some(policies) => {
-            let told = (context.time_ns, context.level_from_feed);
-            altitude_deviation_marks(s, context.tracks, policies, told)
-        }
-        None => {
-            s.alt_conform.clear();
-            s.alt_raised.clear();
-            s.ground.alt_on_ground = 0;
-            Vec::new()
-        }
-    };
+    let told = (context.time_ns, context.level_from_feed);
+    let mut altitude_marks =
+        level_marks(s, context.tracks, traffic_block_policies.as_deref(), told);
     altitude_marks.extend(route_deviation_marks(
         s,
         context.tracks,

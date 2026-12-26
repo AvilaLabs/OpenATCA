@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-091",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "Engineering safety candidate: on a feed about a minute late most level busts were raised against an altitude already replaced, and such nuisance teaches a controller to pass over the tag. The cost is delay: a true level bust judged against a late feed's altitude is told up to 90 s later. An altitude a controller entered is judged at once, and a feed that stops cannot hide the alert."
+}
