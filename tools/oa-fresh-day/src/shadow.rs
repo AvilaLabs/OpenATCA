@@ -1275,10 +1275,9 @@ fn sample_field(
     if ok {
         run.fig.agree += 1;
     } else {
-        if class == Class::Unexplained && matches!(field, Field::Owner) {
-            if taken_in_lag(msgs, m, held, t_check) {
-                class = Class::ControlTakenInLag;
-            }
+        let owner = matches!(field, Field::Owner);
+        if class == Class::Unexplained && owner && taken_in_lag(msgs, m, held, t_check) {
+            class = Class::ControlTakenInLag;
         }
         if class == Class::Unexplained {
             class = unfed_class(msgs, m, held.is_some(), ours, report).unwrap_or(class);

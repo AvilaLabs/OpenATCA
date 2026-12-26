@@ -127,6 +127,9 @@ impl Sides<'_> {
     }
 }
 
+/// The spans of each plan on each track.
+type Pairs = BTreeMap<(u128, u32), Vec<(i64, i64)>>;
+
 /// The groups a plan on a track is counted in.
 const GROUPS: [&str; 5] = [
     "code alone",
@@ -137,8 +140,8 @@ const GROUPS: [&str; 5] = [
 ];
 
 /// The pairs of each group, with their spans.
-fn grouped(drawn: &[Drawn], sides: &Sides<'_>) -> [BTreeMap<(u128, u32), Vec<(i64, i64)>>; 5] {
-    let mut out: [BTreeMap<(u128, u32), Vec<(i64, i64)>>; 5] = Default::default();
+fn grouped(drawn: &[Drawn], sides: &Sides<'_>) -> [Pairs; 5] {
+    let mut out: [Pairs; 5] = Default::default();
     for d in drawn {
         let groups: &[usize] = match d.kind.as_str() {
             "pick" => &[0],
