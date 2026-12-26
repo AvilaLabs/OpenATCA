@@ -613,12 +613,15 @@ pub fn compare_tracks(
                 },
             ) {
                 c
-            } else if let Some(a) = record.addr.filter(|a| *a != 0) {
-                input_class(adsb, a, record.time_ms)
-                    .or_else(|| causes::own_times(adsb, ours_addr, record, &own))
-                    .unwrap_or(Class::Unexplained)
             } else {
-                Class::NoAddress
+                record
+                    .addr
+                    .filter(|a| *a != 0)
+                    .and_then(|a| {
+                        input_class(adsb, a, record.time_ms)
+                            .or_else(|| causes::own_times(adsb, ours_addr, record, &own))
+                    })
+                    .unwrap_or(Class::Unexplained)
             };
             fig.differ(class);
             listed.push(Difference {

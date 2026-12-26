@@ -1146,7 +1146,17 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   completed, cancelled or dropped on first sight. Of the run itself: every message of the plan until then ended it and the
   session held it only later, and a message received after the last update of the run, which the session was never fed.
   Of the reading: an offer replaced within 1.5 s by another offer or update which the record shows, the record being read
-  once a second.
+  once a second. Also of the reading: an offer retracted or taken within a second of it, and an offer completed or a unit
+  in control inside the 5 s before the record was read.
+  Of what the aircraft had reported by the record's time: no report in the 60 s before it, or fewer than two in the 60 s to
+  a second before (OA-TRK-011); speeds and tracks, the reference's and ours, that it each reported within 15 s, the
+  positions within 1 NM. Of a sample of ours that is in cover and has no STARS record: an address that is not ICAO's, the
+  last report 10 to 60 s old (our track coasting), or a report within 10 s and STARS records of the aircraft at other
+  times only, or at none; with no report in 60 s it is unexplained. Of what the centre's copy published: nothing of the
+  flight 5 s before the record; an address that the aircraft broadcasting the name does not use, which ours is; a STARS
+  assigned altitude published earlier, later or never while ours is the newest; none published yet; and of ownership, no
+  controlling unit named, the holder STARS shows named within 60 s, a centre or a terminal unit named that we show,
+  and `???` as the newest unit, the owner then kept and in doubt (OA-FLT-018).
   A class is added only by an amendment of the page that names why it is about the input or a known limit.
   The handoff events are read as OA-FLT-088 says the record takes them. Two figures say
   what a sector would miss: the handoffs the session's center completed (an acceptance or a take of control in its own copy,
@@ -1163,8 +1173,9 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   is named): only that center's copy of the feed judges the record, and positions are taken inside that center's box.
   The run takes the same flag and refuses a map package of another center. The two figures of what a sector would miss
   also count apart what was missed in the first 15 minutes of the run, when a session that started cold in the traffic
-  holds less than one that ran on. `all_centres.py` beside the tool runs the centers one after another and prints one
-  table for the country; a run with the flight feed alone (`--no-traffic`) says so in that table's heading. Tests: a center by name and its codes, the
+  holds less than one that ran on. `all_centres.py` beside the tool runs the centers' sessions one after another, or
+  `--at-once` of them side by side, and prints one table for the country; started again on the same folders it runs no
+  center whose record or report is whole; a run with the flight feed alone (`--no-traffic`) says so in that table's heading. Tests: a center by name and its codes, the
   report of another center, the refused package and the refused name.
   Each feed is read once for all the centers of a run. The comparison takes several centers at once (`--center ID,ID`, a
   record and a report in a folder of each) and reads the SFDPS, STDDS and ADS-B of their window once. `all_centres.py`

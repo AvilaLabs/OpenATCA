@@ -36,7 +36,6 @@ pub enum Class {
     EramNamesTerminal,
     NoReportYet,
     Unconfirmed,
-    NoAddress,
     OwnTimes,
     NoIcaoAddress,
     OursCoasting,
@@ -116,9 +115,6 @@ impl Class {
             Class::NoReportYet => "no report of the aircraft in the 60 s before the record",
             Class::Unconfirmed => {
                 "fewer than two reports of the aircraft in the 60 s to a second before (OA-TRK-011)"
-            }
-            Class::NoAddress => {
-                "record with no address, set against the nearest track: it may be another aircraft"
             }
             Class::OwnTimes => {
                 "each speed and track is one the aircraft itself reported within 15 s: two times"
