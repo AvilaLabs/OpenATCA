@@ -1013,6 +1013,7 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
 // half of the flash, and a full one has shortened forms that end in a mark. The 300th frame's hash is now
 // d0333561...7714 (was faf332b4...dbd3) and the output digest 94ed1334...f87f (was 71cdb339...bccd). Cut proof: with the off
 // half's blank tag row and alert mark, those forms and their mark removed both old values come back exactly (checked).
+// Re-recorded for session rules 10, a track holding its callsign: run 51974606022 passes with the old rules.
 // REQ: OA-REG-061
 #[test]
 fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_were_sized() {
@@ -1020,7 +1021,7 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     assert_eq!(frames.len(), 300);
     assert_eq!(
         oa_sha256::to_hex(&frames[299].surveillance.frame_sha256),
-        "d033356155aace30e0b9a3dcd5587d623d1422e31d7f8e98074affdd7c417714"
+        "704da8f91f2cc00437412e77c4c3d43e1bdb0e192cdb804de927ee62f7233b8c"
     );
     assert_eq!(
         excerpt_output_digest(&frames),
