@@ -10518,8 +10518,7 @@ mod transaction_tests {
         );
     }
 
-    // Kills mismatched-call-sign authority; a report without one leaves the track's name, and terminal
-    // views stay advisory.
+    // Kills mismatched-call-sign authority; a nameless report keeps the name, terminal views advise.
     // REQ: OA-REG-002
     #[test]
     fn flight_identity_requires_the_tracks_callsign_at_consumers() {
