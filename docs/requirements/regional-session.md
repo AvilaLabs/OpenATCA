@@ -1291,8 +1291,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     and its records only after all of that file.
   - **Going on.** The keeper gives each growing file's length and the SHA-256 of its last 64 KiB. Where the sender's file differs there or is shorter, the
     sender names it and ends, and nothing of the copy is changed.
-  - **Answers.** Four times a second, and at once when asked, the keeper says how many bytes of the log, of all its files, it has and how many are on its
-    disk, and the sender says it to whoever listens beside its socket each time, so that silence there is silence of the keeper or the link. An
+  - **Answers.** Four times a second, and when asked, the keeper says how many bytes of the log, of all its files, it has and how many are on its
+    disk. Asked, it says at once what it has, before the disk has it, and again after its syncs; asks that came together are one round of syncs. The
+    sender asks once a second, when whoever listens writes to it and, when somebody listens, after it has sent bytes of the log or the chain, and the sender says it to whoever listens beside its socket each time, so that silence there is silence of the keeper or the link. An
     engine with `--other-copy` waits on them (OA-REG-157). After one sync of a file or a folder of the copy that failed, the keeper says no number more, takes nothing more,
     makes no `.gone` and ends: the system reports a write that failed once, so a later sync would succeed for bytes that are not on the disk.
   - **Who takes over.** The keeper marks the folder's log as a copy, `<log>.copy`, before it makes and takes its lock. In a log so marked the engine is
@@ -1578,7 +1579,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Second wait.** A frame after an entry's outcome, or after a command or a sign-in that takes effect at once, goes to the displays when the
     other has received the record that says so (`FrameHold`). Only the newest frame is held, those it replaced are counted as missed for every
     display (`Server::miss`), and it goes as soon as the other has what was written when it was made, whatever was entered since. A frame with no
-    such outcome since the last that could go does not wait, and nor does a cutoff, a track or an alert.
+    such outcome since the last that could go does not wait, and nor does a cutoff, a track or an alert, or what a served session logs beside
+    each cutoff: that no take waits, that nothing is selected and a console's line that is the last one over again.
   - **Alone** ends both waits at once. Saying so is the seat's act, after it has it written in this engine's own record. When it ends, both waits
     apply again first, then the other has to have on its disk all that the log held at that moment, and only then the record says so no more.
   - **Limits of the waits.** An entry that waited 5 s is refused as before (OA-REG-116), and the refusal waits for the other as an outcome does.

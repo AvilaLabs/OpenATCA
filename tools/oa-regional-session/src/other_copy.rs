@@ -9,7 +9,7 @@
 use crate::input_log_file::FileLog;
 use crate::loop_wake::LoopWake;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 type Taker = Box<dyn Fn(Arc<OtherCopy>) + Send + Sync>;
@@ -39,6 +39,8 @@ pub struct OtherCopy {
     needed: AtomicU64,
     /// Where the log ends.
     end: AtomicU64,
+    /// The console's last line in the log.
+    line: Mutex<String>,
     /// Where the other has to be on its disk before ALONE ends.
     whole: AtomicU64,
     alone: AtomicBool,
@@ -58,6 +60,7 @@ impl OtherCopy {
             disk: AtomicU64::new(0),
             needed: AtomicU64::new(0),
             end: AtomicU64::new(0),
+            line: Mutex::new(String::new()),
             whole: AtomicU64::new(0),
             alone: AtomicBool::new(false),
             made: Instant::now(),
@@ -65,6 +68,16 @@ impl OtherCopy {
             frames: LoopWake::new(),
             entries,
         }
+    }
+
+    /// Keeps `text` as the console's last line; whether it differs from the one before.
+    pub(crate) fn line_changes(&self, text: &str) -> bool {
+        let mut line = self.line.lock().unwrap_or_else(PoisonError::into_inner);
+        let changes = *line != text;
+        if changes {
+            text.clone_into(&mut line);
+        }
+        changes
     }
 
     /// The other has received the log up to `end`. A lower number than before changes nothing, but the other

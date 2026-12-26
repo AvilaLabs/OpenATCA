@@ -28,7 +28,12 @@ impl<W: Write> SessionLog<W> {
         };
         let end = self.log().position();
         other.ends_at(end);
-        if resolved || shows_an_outcome(input) {
+        let shows = match input {
+            // A line that is the last one over again shows nothing that the copy does not have.
+            LogInput::Console(text) => other.line_changes(text),
+            input => shows_an_outcome(input),
+        };
+        if resolved || shows {
             let stopped = self.stop().is_some();
             other.need(if stopped { u64::MAX } else { end });
         }
@@ -59,6 +64,10 @@ fn shows_an_outcome(input: &LogInput) -> bool {
                 | LogInput::NamReceive(_)
                 | LogInput::NamHandoff(_)
                 | LogInput::Neighbour(_)
+                // Each cutoff of a served session logs these two. The selection and a take that waits are
+                // lost at a takeover.
+                | LogInput::ClearSelection
+                | LogInput::TakeCancel
                 // A flush shows nothing by itself; one that resolves an entry says so.
                 | LogInput::ChainFlush { .. }
         ),

@@ -161,6 +161,8 @@ struct Session<'a> {
     marks: BTreeMap<String, Vec<u8>>,
     told_gone: bool,
     first: bool,
+    /// Bytes of the log or the chain have gone since the keeper was last asked.
+    grew: bool,
 }
 
 /// The files that grow, with their lengths when looked at, in the order they are sent in.
@@ -245,6 +247,7 @@ impl Session<'_> {
             })?;
             at = at.saturating_add(u64::try_from(size).unwrap_or(u64::MAX));
             self.sent.insert(wire.to_owned(), at);
+            self.grew |= matches!(Name::of(self.log, wire), Some(Name::Log(_) | Name::Chain));
         }
         Ok(())
     }
@@ -514,6 +517,11 @@ fn connected(
                 _ => end,
             });
         }
+        // Whoever waits on the numbers has them as soon as the keeper does, not at the next quarter second.
+        if std::mem::take(&mut session.grew) && !said.listeners.is_empty() {
+            session.say(&Message::Ask)?;
+            asked_at = Some(Instant::now());
+        }
         std::thread::sleep(POLL);
     }
     Err(End::Stopped)
@@ -557,6 +565,7 @@ pub fn send(
                     marks: BTreeMap::new(),
                     told_gone: false,
                     first: true,
+                    grew: false,
                 };
                 let ended = connected(&mut session, &mut said, &mut unsent, stop);
                 // The thread that reads ends with the link.

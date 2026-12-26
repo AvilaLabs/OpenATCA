@@ -153,6 +153,18 @@ fn a_frame_waits_for_a_command_that_takes_effect_at_once_and_for_a_sign_in() {
     other.received(end(&live));
     live.step(SECOND, Vec::new());
     assert!(other.frames_may_go(), "a cutoff of the feed alone");
+    // What a served session logs beside each cutoff.
+    for input in [LogInput::TakeCancel, LogInput::ClearSelection] {
+        live.log.apply(&mut live.rt, &input);
+        assert!(other.frames_may_go(), "{input:?}");
+    }
+    // The console's line is waited for when it is new, not when it is said again.
+    let said = LogInput::Console("SELECT then issue command".to_owned());
+    live.log.apply(&mut live.rt, &said);
+    assert!(!other.frames_may_go(), "a new line");
+    other.received(end(&live));
+    live.log.apply(&mut live.rt, &said);
+    assert!(other.frames_may_go(), "the same line again");
     let (_, dir) = live.finish();
     let _ = std::fs::remove_dir_all(dir);
 }

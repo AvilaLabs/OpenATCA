@@ -973,3 +973,60 @@ fn how_far_the_copy_is_behind_at_ten_thousand_aircraft() {
     )
     .unwrap();
 }
+
+/// A relay of whole messages, `relay.sock` to `keep.sock`, that counts the sender's asks.
+fn counting_asks(dir: &Fresh) -> Arc<AtomicUsize> {
+    let listener = UnixListener::bind(dir.at("relay.sock")).unwrap();
+    let (to, asks) = (dir.at("keep.sock"), Arc::new(AtomicUsize::new(0)));
+    let theirs = Arc::clone(&asks);
+    std::thread::spawn(move || {
+        for from in listener.incoming() {
+            let mut from = from.unwrap();
+            let mut keeper = UnixStream::connect(&to).unwrap();
+            let (mut back_from, mut back_to) =
+                (keeper.try_clone().unwrap(), from.try_clone().unwrap());
+            std::thread::spawn(move || std::io::copy(&mut back_from, &mut back_to));
+            while let Ok(message) = Message::read(&mut from) {
+                if message == Message::Ask {
+                    theirs.fetch_add(1, Ordering::SeqCst);
+                }
+                if message.send(&mut keeper).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    asks
+}
+
+// Derivation: the log gets ten cutoffs, each waited for in the copy. A sender that asked once a second
+// would take over 9 s to ask ten times; one that asks after what it sends, while somebody listens, has
+// asked ten times as soon as the tenth has gone.
+// REQ: OA-REG-151
+#[test]
+fn with_somebody_listening_the_sender_asks_after_the_bytes_it_sends() {
+    let dir = Fresh::new("asks");
+    let mut live = Live::new(&dir, 30, None);
+    live.log.sync_beside_step();
+    live.step();
+    let _keeper = keeper(&dir);
+    let asks = counting_asks(&dir);
+    let _sender = sender(&dir, "relay.sock");
+    same(&dir);
+    let mut listening = UnixStream::connect(dir.at("relay.sock.answers")).unwrap();
+    listening.set_read_timeout(Some(LIMIT)).unwrap();
+    // It is heard from the next round on.
+    listening.read_exact(&mut [0; 16]).unwrap();
+    let (before, start) = (asks.load(Ordering::SeqCst), Instant::now());
+    let copy = dir.at("copy").join(LOG);
+    for _ in 0..10 {
+        live.step();
+        wait_for("the copy", || total(&copy) == total(&live.path));
+    }
+    wait_for("ten asks", || asks.load(Ordering::SeqCst) >= before + 10);
+    assert!(
+        start.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        start.elapsed()
+    );
+}

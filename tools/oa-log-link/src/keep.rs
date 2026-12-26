@@ -422,18 +422,31 @@ fn sync_round(dir: &Path, files: &Mutex<Files>, sync: ToDisk) -> Result<(u64, u6
             growing.synced = length;
         }
     }
+    Ok(of_the_log(&lock(files)))
+}
+
+/// The bytes of the log the copy has, and those of them it has on its disk.
+fn of_the_log(files: &Files) -> (u64, u64) {
     let (mut received, mut synced) = (0u64, 0u64);
-    for g in lock(files).growing.values() {
+    for g in files.growing.values() {
         if matches!(g.name, Name::Log(_)) {
             received = received.saturating_add(g.length);
             synced = synced.saturating_add(g.synced);
         }
     }
-    Ok((received, synced))
+    (received, synced)
+}
+
+/// Says to the sender; whether the connection is still there.
+fn tell(to: &Mutex<UnixStream>, message: &Message) -> bool {
+    let mut to = to.lock().unwrap_or_else(PoisonError::into_inner);
+    message.send(&mut *to).is_ok()
 }
 
 /// Says the two numbers of [`sync_round`] four times a second and when `asked`, until the connection is
-/// gone. A sync that fails is said, and no more of the sender is read.
+/// gone. When asked it first says what it has, before the disk has it: a frame waits for no more. The
+/// asks that have come by then are answered by the one round. A sync that fails is said, and no more of
+/// the sender is read.
 fn answer(
     dir: &Path,
     files: &Mutex<Files>,
@@ -442,8 +455,21 @@ fn answer(
     to: &Mutex<UnixStream>,
 ) {
     loop {
-        if let Err(RecvTimeoutError::Disconnected) = asked.recv_timeout(PAIR_EVERY) {
-            return;
+        match asked.recv_timeout(PAIR_EVERY) {
+            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Timeout) => {}
+            Ok(()) => {
+                while asked.try_recv().is_ok() {}
+                let (received, synced, lost) = {
+                    let files = lock(files);
+                    let (received, synced) = of_the_log(&files);
+                    (received, synced, files.lost.is_some())
+                };
+                // With a sync to do; else the round below says the same at once.
+                if !lost && received > synced && !tell(to, &Message::Pair { received, synced }) {
+                    return;
+                }
+            }
         }
         let said = sync_round(dir, files, sync);
         let mut to = to.lock().unwrap_or_else(PoisonError::into_inner);
@@ -648,6 +674,29 @@ mod tests {
         assert!(kept.data(LOG, 0, b"bytes").is_ok());
         assert!(kept.gone().is_err() && kept.sound().is_err());
         assert!(!dir.join(format!("{LOG}{}", names::GONE)).exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // Derivation: five asks are there when the thread that answers starts, and the sender is gone. They
+    // are one round: what the copy has is said once before the sync and once after it, and no more.
+    // REQ: OA-REG-151
+    #[test]
+    fn asks_that_come_together_are_one_round_and_what_is_had_is_said_before_the_disk_has_it() {
+        let (dir, mut kept) = copy_in("asks", File::sync_all);
+        assert!(kept.data(LOG, 0, b"bytes").is_ok());
+        let (to, mut heard) = UnixStream::pair().unwrap();
+        let (ask, asked) = channel();
+        (0..5).for_each(|_| ask.send(()).unwrap());
+        drop(ask);
+        answer(&dir, &kept.files, File::sync_all, &asked, &Mutex::new(to));
+        for synced in [0, 5] {
+            let pair = Message::Pair {
+                received: 5,
+                synced,
+            };
+            assert_eq!(Message::read(&mut heard).unwrap(), pair);
+        }
+        assert!(Message::read(&mut heard).is_err(), "a second round");
         fs::remove_dir_all(&dir).unwrap();
     }
 
