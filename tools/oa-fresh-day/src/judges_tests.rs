@@ -106,7 +106,7 @@ fn a_plan_is_judged_by_the_broadcast_name_and_erams_position_in_the_group_of_its
 // Derivation: of ZJX's messages naming a ZJX sector, one states status 2 and two state none:
 // flight 1's after our table holds it, flight 2's after a message that ended it and never held. A
 // message naming another centre's unit counts for nothing.
-// REQ: OA-FLT-090
+// REQ: OA-MEAS-007
 #[test]
 fn the_messages_that_name_a_unit_and_no_status_are_counted_by_what_the_table_held() {
     let unit = |u: &[u8; 3]| Some([u[0], u[1], u[2], 0, b'6', b'6', 0, 0]);
