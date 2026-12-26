@@ -11,9 +11,11 @@ use crate::grade::{
 use crate::shadow::{Class, Difference, Report};
 use crate::stdds_extract::Track;
 
-/// The positions this far either side of the record make its path, and they must span this much.
+/// A path is made of two positions around the record, one not after it and one not before, this
+/// far apart. STARS publishes a track every 5 to 60 s, so the two need not be the same distance off.
+const SPAN_MS: std::ops::RangeInclusive<i64> = 20_000..=40_000;
+/// The aircraft's own track angles within this of the record say whether it turns.
 const WINDOW_MS: i64 = 20_000;
-const SPAN_MS: i64 = 20_000;
 /// The aircraft's own track angle changing by more than this within the window is a turn.
 const TURN_DEG: f64 = 10.0;
 /// A track of ours first held this short before the record has just started.
@@ -42,17 +44,22 @@ type TheirPaths = HashMap<([u8; 4], u32), Path>;
 /// Ground speed (kt) and track angle (degree).
 type Motion = (f64, f64);
 
-/// The motion from the first to the last position within [`WINDOW_MS`] of `t_ms`, when they span
-/// [`SPAN_MS`].
+/// The motion between the two positions around `t_ms` whose middle is nearest it, of those
+/// [`SPAN_MS`] apart; of two as near, the longer.
 fn motion(path: Option<&Path>, t_ms: i64) -> Option<Motion> {
     let path = path?;
-    let from = path.partition_point(|p| p.0 < t_ms - WINDOW_MS);
-    let to = path.partition_point(|p| p.0 <= t_ms + WINDOW_MS);
-    let near = path.get(from..to)?;
-    let (a, b) = (near.first()?, near.last()?);
-    if b.0 - a.0 < SPAN_MS {
-        return None;
-    }
+    let around = |from: i64, to: i64| {
+        let at = |t| path.partition_point(|p| p.0 < t);
+        path.get(at(from)..at(to + 1)).unwrap_or_default()
+    };
+    let before = around(t_ms - SPAN_MS.end(), t_ms);
+    let after = around(t_ms, t_ms + SPAN_MS.end());
+    let pairs = before
+        .iter()
+        .flat_map(|a| after.iter().map(move |b| (a, b)));
+    let (a, b) = pairs
+        .filter(|(a, b)| SPAN_MS.contains(&(b.0 - a.0)))
+        .min_by_key(|(a, b)| ((a.0 + b.0 - 2 * t_ms).abs(), a.0 - b.0))?;
     let hours = (b.0 - a.0) as f64 / 3_600_000.0;
     let degrees = |x: i32| f64::from(x) * 1e-7;
     let mid = (degrees(a.1) + degrees(b.1)) / 2.0;

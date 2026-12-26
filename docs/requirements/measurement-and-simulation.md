@@ -1160,7 +1160,7 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   A class is added only by an amendment of the page that names why it is about the input or a known limit.
   Where an unexplained pair of a STARS radar record with no address, or a speed pair that suspects the tracker, is left,
   the report also says whose velocity is off (`path` lines): the motion the reference's own positions of the track make
-  over the 40 s around the record, spanning 20 s or more, is set against the velocity each side states, within the limits
+  between two of them 20 to 40 s apart around the record is set against the velocity each side states, within the limits
   of the track figures, and ours against the motion of our own positions, so that a velocity of ours off both paths (a
   finding, listed) is told from two tracks on different paths. A finding and a suspect say the state of the flight:
   turning, just started, sparse reports or steady. These lines change no class and no count of the figures.
