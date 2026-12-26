@@ -354,6 +354,72 @@ fn an_applied_entry_leaves_what_an_entry_recorded_in_its_step_leaves() {
     let _ = std::fs::remove_dir_all(dir_b);
 }
 
+/// The frame of `second`, with what the feed then says of the flight.
+fn feed(engine: &mut RegionalRuntime, second: i64, body: &str) -> RegionalFrame {
+    let at = second * SECOND;
+    let seq = u64::try_from(second).unwrap() + 100;
+    step(engine, row(at, at, seq, body))
+}
+
+fn assigned(frame: &RegionalFrame) -> i32 {
+    view_of(frame).assigned.a_ft
+}
+
+// Derivation: an altitude is admitted at second 3 and its record is on the disk only after second 6,
+// as on a disk that is slower than a cutoff; the aircraft reports each second. It is accepted, 15,000 ft
+// is in the next frame, its controller can undo it, and what the feed says later is taken.
+// REQ: OA-REG-116
+#[test]
+fn an_entry_recorded_after_later_reports_takes_effect() {
+    let (mut engine, frame, dir) = audited("late");
+    regional_defer_entries(&mut engine).expect("defer");
+    enter(&mut engine, &frame, OPEN_AT, 1, "ASSIGNED", Some("15000"));
+    // Other data of the flight changes meanwhile, which is not what the entry changes.
+    let frame = feed(&mut engine, OPEN_AT + 1, "FLIGHT\tINTERIM\t13000");
+    assert_eq!(assigned(&frame), 12_000);
+    tick(&mut engine, OPEN_AT + 2, OPEN_AT + 4);
+    assert_eq!(recorded_and_applied(&mut engine, 1).result, "ACCEPTED");
+    let frame = tick(&mut engine, OPEN_AT + 4, OPEN_AT + 5);
+    assert_eq!(assigned(&frame), 15_000);
+
+    enter(&mut engine, &frame, OPEN_AT + 5, 1, "UNDO", None);
+    tick(&mut engine, OPEN_AT + 6, OPEN_AT + 8);
+    assert_eq!(recorded_and_applied(&mut engine, 2).result, "UNDONE");
+    let frame = tick(&mut engine, OPEN_AT + 8, OPEN_AT + 9);
+    assert_eq!(assigned(&frame), 12_000);
+    let frame = feed(&mut engine, OPEN_AT + 9, "FLIGHT\tASSIGNED\t16000");
+    assert_eq!(assigned(&frame), 16_000);
+    let texts = texts(&engine, &dir);
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// Derivation: while the entry waits the feed gives the flight another altitude, or another owner. The entry
+// was checked against neither, so it is refused with why, what the feed said stands, and the refusal is
+// behind the record.
+// REQ: OA-REG-116
+#[test]
+fn an_entry_whose_flight_changed_while_it_was_recorded_is_refused_and_says_so() {
+    let changed = "REFUSED: THE FLIGHT CHANGED WHILE THE ENTRY WAS RECORDING";
+    let owner = "REFUSED: OPERATOR UNIT HAS NO AUTHORITY FOR THIS REQUEST";
+    for (name, body, feet, refusal) in [
+        ("altitude", "FLIGHT\tASSIGNED\t14000", 14_000, changed),
+        ("owner", "FLIGHT\tOWNER_FEED\tZOB\t12", 12_000, owner),
+    ] {
+        let (mut engine, frame, dir) = audited(name);
+        regional_defer_entries(&mut engine).expect("defer");
+        enter(&mut engine, &frame, OPEN_AT, 1, "ASSIGNED", Some("15000"));
+        feed(&mut engine, OPEN_AT + 1, body);
+        assert_eq!(recorded_and_applied(&mut engine, 1).result, refusal);
+        let frame = tick(&mut engine, OPEN_AT + 2, OPEN_AT + 3);
+        assert_eq!(assigned(&frame), feet);
+        regional_flush_chain(&mut engine, 1, 0).expect("flush");
+        let texts = texts(&engine, &dir);
+        assert!(texts[1].contains("REFUSED"), "{texts:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 // A second entry on a flight that has one waiting is refused at once, in words that say why, and
 // the first goes on; this holds while the first is recorded and has not yet taken effect.
 // REQ: OA-REG-116

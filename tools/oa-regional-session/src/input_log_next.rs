@@ -435,7 +435,8 @@ impl FileLog {
         let half = |used: u64, tried: u64, most: u64| {
             used.saturating_sub(tried) >= most.saturating_sub(tried) / 2
         };
-        let due = now.saturating_sub(since) >= FILE_EVERY_NS
+        let every = crate::input_log_set::every_ns().unwrap_or(FILE_EVERY_NS);
+        let due = now.saturating_sub(since) >= every
             || half(records, tried_records, max_records)
             || half(bytes, tried_bytes, max_bytes);
         if due {

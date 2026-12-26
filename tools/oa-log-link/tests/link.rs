@@ -24,7 +24,7 @@ use oa_regional_session::operator::ENTRY_AUDIT_FILE;
 use oa_regional_session::runtime::{regional_adaptation_sha256, RegionalRuntime};
 use oa_regional_session::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
 use oa_regional_session::scale_run::{centre_for, new_runtime, profile_for};
-use oa_regional_session::standby::{stand_by, Own};
+use oa_regional_session::standby::{ordered_path, stand_by, stand_by_from_state, Own};
 use oa_regional_session::weather::store_of;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
@@ -425,10 +425,13 @@ fn the_names_sent_are_the_session_s_own() {
         Some(Name::Evidence(2))
     );
     assert_eq!(of(durable_path(log)), Some(Name::Mark(".durable")));
+    assert_eq!(of(ordered_path(log)), Some(Name::Mark(".ordered")));
     assert_eq!(of(stop_path(log)), Some(Name::Mark(".stopped")));
     assert_eq!(of(successor_path(log)), Some(Name::Mark(names::SUCCESSOR)));
     assert_eq!(of(panic_path(log)), Some(Name::Mark(".panic")));
     assert_eq!(Name::of(LOG, ENTRY_AUDIT_FILE), Some(Name::Chain));
+    // Where a standby looks for the other chain.
+    assert_eq!(Name::of(LOG, "quarantine.audit"), Some(Name::Quarantine));
     assert_eq!(
         lock_path(log),
         PathBuf::from(format!("{LOG}{}", names::LOCK))
@@ -445,7 +448,19 @@ fn the_names_sent_are_the_session_s_own() {
         gone_path(log),
         PathBuf::from(format!("{LOG}{}", names::GONE))
     );
-    for other in ["", "live.oalog.1", "live.oalog.000000", "live.oalog.gone"] {
+    assert_eq!(
+        Name::of(LOG, "live.oalog.000002.state"),
+        Some(Name::State(2))
+    );
+    assert_eq!(Name::of(LOG, "live.oalog.before"), Some(Name::Before));
+    let no_first = "live.oalog.state";
+    for other in [
+        "",
+        "live.oalog.1",
+        "live.oalog.000000",
+        "live.oalog.gone",
+        no_first,
+    ] {
         assert_eq!(Name::of(LOG, other), None, "{other}");
     }
     for other in ["a/b.oalog", "..oalog", "a b.oalog", "a.log"] {
@@ -464,6 +479,8 @@ fn a_session_sent_while_it_is_written_is_the_same_on_the_other_side() {
     let mut live = Live::new(&dir, 30, Some(16));
     live.weather();
     live.step();
+    // The other audit chain, of a session with a release from quarantine.
+    std::fs::write(dir.at("live").join("quarantine.audit"), b"rows").unwrap();
     let _keeper = keeper(&dir);
     let _sender = sender(&dir, "keep.sock");
     for second in 2..=20 {
@@ -481,6 +498,7 @@ fn a_session_sent_while_it_is_written_is_the_same_on_the_other_side() {
     assert!(numbered(&path, 2).exists(), "three files");
     assert_eq!(end, total(&path));
     same(&dir);
+    assert!(dir.at("copy").join("quarantine.audit").exists());
     assert_eq!(
         names_of(&dir.at("live").join(format!("{LOG}.weather"))).len(),
         3
@@ -608,6 +626,103 @@ fn a_copy_that_differs_or_is_whole_is_refused_by_name_and_not_touched() {
     }
 }
 
+// Derivation: the folder of a live log is copied byte for byte into another, which is what a log of another
+// life looks like at its most alike: same name, same bytes. Its sender is refused, the copy is as it was,
+// and the keeper ends, so that whoever runs it gives the next one a new folder. A sender of the first
+// folder is taken again.
+// REQ: OA-REG-151
+#[test]
+fn the_log_of_another_life_is_refused_however_alike_and_the_keeper_ends() {
+    let dir = Fresh::new("lives");
+    let mut live = Live::new(&dir, 30, None);
+    live.log.sync_beside_step();
+    (1..=5).for_each(|_| live.step());
+    let mut keeping = keeper(&dir);
+    {
+        let _sender = sender(&dir, "keep.sock");
+        same(&dir);
+    }
+    let other = Fresh::new("lives-again");
+    std::fs::create_dir_all(other.at("live")).unwrap();
+    for (path, bytes) in sent_files(&dir.at("live")) {
+        let to = other.at("live").join(path);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, bytes).unwrap();
+    }
+    let held = || (names_of(&dir.at("copy")), sent_files(&dir.at("copy")));
+    let before = held();
+    {
+        let _sender = sender(&dir, "keep.sock");
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(
+            keeping.0.try_wait().unwrap().is_none(),
+            "the same life again"
+        );
+    }
+    let mut second = program("send", &other.at("live"), &dir.at("keep.sock"));
+    let mut second = Running(second.stderr(Stdio::piped()).spawn().unwrap());
+    wait_for("the keeper to end", || {
+        keeping.0.try_wait().unwrap().is_some()
+    });
+    let mut said = [0; 512];
+    let read = second.0.stderr.take().unwrap().read(&mut said).unwrap();
+    let said = String::from_utf8_lossy(&said[..read]);
+    assert!(said.contains("another life of this log"), "{said}");
+    assert_eq!(held(), before);
+}
+
+// Derivation: the sockets of a keeper and of a sender are removed, as a supervisor does that goes on
+// without them. Both end, and another pair listens at the same names.
+// REQ: OA-REG-151
+#[test]
+fn a_keeper_and_a_sender_whose_socket_is_taken_from_them_end() {
+    let dir = Fresh::new("left");
+    let mut live = Live::new(&dir, 30, None);
+    live.log.sync_beside_step();
+    live.step();
+    let (mut keeping, mut sending) = (keeper(&dir), sender(&dir, "keep.sock"));
+    same(&dir);
+    for socket in ["keep.sock", "keep.sock.answers"] {
+        std::fs::remove_file(dir.at(socket)).unwrap();
+    }
+    wait_for("both to end", || {
+        let ended = |running: &mut Running| running.0.try_wait().unwrap().is_some();
+        ended(&mut keeping) && ended(&mut sending)
+    });
+    let (_keeper, _sender) = (keeper(&dir), sender(&dir, "keep.sock"));
+    live.step();
+    same(&dir);
+}
+
+// Derivation: a sender says hello and sends a chain, as one does before any file of the log, and dies. The
+// sender of another life is refused and the keeper ends, as for a log.
+// REQ: OA-REG-151
+#[test]
+fn a_copy_that_has_only_a_chain_is_of_one_life_already() {
+    let dir = Fresh::new("chain");
+    let mut keeping = keeper(&dir);
+    let mut first = greeted(&dir);
+    let chain = Message::Data {
+        name: "entry-audit.log".into(),
+        offset: 0,
+        bytes: b"a chain".to_vec(),
+    };
+    chain.send(&mut first).unwrap();
+    wait_for("the chain", || {
+        dir.at("copy").join("entry-audit.log").exists()
+    });
+    drop(first);
+    // A keeper that still has the connection before closes a new one, so the other is heard when it has not.
+    wait_for("the keeper to end", || {
+        if let Ok(mut other) = UnixStream::connect(dir.at("keep.sock")) {
+            other.set_read_timeout(Some(LIMIT)).unwrap();
+            let _ = Message::Hello(LOG.into(), [2; 16]).send(&mut other);
+            let _ = Message::read(&mut other);
+        }
+        keeping.0.try_wait().unwrap().is_some()
+    });
+}
+
 /// A connection to the keeper that has said hello and has all it has to say.
 fn greeted(dir: &Fresh) -> UnixStream {
     let mut greeted = None;
@@ -615,7 +730,7 @@ fn greeted(dir: &Fresh) -> UnixStream {
         let mut stream = UnixStream::connect(dir.at("keep.sock")).unwrap();
         stream.set_read_timeout(Some(LIMIT)).unwrap();
         // A keeper that still has the connection before closes this one.
-        let _ = Message::Hello(LOG.into()).send(&mut stream);
+        let _ = Message::Hello(LOG.into(), [1; 16]).send(&mut stream);
         loop {
             match Message::read(&mut stream) {
                 Ok(Message::Have { .. }) => {}
@@ -671,7 +786,7 @@ fn a_peer_that_says_what_it_may_not_is_refused_and_the_keeper_goes_on() {
     second.set_read_timeout(Some(LIMIT)).unwrap();
     assert!(refusal(&mut second).contains("connected already"));
     drop(first);
-    let marks = [format!("{LOG}.copy"), format!("{LOG}.lock")];
+    let marks = [".copy", ".life", ".lock"].map(|end| format!("{LOG}{end}"));
     assert_eq!(names_of(&dir.at("copy")), marks);
     let mut live = Live::new(&dir, 30, None);
     (1..=3).for_each(|_| live.step());
@@ -972,4 +1087,325 @@ fn how_far_the_copy_is_behind_at_ten_thousand_aircraft() {
         at(1000)
     )
     .unwrap();
+}
+
+/// A relay of whole messages, `relay.sock` to `keep.sock`, that counts the sender's asks.
+fn counting_asks(dir: &Fresh) -> Arc<AtomicUsize> {
+    let listener = UnixListener::bind(dir.at("relay.sock")).unwrap();
+    let (to, asks) = (dir.at("keep.sock"), Arc::new(AtomicUsize::new(0)));
+    let theirs = Arc::clone(&asks);
+    std::thread::spawn(move || {
+        for from in listener.incoming() {
+            let mut from = from.unwrap();
+            let mut keeper = UnixStream::connect(&to).unwrap();
+            let (mut back_from, mut back_to) =
+                (keeper.try_clone().unwrap(), from.try_clone().unwrap());
+            std::thread::spawn(move || std::io::copy(&mut back_from, &mut back_to));
+            while let Ok(message) = Message::read(&mut from) {
+                if message == Message::Ask {
+                    theirs.fetch_add(1, Ordering::SeqCst);
+                }
+                if message.send(&mut keeper).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    asks
+}
+
+// Derivation: the log gets ten cutoffs, each waited for in the copy. A sender that asked once a second
+// would take over 9 s to ask ten times; one that asks after what it sends, while somebody listens, has
+// asked ten times as soon as the tenth has gone.
+// REQ: OA-REG-151
+#[test]
+fn with_somebody_listening_the_sender_asks_after_the_bytes_it_sends() {
+    let dir = Fresh::new("asks");
+    let mut live = Live::new(&dir, 30, None);
+    live.log.sync_beside_step();
+    live.step();
+    let _keeper = keeper(&dir);
+    let asks = counting_asks(&dir);
+    let _sender = sender(&dir, "relay.sock");
+    same(&dir);
+    let mut listening = UnixStream::connect(dir.at("relay.sock.answers")).unwrap();
+    listening.set_read_timeout(Some(LIMIT)).unwrap();
+    // It is heard from the next round on.
+    listening.read_exact(&mut [0; 16]).unwrap();
+    let (before, start) = (asks.load(Ordering::SeqCst), Instant::now());
+    let copy = dir.at("copy").join(LOG);
+    for _ in 0..10 {
+        live.step();
+        wait_for("the copy", || total(&copy) == total(&live.path));
+    }
+    wait_for("ten asks", || asks.load(Ordering::SeqCst) >= before + 10);
+    assert!(
+        start.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+/// The name of the log a standby writes.
+const OWN: &str = "session.oalog";
+
+fn state_of(folder: &Path, number: u32) -> PathBuf {
+    let mut name = numbered(&folder.join(OWN), number).into_os_string();
+    name.push(".state");
+    PathBuf::from(name)
+}
+
+/// A session of four files, as a standby that followed it wrote it in `dir/own`, with the state each
+/// later file begins with. The engine that wrote it is gone.
+fn with_states(dir: &Fresh) -> PathBuf {
+    let mut live = Live::new(dir, 30, Some(16));
+    let (log, own) = (live.path.clone(), dir.at("own"));
+    let theirs = own.clone();
+    let following = std::thread::spawn(move || stand_by(runtime(), &log, &theirs, None));
+    let mut number = 1;
+    while number < 4 {
+        live.step();
+        while number < 4 && numbered(&live.path, number).exists() {
+            wait_for("its state", || state_of(&own, number).exists());
+            number += 1;
+        }
+    }
+    live.close();
+    following.join().unwrap().unwrap();
+    own
+}
+
+/// What a standby that begins from a state makes of the log in `folder`: the file it began at, the
+/// state at its last cutoff.
+fn read_from_a_state(folder: &Path, own: &Path) -> (u32, [u8; 32]) {
+    let fresh = || Ok(runtime());
+    let log = folder.join(OWN);
+    let followed = stand_by_from_state(runtime(), &fresh, &log, own, None, None).unwrap();
+    let from = followed.from.expect("it began from a state").0;
+    (from, followed.last_state.unwrap())
+}
+
+/// The bytes of the files from `first` on of the log in `folder`.
+fn total_from(folder: &Path, first: u32) -> u64 {
+    (first..)
+        .map(|n| numbered(&folder.join(OWN), n))
+        .take_while(|file| file.exists())
+        .map(|file| length(&file))
+        .sum()
+}
+
+/// The lock of the log in `folder`, held as an engine that runs holds it.
+fn held(folder: &Path) -> std::fs::File {
+    let file = std::fs::File::create(lock_path(&folder.join(OWN))).unwrap();
+    file.lock().unwrap();
+    file
+}
+
+fn send_from(folder: &Path, dir: &Fresh, socket: &str, chunk: usize) -> Sending {
+    let stop = Arc::new(AtomicBool::new(false));
+    let (folder, socket, theirs) = (folder.to_owned(), dir.at(socket), Arc::clone(&stop));
+    let pause = Duration::ZERO;
+    let options = send::Options { chunk, pause };
+    let thread = std::thread::spawn(move || send::send(&folder, &socket, options, &theirs));
+    Sending {
+        stop,
+        thread: Some(thread),
+    }
+}
+
+/// Waits until the sender on `socket` has said that the keeper has `bytes` of the log, on its disk.
+fn counted(dir: &Fresh, socket: &str, bytes: u64) {
+    let pair = [bytes.to_le_bytes(), bytes.to_le_bytes()].concat();
+    let file = dir.at(&format!("{socket}.pair"));
+    wait_for("the count", || {
+        std::fs::read(&file).is_ok_and(|held| held == pair)
+    });
+}
+
+// Derivation: the newest state left is that of file 2 of 0 to 3, so the copy begins there, and the
+// keeper counts the bytes of files 0 and 1 as had: its number is the place the session is at, which is
+// the length of all four. A keeper that did not keep it with its mark would count two files less after it
+// is started again.
+// REQ: OA-REG-151
+#[test]
+fn a_copy_begun_at_file_two_of_four_counts_as_the_session_does() {
+    let dir = Fresh::new("count");
+    let own = with_states(&dir);
+    std::fs::remove_file(state_of(&own, 3)).unwrap();
+    let _engine = held(&own);
+    let keeping = keeper(&dir);
+    let sending = send_from(&own, &dir, "keep.sock", 512);
+    let all = total_from(&own, 0);
+    counted(&dir, "keep.sock", all);
+    let copy = dir.at("copy");
+    assert!(!copy.join(OWN).exists() && !numbered(&copy.join(OWN), 1).exists());
+    assert!(numbered(&copy.join(OWN), 2).exists() && state_of(&copy, 2).exists());
+    drop((sending, keeping));
+    let _keeping = keeper(&dir);
+    let _sending = send_from(&own, &dir, "keep.sock", 512);
+    counted(&dir, "keep.sock", all);
+}
+
+// Derivation: a standby that began at file 1 wrote files 1 to 3 and lists file 0. Its copy begins at the
+// state of file 2, so its list names files 0 and 1 where they are, and it counts its own file 1: the
+// standby on the copy begins at file 2 and comes to the state a standby of the session does.
+// REQ: OA-REG-151, OA-REG-156
+#[test]
+fn a_log_begun_from_a_state_has_a_copy_that_a_standby_reads() {
+    let dir = Fresh::new("later");
+    let own = with_states(&dir);
+    for number in [2, 3] {
+        std::fs::rename(state_of(&own, number), dir.at(&format!("{number}.state"))).unwrap();
+    }
+    let written = dir.at("written");
+    let (from, end) = read_from_a_state(&own, &written);
+    assert_eq!(from, 1);
+    assert!(!written.join(OWN).exists(), "it wrote no first file");
+    // Its folder without a state: the thread that writes them may still be at one.
+    let second = dir.at("second");
+    std::fs::create_dir(&second).unwrap();
+    for name in names_of(&written) {
+        if written.join(&name).is_file() && !name.contains(".state") {
+            std::fs::copy(written.join(&name), second.join(&name)).unwrap();
+        }
+    }
+    // With no state of its own yet, its copy begins with the one it began from.
+    {
+        let early = Fresh::new("later-early");
+        let _engine = held(&second);
+        let _keeper = keeper(&early);
+        let _sending = send_from(&second, &early, "keep.sock", 512);
+        counted(&early, "keep.sock", total_from(&second, 1));
+        let began = std::fs::read(state_of(&own, 1)).unwrap();
+        assert!(std::fs::read(state_of(&early.at("copy"), 1)).unwrap() == began);
+    }
+    std::fs::copy(dir.at("2.state"), state_of(&second, 2)).unwrap();
+    let engine = held(&second);
+    let _keeper = keeper(&dir);
+    let _sending = send_from(&second, &dir, "keep.sock", 512);
+    counted(&dir, "keep.sock", total_from(&second, 1));
+    let copy = dir.at("copy");
+    assert!(!numbered(&copy.join(OWN), 1).exists());
+    let list = std::fs::read_to_string(copy.join(format!("{OWN}.before"))).unwrap();
+    assert_eq!(list.lines().count(), 3, "{list}");
+    drop(engine);
+    wait_for("the copy whole", || gone_path(&copy.join(OWN)).exists());
+    assert_eq!(read_from_a_state(&copy, &dir.at("third")), (2, end));
+}
+
+/// A relay of whole messages that ends the link half way through the next message of each kind asked
+/// for, in turn, and then waits for the test.
+fn cuts_at(
+    dir: &Fresh,
+    kinds: Vec<fn(&Message) -> bool>,
+) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    let listener = UnixListener::bind(dir.at("relay.sock")).unwrap();
+    let to = dir.at("keep.sock");
+    let ((cut, was_cut), (go, gone_on)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
+    std::thread::spawn(move || {
+        let mut kinds = kinds.into_iter().peekable();
+        for from in listener.incoming() {
+            let mut from = from.unwrap();
+            let Ok(mut keeper) = UnixStream::connect(&to) else {
+                continue;
+            };
+            let (mut back_from, mut back_to) =
+                (keeper.try_clone().unwrap(), from.try_clone().unwrap());
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut back_from, &mut back_to);
+                let _ = back_to.shutdown(Shutdown::Both);
+            });
+            while let Ok(message) = Message::read(&mut from) {
+                let mut bytes = Vec::new();
+                message.send(&mut bytes).unwrap();
+                let here = kinds.peek().is_some_and(|kind| kind(&message));
+                let through = if here { bytes.len() / 2 } else { bytes.len() };
+                if keeper.write_all(&bytes[..through]).is_err() || here {
+                    if here {
+                        kinds.next();
+                        let _ = keeper.shutdown(Shutdown::Both);
+                        let _ = from.shutdown(Shutdown::Both);
+                        cut.send(()).unwrap();
+                        let _ = gone_on.recv();
+                    }
+                    break;
+                }
+            }
+            let _ = keeper.shutdown(Shutdown::Both);
+            let _ = from.shutdown(Shutdown::Both);
+        }
+    });
+    (was_cut, go)
+}
+
+/// Waits until the keeper has done with the connection before: it takes one at a time.
+fn done_with(dir: &Fresh) {
+    wait_for("the keeper to be free", || {
+        let mut stream = UnixStream::connect(dir.at("keep.sock")).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        // One it takes hears nothing until it says hello.
+        !matches!(Message::read(&mut stream), Ok(Message::Refused { .. }))
+    });
+}
+
+fn of_state(message: &Message) -> bool {
+    matches!(message, Message::Whole { name, offset, .. } if name.ends_with(".state") && *offset > 0)
+}
+
+// Derivation: the link ends half way through a piece of the state the copy begins with, then of the
+// list, then of the first bytes of its first file, and then of a later state. At each of the first three
+// the folder has no file of the log, so no standby can begin on half of it; at the fourth the later state
+// has no name. In the end the copy has both states, nothing half made, and a standby of it begins at the
+// later one.
+// REQ: OA-REG-151, OA-REG-156
+#[test]
+fn a_link_cut_in_the_state_the_list_the_first_file_and_a_later_state_leaves_a_copy_to_read() {
+    let dir = Fresh::new("moments");
+    let own = with_states(&dir);
+    std::fs::rename(state_of(&own, 3), dir.at("3.state")).unwrap();
+    let engine = held(&own);
+    let _keeper = keeper(&dir);
+    let (was_cut, go) = cuts_at(
+        &dir,
+        vec![
+            of_state,
+            |message| matches!(message, Message::Whole { name, .. } if name.ends_with(".before")),
+            |message| matches!(message, Message::Data { name, .. } if name.ends_with(".000002")),
+            |message| {
+                of_state(message)
+                    && matches!(message, Message::Whole { name, .. } if name.ends_with(".000003.state"))
+            },
+        ],
+    );
+    let _sending = send_from(&own, &dir, "relay.sock", 512);
+    let copy = dir.at("copy");
+    let log = |number| numbered(&copy.join(OWN), number);
+    for moment in ["the state", "the list", "the first file"] {
+        was_cut.recv_timeout(LIMIT).unwrap();
+        done_with(&dir);
+        assert!(!log(2).exists(), "cut in {moment}");
+        go.send(()).unwrap();
+    }
+    counted(&dir, "relay.sock", total_from(&own, 0));
+    std::fs::rename(dir.at("3.state"), state_of(&own, 3)).unwrap();
+    was_cut.recv_timeout(LIMIT).unwrap();
+    done_with(&dir);
+    assert!(!state_of(&copy, 3).exists(), "half a state has no name");
+    go.send(()).unwrap();
+    wait_for("the later state", || state_of(&copy, 3).exists());
+    for number in [2, 3] {
+        let sent = std::fs::read(state_of(&own, number)).unwrap();
+        assert!(
+            std::fs::read(state_of(&copy, number)).unwrap() == sent,
+            "{number}"
+        );
+    }
+    assert!(!names_of(&copy).iter().any(|name| name.ends_with(".part")));
+    drop(engine);
+    wait_for("the copy whole", || gone_path(&copy.join(OWN)).exists());
+    let direct = read_from_a_state(&own, &dir.at("direct"));
+    assert_eq!(read_from_a_state(&copy, &dir.at("copied")), direct);
+    assert_eq!(direct.0, 3);
 }

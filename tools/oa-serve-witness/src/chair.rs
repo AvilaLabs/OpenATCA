@@ -8,7 +8,7 @@
 //! alone: a sleep only makes it longer.
 
 use crate::folder::Folder;
-use crate::rule::{No, Question, Record, Ticket};
+use crate::rule::{Ended, No, Record, Ticket};
 use crate::seat::{Peer, Seat, SERVES, SILENT};
 use crate::serve::{self, Door, Voter};
 use crate::wire::{Answer, Request, ANSWERS, GREETS};
@@ -26,6 +26,11 @@ const ASKS_EVERY: Duration = Duration::from_millis(250);
 const ANSWER_WITHIN: Duration = Duration::from_secs(1);
 /// A connection on which nothing was asked for this long is made anew: the voter closes a silent one.
 const IDLE: Duration = Duration::from_secs(3);
+/// How long the word that a run has ended is tried for.
+const TELLS_WITHIN: Duration = Duration::from_secs(2);
+/// How long what a standby said of its place holds. It says it at each look at the log it follows, so one
+/// that has said nothing for this long hangs, and the session is not asked for.
+const READY_HOLDS: Duration = Duration::from_millis(2_500);
 /// How often the lease is looked at, and whether a question has become due.
 const LOOKS_EVERY: Duration = Duration::from_millis(20);
 /// How long a yes holds by `/proc/uptime`, which counts in steps of 10 ms.
@@ -93,6 +98,10 @@ struct State {
     lease: Lease,
     /// It has had the right to serve.
     served: bool,
+    /// When the standby last said its place.
+    readied: Duration,
+    /// The last moment both others answered with the other engine in step, or it first had the right.
+    backed: Duration,
     /// It had it and has it no more. It never has it again in this run.
     over: bool,
     /// And that was by its own hand-over.
@@ -110,6 +119,9 @@ struct State {
 impl State {
     /// Whether it may serve at `now`, and what it has seen of that is kept.
     fn look(&mut self, engine: u8, now: Moment) -> bool {
+        if now.awake.saturating_sub(self.readied) >= READY_HOLDS {
+            (self.seat.ready, self.seat.whole) = (false, false);
+        }
         let alone = self
             .seat
             .record()
@@ -119,6 +131,9 @@ impl State {
             && self.taken.is_none()
             && self.seat.serves(now.awake)
             && (alone || self.lease.holds(now));
+        if serves && (!self.served || self.seat.others_back(now.awake)) {
+            self.backed = now.awake;
+        }
         self.over |= self.served && !serves;
         self.served |= serves;
         serves
@@ -165,6 +180,7 @@ impl State {
 /// The seat of one engine while its program runs.
 pub struct Chair {
     engine: u8,
+    run: u64,
     start: Instant,
     state: Mutex<State>,
 }
@@ -179,6 +195,27 @@ impl Chair {
         other: &Path,
         witness: &Path,
     ) -> Result<Arc<Self>, String> {
+        Self::opened(folder, engine, other, witness, false)
+    }
+
+    /// As `open`, for the program of a standby (`Seat::stands_by`): a record that names this engine and says
+    /// ALONE is refused.
+    pub fn open_standby(
+        folder: &Path,
+        engine: u8,
+        other: &Path,
+        witness: &Path,
+    ) -> Result<Arc<Self>, String> {
+        Self::opened(folder, engine, other, witness, true)
+    }
+
+    fn opened(
+        folder: &Path,
+        engine: u8,
+        other: &Path,
+        witness: &Path,
+        stands_by: bool,
+    ) -> Result<Arc<Self>, String> {
         if !matches!(engine, 1 | 2) {
             return Err(format!("engine {engine}: an engine is 1 or 2"));
         }
@@ -188,15 +225,23 @@ impl Chair {
         let run = serve::random()
             .map_err(|e| format!("/dev/urandom: {e}"))?
             .max(1);
+        let mut seat = Seat::new(engine, run, record);
+        if stands_by {
+            let refused = |why| format!("{}: {why}", folder.display());
+            seat.stands_by().map_err(refused)?;
+        }
         let chair = Arc::new(Self {
             engine,
+            run,
             start: Instant::now(),
             state: Mutex::new(State {
-                seat: Seat::new(engine, run, record),
+                seat,
                 folder: held,
                 door: Door::new().map_err(|e| format!("/dev/urandom: {e}"))?,
                 lease: Lease::default(),
                 served: false,
+                backed: Duration::ZERO,
+                readied: Duration::ZERO,
                 over: false,
                 handed: false,
                 copy: None,
@@ -241,6 +286,16 @@ impl Chair {
             .is_ok_and(|mut state| state.look(self.engine, self.now()))
     }
 
+    /// The term it serves in; none when it may not serve at this moment.
+    pub fn serving_term(&self) -> Option<u64> {
+        let mut state = self.lock().ok()?;
+        let serves = state.look(self.engine, self.now());
+        serves
+            .then(|| state.seat.record())
+            .flatten()
+            .map(|r| r.term)
+    }
+
     /// Waits until the engine may serve. False after `timeout` without, or when it never will again. An
     /// error is why the program must end.
     pub fn wait_mine(&self, timeout: Duration) -> Result<bool, String> {
@@ -277,10 +332,24 @@ impl Chair {
         self.lock().ok()?.seat.record()
     }
 
+    /// The number of this run of the engine, which the word that it has ended carries.
+    pub fn run(&self) -> u64 {
+        self.run
+    }
+
+    /// As the engine that serves: how long it has had nobody behind it, which is both others answering
+    /// with the other engine in step.
+    pub fn unbacked(&self) -> Duration {
+        let backed = self.lock().map_or(Duration::ZERO, |state| state.backed);
+        self.start.elapsed().saturating_sub(backed)
+    }
+
     /// As the standby: whether it is in step with its feed and lacks nothing that was confirmed. It asks
     /// for the session only while it is.
     pub fn set_ready(&self, ready: bool) {
+        let now = self.now();
         if let Ok(mut state) = self.lock() {
+            state.readied = now.awake;
             state.seat.ready = ready;
             state.seat.whole = ready;
         }
@@ -312,6 +381,18 @@ impl Chair {
     /// Whether it had the right to serve and lost it, other than by `hand_over`.
     pub fn lost_it(&self) -> bool {
         self.lock().is_ok_and(|state| state.over && !state.handed)
+    }
+
+    /// Why `hand_over` would not be made now, none when it would.
+    pub fn hand_over_refused(&self) -> Option<&'static str> {
+        let Ok(mut state) = self.lock() else {
+            return Some("its seat has failed");
+        };
+        let now = self.now();
+        if !state.look(self.engine, now) {
+            return Some("this engine does not serve");
+        }
+        state.seat.hand_over_refused(now.awake)
     }
 
     /// An ordered switch: writes the next term with the other engine's name, and serves no more. False
@@ -401,7 +482,7 @@ impl Chair {
                 continue;
             };
             (due, *used) = (Instant::now() + ASKS_EVERY, Instant::now());
-            match exchange(stream, *ticket, question) {
+            match exchange(stream, *ticket, Request::Question(question)) {
                 Some(answer) => self.take(peer, &answer, sent),
                 None => {
                     // The connection is given up before another is made (OA-REG-143).
@@ -519,13 +600,31 @@ fn dial(path: &Path) -> Option<(UnixStream, Ticket)> {
     Some((stream, Ticket::decode(&bytes)?))
 }
 
-/// The answer to `question`, none when there is none in time or it is not the answer to it.
-fn exchange(mut stream: &UnixStream, ticket: Ticket, question: Question) -> Option<Answer> {
-    let bytes = Request::Question(question).encode(ticket);
+/// The answer to `request`, none when there is none in time or it is not the answer to it.
+fn exchange(mut stream: &UnixStream, ticket: Ticket, request: Request) -> Option<Answer> {
+    let number = match request {
+        Request::Question(asked) => asked.number,
+        Request::Ended(word) => word.number,
+    };
+    let bytes = request.encode(ticket);
     stream.write_all(&bytes).ok()?;
     let mut bytes = [0; ANSWERS];
     read_within(stream, &mut bytes)?;
-    Answer::decode(&bytes).filter(|answer| answer.number == question.number)
+    Answer::decode(&bytes).filter(|answer| answer.number == number)
+}
+
+/// Says to the voter on `path` that a run of an engine has ended, tried for [`TELLS_WITHIN`]. Its answer,
+/// none when none came: whoever says it goes on either way.
+pub fn tell_ended(path: &Path, word: Ended) -> Option<Answer> {
+    let asked = Instant::now();
+    loop {
+        let answer =
+            dial(path).and_then(|(stream, ticket)| exchange(&stream, ticket, Request::Ended(word)));
+        if answer.is_some() || asked.elapsed() >= TELLS_WITHIN {
+            return answer;
+        }
+        std::thread::sleep(LOOKS_EVERY);
+    }
 }
 
 /// Fills `bytes` within `ANSWER_WITHIN`, however they come.

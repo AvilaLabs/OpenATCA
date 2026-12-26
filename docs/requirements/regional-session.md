@@ -1109,10 +1109,36 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     `NO SUPERVISOR - ENGINE HANG NOT COVERED - REPORT TO TECHNICIAN`, until there is one. Class 7: no standby has been in step for 60 s (`UNCOVERED`), or an engine took over with no
     supervisor to start one, `NO STANDBY - ENGINE LOSS ENDS THE PICTURE - REPORT TO TECHNICIAN`, until one is. A session started by hand (`--serve` with no supervisor) has none on purpose: it says
     `SESSION STARTED WITHOUT A STANDBY` once, for 60 s, as the first record before its first cutoff, and never as a fault. A standby started by hand that goes on says both of the others. A takeover clears what the old engine said, as a restart does.
+  - **With a seat** (OA-REG-144) the engine judges class 7 itself, under a supervisor or not, and no word of a supervisor says it: there is no standby once for 60 s (`UNCOVERED`) the witness and the
+    other engine have not both answered in the last second with the other naming this one and holding the whole log, and there is one from the first cutoff at which that holds again. Started by hand with a seat
+    it says `NO SUPERVISOR` as any engine with none does, and not that it was started without a standby.
+  - **Two machines.** `--supervise DIR` with `--seat` (OA-REG-144), `--log-link PROGRAM`, `--to-other SOCKET` and `--from-other SOCKET` keeps one engine on its own machine, and two such supervisors keep a
+    session (`src/supervisor_pair.rs`). It runs, as processes that go on when it is gone, `oa-log-link` (OA-REG-151): a sender for the log of its engine's life, once that engine serves, and a keeper for the
+    other's. Each is started again when it ends, at most each 5 s. Each life of the engine has a new folder, `DIR/<n>`, and copies are in `DIR/copies/<n>`; none is removed.
+    - **A new copy folder** for the keeper when the engine has served since the copy began, a standby of the copy ended in failure, the copy says that its engine is gone, or the keeper ended by itself,
+      as it does for a log of another life; a standby that still follows the old one is ended, unless the record names its engine.
+    - **What is started**, by the seat's record, with 5 s from one start to the next: with no record and `--begin`, an engine that begins (once); a record that names this engine and says ALONE, a restart
+      (OA-REG-109) on the log of the newest life here that has come to serve; else a standby once the copy holds a log. With none after 5 s (`WAITS_FOR_THE_OTHER`) an engine the record names is restarted; started sooner it could get back
+      its own yes before a standby had asked, and the picture would wait for the whole rebuild. After a restart that ended `not mine`, a standby. No standby is started on a record that names this engine and
+      says ALONE, and with no log to go on with nothing is, and it says that an operator is needed.
+    - **The log a restart goes on with.** An engine with a seat leaves the empty mark `<log>.served` beside its own log when it has come to serve,
+      after its yes, before its first frame and before any entry is confirmed, at a beginning, a restart and a takeover, with the folder synced; if it
+      cannot, it does not serve. The supervisor goes on with the newest life that has the mark, and with none if that one's session was closed: never
+      with a log half rebuilt or a standby's.
+    - **Ended.** Once it has seen its engine's process end, and only then, it says so to the witness and the other engine (OA-REG-143).
+    - **A standby** that has said where it is and then nothing for 10 s is ended, and another started; one that has said `taken` is judged as an
+      engine that serves. An engine that has said `stopped` or was told to hand over is ended if it has not ended in 10 s; a refused order undoes it.
+    - **A hang**, no cutoff stepped for 2.5 s (a frame that waits for the copy has its line at the step), ends an engine unless its record says that it serves ALONE: that one is left and said, since nothing takes over from it and ending it costs the rebuild.
+    - **An order** (`switch`) goes to the engine that serves as `hand over` (OA-REG-144); the other supervisor refuses it and names the engine that serves. `close` closes the session, and the
+      supervisor of an engine that ends well without handing over ends too.
+    - A supervisor started where an engine still holds the seat's folder starts nothing and ends. Else it removes the sockets of its keeper and sender, so that any left by a supervisor that was
+      killed end by themselves (OA-REG-151), and starts its own.
+    - **Limits.** Two supervisors started on one machine while it has no engine are not kept apart. No order goes past the rule of OA-REG-143.
   - **Limits.** Without a supervisor an engine that hangs is not ended and no new standby is started. The supervisor is not started again by anything here. A session with no standby in step when
     its engine is lost is over, and is restarted from its log (OA-REG-109).
   - **Source.** Ours. The 2.5 s is what the 5 s of a switch leave for a hang.
-  - **Tests.** `src/host_faults_tests.rs`, `tools/oa-regional-measure/src/supervisor.rs`, `tools/oa-regional-measure/tests/serving_cli.rs`.
+  - **Tests.** `src/host_faults_tests.rs`, `tools/oa-regional-measure/src/supervisor.rs`, `tools/oa-regional-measure/tests/serving_cli.rs`,
+    `tools/oa-regional-measure/src/supervisor_pair.rs`, `tools/oa-regional-measure/tests/serving_seat/pair.rs`.
 - **OA-REG-141** A served session (OA-REG-139) takes the entries and reports of the displays it is shown on, and its standby goes on taking them after a switch.
   - **One path.** An entry is an entry request (`docs/interface/ENTRY_REQUEST.md`) and goes through the console's own entry point: its checks, the sign-in, the input log before anything the
     entry does, the entry audit chain, and the answer under the display's own number in the next frame. Its state is that of the outcome: a command that waits for its record is recording, and a refused one is refused at every step. The sign-in is the engine's, so it is kept over a switch.
@@ -1160,7 +1186,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **A yes follows the write.** The record is written beside itself, synced, renamed and its folder synced before the yes goes. A write that fails is
     answered as a disk failure and ends the program with status 1; a new start reads what the disk really holds.
   - **Ended.** The supervisor on an engine's machine may say that a run of its engine has ended. It frees the witness at once, but only from a yes to the
-    run it names: a late word, after the engine was started again and had a new yes, frees nobody. The record stays, so ALONE still holds.
+    run it names: a late word, after the engine was started again and had a new yes, frees nobody. The record stays, so ALONE still holds. An engine with a
+    seat says `run`, its engine number and its run at its start. The word is tried for 2 s (`tell_ended`) and nothing waits for it.
   - **A lost record** means a witness that says no to all until the engine that serves enrols it. **An old record** is never put back, since two engines
     could then serve. A record that cannot be read refuses the start.
   - **A ticket.** On each connection it accepts, the witness first sends its start, another number each time the program starts, and the count of the
@@ -1188,6 +1215,11 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **The standby** asks when it is ready, unbound and its record does not say ALONE, for one above the highest term it knows. It is not ready while
     its log lacks anything the engine that serves has confirmed, a wiped log above all. When a switch to it was
     ordered it asks the engine that serves although bound to it, and that one says no until it serves no more.
+  - **A standby's readiness** holds for 2.5 s from when it last said it, which it does at each look at the log it follows: one that hangs while its seat's
+    threads go on is not ready and not whole.
+  - **A standby on a record that names its own engine** (the seat of an engine that served and was started to stand by) asks nobody until it has said
+    yes to the other engine in this run, and is not started at all on such a record that says ALONE, which by itself gives the right to serve. The
+    model has no engine whose record is kept while its log is gone; with these two such an engine serves only after a takeover.
   - **It takes a yes** as `Back` in the model: a takeover only within 1.5 s of the asking and while unbound, or by the yes of the engine that served.
   - **The seat.** Its record is on disk before a yes is given or used. It answers on `seat.sock` as the witness does, with the same tickets, and
     asks each of the two others every 250 ms, with 1 s for an answer. A yes holds only while the monotonic clock says under 1.5 s since the
@@ -1201,6 +1233,12 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     in step. It ends without going on when the live log stopped, or was closed with no switch
     ordered. `switch` to the standby orders it; `close` to the one that serves, after a `switch` to it too, hands the session over, and it answers on
     for 2 s.
+  - **The order at one machine.** `hand over` to the engine that serves is refused with its reason (`SWITCH REFUSED`) while it could not hand over:
+    it does not serve, either record says ALONE, or the other engine does not answer or is not in step. Else it leaves the empty mark `<log>.ordered`
+    beside its log and then closes the session and hands it over. A standby looks whether the log is closed before it looks for the mark, and one that
+    finds the mark beside the log it follows is ordered by it, so
+    that nobody has to tell the other machine; the log link sends the mark before the log's end mark. An engine with no seat, or one that stands by,
+    refuses the word.
   - **A restart** (OA-REG-109) with a seat asks while it rebuilds. Its record names itself: it takes the successor's name and serves by a new yes, or
     at once when the record says ALONE. Its record names the other, or a no says that the other serves in a newer term: it says `not mine` with the
     term and ends with status 3, with no frame. With nobody to ask it waits and says so each second.
@@ -1215,7 +1253,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     speak for an engine. An engine that ends between the witness's write of a new session and its own leaves the witness with a session nobody has:
     the next beginning is refused, and the witness's folder has to be emptied by hand. A witness's folder that is emptied while the other engine
     serves ALONE lets a second session begin. An engine that is ALONE and ends is not taken over. A machine paused as a
-    whole is not seen. `--seat` does not go with `--supervise`, so a restart without a seat asks nobody and is held only by one folder's lock and
+    whole is not seen. A restart without a seat asks nobody and is held only by one folder's lock and
     successor's name: with an engine on another machine every restart is to have its seat.
   - **Model.** `docs/tla/ServingLease.tla` (`tools/check_node_model.sh`): two engines, the witness, the three links and the three records, in
     whole ticks. The bounds below are counts of ticks, terms, faults and entries, not seconds.
@@ -1283,16 +1321,33 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 - **OA-REG-151** The log of a session served from two machines, over a link. `oa-log-link` (`tools/oa-log-link`, whose README gives the commands) keeps a
   copy of the live session's files on the other machine, and a standby there follows the copy as it follows a live log (OA-REG-137). The engine and the
   standby's session are not changed, and no engine depends on either program.
-  - **What is sent.** The log with its numbered files, the evidence beside each and the entry audit chain, which only grow and are sent from the byte the
-    copy has; the end marks `.durable`, `.stopped`, `.successor` and `.panic` and the weather files, which are made whole and get their names by a rename.
-    Nothing else is sent; a file of neither kind is said once. A file on the wire is named by its name alone, never a path.
+  - **What is sent.** The log with its numbered files, the evidence beside each and the audit chains (`entry-audit.log`, and `quarantine.audit` where there is one), which only grow and are sent from the byte the
+    copy has; the end marks `.durable`, `.stopped`, `.successor` and `.panic`, the mark `.ordered` of a switch (OA-REG-144) and the weather files, which are made whole and get their names by a rename.
+    Nothing else is sent, and not the mark `.served` of an engine's own machine; a file of neither kind is said once. A file on the wire is named by its name alone, never a path.
+  - **One life.** With its first message the sender says which folder it sends: its number on the disk and when it was made. A copy that has a file that grows or a state takes no other folder's, however
+    alike the name and the bytes, and its keeper ends. A folder put back from a backup is another folder, so its sender is refused and the next copy is new. A keeper or a sender
+    whose socket is no longer its own, removed or another's, ends.
+  - **What a copy begins with.** To a copy with no file of the log the sender gives the newest complete state of the log (OA-REG-156), the list of the
+    files before that state's file (`<log>.before`: the sender's own list, with its own files up to there added) and then the log's files from
+    that number on, with their evidence; the chains whole and the weather files as ever. With no state yet the copy begins at the first file. A log
+    that began from a state is found by its list, and begins at the state it began from until it has a newer one; until a state of it can be read
+    the sender says so and tries again. The state and the list are whole and on the copy's disk before the first file of the log has its name, so
+    a standby finds either no log or one it can begin from.
+  - **The count.** The two numbers are places in the sender's log (OA-REG-157). With the first file the sender says how many bytes its own files
+    before it have, the keeper keeps that with its `.copy` mark, and counts them as had once it has a file of the log.
+  - **Later states** are sent as they are made, one piece when no byte of the log waits, so that a standby started again on the copy begins near
+    the end. A state cut off by the link is sent again from its start, and has no name until it is whole. A state made while another is on its
+    way is passed over, and none is sent once the engine is gone. A state goes in pieces of 4 KiB, the keeper says when it has taken each,
+    and the sender has at once only as many on their way as are answered within 20 ms of the fastest, so that a byte of the log waits in the
+    link behind a piece or two, however slow the link is.
   - **Order.** A mark comes only after every byte that was in the growing files when it was seen; the chain and the weather files come before the bytes of
     the log that name them. The header of a numbered file comes before the record of the file before it that says the log goes on (OA-REG-076),
     and its records only after all of that file.
   - **Going on.** The keeper gives each growing file's length and the SHA-256 of its last 64 KiB. Where the sender's file differs there or is shorter, the
     sender names it and ends, and nothing of the copy is changed.
-  - **Answers.** Four times a second, and at once when asked, the keeper says how many bytes of the log, of all its files, it has and how many are on its
-    disk, and the sender says it to whoever listens beside its socket each time, so that silence there is silence of the keeper or the link. An
+  - **Answers.** Four times a second, and when asked, the keeper says how many bytes of the log, of all its files, it has and how many are on its
+    disk. Asked, it says at once what it has, before the disk has it, and again after its syncs; asks that came together are one round of syncs. The
+    sender asks once a second, when whoever listens writes to it and, when somebody listens, after it has sent bytes of the log or the chain, and the sender says it to whoever listens beside its socket each time, so that silence there is silence of the keeper or the link. An
     engine with `--other-copy` waits on them (OA-REG-157). After one sync of a file or a folder of the copy that failed, the keeper says no number more, takes nothing more,
     makes no `.gone` and ends: the system reports a write that failed once, so a later sync would succeed for bytes that are not on the disk.
   - **Who takes over.** The keeper marks the folder's log as a copy, `<log>.copy`, before it makes and takes its lock. In a log so marked the engine is
@@ -1300,12 +1355,16 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     free and every byte written before that is on the keeper's disk, and then lets the lock go. A cut link, silence and the death of the sender or the
     keeper make no mark, so nobody takes over by any of them. With the mark made the keeper writes no byte more, and one started on a copy with it takes
     nothing and changes nothing; a keeper is refused a folder whose log is not a copy. A log with no `.copy` mark is followed as before.
-  - **Bounds.** A message's body is at most 66,048 bytes and a longer one is refused before it is read; a file made whole is at most 8 MiB; a keeper
+  - **Bounds.** A message's body is at most 66,048 bytes and a longer one is refused before it is read; a file made whole is at most 8 MiB and a state 256 MiB; a keeper
     takes one sender at a time.
   - **Limits.** A copy is not the live log until `.gone` is there, and a standby of it waits as long as the link is down, so the loss of the live machine
     or of its link gives no takeover: that is for the seats and the witness (OA-REG-144), by which a standby of a copy does not look at `.gone`. A standby on the live machine that holds the lock
     keeps the sender from finding it free. A weather file the live store removes stays in the copy. A file of the log is not made in the copy while it is
-    empty. The programs open no network port; bytes between machines are for the gateway of row w5-08.
+    empty. The files before the one a copy begins at are not sent, at the start or later: the whole record is then on the two machines' disks
+    together and not on each, and a reader that needs one of them says where it is (OA-REG-156). The list names folders of the sender's machine.
+    A piece of a state already in the link's buffers is ahead of the log bytes written after it. A release from quarantine is made by a
+    batch run that names the path of its chain, and a served session makes none; the chain is sent, and a standby finds it, only where that path
+    is `quarantine.audit` beside the log. The programs open no network port; bytes between machines are for the gateway of row w5-08.
     A session has one standby: with one on each machine the sender can find the lock free in the moment before the local one takes it, and then both go
     on, which the witness is to prevent. A keeper started again after a failed sync does not know of it, and its copy is to be given up.
   - **Source.** Ours.
@@ -1554,8 +1613,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     successor and durable names stay beside the log's own first name, which may have no file.
   - **The folder of the engine before is part of the record** for as long as the record is kept: without it the log cannot be replayed from
     its start.
-  - **Open, two machines.** The log link (OA-REG-151) copies a log's own files. Whether it also carries a `.before` and what it names is not
-    decided, and nothing is built for it.
+  - **Two machines.** A copy made by the log link begins at a state, with a `.before` of its own (OA-REG-151).
   - **Kept.** The engine deletes no state and no log file, so a day of a session stays on its disk whole. At the
     synthetic load a day is 288 states of 17 MB at 7,000 aircraft and 24 MB at 10,000 (5 GB and 7 GB), beside a log
     of about 29 GB and 41 GB.
@@ -1578,7 +1636,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Second wait.** A frame after an entry's outcome, or after a command or a sign-in that takes effect at once, goes to the displays when the
     other has received the record that says so (`FrameHold`). Only the newest frame is held, those it replaced are counted as missed for every
     display (`Server::miss`), and it goes as soon as the other has what was written when it was made, whatever was entered since. A frame with no
-    such outcome since the last that could go does not wait, and nor does a cutoff, a track or an alert.
+    such outcome since the last that could go does not wait, and nor does a cutoff, a track or an alert, or what a served session logs beside
+    each cutoff: that no take waits, that nothing is selected and a console's line that is the last one over again.
   - **Alone** ends both waits at once. Saying so is the seat's act, after it has it written in this engine's own record. When it ends, both waits
     apply again first, then the other has to have on its disk all that the log held at that moment, and only then the record says so no more.
   - **Limits of the waits.** An entry that waited 5 s is refused as before (OA-REG-116), and the refusal waits for the other as an outcome does.
@@ -1591,8 +1650,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     with `NO_CONFIRMATION` on the error stream. A program with the option says at its end how many frames waited and how long, in the middle and
     at the 99th of 100. Without the option nothing changes.
   - A session never asked for its `OtherCopy` behaves as before, byte for byte.
-  - **Limits.** A supervisor gives no engine the option (row w5-04). A log begun from a state (OA-REG-156) lacks the files before it, and the
-    keeper takes no copy of it: a standby on another machine has no state files and follows from the first record. An alert that begins in a held frame is late by the wait, under 250 ms at the 99th of 100 over 20 ms each way, as tested with a
+  - **Limits.** A supervisor gives no engine the option (row w5-04). An alert that begins in a held frame is late by the wait, under 250 ms at the 99th of 100 over 20 ms each way, as tested with a
     thread for the link. Entries that a restart or a takeover finds recorded take effect without the wait, the engine then being alone.
   - **Source.** Ours.
   - **Hazard.** HZ-DISPLAY-004.
@@ -3039,6 +3097,12 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     checkpoint moves only through the logged `ChainFlush` input, and the entry takes effect through the logged
     `EntryApply` input once the flush that holds its record is synced, so the replay of the log appends the same rows
     at the same positions and reaches the same chain.
+  - **In force late.** An entry takes effect with the time of the newest report the flight data has, so one whose
+    record took longer than a cutoff is in force like any other. It is checked again against the flight as it then
+    is: when what it changes no longer has the value it was entered against, or its position no longer has the
+    authority, it is refused with that reason. What it came to is always its answer (`tests/entry_commit.rs`:
+    `an_entry_recorded_after_later_reports_takes_effect`,
+    `an_entry_whose_flight_changed_while_it_was_recorded_is_refused_and_says_so`).
   - **What is on disk first.** The writer writes the record of an input before the rows that follow from it, but only
     the chain is synced with its rows; the log is synced at the next cutoff. In a process that dies the two are there
     in that order. After a power loss a row can be on the chain while the record of its input is not in the log. The

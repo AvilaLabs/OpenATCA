@@ -10,11 +10,16 @@ pub const CHUNK: usize = 64 * 1024;
 pub const MOST_BODY: usize = CHUNK + 512;
 /// The longest file that is made whole: more than a weather file can be.
 pub const MOST_WHOLE: u64 = 8 * 1024 * 1024;
+/// The longest state of a session, which is made whole under a bound of its own.
+pub const MOST_STATE: u64 = 256 * 1024 * 1024;
+
+/// Which life of a log a sender has (`send::life_of`).
+pub type Life = [u8; 16];
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Message {
     /// The sender's first: the name of its log.
-    Hello(String),
+    Hello(String, Life),
     /// What the keeper has of one file: its length, and the digest of the last [`CHUNK`] bytes of one
     /// that grows.
     Have {
@@ -45,6 +50,11 @@ pub enum Message {
     Pair { received: u64, synced: u64 },
     /// The keeper takes nothing more from this connection. With `again` the sender may try later.
     Refused { again: bool, why: String },
+    /// To a keeper that has no file of the log: the number of the first it will get, and the bytes the
+    /// sender's log had in its own files before that one, which count as had by the copy.
+    Begin { first: u32, before: u64 },
+    /// The keeper has taken a piece of a state out of the link.
+    Took,
 }
 
 /// Why no message was had.
@@ -76,8 +86,9 @@ impl Message {
     fn parts(&self) -> (u8, Vec<u8>) {
         let mut body = Vec::new();
         let kind = match self {
-            Self::Hello(log) => {
+            Self::Hello(log, life) => {
                 named(&mut body, log);
+                body.extend(life);
                 1
             }
             Self::Have { name, length, tail } => {
@@ -121,6 +132,12 @@ impl Message {
                 body.extend(why.bytes().take(CHUNK));
                 9
             }
+            Self::Begin { first, before } => {
+                body.extend(first.to_le_bytes());
+                body.extend(before.to_le_bytes());
+                10
+            }
+            Self::Took => 11,
         };
         (kind, body)
     }
@@ -149,7 +166,7 @@ impl Message {
     fn parse(kind: u8, mut body: &[u8]) -> Option<Self> {
         let rest = &mut body;
         let message = match kind {
-            1 => Self::Hello(name(rest)?),
+            1 => Self::Hello(name(rest)?, *take(rest, 16)?.first_chunk()?),
             2 => Self::Have {
                 name: name(rest)?,
                 length: number(rest)?,
@@ -177,6 +194,11 @@ impl Message {
                 again: *take(rest, 1)?.first()? == 1,
                 why: String::from_utf8_lossy(std::mem::take(rest)).into_owned(),
             },
+            10 => Self::Begin {
+                first: u32::from_le_bytes(*take(rest, 4)?.first_chunk()?),
+                before: number(rest)?,
+            },
+            11 => Self::Took,
             _ => return None,
         };
         rest.is_empty().then_some(message)

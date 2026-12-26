@@ -2,6 +2,7 @@
 //! `--other-copy SOCKET.answers` it takes the two numbers the sender of the log gives there, holds each frame
 //! the copy is not ready for and tells the seat of a copy that says nothing. Shell (B1, B3, B7).
 
+use crate::offer::{publish, BySeat};
 use oa_display_stream::Server;
 use oa_regional_session::frame_hold::{FrameHold, Looked, Offered, NO_CONFIRMATION};
 use oa_regional_session::other_copy::{at_each_log, OtherCopy};
@@ -25,6 +26,7 @@ struct Held {
     hold: Option<FrameHold>,
     since: Option<Instant>,
     waits_ms: Vec<u128>,
+    given_up: usize,
 }
 
 impl Held {
@@ -86,11 +88,11 @@ impl Mirror {
     }
 
     /// Gives the frame just made to the displays, or holds it.
-    pub(crate) fn offer(&self, frame: &[u8], server: &Server) {
+    pub(crate) fn offer(&self, frame: &[u8], server: &Server, seat: Option<&BySeat>) {
         let mut held = lock(&self.held);
         let now = Instant::now();
         let Some(hold) = held.hold.as_mut() else {
-            server.publish(frame);
+            publish(server, seat, frame, None);
             return;
         };
         match hold.offer(frame, now) {
@@ -99,7 +101,7 @@ impl Mirror {
                     server.miss();
                 }
                 held.waited();
-                server.publish(frame);
+                publish(server, seat, frame, None);
             }
             Offered::Kept { missed } => {
                 if missed {
@@ -119,7 +121,7 @@ impl Mirror {
     }
 
     /// Sends the frame held, if the copy has what it shows. The caller has looked that it may serve.
-    pub(crate) fn release(&self, server: &Server) {
+    pub(crate) fn release(&self, server: &Server, seat: Option<&BySeat>) {
         let mut held = lock(&self.held);
         let Some(looked) = held.hold.as_mut().map(|hold| hold.look(Instant::now())) else {
             return;
@@ -128,10 +130,11 @@ impl Mirror {
             Looked::Nothing => {}
             Looked::Send(frame) => {
                 held.waited();
-                server.publish(&frame);
+                publish(server, seat, &frame, None);
             }
             Looked::GaveUp => {
                 held.since = None;
+                held.given_up = held.given_up.saturating_add(1);
                 server.miss();
                 eprintln!("regional-scale-load: {NO_CONFIRMATION}");
             }
@@ -140,7 +143,9 @@ impl Mirror {
 
     /// The line that says how long the frames that waited did.
     pub(crate) fn line(&self) -> String {
-        let mut waits = lock(&self.held).waits_ms.clone();
+        let held = lock(&self.held);
+        let (mut waits, given_up) = (held.waits_ms.clone(), held.given_up);
+        drop(held);
         waits.sort_unstable();
         let at = |per_100: usize| {
             let place = waits.len().saturating_mul(per_100) / 100;
@@ -150,10 +155,11 @@ impl Mirror {
                 .unwrap_or(0)
         };
         format!(
-            "held\tframes {}\tmiddle ms {}\t99th ms {}",
+            "held\tframes {}\tmiddle ms {}\t99th ms {}\tlongest ms {}\tgiven up {given_up}",
             waits.len(),
             at(50),
-            at(99)
+            at(99),
+            waits.last().copied().unwrap_or(0)
         )
     }
 }

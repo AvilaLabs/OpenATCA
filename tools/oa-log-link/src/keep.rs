@@ -5,12 +5,12 @@
 //! succeed and the bytes not be there.
 
 use crate::names::{self, names_in, Name};
-use crate::wire::{Bad, Message, CHUNK, MOST_WHOLE};
+use crate::wire::{Bad, Life, Message, CHUNK, MOST_STATE, MOST_WHOLE};
 use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
 use std::net::Shutdown;
-use std::os::unix::fs::{DirBuilderExt, FileExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -47,6 +47,9 @@ struct Files {
     named: bool,
     /// Why nothing more is taken: a sync has failed.
     lost: Option<String>,
+    /// The bytes of the log that the sender had in its own files before the first of the copy, which
+    /// count as had and on disk once the copy has a file of the log.
+    before: u64,
 }
 
 fn lock(files: &Mutex<Files>) -> MutexGuard<'_, Files> {
@@ -98,6 +101,10 @@ struct Kept {
     /// The lock of that log, until the sender says that the engine is gone. A copy marked whole
     /// is never locked or changed again.
     held: Option<File>,
+    /// The number of the first file of the log the copy gets.
+    first: u32,
+    /// A sender came with another life of the log: the keeper takes nothing more.
+    other_life: bool,
     files: Arc<Mutex<Files>>,
     sync: ToDisk,
 }
@@ -114,11 +121,19 @@ impl Kept {
             dir: dir.to_owned(),
             log: None,
             held: None,
+            first: 0,
+            other_life: false,
             files: Arc::default(),
             sync,
         };
-        let mut logs = names_in(dir).map_err(at)?;
-        logs.retain(|name| names::is_log(name));
+        // A copy that begins at a later file has no file under the log's own name: its mark says it.
+        let mut logs: Vec<String> = (names_in(dir).map_err(at)?.iter())
+            .map(|name| name.strip_suffix(names::COPY).unwrap_or(name))
+            .filter(|name| names::is_log(name))
+            .map(str::to_owned)
+            .collect();
+        logs.sort_unstable();
+        logs.dedup();
         match logs.as_slice() {
             [] => {}
             [log] if kept.beside(log, names::GONE).exists() => kept.log = Some(log.clone()),
@@ -135,9 +150,15 @@ impl Kept {
 
     /// Makes the empty mark `<log><end>`, whole and on the disk.
     fn mark(&self, log: &str, end: &str) -> Result<(), End> {
+        self.mark_with(log, end, "")
+    }
+
+    /// As `mark`, with `text` in it.
+    fn mark_with(&self, log: &str, end: &str, text: &str) -> Result<(), End> {
         let path = self.beside(log, end);
         oa_sealed::refuse(&path).map_err(End::no)?;
-        let file = File::create(part_of(&path)).map_err(End::disk)?;
+        let mut file = File::create(part_of(&path)).map_err(End::disk)?;
+        file.write_all(text.as_bytes()).map_err(End::disk)?;
         self.sync(&file)?;
         self.place(&path)
     }
@@ -193,7 +214,23 @@ impl Kept {
         held.try_lock().map_err(|_| {
             End::no("another program holds the lock of the copy: a standby has gone on from it")
         })?;
+        let mark = oa_sealed::read(self.beside(log, names::COPY))
+            .map_err(|e| End::no(format!("the mark of the copy: {e}")))?;
+        let mark =
+            String::from_utf8(mark).map_err(|_| End::no("the mark of the copy cannot be read"))?;
+        let said: Vec<&str> = mark.split_whitespace().collect();
+        let (first, before) = match said.as_slice() {
+            [] => (0, 0),
+            [first, before] => first
+                .parse()
+                .ok()
+                .zip(before.parse().ok())
+                .ok_or_else(|| End::no("the mark of the copy cannot be read"))?,
+            _ => return Err(End::no("the mark of the copy cannot be read")),
+        };
+        self.first = first;
         let mut files = lock(&self.files);
+        files.before = before;
         for wire in names_in(&self.dir).map_err(End::disk)? {
             let Some(name) = Name::of(log, &wire).filter(|name| name.grows()) else {
                 continue;
@@ -220,8 +257,51 @@ impl Kept {
         Ok(())
     }
 
+    /// Whether the copy has a file of the log.
+    fn has_log(&self) -> bool {
+        has_log(&lock(&self.files))
+    }
+
+    /// The sender says where the copy begins, before it sends a file of the log: kept with the mark of
+    /// the copy, so that a keeper started again counts as this one.
+    fn begin_at(&mut self, first: u32, before: u64) -> Result<(), End> {
+        self.takes()?;
+        if self.has_log() {
+            return Err(End::no("the copy has begun its log already"));
+        }
+        let log = self.log.clone().unwrap_or_default();
+        self.mark_with(&log, names::COPY, &format!("{first}\t{before}\n"))?;
+        self.first = first;
+        lock(&self.files).before = before;
+        Ok(())
+    }
+
+    /// Whether the copy has anything that is of one life of its log: a file that grows, or a state. The chains
+    /// and a state come before the first file of the log.
+    fn of_a_life(&self, log: &str) -> Result<bool, End> {
+        let state = |wire: &String| matches!(Name::of(log, wire), Some(Name::State(_)));
+        let names = names_in(&self.dir).map_err(End::disk)?;
+        Ok(!lock(&self.files).growing.is_empty() || names.iter().any(state))
+    }
+
+    /// A copy that has anything of one life of its log is of that life: the files of another are never joined
+    /// to it, however alike they are.
+    fn same_life(&mut self, log: &str, life: Life) -> Result<(), End> {
+        let said: String = life.iter().map(|byte| format!("{byte:02x}")).collect();
+        let path = self.beside(log, names::LIFE);
+        if !self.of_a_life(log)? {
+            return self.mark_with(log, names::LIFE, &said);
+        }
+        let held = oa_sealed::read(path).map_err(End::disk)?;
+        if held != said.as_bytes() {
+            self.other_life = true;
+            return Err(End::no("the copy is of another life of this log"));
+        }
+        Ok(())
+    }
+
     /// Answers a sender's first message with what the copy has.
-    fn hello(&mut self, log: &str, to: &mut UnixStream) -> Result<(), End> {
+    fn hello(&mut self, log: &str, life: Life, to: &mut UnixStream) -> Result<(), End> {
         if !names::is_log(log) {
             return Err(End::no(format!("{log:?} is not the name of a log")));
         }
@@ -234,6 +314,7 @@ impl Kept {
             }
             Some(_) => {}
         }
+        self.same_life(log, life)?;
         if self.beside(log, names::GONE).exists() {
             return Err(End::no(WHOLE));
         }
@@ -246,6 +327,12 @@ impl Kept {
         let weather = self.dir.join(format!("{log}{}", names::WEATHER));
         for name in names_in(&weather).unwrap_or_default() {
             if Name::of(log, &name) == Some(Name::Weather) {
+                have.push((name, 0, [0; 32]));
+            }
+        }
+        // Its states, so that one is not sent again.
+        for name in names_in(&self.dir).map_err(End::disk)? {
+            if let Some(Name::State(_)) = Name::of(log, &name) {
                 have.push((name, 0, [0; 32]));
             }
         }
@@ -292,9 +379,13 @@ impl Kept {
             }
             return Ok(());
         }
-        if let Name::Log(number @ 1..) = name {
+        if let Some(number) = match name {
+            Name::Log(number) if number != self.first => Some(number),
+            _ => None,
+        } {
             let log = self.log.as_deref().unwrap_or_default();
-            let before = Name::Log(number - 1).wire(log).unwrap_or_default();
+            let before = number.checked_sub(1).and_then(|n| Name::Log(n).wire(log));
+            let before = before.unwrap_or_default();
             if !files.growing.contains_key(&before) {
                 return Err(End::no(format!("{wire} before {before}")));
             }
@@ -325,7 +416,14 @@ impl Kept {
     ) -> Result<(), End> {
         self.takes()?;
         let (name, path) = self.named(wire)?;
-        if name.grows() || total > MOST_WHOLE {
+        let most = match name {
+            Name::State(_) => MOST_STATE,
+            _ => MOST_WHOLE,
+        };
+        if name == Name::Before && self.has_log() {
+            return Err(End::no(format!("{wire} comes before the log")));
+        }
+        if name.grows() || total > most {
             return Err(End::no(format!(
                 "{wire}: a file of {total} bytes is not made whole"
             )));
@@ -397,6 +495,10 @@ pub(crate) fn tail_of(path: &Path, length: u64) -> io::Result<[u8; 32]> {
     Ok(oa_sha256::sha256(&bytes))
 }
 
+fn has_log(files: &Files) -> bool {
+    (files.growing.values()).any(|g| matches!(g.name, Name::Log(_)))
+}
+
 /// Syncs what has come, and gives the bytes of the log the copy has and those it has on its disk; why
 /// not, once a sync has failed.
 fn sync_round(dir: &Path, files: &Mutex<Files>, sync: ToDisk) -> Result<(u64, u64), String> {
@@ -412,7 +514,7 @@ fn sync_round(dir: &Path, files: &Mutex<Files>, sync: ToDisk) -> Result<(u64, u6
         (behind, std::mem::take(&mut files.named))
     };
     // The chain before the log that says how far it goes.
-    behind.sort_by_key(|(name, ..)| *name != Name::Chain);
+    behind.sort_by_key(|(name, ..)| !name.is_chain());
     if named {
         on_disk(files, oa_sealed::open(dir).and_then(|dir| sync(&dir)))?;
     }
@@ -422,18 +524,33 @@ fn sync_round(dir: &Path, files: &Mutex<Files>, sync: ToDisk) -> Result<(u64, u6
             growing.synced = length;
         }
     }
-    let (mut received, mut synced) = (0u64, 0u64);
-    for g in lock(files).growing.values() {
+    Ok(of_the_log(&lock(files)))
+}
+
+/// The bytes of the log the copy has, and those of them it has on its disk; the sender's own files before
+/// the first of the copy count in both once it has a file of the log.
+fn of_the_log(files: &Files) -> (u64, u64) {
+    let before = if has_log(files) { files.before } else { 0 };
+    let (mut received, mut synced) = (before, before);
+    for g in files.growing.values() {
         if matches!(g.name, Name::Log(_)) {
             received = received.saturating_add(g.length);
             synced = synced.saturating_add(g.synced);
         }
     }
-    Ok((received, synced))
+    (received, synced)
+}
+
+/// Says to the sender; whether the connection is still there.
+fn tell(to: &Mutex<UnixStream>, message: &Message) -> bool {
+    let mut to = to.lock().unwrap_or_else(PoisonError::into_inner);
+    message.send(&mut *to).is_ok()
 }
 
 /// Says the two numbers of [`sync_round`] four times a second and when `asked`, until the connection is
-/// gone. A sync that fails is said, and no more of the sender is read.
+/// gone. When asked it first says what it has, before the disk has it: a frame waits for no more. The
+/// asks that have come by then are answered by the one round. A sync that fails is said, and no more of
+/// the sender is read.
 fn answer(
     dir: &Path,
     files: &Mutex<Files>,
@@ -442,8 +559,21 @@ fn answer(
     to: &Mutex<UnixStream>,
 ) {
     loop {
-        if let Err(RecvTimeoutError::Disconnected) = asked.recv_timeout(PAIR_EVERY) {
-            return;
+        match asked.recv_timeout(PAIR_EVERY) {
+            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Timeout) => {}
+            Ok(()) => {
+                while asked.try_recv().is_ok() {}
+                let (received, synced, lost) = {
+                    let files = lock(files);
+                    let (received, synced) = of_the_log(&files);
+                    (received, synced, files.lost.is_some())
+                };
+                // With a sync to do; else the round below says the same at once.
+                if !lost && received > synced && !tell(to, &Message::Pair { received, synced }) {
+                    return;
+                }
+            }
         }
         let said = sync_round(dir, files, sync);
         let mut to = to.lock().unwrap_or_else(PoisonError::into_inner);
@@ -472,11 +602,11 @@ fn take(kept: &mut Kept, stream: &UnixStream) -> Result<(), End> {
     };
     let mut reader = stream;
     let mut writer = stream.try_clone().map_err(End::disk)?;
-    let Message::Hello(log) = Message::read(&mut reader).map_err(link)? else {
+    let Message::Hello(log, life) = Message::read(&mut reader).map_err(link)? else {
         return Err(End::no("a sender says hello first"));
     };
     // A refusal is said to the sender, which would else come again and again.
-    kept.hello(&log, &mut writer)
+    kept.hello(&log, life, &mut writer)
         .inspect_err(|end| refuse(&mut writer, end))?;
     let writer = Arc::new(Mutex::new(writer));
     let (ask, asked) = channel();
@@ -492,7 +622,8 @@ fn take(kept: &mut Kept, stream: &UnixStream) -> Result<(), End> {
             .spawn(move || answer(&dir, &files, sync, &asked, &to))
             .map_err(End::disk)?
     };
-    let mut part = None;
+    // A state comes in pieces between other files made whole.
+    let (mut part, mut state) = (None, None);
     let ended = loop {
         let done = match Message::read(&mut reader) {
             Err(bad) => Err(link(bad)),
@@ -506,7 +637,18 @@ fn take(kept: &mut Kept, stream: &UnixStream) -> Result<(), End> {
                 total,
                 offset,
                 bytes,
-            }) => kept.whole(&mut part, &name, total, offset, &bytes),
+            }) => {
+                let log = kept.log.as_deref().unwrap_or_default();
+                let of_state = matches!(Name::of(log, &name), Some(Name::State(_)));
+                let part = if of_state { &mut state } else { &mut part };
+                let done = kept.whole(part, &name, total, offset, &bytes);
+                // A sender that is gone needs no word; the read of its link says so.
+                if of_state && done.is_ok() {
+                    let _ = tell(&writer, &Message::Took);
+                }
+                done
+            }
+            Ok(Message::Begin { first, before }) => kept.begin_at(first, before),
             Ok(Message::Gone) => kept.gone(),
             Ok(Message::Ask) => {
                 // The thread ends only with this connection.
@@ -553,17 +695,32 @@ pub(crate) fn listen(path: &Path) -> Result<UnixListener, String> {
     Ok(listener)
 }
 
+/// The number on the disk of the socket at `path`: none when it is gone, and another once somebody else
+/// listens there.
+pub(crate) fn socket_of(path: &Path) -> Option<u64> {
+    // seal-allow: the number of a socket this program made; nothing is read
+    fs::symlink_metadata(path).ok().map(|of| of.ino())
+}
+
 /// Keeps the copy in `dir` for the sender that connects to `socket`, one at a time, until the program is
-/// ended. It returns only when it cannot go on.
+/// ended. It returns only when it cannot go on, or when the socket at `socket` is no longer its own.
 pub fn keep(dir: &Path, socket: &Path) -> Result<(), String> {
     let kept = Kept::open(dir, File::sync_all)?;
     let listener = listen(socket)?;
+    let own = socket_of(socket);
     let (lost, why) = sync_channel(1);
     std::thread::Builder::new()
         .name("accept".into())
         .spawn(move || accept(&listener, kept, &lost))
         .map_err(|e| format!("the thread of the socket: {e}"))?;
-    Err(why.recv().unwrap_or_else(|_| "the socket ended".into()))
+    loop {
+        match why.recv_timeout(PAIR_EVERY) {
+            Err(RecvTimeoutError::Timeout) if socket_of(socket) == own => {}
+            Err(RecvTimeoutError::Timeout) => return Err("its socket is no longer its own".into()),
+            Err(RecvTimeoutError::Disconnected) => return Err("the socket ended".into()),
+            Ok(why) => return Err(why),
+        }
+    }
 }
 
 /// Gives each sender in turn its thread, and says on `lost` that the copy takes nothing more.
@@ -594,6 +751,10 @@ fn accept(listener: &UnixListener, kept: Kept, lost: &SyncSender<String>) {
                 if let Ok(mut kept) = kept.lock() {
                     if let Err(end) = take(&mut kept, &stream) {
                         eprintln!("oa-log-link: {}", end.why);
+                        if kept.other_life {
+                            // Its supervisor gives the next keeper a new folder.
+                            let _ = lost.try_send(end.why);
+                        }
                     }
                     if let Err(end) = kept.sound() {
                         // The channel holds the one reason there can be.
@@ -649,6 +810,45 @@ mod tests {
         assert!(kept.gone().is_err() && kept.sound().is_err());
         assert!(!dir.join(format!("{LOG}{}", names::GONE)).exists());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // Derivation: five asks are there when the thread that answers starts, and the sender is gone. They
+    // are one round: what the copy has is said once before the sync and once after it, and no more.
+    // REQ: OA-REG-151
+    #[test]
+    fn asks_that_come_together_are_one_round_and_what_is_had_is_said_before_the_disk_has_it() {
+        let (dir, mut kept) = copy_in("asks", File::sync_all);
+        assert!(kept.data(LOG, 0, b"bytes").is_ok());
+        let (to, mut heard) = UnixStream::pair().unwrap();
+        let (ask, asked) = channel();
+        (0..5).for_each(|_| ask.send(()).unwrap());
+        drop(ask);
+        answer(&dir, &kept.files, File::sync_all, &asked, &Mutex::new(to));
+        for synced in [0, 5] {
+            let pair = Message::Pair {
+                received: 5,
+                synced,
+            };
+            assert_eq!(Message::read(&mut heard).unwrap(), pair);
+        }
+        assert!(Message::read(&mut heard).is_err(), "a second round");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // Derivation: a mark whose two numbers cannot be read says nothing of where the copy begins; taken as 0,0
+    // the keeper would count too few bytes of a copy begun at a state. The copy is left as it is.
+    // REQ: OA-REG-151
+    #[test]
+    fn a_mark_of_the_copy_that_cannot_be_read_is_refused() {
+        for mark in ["2\tmany\n", "2\n", "1 2 3\n"] {
+            let dir = std::env::temp_dir().join(format!("oa-keep-{}-mark", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            let mut kept = Kept::open(&dir, File::sync_all).unwrap();
+            fs::write(dir.join(format!("{LOG}{}", names::COPY)), mark).unwrap();
+            let refused = kept.begin(LOG).unwrap_err().why;
+            assert!(refused.contains("cannot be read"), "{mark:?}: {refused}");
+            fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     // Derivation: once the copy is marked whole a standby may go on from it and write its chain there.

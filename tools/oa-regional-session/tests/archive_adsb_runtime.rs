@@ -21,11 +21,16 @@ const MAX_FILTERED_LONGITUDE_ERROR_E7: u32 = 100;
 const SOURCE_LATITUDE_E7: i32 = 419_000_000;
 
 fn scratch_dir() -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let count = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("system clock is after Unix epoch")
         .as_nanos();
-    std::env::temp_dir().join(format!("oa-adsb-runtime-{}-{nonce}", std::process::id()))
+    std::env::temp_dir().join(format!(
+        "oa-adsb-runtime-{}-{nonce}-{count}",
+        std::process::id()
+    ))
 }
 
 fn valid_airborne_row(time_ns: i64, longitude_e7: i32) -> oa_adsb::Row {

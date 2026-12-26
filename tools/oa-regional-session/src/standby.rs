@@ -23,8 +23,10 @@ use crate::operator::served::Console;
 use crate::operator::ENTRY_AUDIT_FILE;
 use crate::runtime::{regional_adaptation_sha256, RegionalRuntime};
 use crate::spare_rebuild::{named, refuse_training, Mode};
-pub use crate::standby_seat::{leave_unmarked, Seat};
-use crate::standby_seat::{Judged, Seated};
+use crate::standby_seat::{closed_then_ordered, Judged, Seated};
+pub use crate::standby_seat::{
+    leave_order, leave_unmarked, mark_served, ordered_path, served_path, Seat,
+};
 use crate::switch_answers::Answers;
 use crate::ReceiptBatch;
 use std::cell::Cell;
@@ -255,6 +257,8 @@ struct Tail<'a, 'b> {
     number: u32,
     current: File,
     finished: PathBuf,
+    /// The mark of an ordered switch.
+    order: PathBuf,
     stopped: PathBuf,
     successor: PathBuf,
     /// The live log's lock; none with a seat.
@@ -333,11 +337,18 @@ impl Read for Tail<'_, '_> {
 
 impl Tail<'_, '_> {
     /// The end with a seat. A log that stopped, or that its engine closed with no switch ordered, is one
-    /// no standby goes on from; else the seat alone says when the session is this standby's.
+    /// no standby goes on from; else the seat alone says when the session is this standby's. The order is
+    /// given to this standby, or left beside the log by the engine that serves.
     fn end_by(&self, seat: &Seated<'_>) -> std::io::Result<Option<End>> {
+        let (finished, left) =
+            closed_then_ordered(|| self.finished.exists(), || self.order.exists());
+        if left {
+            seat.seat.ordered();
+        }
+        let ordered = left || seat.ordered.load(Ordering::Acquire);
         Ok(if self.stopped.exists() {
             Some(End::Stopped)
-        } else if self.finished.exists() && !seat.ordered.load(Ordering::Acquire) {
+        } else if finished && !ordered {
             Some(End::Finished)
         } else {
             // What a copy gets after this was confirmed to nobody: all that was waited until the copy had it.
@@ -502,6 +513,7 @@ fn follow_out(
         number,
         current: file,
         finished: durable_path(log),
+        order: ordered_path(log),
         stopped: stop_path(log),
         successor: successor_path(log),
         live: live.as_mut(),

@@ -3148,13 +3148,17 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   TECHNICIAN` (message 905), until one says that it does not serve, goes higher or has been gone 5 s. Just started it takes no frame for
   1 s or until both have said their standing. A frame not taken is no new picture, and the silence rule runs on (OA-DIF-046). An engine that
   does not serve sends no frame and counts the ones offered; displays of versions 1 and 2 are sent the bytes they were. The rules are in
-  `docs/interface/STREAM.md`, section 7.
+  `docs/interface/STREAM.md`, section 7. An engine of a served session with a seat (OA-REG-144) says the term of its seat's record and that it
+  serves as its path opens, before anything is sent there, and again with the next frame once the term has changed; for every frame it sends, one
+  held for the copy at its release, it looks and then asks its seat. An engine with no seat keeps term 0.
   - **Limits.** A picture taken may be up to 2 s old when an engine was held after its look. The web bridge and its page hear one engine,
     and speak version 2: they refuse no frame by term or counter. `oa-display-screen` takes the second path with `--also` and draws 905 above its
     words on the entries.
     A newest frame given at connecting carries no counter, so what it took from the engine's write to the display's read is not judged.
     A display that cannot send its beats for 2 s, held by its own drawing, takes no frame until a later one. With one path an entry is now
-    sent only after a frame was taken. No engine sets a standing yet (OA-REG-144).
+    sent only after a frame was taken.
+    An engine does not step down for a display that has heard a higher term, since whoever can open a display's socket could then stop it: it says
+    so in one line, once a term.
   - **Source.** Ours.
   - **Hazard.** HZ-DISPLAY-003.
   - **Tests.** `crates/oa-display-stream/tests/two_engines.rs`
@@ -3169,7 +3173,10 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
     `a_display_just_started_waits_a_second_or_for_both_to_say_their_standing`,
     `in_20_000_orders_of_what_comes_no_old_frame_is_taken_and_no_entry_goes_to_two`), `tools/oa-display-screen/src/desk_tests.rs`
     (`two_engines_that_serve_in_one_term_are_drawn_on_the_screen_before_any_picture`), `tools/oa-display-screen/src/main.rs`
-    (`the_second_engines_path_is_read_and_without_it_there_is_one`).
+    (`the_second_engines_path_is_read_and_without_it_there_is_one`), `tools/oa-regional-measure/src/offer.rs`
+    (`a_display_that_has_heard_a_higher_term_is_said_once_a_term`), `tools/oa-regional-measure/tests/serving_seat/pair.rs`
+    (`seat_supervisors_bring_the_lost_engine_back_as_a_standby`, `seat_supervisors_six_switches_in_a_row_lose_no_entry`,
+    `seat_supervisors_the_word_that_a_run_ended_frees_the_witness_at_once`).
 
 - **OA-DIF-059** A display that connects is given the engine's newest frame at once, with the time since the engine made it by the engine's own
   monotonic clock (`Kind::Newest`, stream version 2). It is one frame, the newest, and takes one place in that display's queue with no further copy, however

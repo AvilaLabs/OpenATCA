@@ -11,7 +11,8 @@
 //! one at each cutoff it has from the log and at each its feed gives: `follows`, the receipt second of the
 //! last it has from the log, and `ordered` once it has the order to go on. It says `taken` and the
 //! milliseconds when the session has become its own, before its first frame. On its input `close` ends
-//! the session it serves, and `switch` orders the standby to go on when the session is closed. A supervisor
+//! the session it serves, `switch` orders the standby to go on when the session is closed, and `hand over` orders
+//! an engine with a seat to close its own session for the other, or to say why not. A supervisor
 //! (`--supervised`) also says `standby` and `no standby`, and its end closes the input.
 //!
 //! With `--displays SOCKET` the engine that serves offers its frames there, and its first line says where, or
@@ -20,7 +21,7 @@
 //! `--controllers` signed in if it is given, and has the other files of its console beside its log.
 //!
 //! With `--seat FOLDER,1|2,OTHER_SOCKET,WITNESS_SOCKET` (OA-REG-144) the process serves only while its
-//! seat says so (`serving_seat`). It says `stopped`, `NO YES` and the milliseconds when it has lost the
+//! seat says so (`serving_seat`). It says `run`, its engine and the number of this run at its start, and `stopped`, `NO YES` and the milliseconds when it has lost the
 //! right, `not mine` and the term when one that is started again is not to serve; its status is then 3.
 //! A `close` after a `switch` hands the session over.
 //!
@@ -31,6 +32,7 @@ use crate::mirror::Mirror;
 use crate::offer::{where_line, Offer};
 use crate::serving_feed::{cutoffs, Hearer, Source};
 use crate::serving_seat::{self, Seated, NOT_MINE};
+use crate::supervisor::UNCOVERED;
 use oa_display_stream::IncomingKind;
 use oa_regional_session::cli::ModelSource;
 use oa_regional_session::commands::read_stamp;
@@ -43,7 +45,7 @@ use oa_regional_session::runtime::{regional_adaptation_sha256, RegionalRuntime};
 use oa_regional_session::scale_load::{LoadSpec, LoadVariant};
 use oa_regional_session::scale_run::{centre_for, new_runtime_with_ca_preset, profile_for};
 use oa_regional_session::served_again::{serve_again, Again, Run};
-use oa_regional_session::standby::{serve, stand_by_from_state, Own};
+use oa_regional_session::standby::{leave_order, serve, stand_by_from_state, Own};
 use oa_regional_session::ReceiptBatch;
 use std::cell::Cell;
 use std::io::Write;
@@ -68,6 +70,8 @@ pub fn served_runtime(variant: LoadVariant, render: bool) -> Result<RegionalRunt
 /// What a supervisor says to the engine that serves: whether a standby in step is there.
 pub(crate) const STANDBY: &str = "standby";
 pub(crate) const NO_STANDBY: &str = "no standby";
+/// The order of a switch to the engine that serves from a seat.
+pub(crate) const HAND_OVER: &str = "hand over";
 
 /// The options of the two processes.
 #[derive(Clone, Debug, Default)]
@@ -97,6 +101,19 @@ pub struct ServingArgs {
     seat: Option<String>,
     /// Where the sender of this engine's log says what the other machine has of it.
     other_copy: Option<PathBuf>,
+    /// What a supervisor of one of two machines needs beside the seat.
+    pair: PairArgs,
+    /// For the tests of a supervisor: the engine stops at a frame once this file is there.
+    hang_if: Option<PathBuf>,
+}
+
+/// The options of a supervisor of one of two machines (`supervisor_pair`).
+#[derive(Clone, Debug, Default)]
+struct PairArgs {
+    log_link: Option<PathBuf>,
+    to_other: Option<PathBuf>,
+    from_other: Option<PathBuf>,
+    begin: bool,
 }
 
 impl ServingArgs {
@@ -118,8 +135,20 @@ impl ServingArgs {
             "--supervised" => self.supervised = true,
             "--seat" => self.seat = rest.next(),
             "--other-copy" => self.other_copy = Some(path()?),
+            "--log-link" => self.pair.log_link = Some(path()?),
+            "--to-other" => self.pair.to_other = Some(path()?),
+            "--from-other" => self.pair.from_other = Some(path()?),
+            "--begin" => self.pair.begin = true,
+            // Not in the usage text: for the tests of a supervisor.
+            "--hang-if" => self.hang_if = Some(path()?),
             "--supervise" => self.supervise = Some(path()?),
             "--standby" => self.standby = Some((path()?, path()?)),
+            // Not in the usage text: for the tests of a machine that joins late.
+            "--files-every" => {
+                let seconds = rest.next().and_then(|text| text.parse().ok());
+                let seconds = seconds.ok_or("--files-every needs seconds")?;
+                oa_regional_session::input_log_set::files_every(seconds);
+            }
             "--feed-from" => {
                 let second = rest.next().and_then(|text| text.parse().ok());
                 self.feed_from = Some(second.ok_or("--feed-from needs a wall second")?);
@@ -156,9 +185,7 @@ impl ServingArgs {
             let from = self.feed_from;
             from.map(|from| feed(source.clone(), (from, fast), last))
         };
-        let ended = if self.seat.is_some() && self.supervise.is_some() {
-            Err("--seat goes with --serve or --standby".to_owned())
-        } else if self.other_copy.is_some() && self.seat.is_none() {
+        let ended = if self.other_copy.is_some() && self.seat.is_none() {
             Err("--other-copy goes with --seat".to_owned())
         } else if let Some(dir) = &self.supervise {
             self.supervised(dir, load, last, render)
@@ -209,8 +236,8 @@ impl ServingArgs {
         feed: Receiver<ReceiptBatch>,
     ) -> Result<ExitCode, String> {
         let displays = self.displays.as_deref();
-        let (told, says) = (Told::listen(self.supervised), Says::new());
-        let seated = self.seated(&told)?;
+        let (told, says) = (Told::listen(self.supervised), Says::new(&self.hang_if));
+        let seated = self.seated(&told, false)?;
         let seated = seated.as_ref();
         // It opens no path and makes no log before the session is written as its own.
         if let Some(seated) = seated {
@@ -224,11 +251,12 @@ impl ServingArgs {
         let console = self.console(&mut runtime, &mut take)?;
         says.line(where_line(displays));
         when_lost(seated, &told, &offer);
-        // A session started by hand has no standby on purpose, and says so once.
-        let cover = || self.supervised.then(|| told.cover());
+        // A session started by hand with no seat has no standby on purpose, and says so once.
+        let cover = || self.covered(seated, &told);
         let mut shown = |runtime: &RegionalRuntime, applied: &Applied| {
+            handing_over(seated, &told, &says, path);
             // The look before the frame.
-            if may() {
+            if may() && seated.is_none_or(|seated| seated.comes_to_serve(path)) {
                 says.shown(&offer, runtime, applied);
             } else {
                 told.close.store(true, Ordering::Release);
@@ -265,9 +293,9 @@ impl ServingArgs {
         feed: Receiver<ReceiptBatch>,
     ) -> Result<ExitCode, String> {
         let displays = self.displays.as_deref();
-        let (told, says) = (Told::listen(self.supervised), Says::new());
+        let (told, says) = (Told::listen(self.supervised), Says::new(&self.hang_if));
         // It asks while the session is rebuilt.
-        let seated = self.seated(&told)?;
+        let seated = self.seated(&told, false)?;
         let seated = seated.as_ref();
         // With a seat the engine of the other may hold the path: it is opened once this one may serve.
         let mut offer = Offer::start(displays.filter(|_| seated.is_none()))?;
@@ -289,6 +317,10 @@ impl ServingArgs {
             if not_mine.get().is_some() {
                 return Err("the other engine serves".to_owned());
             }
+            says.hang_if_told();
+            if !seated.comes_to_serve(path) {
+                return Err("its log cannot be marked".to_owned());
+            }
             if let Some(path) = displays {
                 offer.take_over(path.to_path_buf());
             }
@@ -300,9 +332,10 @@ impl ServingArgs {
             fresh: &fresh,
             may: &gate,
         };
-        let cover = || self.supervised.then(|| told.cover());
+        let cover = || self.covered(seated, &told);
         let mut shown = |runtime: &RegionalRuntime, applied: &Applied| {
-            if may() {
+            handing_over(seated, &told, &says, path);
+            if may() && seated.is_none_or(|seated| seated.comes_to_serve(path)) {
                 says.shown(&offer, runtime, applied);
             } else {
                 told.close.store(true, Ordering::Release);
@@ -341,8 +374,8 @@ impl ServingArgs {
         let displays = self.displays.as_ref().filter(|_| feed.is_some());
         let mut runtime = served_runtime(load.variant, render)?;
         let mut offer = Offer::default();
-        let (told, says) = (Told::listen(self.supervised), Says::new());
-        let seated = self.seated(&told)?;
+        let (told, says) = (Told::listen(self.supervised), Says::new(&self.hang_if));
+        let seated = self.seated(&told, true)?;
         let seated = seated.as_ref();
         if seated.is_some() && feed.is_none() {
             return Err("--seat needs --feed-from".into());
@@ -355,6 +388,10 @@ impl ServingArgs {
         says.line(where_line(displays.map(PathBuf::as_path)));
         when_lost(seated, &told, &offer);
         let mut at = |applied: Option<i64>| {
+            // Refused now: it must not be taken up when this engine has come to serve.
+            if told.hand_over.swap(false, Ordering::AcqRel) {
+                says.line("SWITCH REFUSED: this engine does not serve".to_owned());
+            }
             if let Some(applied) = applied {
                 let order = if told.switch.load(Ordering::Acquire) {
                     "\tordered"
@@ -364,20 +401,24 @@ impl ServingArgs {
                 says.line(format!("follows\t{}{order}", second_of(applied)));
             }
         };
+        let own_log = own_dir.join(oa_regional_session::standby::LOG_FILE);
         let mut taken = || {
-            if let Some(path) = displays {
+            if !seated.is_none_or(|seated| seated.comes_to_serve(&own_log)) {
+                told.close.store(true, Ordering::Release);
+            } else if let Some(path) = displays {
                 offer.take_over(path.clone());
             }
             says.line(format!("taken\t{}", read_stamp().wall_ms));
         };
         let mut shown = |runtime: &RegionalRuntime, applied: &Applied| {
-            if may() {
+            handing_over(seated, &told, &says, &own_log);
+            if may() && seated.is_none_or(|seated| seated.comes_to_serve(&own_log)) {
                 says.shown(&offer, runtime, applied);
             } else {
                 told.close.store(true, Ordering::Release);
             }
         };
-        let cover = || Some(told.cover());
+        let cover = || Some(told.cover(seated.map(|seated| seated.chair.unbacked())));
         let own = feed.map(|feed| Own {
             feed,
             at: &mut at,
@@ -400,21 +441,32 @@ impl ServingArgs {
         Ok(code)
     }
 
-    /// Has the seat and the frames of this process wait for the copy of its log, if it was given one. Called
-    /// before any log is made.
+    /// With a seat, has the displays told its term, and the seat and the frames of this process wait for the
+    /// copy of its log, if it was given one. Called before any log is made.
     fn mirrored(&self, seated: Option<&Seated<'_>>, offer: &mut Offer) {
-        if let (Some(socket), Some(seated)) = (&self.other_copy, seated) {
+        let Some(seated) = seated else {
+            return;
+        };
+        offer.by_seat(&seated.chair);
+        if let Some(socket) = &self.other_copy {
             let mirror = Mirror::start(socket.clone());
             seated
                 .chair
                 .copy(Arc::clone(&mirror) as Arc<dyn oa_serve_witness::chair::LogCopy>);
-            offer.hold(&mirror, &seated.chair);
+            offer.hold(&mirror);
         }
     }
 
+    /// What stands behind the engine that serves; none for a session that is run without a standby on purpose.
+    fn covered(&self, seated: Option<&Seated<'_>>, told: &Told) -> Option<Cover> {
+        let unbacked = seated.map(|seated| seated.chair.unbacked());
+        (self.supervised || seated.is_some()).then(|| told.cover(unbacked))
+    }
+
     /// The seat of this process, if it was given one.
-    fn seated<'a>(&self, told: &'a Told) -> Result<Option<Seated<'a>>, String> {
-        let chair = self.seat.as_deref().map(serving_seat::open).transpose()?;
+    fn seated<'a>(&self, told: &'a Told, standby: bool) -> Result<Option<Seated<'a>>, String> {
+        let open = |given| serving_seat::open(given, standby);
+        let chair = self.seat.as_deref().map(open).transpose()?;
         Ok(chair.map(|chair| Seated::new(chair, &told.switch)))
     }
 
@@ -465,7 +517,32 @@ impl ServingArgs {
         }
         options.push("--supervised".to_owned());
         options.extend(render.then(|| "--render".to_owned()));
-        crate::supervisor::Supervised { dir, options }.run()
+        let Some(seat) = &self.seat else {
+            return crate::supervisor::Supervised { dir, options }.run();
+        };
+        let needs = |name: &str, path: &Option<PathBuf>| {
+            let given = path.clone();
+            given.ok_or_else(|| format!("--supervise with --seat needs {name}"))
+        };
+        let to_other = needs("--to-other", &self.pair.to_other)?;
+        let mut answers = to_other.clone().into_os_string();
+        answers.push(".answers");
+        let answers = text("--to-other", Path::new(&answers))?;
+        options.extend(["--seat".to_owned(), seat.clone()]);
+        options.extend(["--other-copy".to_owned(), answers]);
+        if let Some(path) = &self.hang_if {
+            options.extend(["--hang-if".to_owned(), text("--hang-if", path)?]);
+        }
+        crate::supervisor_pair::Pair {
+            dir,
+            options,
+            seat: serving_seat::parts(seat)?,
+            log_link: needs("--log-link", &self.pair.log_link)?,
+            to_other,
+            from_other: needs("--from-other", &self.pair.from_other)?,
+            begin: self.pair.begin,
+        }
+        .run()
     }
 }
 
@@ -500,6 +577,29 @@ fn due(second: u32, (ms, cutoffs): (u32, u32)) -> i64 {
     i64::from(fast) * i64::from(ms) + i64::from(second - fast) * 1_000
 }
 
+/// Takes an operator's `hand over` up, at the engine that serves and logs in `log`: says why not, or leaves
+/// the order beside the log for the other engine and closes the session, which then is handed over.
+fn handing_over(seated: Option<&Seated<'_>>, told: &Told, says: &Says, log: &Path) {
+    if !told.hand_over.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    let refused = match seated {
+        None => Some("this engine has no seat".to_owned()),
+        Some(seated) => seated.chair.hand_over_refused().map(str::to_owned),
+    };
+    let left = refused.map_or_else(
+        || leave_order(log).map_err(|e| format!("the order cannot be left beside the log: {e}")),
+        Err,
+    );
+    match left {
+        Ok(()) => {
+            told.switch.store(true, Ordering::Release);
+            told.close.store(true, Ordering::Release);
+        }
+        Err(why) => says.line(format!("SWITCH REFUSED: {why}")),
+    }
+}
+
 /// Has the displays closed and the session ended at the moment the seat loses the right to serve.
 fn when_lost(seated: Option<&Seated<'_>>, told: &Arc<Told>, offer: &Offer) {
     let Some(seated) = seated else {
@@ -520,6 +620,9 @@ fn leave(seated: Option<&Seated<'_>>, told: &Told, ended: u8) -> ExitCode {
     };
     if seated.lost() {
         return ExitCode::from(NOT_MINE);
+    }
+    if seated.unmarked() {
+        return ExitCode::FAILURE;
     }
     if told.switch.load(Ordering::Acquire) && told.close.load(Ordering::Acquire) {
         seated.hand_over();
@@ -557,13 +660,15 @@ fn said(offer: &Offer, to: &mut Vec<FromDisplay>) {
 struct Says {
     lines: SyncSender<String>,
     writer: std::thread::JoinHandle<()>,
+    /// See [`ServingArgs::hang_if`].
+    hang_if: Option<PathBuf>,
 }
 
 /// The lines that wait for a reader, a minute of them.
 const LINES_WAITING: usize = 60;
 
 impl Says {
-    fn new() -> Self {
+    fn new(hang_if: &Option<PathBuf>) -> Self {
         let (lines, waiting) = sync_channel::<String>(LINES_WAITING);
         let writer = std::thread::spawn(move || {
             for line in waiting {
@@ -572,7 +677,12 @@ impl Says {
                 }
             }
         });
-        Self { lines, writer }
+        let hang_if = hang_if.clone();
+        Self {
+            lines,
+            writer,
+            hang_if,
+        }
     }
 
     fn line(&self, line: String) {
@@ -592,6 +702,18 @@ impl Says {
             offer.frame(runtime.presentation_bytes());
         }
         self.line(frame_line(runtime, applied));
+        self.hang_if_told();
+    }
+
+    /// This thread stops and the seat's go on, when the file of [`ServingArgs::hang_if`] is there. The file
+    /// is taken, so that one engine hangs.
+    fn hang_if_told(&self) {
+        let hang = self.hang_if.as_ref();
+        if hang.is_some_and(|path| std::fs::remove_file(path).is_ok()) {
+            loop {
+                std::thread::park();
+            }
+        }
     }
 }
 
@@ -600,6 +722,8 @@ impl Says {
 struct Told {
     close: AtomicBool,
     switch: AtomicBool,
+    /// `hand over` has come and has not been taken up.
+    hand_over: AtomicBool,
     /// The last the supervisor said of the standby, if it has said anything.
     standby: AtomicBool,
     no_standby: AtomicBool,
@@ -621,6 +745,7 @@ impl Told {
                 match line.trim() {
                     "close" => heard.close.store(true, Ordering::Release),
                     "switch" => heard.switch.store(true, Ordering::Release),
+                    HAND_OVER => heard.hand_over.store(true, Ordering::Release),
                     word @ (STANDBY | NO_STANDBY) => {
                         heard
                             .no_standby
@@ -635,14 +760,18 @@ impl Told {
         told
     }
 
-    /// What stands behind this engine. With no supervisor and no word of a standby there is none: only a
+    /// What stands behind this engine. One with a seat judges its standby itself, by how long it has had
+    /// nobody behind it, `unbacked`. Else, with no supervisor and no word of a standby there is none: only a
     /// supervisor starts one.
-    fn cover(&self) -> Cover {
+    fn cover(&self, unbacked: Option<Duration>) -> Cover {
         let supervisor = !self.alone.load(Ordering::Acquire);
+        let told = || {
+            self.standby.load(Ordering::Acquire)
+                || (supervisor && !self.no_standby.load(Ordering::Acquire))
+        };
         Cover {
             supervisor,
-            standby: self.standby.load(Ordering::Acquire)
-                || (supervisor && !self.no_standby.load(Ordering::Acquire)),
+            standby: unbacked.map_or_else(told, |unbacked| unbacked < UNCOVERED),
         }
     }
 }
@@ -715,7 +844,7 @@ mod tests {
                 no_standby: AtomicBool::new(no_standby),
                 ..Told::default()
             };
-            let cover = told.cover();
+            let cover = told.cover(None);
             (cover.supervisor, cover.standby)
         };
         assert_eq!(cover(false, false, false), (true, true));
@@ -724,5 +853,21 @@ mod tests {
         assert_eq!(cover(true, true, false), (false, true));
         assert_eq!(cover(true, false, true), (false, false));
         assert_eq!(cover(true, false, false), (false, false));
+    }
+
+    // Derivation: with a seat the words of a supervisor say nothing of the standby. Just under 60 s with
+    // nobody behind it there is one, at 60 s there is none, and backed again there is one at once.
+    // REQ: OA-REG-140
+    #[test]
+    fn an_engine_with_a_seat_judges_by_itself_whether_it_has_a_standby() {
+        let told = Told {
+            no_standby: AtomicBool::new(true),
+            ..Told::default()
+        };
+        let standby = |ms| told.cover(Some(Duration::from_millis(ms))).standby;
+        assert_eq!(
+            [standby(59_999), standby(60_000), standby(0)],
+            [true, false, true]
+        );
     }
 }
