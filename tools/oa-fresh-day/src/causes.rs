@@ -122,7 +122,7 @@ impl<'a> Published<'a> {
         let from_feed = flights.iter().filter(|f| f.addr.is_some()).all(|f| {
             let last = self.by_gufi.get(&f.gufi).and_then(|rows| {
                 rows.iter()
-                    .take_while(|r| r.recv_ms <= t_ms)
+                    .filter(|r| r.recv_ms <= t_ms)
                     .filter_map(|r| r.address)
                     .next_back()
             });
@@ -147,7 +147,7 @@ impl<'a> Published<'a> {
             };
             let newest = |until: i64| {
                 rows.iter()
-                    .take_while(|r| r.recv_ms <= until)
+                    .filter(|r| r.recv_ms <= until)
                     .filter(|r| r.assigned_form != 0)
                     .filter_map(|r| form(r))
                     .next_back()
