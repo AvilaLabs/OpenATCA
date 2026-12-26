@@ -1549,12 +1549,14 @@ fn an_adversary_that_knows_the_aircraft_finds_no_mark_astray() {
 
 // Derivation: three sequences the adversary once set aside. In 2168 and 5082 a controller's tag tied
 // the mark's flight to an aircraft that calls itself something else, in a frame whose reports the
-// clock gate had held. In 6178, with radar, the plot at the frame's own time gave a radar track a
+// clock gate had held. In 2168 the mark waits for the next report. In 5082 the track holds the name
+// that aircraft gave before, another than the mark's, so the mark is refused it and does not wait.
+// In 6178, with radar, the plot at the frame's own time gave a radar track a
 // row and then ended it into its aircraft's address track, and the session ended (OA-REG-135).
 // REQ: OA-CA-097
 #[test]
 fn the_sequences_the_adversary_once_set_aside_have_no_fault() {
-    for (seed, waited) in [(2168, true), (5082, true), (6178, false)] {
+    for (seed, waited) in [(2168, true), (5082, false), (6178, false)] {
         let (faults, _, waits) = run(seed);
         assert!(faults.is_empty(), "seed {seed}: {faults:?}");
         assert!(waits.0 > 0 || !waited, "seed {seed}: no mark waited");
