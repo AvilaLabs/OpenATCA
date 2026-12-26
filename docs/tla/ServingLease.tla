@@ -43,6 +43,8 @@
 (* yes was lost, and a late question that says ALONE must not undo the    *)
 (* ALONE of the other. Mistake: the order is given while the other engine *)
 (* is cut off and not off.                                                *)
+(* The other is in step only with a record of the same generation, so ALONE *)
+(* does not end for one that has not taken the order's record.            *)
 (*                                                                        *)
 (* Prompt = TRUE: whatever can be done is done before the clock goes on,  *)
 (* so SomebodyServes can be asked. Prompt = FALSE: everything may be late.*)
@@ -158,6 +160,8 @@ Init ==
 Gen(t) == IF t > MaxT THEN 1 ELSE 0
 \* Whether the record x of another says to e that an order gave the other the session.
 Newer(e, x) == rec[e].h # "none" /\ x.h = Oth(e) /\ Gen(x.t) > Gen(rec[e].t)
+\* Whether the record of the other engine names e, in the generation of e's own.
+Names(e) == rec[Oth(e)].h = e /\ Gen(rec[Oth(e)].t) = Gen(rec[e].t)
 \* The highest term asked for in the generation of e's record.
 Top(e) == IF Gen(rec[e].t) = 0 THEN MaxT ELSE MaxT + 2
 \* Whether v says yes to e's term t.
@@ -253,7 +257,7 @@ Back(e, v) ==
 
 \* The end of ALONE: the other is in step again.
 Pair(e) ==
-  /\ Serving(e) /\ rec[e].alone /\ lease[e] > 0 /\ Reach(e, Oth(e)) /\ rec[Oth(e)].h = e
+  /\ Serving(e) /\ rec[e].alone /\ lease[e] > 0 /\ Reach(e, Oth(e)) /\ Names(e)
   /\ log[Oth(e)] = log[e]
   /\ Prompt => Reach(e,"w") /\ rec["w"].h = e /\ \A v \in Voters(e) : ch[e][v].ph = "none"
   /\ \A v \in Voters(e) : ~ch[e][v].alone
@@ -288,7 +292,7 @@ Order(e) ==
 
 \* An ordered switch.
 Hand(e) ==
-  /\ Serving(e) /\ Reach(e, Oth(e)) /\ rec[e].t < Top(e) /\ log[Oth(e)] = log[e] /\ rec[Oth(e)].h = e
+  /\ Serving(e) /\ Reach(e, Oth(e)) /\ rec[e].t < Top(e) /\ log[Oth(e)] = log[e] /\ Names(e)
   /\ ch[Oth(e)][e].ph = "none" /\ ~Prompt
   /\ rec' = [rec EXCEPT ![e] = [t |-> rec[e].t + 1, h |-> Oth(e), alone |-> FALSE]]
   /\ lease' = [lease EXCEPT ![e] = 0] /\ prom' = [prom EXCEPT ![e] = Lv]
