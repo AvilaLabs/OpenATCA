@@ -553,9 +553,7 @@ pub fn compare_tracks(
             };
             fig.compared += 1;
             let class = input_class(adsb, addr, record.time_ms)
-                .filter(|c| *c == Class::Ground)
                 .or_else(|| causes::no_track(adsb, addr, record.time_ms))
-                .or_else(|| input_class(adsb, addr, record.time_ms))
                 .unwrap_or(Class::Unexplained);
             fig.differ(class);
             listed.push(Difference {

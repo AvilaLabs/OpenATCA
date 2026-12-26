@@ -35,10 +35,13 @@ pub fn no_track(adsb: &AdsbTimes, addr: u32, t_ms: i64) -> Option<Class> {
 }
 
 /// Why STARS has no record beside a sample of ours, when the sample is in its cover. Each is a
-/// statement of what was looked up; the last two rest on the aircraft's own report.
+/// statement of what was looked up; the last two rest on the aircraft's own report. A track with no
+/// report inside the tracker's drop time is unexplained: nothing should hold it.
 pub fn not_recorded(adsb: &AdsbTimes, addr: u32, t_ms: i64, at_other_times: bool) -> Class {
     if addr >= NON_ICAO {
         Class::NoIcaoAddress
+    } else if reports(adsb, addr, t_ms - DROP_MS, t_ms) == 0 {
+        Class::Unexplained
     } else if reports(adsb, addr, t_ms - ADSB_NEAR_S * 1000, t_ms) == 0 {
         Class::OursCoasting
     } else if at_other_times {

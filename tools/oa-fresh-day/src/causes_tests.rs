@@ -114,6 +114,7 @@ fn a_sample_stars_has_no_record_beside_is_named_by_what_was_looked_up() {
     for (addr, t_s, elsewhere, class) in [
         (NON_ICAO | 9, 100, false, Class::NoIcaoAddress),
         (9, 106, true, Class::OursCoasting),
+        (9, 200, true, Class::Unexplained),
         (9, 100, true, Class::StarsOtherTimes),
         (9, 100, false, Class::StarsNever),
     ] {
