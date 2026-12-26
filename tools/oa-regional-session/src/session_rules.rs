@@ -66,6 +66,9 @@ pub(crate) struct SessionRules {
     pub(crate) area_inhibit: bool,
     /// Two cutoffs in turn were over 60 s apart: the rules before 3 refused the later one.
     pub(crate) long_gap: bool,
+    /// A report without a callsign left a held one standing: the rules before 10 dropped it. Not
+    /// part of a state: a state of earlier rules is refused.
+    pub(crate) name_held: bool,
 }
 
 pub(crate) fn encode(enc: &mut Enc, number: u16) -> u8 {
@@ -132,7 +135,7 @@ pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>;
     let hold = (rules.named < HOLD_NEAR_FIX && told).then_some(HOLD_NEAR_FIX_ADDED);
     let full = crate::runtime::regional_flights_not_taken_told(runtime);
     let full = (rules.named < NOT_TAKEN_TOLD && full).then_some(NOT_TAKEN_ADDED);
-    let named = crate::runtime::regional_names_or_flights(runtime);
+    let named = rules.name_held || crate::runtime::regional_plan_passed_over(runtime);
     let name = (rules.named < NAMES_HELD && named).then_some(NAMES_HELD_CHANGED);
     let Some(config) = crate::runtime::regional_ca_config_in_use(runtime) else {
         return [

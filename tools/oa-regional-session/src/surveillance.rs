@@ -6954,6 +6954,7 @@ fn track_callsign_note(
         // The track goes on with its name: the evidence is as new as this report.
         if let Some(held) = s.track_callsigns.get_mut(&address) {
             held.source_ns = held.source_ns.max(source_ns);
+            s.separation.rules.name_held = true;
         }
         return;
     };

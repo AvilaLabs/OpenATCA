@@ -270,6 +270,8 @@ pub struct PlanJoin {
     last: JoinFrame,
     /// The time of the cutoff whose tracks are held.
     now_ns: i64,
+    /// [`Self::address_holds`] has said no of a plan that was found, at least once.
+    passed_over: std::cell::Cell<bool>,
 }
 
 impl PlanJoin {
@@ -286,6 +288,7 @@ impl PlanJoin {
             previous: Vec::with_capacity(max_tracks),
             last: JoinFrame::default(),
             now_ns: 0,
+            passed_over: std::cell::Cell::new(false),
         }
     }
 
@@ -351,11 +354,17 @@ impl PlanJoin {
         let proposed = views
             .first()
             .is_some_and(|view| view.plan_state == oa_flight::ST_PROPOSED);
-        result.status == FlightViewStatus::Found
-            && !(proposed
-                && self
-                    .row(address)
-                    .is_some_and(|row| row.by_address == NO_SLOT))
+        let found = result.status == FlightViewStatus::Found;
+        let unnamed = self
+            .row(address)
+            .is_some_and(|row| row.by_address == NO_SLOT);
+        let passed = found && proposed && unnamed;
+        self.passed_over.set(self.passed_over.get() || passed);
+        found && !passed
+    }
+
+    pub(crate) fn passed_over(&self) -> bool {
+        self.passed_over.get()
     }
 
     /// The plan the track is joined to, by address first: its place in the flight table.

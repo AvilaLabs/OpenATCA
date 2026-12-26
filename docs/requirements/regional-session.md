@@ -3415,8 +3415,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     (OA-DSP-202): when a frame of the session held a special use airspace alert. For the lists of number 6 (OA-DSP-203): when
     a frame held an alert marked as the position's. For the holds of number 8 (OA-FLT-087): when the strip told of one. For the flight
     table notice of number 9 (OA-REG-146): when the strip gave it. For the held callsigns and the address-first join of
-    number 10 (OA-REG-085, OA-FLT-090): when at the log's end a track holds a callsign or a flight is held; a session
-    whose callsigns and flights had all gone by then gets no line. Each change has a line of its own. A log
+    number 10 (OA-REG-085, OA-FLT-090): when a report without a callsign left a held one standing, or a proposed plan that
+    states an aircraft's address was passed over for its code. Each change has a line of its own. A log
     that names no rules is of an earlier number than 3.
   - **A resumed session.** Its new log is judged as it is written, under the present rules, and names them.
   - **Source.** Ours.
