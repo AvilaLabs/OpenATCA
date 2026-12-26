@@ -58,7 +58,7 @@ use read_frame::mark_links;
 mod presentation;
 pub(crate) mod state_part;
 mod unwaited;
-pub(crate) use flight_refusals::regional_flights_not_taken_told;
+pub(crate) use flight_refusals::{regional_flights_not_taken_told, regional_names_or_flights};
 pub(crate) use held::{run_held, HeldPass};
 use hold_entries::hold_flight_lookup;
 pub(crate) use hold_entries::regional_hold_told;
@@ -518,7 +518,7 @@ fn flight_identity_matches(
     let Some(observation) = observation else {
         return false;
     };
-    // Callsign is tied to the exact accepted track observation. Flight-message receipt time is a
+    // Callsign is the one the track holds, said as of its newest update. Flight-message receipt time is a
     // separate freshness witness; identity change stamps do not refresh when a message is
     // successfully consumed without changing the identity fields.
     observation.source_ns == track.newest_source_ns

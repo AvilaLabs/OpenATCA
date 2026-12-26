@@ -8,7 +8,8 @@
 //!
 //! * Misassociation. The identity row of the block names an aircraft other than the block's own
 //!   address (it is neither the address in hex nor the callsign of the address's newest report and
-//!   not one the address ever reported), or the target symbol lies more than the position
+//!   not one the address ever reported), where the newest report is, for the callsign, the newest
+//!   that carried one, or the target symbol lies more than the position
 //!   tolerance from where the address's own newest report puts the aircraft at the frame time
 //!   (the report moved on by its own velocity), or the address has no report at all.
 //! * Swap. Two blocks of one frame exchange identities: each shows the other's identity, or each
@@ -18,15 +19,17 @@
 //!   symbol centre and no leader line runs from the symbol (starting inside the target's own
 //!   symbol box) to the block (its far end within [`LEADER_END_PX`] of the text box); a block
 //!   nearer than that is detached too when a leader line leaves its symbol and does not end at
-//!   it. Or the block shows a stale identity: a callsign the address once reported but not its
-//!   newest report's, which is what a track restart leaves behind; or it shows the address in hex
-//!   while the address's report at the time of the track's last update carried a callsign.
+//!   it. Or the block shows a stale identity: a callsign the address once reported but not the
+//!   newest it has named, which is what a track restart leaves behind; or it shows the address in
+//!   hex while the reports up to the track's last update have named a callsign and not changed it.
+//!   A silence of [`NAME_SILENCE_NS`] ends what an address had named.
 //!   A block hidden by the declutter is drifted when its own leader line is still on the frame, the
 //!   one the traffic build recorded or the one the declutter drew for it.
 //!
 //! A block that shows no identity row (an altitude-only block) is checked for drift and position
 //! only. Nothing here changes a frame, a hash or a decision.
 use super::{text_at, text_row_bounds, tracker_last_update_ns, Surveillance};
+#[cfg(test)]
 use crate::input::{EventKind, NormalizedEvent, SourceKind};
 use oa_display::core::font::TextBounds;
 use oa_display::core::project::project;
@@ -39,7 +42,11 @@ use oa_display::core::traffic::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
+mod book;
 mod flash_split;
+pub use book::Book;
+#[cfg(test)]
+use book::{Report, RECENT_REPORTS};
 pub use flash_split::Altitude;
 use flash_split::{altitude_drawn, FlashSplit};
 
@@ -72,158 +79,8 @@ pub const LEADER_END_PX: i32 = 8;
 const DOUBT_FLAGS: u16 = T_COAST | T_UNCERTAIN | T_MOVE_UNCONFIRMED | T_IDENTITY_UNCONFIRMED;
 /// Upper edges of the distance buckets, pixels; the last bucket is everything beyond.
 pub const DISTANCE_EDGES_PX: [i32; 5] = [32, 60, 100, 170, 330];
-/// The source time and callsign of one report.
-type RecentReport = (i64, Option<[u8; 8]>);
-/// Reports kept per address for the callsign its track had taken.
-const RECENT_REPORTS: usize = 6;
 /// Examples kept per class.
 pub const EXAMPLES: usize = 5;
-
-/// The newest position report of one address.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Report {
-    source_ns: i64,
-    lat_e7: i32,
-    lon_e7: i32,
-    /// East and north velocity, mm/s, when the report carries one.
-    velocity: Option<(i32, i32)>,
-    callsign: Option<[u8; 8]>,
-    /// The report this one replaced: its source time and position.
-    prev: Option<(i64, i32, i32)>,
-    /// The source time of the address's newest report that carried a callsign.
-    call_ns: Option<i64>,
-    /// The report's own position noise, one sigma per axis, metres.
-    sigma_m: u32,
-}
-
-/// What the recorded reports say about every address so far.
-#[derive(Debug, Default)]
-pub struct Book {
-    newest: BTreeMap<u32, Report>,
-    /// The source time and callsign of each address's newest reports, oldest first, at most
-    /// [`RECENT_REPORTS`]: what the address had reported when its track last took a report.
-    recent: BTreeMap<u32, Vec<RecentReport>>,
-    /// Every callsign an address has reported.
-    history: BTreeMap<u32, BTreeSet<[u8; 8]>>,
-    /// Reports of one address too far from its previous report to be one aircraft (more than
-    /// [`IMPOSSIBLE_KT`] over a gap of up to a minute): the address, the receipt time of the
-    /// later report, its source time, the distance and the speed that implies.
-    jumps: Vec<(u32, i64, f64, f64)>,
-    jump_addresses: BTreeSet<u32>,
-    jump_total: u64,
-    /// Surveillance position reports taken, and those carrying a callsign.
-    reports: u64,
-    with_callsign: u64,
-}
-
-impl Book {
-    /// Takes one input event; only surveillance position reports count.
-    pub fn note(&mut self, event: &NormalizedEvent) {
-        let EventKind::Position {
-            latitude_e7,
-            longitude_e7,
-            east_mmps,
-            north_mmps,
-            track_callsign,
-            accuracy,
-            ..
-        } = event.kind
-        else {
-            return;
-        };
-        if event.source != SourceKind::Surveillance {
-            return;
-        }
-        let address = event.identity.aircraft_address;
-        self.reports += 1;
-        self.with_callsign += u64::from(track_callsign.is_some());
-        if let Some(callsign) = track_callsign {
-            self.history.entry(address).or_default().insert(callsign);
-        }
-        let report = Report {
-            source_ns: event.source_ns,
-            lat_e7: latitude_e7,
-            lon_e7: longitude_e7,
-            velocity: accuracy.has_velocity.then_some((east_mmps, north_mmps)),
-            callsign: track_callsign,
-            prev: None,
-            call_ns: track_callsign.map(|_| event.source_ns),
-            sigma_m: accuracy.pos_sigma_mm / 1000,
-        };
-        let recent = self.recent.entry(address).or_default();
-        match recent.iter_mut().find(|(ns, _)| *ns == event.source_ns) {
-            Some((_, callsign)) => *callsign = callsign.or(track_callsign),
-            None => {
-                recent.push((event.source_ns, track_callsign));
-                recent.sort_by_key(|&(ns, _)| ns);
-                if recent.len() > RECENT_REPORTS {
-                    recent.remove(0);
-                }
-            }
-        }
-        let held = self.newest.get(&address).copied();
-        if held.is_some_and(|held| held.source_ns > report.source_ns) {
-            return;
-        }
-        // Two reports of one instant are one fix: the callsign either carried is the address's.
-        let report = match held {
-            Some(held) if held.source_ns == report.source_ns => Report {
-                callsign: report.callsign.or(held.callsign),
-                call_ns: report.call_ns.or(held.call_ns),
-                ..report
-            },
-            Some(held) => Report {
-                call_ns: report.call_ns.or(held.call_ns),
-                ..report
-            },
-            None => report,
-        };
-        if let Some(held) = held {
-            self.note_jump(address, &held, &report, event.receipt_ns);
-        }
-        let prev = held.map(|h| (h.source_ns, h.lat_e7, h.lon_e7));
-        self.newest.insert(address, Report { prev, ..report });
-    }
-
-    fn note_jump(&mut self, address: u32, was: &Report, now: &Report, receipt_ns: i64) {
-        let dt_ns = now.source_ns - was.source_ns;
-        if dt_ns <= 0 || dt_ns > 60 * NS_PER_S {
-            return;
-        }
-        let (east, north) = offset_nm((was.lat_e7, was.lon_e7), (now.lat_e7, now.lon_e7));
-        let nm = oa_math::hypot(east, north);
-        let kt = nm / (dt_ns as f64 * 1e-9 / 3600.0);
-        if kt > IMPOSSIBLE_KT && nm >= IMPOSSIBLE_MIN_NM {
-            self.jump_addresses.insert(address);
-            if self.jumps.len() < EXAMPLES {
-                self.jumps.push((address, receipt_ns, nm, kt));
-            }
-            self.jump_total += 1;
-        }
-    }
-
-    /// Reports that put one address two places no aircraft could have flown between, and the
-    /// distinct addresses.
-    pub fn jump_counts(&self) -> (u64, usize) {
-        (self.jump_total, self.jump_addresses.len())
-    }
-
-    /// The callsign the newest report of `address` at or before `track_ns` carried (none when it
-    /// carried none); `None` when no report that old is kept.
-    fn callsign_at(&self, address: u32, track_ns: i64) -> Option<Option<[u8; 8]>> {
-        self.recent
-            .get(&address)?
-            .iter()
-            .rev()
-            .find(|&&(ns, _)| ns <= track_ns)
-            .map(|&(_, callsign)| callsign)
-    }
-
-    /// Addresses with a report.
-    pub fn addresses(&self) -> usize {
-        self.newest.len()
-    }
-}
 
 /// What each class of finding is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -244,7 +101,7 @@ pub enum Class {
     Swap,
     /// The block is detached from its symbol.
     Detached,
-    /// The block shows a callsign its address reported earlier but not in its newest report.
+    /// The block shows a callsign its address reported earlier but has since named another.
     Stale,
     /// The block lies farther from its symbol than the longest leader line allows.
     TooFar,
@@ -864,7 +721,7 @@ impl Audit {
             // The address in hex is right when no callsign was reported, or when two were heard at
             // one instant and the block shows the address because of it.
             if let (Some(callsign), false) = (own_newest.as_deref(), t.column_conflict) {
-                if callsign != own_hex {
+                if callsign != own_hex && !book.changed_at(t.address, t.track_ns) {
                     findings.push(Finding {
                         class: Class::NoCallsign,
                         address: t.address,
@@ -1435,30 +1292,44 @@ mod tests {
     }
 
     // The tracker holds the newest reports back a moment: a block that shows the callsign the
-    // address had reported when its track last took a report is current, one that shows a callsign
-    // the track had already moved past is stale.
+    // address had named when its track last took a report is current, one that shows a callsign
+    // the track had already moved past is stale. A report that names none moves nothing, and the
+    // address in hex is right while a changed name is not yet repeated.
     // REQ: OA-REG-085
     #[test]
     fn a_block_is_judged_by_the_report_its_track_last_took() {
-        let mut newer = report(410_000_000, -870_000_000, None);
+        let mut newer = report(410_000_000, -870_000_000, Some(b"UAL222\0\0"));
         newer.source_ns += 2 * NS_PER_S;
         let mut b = book(&[(1, newer)]);
         b.history.entry(1).or_default().insert(*b"UAL111\0\0");
-        b.recent
-            .insert(1, vec![(T0, Some(*b"UAL111\0\0")), (newer.source_ns, None)]);
-        let shows = |track_ns: i64, text: &str| {
+        b.recent.insert(
+            1,
+            vec![(T0, *b"UAL111\0\0"), (newer.source_ns, *b"UAL222\0\0")],
+        );
+        let shows = |b: &Book, track_ns: i64, text: &str| {
             let mut t = drawn(1, 410_000_000, -870_000_000, Some(text));
             t.track_ns = track_ns;
             t.column_callsign = *b"UAL111\0\0";
-            run(&[t], &[], &b)
+            run(&[t], &[], b)
         };
-        let before = T0;
         // The track has taken only the first report: UAL111 is right.
-        assert_eq!(counts(&shows(before, "UAL111")), vec![0; 11]);
-        // The track has taken the newer report, which carries no callsign: UAL111 is stale.
-        let stale = shows(before + 2 * NS_PER_S, "UAL111");
+        assert_eq!(counts(&shows(&b, T0 + NS_PER_S, "UAL111")), vec![0; 11]);
+        // The track has taken the newer name: UAL111 is stale.
+        let stale = shows(&b, T0 + 2 * NS_PER_S, "UAL111");
         assert_eq!(counts(&stale), vec![0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0]);
         assert!(stale.examples(Class::Stale)[0].text.contains("UAL111"));
+        // The change is not yet repeated: the address is right. Once it is, it is not.
+        let hex = |b: &Book, track_ns: i64| {
+            let mut t = drawn(1, 410_000_000, -870_000_000, Some("000001"));
+            t.track_ns = track_ns;
+            counts(&run(&[t], &[LEADER], b))[10]
+        };
+        assert_eq!(hex(&b, T0 + 2 * NS_PER_S), 0);
+        b.recent
+            .get_mut(&1)
+            .unwrap()
+            .push((T0 + 3 * NS_PER_S, *b"UAL222\0\0"));
+        assert_eq!(hex(&b, T0 + 3 * NS_PER_S), 1);
     }
 
     // A block more than the leader cap from its symbol is too far even with a leader line to it, and
@@ -1754,7 +1625,8 @@ mod tests {
         let held = b.newest.get(&7).unwrap();
         assert_eq!(
             (held.source_ns, held.lat_e7, held.callsign),
-            (30 * NS_PER_S, 3, None)
+            (30 * NS_PER_S, 3, Some(*b"AAA1    ")),
+            "the report without one leaves the name"
         );
         assert_eq!(b.history.get(&7).unwrap().len(), 2);
         assert_eq!(b.addresses(), 1);
@@ -1889,10 +1761,7 @@ mod tests {
         // Judged by what its track had taken: a callsign reported after the track's last update
         // does not count against the address.
         let mut late = Book::default();
-        late.recent.insert(
-            0xABCDEF,
-            vec![(T0 - 10 * NS_PER_S, None), (T0, Some(*b"UAL123  "))],
-        );
+        late.recent.insert(0xABCDEF, vec![(T0, *b"UAL123  ")]);
         late.newest.insert(
             0xABCDEF,
             report(410_000_000, -870_000_000, Some(b"UAL123  ")),
@@ -1944,42 +1813,40 @@ mod tests {
         // A late report of 7, older than its newest, while 8 has a newer one.
         b.note(&event(7, 20, None));
         b.note(&event(7, 15, Some(*b"BBB2    ")));
-        assert_eq!(at(&b, 7, 9), None, "no report that old is kept");
+        assert_eq!(at(&b, 7, 9), Some(None), "it had named nothing by then");
         assert_eq!(at(&b, 7, 10), Some(Some(*b"AAA1    ")));
         assert_eq!(at(&b, 7, 14), Some(Some(*b"AAA1    ")));
         assert_eq!(at(&b, 7, 15), Some(Some(*b"BBB2    ")));
-        assert_eq!(at(&b, 7, 19), Some(Some(*b"BBB2    ")));
-        assert_eq!(
-            at(&b, 7, 20),
-            Some(None),
-            "the report without one is the newest"
-        );
-        assert_eq!(at(&b, 7, 99), Some(None));
+        // The report of 20 names none and leaves the name.
+        assert_eq!(at(&b, 7, 99), Some(Some(*b"BBB2    ")));
         assert_eq!(b.newest.get(&7).unwrap().source_ns, 20 * NS_PER_S);
-        assert_eq!(b.newest.get(&7).unwrap().callsign, None);
         // A late report does not change what the newest one holds, the callsign time included.
+        assert_eq!(b.newest.get(&7).unwrap().callsign, Some(*b"AAA1    "));
         assert_eq!(b.newest.get(&7).unwrap().call_ns, Some(10 * NS_PER_S));
         assert_eq!(at(&b, 8, 60), Some(Some(*b"ZZZ9    ")));
-        assert_eq!(at(&b, 8, 49), None);
+        assert_eq!(at(&b, 8, 49), Some(None));
         assert_eq!(at(&b, 9, 60), None, "an address with no report");
         // Two reports at one instant are one: the callsign either carried is kept.
         b.note(&event(7, 30, None));
         b.note(&event(7, 30, Some(*b"CCC3    ")));
         assert_eq!(at(&b, 7, 30), Some(Some(*b"CCC3    ")));
         assert_eq!(b.newest.get(&7).unwrap().callsign, Some(*b"CCC3    "));
-        // Six are kept: the seventh ages the oldest out, and a late one older than all six is
-        // not kept at all.
+        // Six named are kept: the seventh ages the oldest out, and a late one older than all six
+        // is not kept at all.
         for second in 31..=34 {
-            b.note(&event(7, second, None));
+            b.note(&event(7, second, Some(*b"CCC3    ")));
         }
         assert_eq!(b.recent.get(&7).unwrap().len(), RECENT_REPORTS);
-        assert_eq!(at(&b, 7, 16), None);
-        assert_eq!(at(&b, 7, 20), Some(None));
+        assert_eq!(at(&b, 7, 14), Some(None));
         b.note(&event(7, 5, Some(*b"DDD4    ")));
         assert_eq!(b.recent.get(&7).unwrap().len(), RECENT_REPORTS);
-        assert_eq!(at(&b, 7, 5), None);
+        assert_eq!(at(&b, 7, 5), Some(None));
         assert!(b.history.get(&7).unwrap().contains(b"DDD4    "));
         assert_eq!(b.newest.get(&7).unwrap().source_ns, 34 * NS_PER_S);
+        // A silence that drops a track ends what the address had named.
+        b.note(&event(7, 95, None));
+        assert_eq!(b.newest.get(&7).unwrap().callsign, None);
+        assert_eq!(at(&b, 7, 95), None);
     }
 
     // Each half of the flash has its own counts, the aircraft in an alert apart from the others: the

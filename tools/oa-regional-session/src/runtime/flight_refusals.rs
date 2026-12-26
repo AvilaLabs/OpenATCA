@@ -164,6 +164,15 @@ pub(super) fn cutoff_notice(runtime: &mut RegionalRuntime, now_ns: i64) -> Optio
     runtime.flights_not_taken.notice(now_ns, full)
 }
 
+/// Whether a track holds a callsign or a flight is held: what the rules before 10 can have judged
+/// otherwise (OA-REG-136).
+pub(crate) fn regional_names_or_flights(runtime: &RegionalRuntime) -> bool {
+    crate::flight::flight_driver_len(&runtime.flights) > 0
+        || crate::surveillance::surveillance_held_callsigns(&runtime.surveillance)
+            .next()
+            .is_some()
+}
+
 /// Whether the session has shown the notice.
 pub(crate) fn regional_flights_not_taken_told(runtime: &RegionalRuntime) -> bool {
     runtime.flights_not_taken.told

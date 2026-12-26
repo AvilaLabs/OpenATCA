@@ -875,13 +875,13 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     (OA-REG-077) refuse a radar key, and the operated console has no radar option, so no run reaches them;
     giving the console radar is a separate row and must first make them take it.
   - **Callsign.** The callsign of an address-keyed track is that of the newest ADS-B report the fusion applied to it,
-    read after the advance that applied it, by the rules of a session without radar (OA-REG-085): a report without one,
-    or with another than the one held, leaves none until a report repeats it. Of several reports of a track in one
-    frame the newest is read, and of two of one time the one the fusion took, by its position; where the two say
-    different things from one position, neither is read. A plot says no callsign and takes none away. A track whose
+    read after the advance that applied it, by the rules of a session without radar (OA-REG-085): a report without one
+    leaves the one held, and one with another leaves none until a report repeats it. Of several reports of a track in one
+    frame the newest that names a callsign is read, and of two of one time the one the fusion took, by its position;
+    where the two name different callsigns from one position, neither is read. A plot says no callsign and takes none away. A track whose
     filter the fusion started again (a resynchronisation, or a move it could not have flown until that is confirmed) has
     no callsign from that frame until a report is applied to it, and the first that is applied gives it. In a frame that
-    applied more than the fusion's record of it holds (32,768) no callsign held stands. With no report the callsign is kept for the
+    applied more than the fusion's record of it holds (32,768) no callsign held stands. With no ADS-B report the callsign is kept for the
     time a track without one is (60 s), though the radars go on with the track. So a flight plan is matched to its
     aircraft, and a conflict or lost-track line names it, as they are without radar.
   - **Altitude.** The altitude, the reported rate and the assigned level left that are kept for an address-keyed track
@@ -2040,9 +2040,11 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Drift.** The block's text lies more than 32 px from the symbol centre and no leader line that starts inside
     the target's own symbol (the box of 9 px up and left of the centre and 10 px down and right) ends within 8 px of
     the text; a block nearer than that is drifted too when a leader line leaves its symbol and none ends at the
-    text; or the block shows a callsign its address reported earlier but not in its newest report, which is what a
-    track restart leaves behind; or it shows the address in hex while the reports its track had taken carry a
-    callsign (unless two callsigns were heard at one instant). A block farther than the leader cap and a block
+    text; or the block shows a callsign its address reported earlier but has since named another, which is what a
+    track restart leaves behind; or it shows the address in hex while the reports its track had taken have named a
+    callsign (unless two callsigns were heard at one instant, or the newest named is a change no report has
+    repeated). The callsign of an address's newest report, here and under Misassociation, is that of its newest
+    report that carried one; a silence of 60 s ends what it had named. A block farther than the leader cap and a block
     the declutter hid with a leader line still leaving its symbol, whoever drew the line, are drifted as well.
   - **Report.** Block-frames and distinct addresses per class, and the first five examples of each with the
     address, the second of the clip and the receipt time, how many drawn blocks lie in each distance band from their
@@ -2091,11 +2093,16 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     drawn for aircraft in an alert to the two counts above; the others are figures. The tags the audit reads on a block are the display's own list, every grade of `CA` included.
   - **Hidden block.** A block the declutter hides draws no leader line: its line is taken off the frame, the
     line a later pass of the frame drew for it included.
-  - **Callsign.** The scope's callsign table holds, for each displayed track, the callsign of the track's newest
-    report. A track whose newest report carried none, or whose callsign evidence is older than that report, has
-    none, so its block shows the address; a flight plan's callsign still replaces either. A report whose
-    callsign differs from the one held is a conflict and drops it; the new callsign is held once the next report
-    of the track repeats it, so the block shows the address until then. The table is counted in the memory report (`scope callsigns`). The table is kept
+  - **Callsign.** A track holds the callsign its reports last said, and the scope's callsign table holds it for
+    each displayed track. A report without a callsign says nothing of it: the one held stands while the track goes
+    on (an aircraft sends its callsign in a message of its own, and on recorded traffic about one report in four
+    carries it). It goes with a resynchronisation or a move the track could not have flown, with the track, and
+    when no report of the track has been read for the time a track without one is kept. A track that holds none
+    shows the address; a flight plan's callsign still replaces either. A report whose callsign differs from the
+    one held is a conflict and drops it; the new callsign is held once the next report with a callsign repeats it,
+    so the block shows the address until then. The same name is what the flight association (OA-FLT-083), route
+    conformance, level bust, the conflict probe, commands by callsign, the tags, the lost-track line and the
+    conflict alert's names read. The table is counted in the memory report (`scope callsigns`). The table is kept
     current as the evidence changes. A report counts as its track's newest when its source time is its own
     track's newest update (not the newest of all tracks, which other aircraft's reports can put ahead of it).
   - **Tests.** `surveillance/tag_audit.rs` (every class, the exact tolerances, the 32 px edge, the symbol box a
@@ -3407,7 +3414,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     of number 4 (OA-DIF-053): when the log holds a report of more than 672 items. For the `SUA` line of the strip of number 5
     (OA-DSP-202): when a frame of the session held a special use airspace alert. For the lists of number 6 (OA-DSP-203): when
     a frame held an alert marked as the position's. For the holds of number 8 (OA-FLT-087): when the strip told of one. For the flight
-    table notice of number 9 (OA-REG-146): when the strip gave it. Each change has a line of its own. A log
+    table notice of number 9 (OA-REG-146): when the strip gave it. For the held callsigns and the address-first join of
+    number 10 (OA-REG-085, OA-FLT-090): when at the log's end a track holds a callsign or a flight is held; a session
+    whose callsigns and flights had all gone by then gets no line. Each change has a line of its own. A log
     that names no rules is of an earlier number than 3.
   - **A resumed session.** Its new log is judged as it is written, under the present rules, and names them.
   - **Source.** Ours.
