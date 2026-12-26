@@ -24,7 +24,7 @@ permissions:
 jobs:
   node-model:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: TLA+ tools
@@ -36,6 +36,9 @@ jobs:
           sha256sum "$RUNNER_TEMP/tla2tools.jar"
           echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $RUNNER_TEMP/tla2tools.jar" | sha256sum -c -
       - name: Check the models
+        env:
+          TLC_WORKERS: auto
+          TLC_HEAP: 11g
         run: |
           set -euo pipefail
           export JAVA="$JAVA_HOME_21_X64/bin/java" TLA2TOOLS="$RUNNER_TEMP/tla2tools.jar"

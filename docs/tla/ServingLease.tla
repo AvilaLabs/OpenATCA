@@ -26,19 +26,21 @@
 (*                                                                        *)
 (* Past = TRUE: a person may once order an engine past the rule (Order),  *)
 (* when the other machine is off; one whose engine ended for good is one  *)
-(* that never comes back. The order writes a term above what that engine  *)
-(* knows, its own name and ALONE, and asks nobody. NoConfirmedLost may    *)
-(* fail by it and by nothing else: what the order leaves behind is taken  *)
-(* out of conf. After another start of its machine an engine is Gated: it *)
-(* asks nobody for the session and serves nothing until it has heard      *)
-(* enough. GateAll: every engine, and not only one whose record says that *)
-(* it serves ALONE. ByEngine: only an answer of the other engine with a   *)
-(* record counts, and a record there that names that one, at no lower     *)
-(* term, is taken. FALSE: an answer of either with no higher term counts. *)
-(* Yield: one that hears a newer record that says the other serves ALONE  *)
+(* that never comes back. The order writes its own name, ALONE and a term *)
+(* above any the other can have reached untold (MaxT + 1; in a program a  *)
+(* jump that no count of switches makes), and asks nobody. One term above *)
+(* what it has heard is not enough: the other may have gone up unheard.   *)
+(* NoConfirmedLost may fail by the order and by nothing else: what it     *)
+(* leaves behind is taken out of conf. After another start of its machine *)
+(* an engine is Gated: it asks only for its own term and serves nothing   *)
+(* until it has heard enough. GateAll: every engine, and not only one whose *)
+(* record says that it serves ALONE. ByEngine: only an answer of the other *)
+(* engine with a record counts, and a higher record there that names that *)
+(* one is taken. FALSE: an answer of either with no higher term counts.   *)
+(* Yield: one that hears a higher record that says the other serves ALONE *)
 (* takes it, and a voter takes a question that says ALONE with a higher   *)
-(* term although it holds the other ALONE. Not every newer record: one that *)
-(* serves ALONE may see one that names the other, whose yes was lost.     *)
+(* term although it holds the other ALONE. Not every higher record: one   *)
+(* that serves ALONE may see one that names the other, whose yes was lost. *)
 (* Mistake: the order is given while the other engine is cut off and not  *)
 (* off.                                                                   *)
 (*                                                                        *)
@@ -153,8 +155,9 @@ Init ==
   /\ stale = [e \in Eng |-> FALSE] /\ ord = 0 /\ both = 0
 
 \* Whether the record x of another says to e that the other serves ALONE since e's own.
-Newer(e, x) == /\ rec[e].h # "none" /\ x.h = Oth(e) /\ x.alone
-               /\ x.t > rec[e].t \/ (x.t = rec[e].t /\ ~rec[e].alone)
+Newer(e, x) == rec[e].h # "none" /\ x.h = Oth(e) /\ x.alone /\ x.t > rec[e].t
+\* The highest term asked for: an order's is above MaxT, and there is one raise above that.
+Top == IF ord = 0 THEN MaxT ELSE MaxT + 2
 \* Whether v says yes to e's term t.
 Yes(v, e, t, enrol, alone) ==
   \/ Yield /\ alone /\ rec[v].h = Oth(e) /\ rec[v].alone /\ rec[v].t < t
@@ -168,7 +171,7 @@ Yes(v, e, t, enrol, alone) ==
 Ask(e, v) ==
   /\ Reach(e,v) /\ ch[e][v].ph = "none" /\ rec[e].h = e /\ (rec[v].h = "none" => Serving(e))
   /\ Gated(e) => v = Oth(e)
-  /\ \E t \in rec[e].t..MaxT, want \in BOOLEAN :
+  /\ \E t \in rec[e].t..Top, want \in BOOLEAN :
       /\ Gated(e) => t = rec[e].t
       /\ Yield => ~Newer(e, rec[v])   \* it takes that record instead
       /\ (rec[e].alone => want)
@@ -188,7 +191,7 @@ Want(e, v) ==
   /\ Reach(e,v) /\ ch[e][v].ph = "none" /\ rec[e].h = Oth(e) /\ log[e] >= conf /\ ~Gated(e)
   /\ prom[e] = 0 \/ (v = Oth(e) /\ log[e] = log[Oth(e)])
   /\ Barred => ~rec[e].alone
-  /\ \E t \in (rec[e].t+1)..MaxT :
+  /\ \E t \in (rec[e].t+1)..Top :
       /\ Prompt => t = Max(rec[e].t, rec[v].t) + 1 /\ Yes(v, e, t, FALSE, FALSE)
       /\ ch' = [ch EXCEPT ![e][v] = [ph |-> "to", left |-> La, t |-> t, alone |-> FALSE, enrol |-> FALSE]]
   /\ UNCHANGED <<rec, lease, prom, up, link, faults, log, conf, dark, slow, run, on, bound, word, late>>
@@ -265,18 +268,17 @@ Learn(e, v) ==
 Clear(e, v) ==
   /\ Past /\ stale[e] /\ Reach(e,v) /\ (ByEngine => v = Oth(e))
   /\ IF ByEngine THEN rec[v].h # "none" ELSE rec[v].t <= rec[e].t
-  /\ IF ByEngine /\ rec[e].h # "none" /\ rec[v].h = Oth(e) /\ rec[v].t >= rec[e].t
+  /\ IF ByEngine /\ rec[e].h # "none" /\ rec[v].h = Oth(e) /\ rec[v].t > rec[e].t
      THEN rec' = [rec EXCEPT ![e] = rec[v]] /\ lease' = [lease EXCEPT ![e] = 0]
      ELSE UNCHANGED <<rec, lease>>
   /\ stale' = [stale EXCEPT ![e] = FALSE]
   /\ UNCHANGED <<prom, up, link, ch, faults, log, conf, dark, slow, run, on, bound, word, late, ord, both>>
 
-\* A person's order past the rule, at the machine of e. It knows the witness's term if it can ask it.
+\* A person's order past the rule, at the machine of e.
 Order(e) ==
   /\ Past /\ ord = 0 /\ up[e] /\ on[e] /\ ~Serving(e) /\ rec[e].h # "none"
   /\ IF Mistake THEN ~Reach(e, Oth(e)) ELSE ~up[Oth(e)]
-  /\ LET t == Max(rec[e].t, IF Reach(e,"w") THEN rec["w"].t ELSE 0) + 1
-     IN t <= MaxT /\ rec' = [rec EXCEPT ![e] = [t |-> t, h |-> e, alone |-> TRUE]]
+  /\ rec' = [rec EXCEPT ![e] = [t |-> MaxT + 1, h |-> e, alone |-> TRUE]]
   /\ lease' = [lease EXCEPT ![e] = 0] /\ stale' = [stale EXCEPT ![e] = FALSE]
   /\ ord' = IF log[e] < conf THEN 2 ELSE 1
   /\ conf' = IF log[e] < conf THEN log[e] ELSE conf
@@ -284,7 +286,7 @@ Order(e) ==
 
 \* An ordered switch.
 Hand(e) ==
-  /\ Serving(e) /\ Reach(e, Oth(e)) /\ rec[e].t < MaxT /\ log[Oth(e)] = log[e] /\ rec[Oth(e)].h = e
+  /\ Serving(e) /\ Reach(e, Oth(e)) /\ rec[e].t < Top /\ log[Oth(e)] = log[e] /\ rec[Oth(e)].h = e
   /\ ch[Oth(e)][e].ph = "none" /\ ~Prompt
   /\ rec' = [rec EXCEPT ![e] = [t |-> rec[e].t + 1, h |-> Oth(e), alone |-> FALSE]]
   /\ lease' = [lease EXCEPT ![e] = 0] /\ prom' = [prom EXCEPT ![e] = Lv]

@@ -197,19 +197,6 @@ done
 # Who serves of two engines, with a witness on a third machine (OA-REG-143): never two, and no confirmed entry lost;
 # each rule switched off fails, and a takeover and ALONE are reached.
 run ServingLease "$spec/ServingLease.cfg" pass ServingLease
-if [ "${1:-}" = full ]; then
-  parts
-  for name in ServingLease_TwoFaults ServingLease_TwoFaultsEntry; do
-    for pair in $pairs; do
-      part "$spec/$name.cfg" "$pair" "$spec/$name-$pair.cfg"
-      run "$name-$pair" "$spec/$name-$pair.cfg" pass ServingLease
-    done
-  done
-  run ServingLease_AnyDelay "$spec/ServingLease_AnyDelay.cfg" pass ServingLease
-fi
-run ServingLease_Begin "$spec/ServingLease_Begin.cfg" pass ServingLease
-sed "s/^INVARIANTS.*/INVARIANTS NeverTakesOver/" "$spec/ServingLease_Begin.cfg" > "$spec/lease-begin.cfg"
-run lease-reach-begun-NeverTakesOver "$spec/lease-begin.cfg" NeverTakesOver ServingLease
 # One order past the rule (OA-REG-144): never two, and nothing confirmed lost but by the order itself; a machine
 # that starts again waits for the other engine, and a mistaken order ends once the two can talk.
 run ServingLease_Past "$spec/ServingLease_Past.cfg" pass ServingLease
@@ -223,14 +210,27 @@ for reach in NeverOrdered NeverLostByOrder; do
   sed "s/^INVARIANTS.*/INVARIANTS $reach/" "$spec/ServingLease_Past.cfg" > "$spec/past-$reach.cfg"
   run "past-reach-$reach" "$spec/past-$reach.cfg" "$reach" ServingLease
 done
+if [ "${1:-}" = full ]; then
+  parts
+  for name in ServingLease_TwoFaults ServingLease_TwoFaultsEntry; do
+    for pair in $pairs; do
+      part "$spec/$name.cfg" "$pair" "$spec/$name-$pair.cfg"
+      run "$name-$pair" "$spec/$name-$pair.cfg" pass ServingLease
+    done
+  done
+  run ServingLease_AnyDelay "$spec/ServingLease_AnyDelay.cfg" pass ServingLease
+fi
+run ServingLease_Begin "$spec/ServingLease_Begin.cfg" pass ServingLease
+sed "s/^INVARIANTS.*/INVARIANTS NeverTakesOver/" "$spec/ServingLease_Begin.cfg" > "$spec/lease-begin.cfg"
+run lease-reach-begun-NeverTakesOver "$spec/lease-begin.cfg" NeverTakesOver ServingLease
 run ServingLease_WeakTicket "$spec/ServingLease_WeakTicket.cfg" OneServes ServingLease
 run ServingLease_WeakMargin "$spec/ServingLease_WeakMargin.cfg" OneServes ServingLease
 run ServingLease_WeakAlone "$spec/ServingLease_WeakAlone.cfg" OneServes ServingLease
 run ServingLease_WeakStart "$spec/ServingLease_WeakStart.cfg" OneServes ServingLease
 run ServingLease_WeakRun "$spec/ServingLease_WeakRun.cfg" OneServes ServingLease
 run ServingLease_WeakBlank "$spec/ServingLease_WeakBlank.cfg" OneServes ServingLease
-run ServingLease_PastThree "$spec/ServingLease_PastThree.cfg" pass ServingLease
 run ServingLease_WeakEntry "$spec/ServingLease_WeakEntry.cfg" NoConfirmedLost ServingLease
+run ServingLease_PastThree "$spec/ServingLease_PastThree.cfg" pass ServingLease
 for reach in NeverTakesOver NeverAlone AloneNeverBehind; do
   sed "s/^INVARIANTS.*/INVARIANTS $reach/" "$spec/ServingLease.cfg" > "$spec/lease-$reach.cfg"
   run "lease-reach-$reach" "$spec/lease-$reach.cfg" "$reach" ServingLease
