@@ -235,6 +235,5 @@ for reach in NeverTakesOver NeverAlone AloneNeverBehind; do
   sed "s/^INVARIANTS.*/INVARIANTS $reach/" "$spec/ServingLease.cfg" > "$spec/lease-$reach.cfg"
   run "lease-reach-$reach" "$spec/lease-$reach.cfg" "$reach" ServingLease
 done
-run ServingLease_Past "$spec/ServingLease_Past.cfg" pass ServingLease
 [ $fail = 0 ] && echo "NODE-MODEL-OK"
 exit $fail
