@@ -867,12 +867,13 @@ fn a_unit_that_took_control_before_the_sample_is_its_own_class() {
     ] {
         let mut report = Report::default();
         compare_flight_data(&rows, &table, &mut report);
-        let unit = report
+        let classed = report
             .figures
             .iter()
-            .find(|f| f.output.starts_with("flight data: controlling unit"))
-            .expect("the unit figure");
-        assert_eq!(unit.classes.get(&class), Some(&1));
+            .filter(|f| f.output.starts_with("flight data: controlling unit"))
+            .map(|f| f.classes.get(&class).copied())
+            .collect::<Vec<_>>();
+        assert_eq!(classed, [Some(1)]);
     }
 }
 
