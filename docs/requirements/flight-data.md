@@ -915,7 +915,7 @@ wording therefore stay ours, and a source found in one of those documents replac
     no conflict alert is lost (OA-FLT-083).
   - **The interface.** The join by address is given only for the plan the engine draws on the track. A plan that states
     the track's address and is not that one is given as unconfirmed (`JOIN_ADDRESS_UNCONFIRMED`), with the key; the
-    alert position takes it as doubt only when the aircraft has no other plan.
+    alert position counts it only when the aircraft has no other plan, and then as it does an address join.
   - **Limits.** A proposed plan with no assigned code, or with a code that is not discrete, is drawn on no aircraft
     until the feed calls it active.
   - **Tests.** `plan_join_tests.rs`, `runtime/transaction_tests/beacon_join_tests.rs`, `alert_position.rs`.
