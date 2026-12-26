@@ -48,6 +48,8 @@ pub const SAMPLE_S: i64 = 60;
 /// A track of ours is found in the reference when it has a record of its address this near in
 /// time, or a record with no address inside the gate this near in time.
 pub const FIND_S: i64 = 30;
+/// ERAM naming STARS's holder this near a sample is the same change of hands seen at two times.
+const UNIT_NEAR_MS: i64 = 60_000;
 
 /// The closed list of explanations. About the input data and the known limits of the session,
 /// never about its results (FRESH_DAY.md, "Differences that are not differences").
@@ -79,6 +81,10 @@ pub enum Class {
     OfferTaken,
     DoneInLag,
     ControlTakenInLag,
+    NoUnitPublished,
+    UnitChangeNear,
+    EramKeepsCentre,
+    EramNamesTerminal,
     Unexplained,
 }
 
@@ -132,6 +138,16 @@ impl Class {
             }
             Class::ControlTakenInLag => {
                 "the unit we show took control before the record was read, 5 s after the message"
+            }
+            Class::NoUnitPublished => "ERAM has named no controlling unit for the flight",
+            Class::UnitChangeNear => {
+                "ERAM names the holder STARS shows within 60 s before or after the sample"
+            }
+            Class::EramKeepsCentre => {
+                "ERAM names a centre, which we show, while a terminal position holds the track"
+            }
+            Class::EramNamesTerminal => {
+                "ERAM names a terminal unit, which we show, while STARS has the centre holding"
             }
             Class::Unexplained => "unexplained",
         }
@@ -1521,6 +1537,8 @@ struct StarsFlights<'a> {
     own_calls: HashSet<String>,
     own_gufis: HashSet<u128>,
     gufi_of: &'a HashMap<u64, u128>,
+    /// The controlling units this centre's copy of each flight named, by the time received.
+    units: HashMap<u128, Vec<(i64, String)>>,
 }
 
 /// The flights found for one STARS record, the class a failure to find one takes, and whether the
@@ -1537,7 +1555,17 @@ impl<'a> StarsFlights<'a> {
         for l in ours.iter() {
             by_call.entry(l.callsign.clone()).or_default().push(l);
         }
+        let mut units: HashMap<u128, Vec<(i64, String)>> = HashMap::new();
+        for r in sfdps.iter().filter(|r| r.centre == own) {
+            if let Some(unit) = r.controlling {
+                units
+                    .entry(r.gufi)
+                    .or_default()
+                    .push((r.recv_ms, unit_sector(&unit)));
+            }
+        }
         Self {
+            units,
             ours,
             by_call,
             sfdps_calls: sfdps.iter().map(|r| callsign(&r.callsign)).collect(),
@@ -1553,6 +1581,37 @@ impl<'a> StarsFlights<'a> {
                 .collect(),
             gufi_of,
         }
+    }
+
+    /// Why our owner of the flights and STARS's holder (the centre or not) differ, by what ERAM
+    /// published: unexplained when we show another unit than the one it last named.
+    fn holder_class(&self, flights: &[&Ours], centre: bool, t_ms: i64) -> Class {
+        let held = |unit: &str| unit.starts_with('Z');
+        let mut class = Class::NoUnitPublished;
+        for f in flights {
+            let Some(units) = self.units.get(&f.gufi) else {
+                continue;
+            };
+            let at = units.partition_point(|u| u.0 <= t_ms);
+            let near = units
+                .iter()
+                .any(|u| (u.0 - t_ms).abs() <= UNIT_NEAR_MS && held(&u.1) == centre);
+            if near {
+                return Class::UnitChangeNear;
+            }
+            let Some(named) = at.checked_sub(1).and_then(|i| units.get(i)) else {
+                continue;
+            };
+            if named.1 != f.owner {
+                return Class::Unexplained;
+            }
+            class = if held(&f.owner) {
+                Class::EramKeepsCentre
+            } else {
+                Class::EramNamesTerminal
+            };
+        }
+        class
     }
 
     fn find(&self, s: &Stars, acid: &str) -> Found<'_> {
@@ -1677,7 +1736,7 @@ pub fn compare_with_stars(
                 nonzero_alt += 1;
             }
         }
-        stars_owner(&mut own, s, &found, &name, report);
+        stars_owner(&mut own, s, (&lookup, &found), &name, report);
     }
     join.other
         .push(("plans found by the SFDPS GUFI they carry", via_gufi));
@@ -1774,7 +1833,13 @@ fn stars_altitude(
     });
 }
 
-fn stars_owner(own: &mut Figure, s: &Stars, found: &Found<'_>, name: &str, report: &mut Report) {
+fn stars_owner(
+    own: &mut Figure,
+    s: &Stars,
+    (all, found): (&StarsFlights<'_>, &Found<'_>),
+    name: &str,
+    report: &mut Report,
+) {
     if s.cps == [0; 4] || found.flights.is_empty() {
         return;
     }
@@ -1790,10 +1855,11 @@ fn stars_owner(own: &mut Figure, s: &Stars, found: &Found<'_>, name: &str, repor
         own.agree += 1;
         return;
     }
-    own.differ(Class::Unexplained);
+    let class = all.holder_class(&found.flights, centre, s.track.time_ms);
+    own.differ(class);
     report.list(Difference {
         output: own.output,
-        class: Class::Unexplained,
+        class,
         time_ms: s.track.time_ms,
         key: name.to_string(),
         detail: format!(

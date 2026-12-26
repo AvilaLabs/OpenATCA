@@ -875,3 +875,60 @@ fn a_unit_that_took_control_before_the_sample_is_its_own_class() {
         assert_eq!(unit.classes.get(&class), Some(&1));
     }
 }
+
+// Derivation: STARS shows a terminal position holding the track at 100 s and 200 s. ERAM named
+// ZJX 12 at 1 s and names a terminal unit at 230 s, so the first sample finds us showing what ERAM
+// named and the second is inside a minute of the change. We show another unit than ERAM's for the
+// second flight, and ERAM names none for the third.
+// REQ: OA-MEAS-008
+#[test]
+fn an_ownership_difference_is_classed_by_what_eram_had_published() {
+    let lines = vec![
+        ours_line(1_000, 1, 0, "ZJX/12", 0),
+        ours_line(1_000, 2, 0, "ZJX/99", 0),
+        ours_line(1_000, 3, 0, "ZJX/12", 0),
+    ];
+    let named = |t, gufi, unit: &[u8; 3], sector: &[u8; 2]| {
+        let mut m = eram(t, gufi);
+        m.controlling = Some(unit8(unit, sector));
+        m
+    };
+    let rows = [
+        named(1_000, 1, b"ZJX", b"12"),
+        named(230_000, 1, b"F11", b"1A"),
+        named(1_000, 2, b"ZJX", b"12"),
+    ];
+    let mut gufi_of = HashMap::new();
+    let mut stars = Vec::new();
+    for (gufi, key, t_s) in [
+        (1u128, "a", 100),
+        (1, "a", 200),
+        (2, "b", 100),
+        (3, "c", 100),
+    ] {
+        gufi_of.insert(text_key(key.as_bytes()), gufi);
+        stars.push(Stars {
+            track: rec(t_s, 300_000_000, -800_000_000, Some(0xabc001), false),
+            acid: *b"TST1\0\0\0\0",
+            assigned_ft: None,
+            assigned_beacon: None,
+            coast: None,
+            coasting: false,
+            placeholder: false,
+            gufi_key: Some(text_key(key.as_bytes())),
+            cps: *b"1A\0\0",
+            ocr: 0,
+        });
+    }
+    let mut report = Report::default();
+    compare_with_stars(&stars, &rows, &gufi_of, &Table::new(lines), &mut report);
+    let own = &report.figures[2];
+    for class in [
+        Class::EramKeepsCentre,
+        Class::UnitChangeNear,
+        Class::Unexplained,
+        Class::NoUnitPublished,
+    ] {
+        assert_eq!(own.classes.get(&class), Some(&1), "{class:?}");
+    }
+}
