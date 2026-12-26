@@ -1286,6 +1286,17 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **What is sent.** The log with its numbered files, the evidence beside each and the entry audit chain, which only grow and are sent from the byte the
     copy has; the end marks `.durable`, `.stopped`, `.successor` and `.panic` and the weather files, which are made whole and get their names by a rename.
     Nothing else is sent; a file of neither kind is said once. A file on the wire is named by its name alone, never a path.
+  - **What a copy begins with.** To a copy with no file of the log the sender gives the newest complete state of the log (OA-REG-156), the list of the
+    files before that state's file (`<log>.before`: the sender's own list, with its own files up to there added) and then the log's files from
+    that number on, with their evidence; the chain whole and the weather files as ever. With no state yet the copy begins at the first file. A log
+    that began from a state is found by its list, and begins at the state it began from until it has a newer one; until a state of it can be read
+    the sender says so and tries again. The state and the list are whole and on the copy's disk before the first file of the log has its name, so
+    a standby finds either no log or one it can begin from.
+  - **The count.** The two numbers are places in the sender's log (OA-REG-157). With the first file the sender says how many bytes its own files
+    before it have, the keeper keeps that with its `.copy` mark, and counts them as had once it has a file of the log.
+  - **Later states** are sent as they are made, one piece when no byte of the log waits, so that a standby started again on the copy begins near
+    the end. A state cut off by the link is sent again from its start, and has no name until it is whole. A state made while another is on its
+    way is passed over, and none is sent once the engine is gone.
   - **Order.** A mark comes only after every byte that was in the growing files when it was seen; the chain and the weather files come before the bytes of
     the log that name them. The header of a numbered file comes before the record of the file before it that says the log goes on (OA-REG-076),
     and its records only after all of that file.
@@ -1301,12 +1312,15 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     free and every byte written before that is on the keeper's disk, and then lets the lock go. A cut link, silence and the death of the sender or the
     keeper make no mark, so nobody takes over by any of them. With the mark made the keeper writes no byte more, and one started on a copy with it takes
     nothing and changes nothing; a keeper is refused a folder whose log is not a copy. A log with no `.copy` mark is followed as before.
-  - **Bounds.** A message's body is at most 66,048 bytes and a longer one is refused before it is read; a file made whole is at most 8 MiB; a keeper
+  - **Bounds.** A message's body is at most 66,048 bytes and a longer one is refused before it is read; a file made whole is at most 8 MiB and a state 256 MiB; a keeper
     takes one sender at a time.
   - **Limits.** A copy is not the live log until `.gone` is there, and a standby of it waits as long as the link is down, so the loss of the live machine
     or of its link gives no takeover: that is for the seats and the witness (OA-REG-144), by which a standby of a copy does not look at `.gone`. A standby on the live machine that holds the lock
     keeps the sender from finding it free. A weather file the live store removes stays in the copy. A file of the log is not made in the copy while it is
-    empty. The programs open no network port; bytes between machines are for the gateway of row w5-08.
+    empty. The files before the one a copy begins at are not sent, at the start or later: the whole record is then on the two machines' disks
+    together and not on each, and a reader that needs one of them says where it is (OA-REG-156). The list names folders of the sender's machine.
+    A piece of a state already in the link's buffers is ahead of the log bytes written after it. The quarantine chain is not sent, so a state
+    of a session that has recorded a release is refused by a standby of the copy. The programs open no network port; bytes between machines are for the gateway of row w5-08.
     A session has one standby: with one on each machine the sender can find the lock free in the moment before the local one takes it, and then both go
     on, which the witness is to prevent. A keeper started again after a failed sync does not know of it, and its copy is to be given up.
   - **Source.** Ours.
@@ -1555,8 +1569,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     successor and durable names stay beside the log's own first name, which may have no file.
   - **The folder of the engine before is part of the record** for as long as the record is kept: without it the log cannot be replayed from
     its start.
-  - **Open, two machines.** The log link (OA-REG-151) copies a log's own files. Whether it also carries a `.before` and what it names is not
-    decided, and nothing is built for it.
+  - **Two machines.** A copy made by the log link begins at a state, with a `.before` of its own (OA-REG-151).
   - **Kept.** The engine deletes no state and no log file, so a day of a session stays on its disk whole. At the
     synthetic load a day is 288 states of 17 MB at 7,000 aircraft and 24 MB at 10,000 (5 GB and 7 GB), beside a log
     of about 29 GB and 41 GB.
@@ -1593,8 +1606,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     with `NO_CONFIRMATION` on the error stream. A program with the option says at its end how many frames waited and how long, in the middle and
     at the 99th of 100. Without the option nothing changes.
   - A session never asked for its `OtherCopy` behaves as before, byte for byte.
-  - **Limits.** A supervisor gives no engine the option (row w5-04). A log begun from a state (OA-REG-156) lacks the files before it, and the
-    keeper takes no copy of it: a standby on another machine has no state files and follows from the first record. An alert that begins in a held frame is late by the wait, under 250 ms at the 99th of 100 over 20 ms each way, as tested with a
+  - **Limits.** A supervisor gives no engine the option (row w5-04). An alert that begins in a held frame is late by the wait, under 250 ms at the 99th of 100 over 20 ms each way, as tested with a
     thread for the link. Entries that a restart or a takeover finds recorded take effect without the wait, the engine then being alone.
   - **Source.** Ours.
   - **Hazard.** HZ-DISPLAY-004.

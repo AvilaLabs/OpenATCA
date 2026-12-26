@@ -24,7 +24,7 @@ use oa_regional_session::operator::ENTRY_AUDIT_FILE;
 use oa_regional_session::runtime::{regional_adaptation_sha256, RegionalRuntime};
 use oa_regional_session::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
 use oa_regional_session::scale_run::{centre_for, new_runtime, profile_for};
-use oa_regional_session::standby::{stand_by, Own};
+use oa_regional_session::standby::{stand_by, stand_by_from_state, Own};
 use oa_regional_session::weather::store_of;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
@@ -445,7 +445,19 @@ fn the_names_sent_are_the_session_s_own() {
         gone_path(log),
         PathBuf::from(format!("{LOG}{}", names::GONE))
     );
-    for other in ["", "live.oalog.1", "live.oalog.000000", "live.oalog.gone"] {
+    assert_eq!(
+        Name::of(LOG, "live.oalog.000002.state"),
+        Some(Name::State(2))
+    );
+    assert_eq!(Name::of(LOG, "live.oalog.before"), Some(Name::Before));
+    let no_first = "live.oalog.state";
+    for other in [
+        "",
+        "live.oalog.1",
+        "live.oalog.000000",
+        "live.oalog.gone",
+        no_first,
+    ] {
         assert_eq!(Name::of(LOG, other), None, "{other}");
     }
     for other in ["a/b.oalog", "..oalog", "a b.oalog", "a.log"] {
@@ -1029,4 +1041,268 @@ fn with_somebody_listening_the_sender_asks_after_the_bytes_it_sends() {
         "{:?}",
         start.elapsed()
     );
+}
+
+/// The name of the log a standby writes.
+const OWN: &str = "session.oalog";
+
+fn state_of(folder: &Path, number: u32) -> PathBuf {
+    let mut name = numbered(&folder.join(OWN), number).into_os_string();
+    name.push(".state");
+    PathBuf::from(name)
+}
+
+/// A session of four files, as a standby that followed it wrote it in `dir/own`, with the state each
+/// later file begins with. The engine that wrote it is gone.
+fn with_states(dir: &Fresh) -> PathBuf {
+    let mut live = Live::new(dir, 30, Some(16));
+    let (log, own) = (live.path.clone(), dir.at("own"));
+    let theirs = own.clone();
+    let following = std::thread::spawn(move || stand_by(runtime(), &log, &theirs, None));
+    let mut number = 1;
+    while number < 4 {
+        live.step();
+        while number < 4 && numbered(&live.path, number).exists() {
+            wait_for("its state", || state_of(&own, number).exists());
+            number += 1;
+        }
+    }
+    live.close();
+    following.join().unwrap().unwrap();
+    own
+}
+
+/// What a standby that begins from a state makes of the log in `folder`: the file it began at, the
+/// state at its last cutoff.
+fn read_from_a_state(folder: &Path, own: &Path) -> (u32, [u8; 32]) {
+    let fresh = || Ok(runtime());
+    let log = folder.join(OWN);
+    let followed = stand_by_from_state(runtime(), &fresh, &log, own, None, None).unwrap();
+    let from = followed.from.expect("it began from a state").0;
+    (from, followed.last_state.unwrap())
+}
+
+/// The bytes of the files from `first` on of the log in `folder`.
+fn total_from(folder: &Path, first: u32) -> u64 {
+    (first..)
+        .map(|n| numbered(&folder.join(OWN), n))
+        .take_while(|file| file.exists())
+        .map(|file| length(&file))
+        .sum()
+}
+
+/// The lock of the log in `folder`, held as an engine that runs holds it.
+fn held(folder: &Path) -> std::fs::File {
+    let file = std::fs::File::create(lock_path(&folder.join(OWN))).unwrap();
+    file.lock().unwrap();
+    file
+}
+
+fn send_from(folder: &Path, dir: &Fresh, socket: &str, chunk: usize) -> Sending {
+    let stop = Arc::new(AtomicBool::new(false));
+    let (folder, socket, theirs) = (folder.to_owned(), dir.at(socket), Arc::clone(&stop));
+    let pause = Duration::ZERO;
+    let options = send::Options { chunk, pause };
+    let thread = std::thread::spawn(move || send::send(&folder, &socket, options, &theirs));
+    Sending {
+        stop,
+        thread: Some(thread),
+    }
+}
+
+/// Waits until the sender on `socket` has said that the keeper has `bytes` of the log, on its disk.
+fn counted(dir: &Fresh, socket: &str, bytes: u64) {
+    let pair = [bytes.to_le_bytes(), bytes.to_le_bytes()].concat();
+    let file = dir.at(&format!("{socket}.pair"));
+    wait_for("the count", || {
+        std::fs::read(&file).is_ok_and(|held| held == pair)
+    });
+}
+
+// Derivation: the newest state left is that of file 2 of 0 to 3, so the copy begins there, and the
+// keeper counts the bytes of files 0 and 1 as had: its number is the place the session is at, which is
+// the length of all four. A keeper that did not keep it with its mark would count two files less after it
+// is started again.
+// REQ: OA-REG-151
+#[test]
+fn a_copy_begun_at_file_two_of_four_counts_as_the_session_does() {
+    let dir = Fresh::new("count");
+    let own = with_states(&dir);
+    std::fs::remove_file(state_of(&own, 3)).unwrap();
+    let _engine = held(&own);
+    let keeping = keeper(&dir);
+    let sending = send_from(&own, &dir, "keep.sock", 512);
+    let all = total_from(&own, 0);
+    counted(&dir, "keep.sock", all);
+    let copy = dir.at("copy");
+    assert!(!copy.join(OWN).exists() && !numbered(&copy.join(OWN), 1).exists());
+    assert!(numbered(&copy.join(OWN), 2).exists() && state_of(&copy, 2).exists());
+    drop((sending, keeping));
+    let _keeping = keeper(&dir);
+    let _sending = send_from(&own, &dir, "keep.sock", 512);
+    counted(&dir, "keep.sock", all);
+}
+
+// Derivation: a standby that began at file 1 wrote files 1 to 3 and lists file 0. Its copy begins at the
+// state of file 2, so its list names files 0 and 1 where they are, and it counts its own file 1: the
+// standby on the copy begins at file 2 and comes to the state a standby of the session does.
+// REQ: OA-REG-151, OA-REG-156
+#[test]
+fn a_log_begun_from_a_state_has_a_copy_that_a_standby_reads() {
+    let dir = Fresh::new("later");
+    let own = with_states(&dir);
+    for number in [2, 3] {
+        std::fs::rename(state_of(&own, number), dir.at(&format!("{number}.state"))).unwrap();
+    }
+    let written = dir.at("written");
+    let (from, end) = read_from_a_state(&own, &written);
+    assert_eq!(from, 1);
+    assert!(!written.join(OWN).exists(), "it wrote no first file");
+    // Its folder without a state: the thread that writes them may still be at one.
+    let second = dir.at("second");
+    std::fs::create_dir(&second).unwrap();
+    for name in names_of(&written) {
+        if written.join(&name).is_file() && !name.contains(".state") {
+            std::fs::copy(written.join(&name), second.join(&name)).unwrap();
+        }
+    }
+    // With no state of its own yet, its copy begins with the one it began from.
+    {
+        let early = Fresh::new("later-early");
+        let _engine = held(&second);
+        let _keeper = keeper(&early);
+        let _sending = send_from(&second, &early, "keep.sock", 512);
+        counted(&early, "keep.sock", total_from(&second, 1));
+        let began = std::fs::read(state_of(&own, 1)).unwrap();
+        assert!(std::fs::read(state_of(&early.at("copy"), 1)).unwrap() == began);
+    }
+    std::fs::copy(dir.at("2.state"), state_of(&second, 2)).unwrap();
+    let engine = held(&second);
+    let _keeper = keeper(&dir);
+    let _sending = send_from(&second, &dir, "keep.sock", 512);
+    counted(&dir, "keep.sock", total_from(&second, 1));
+    let copy = dir.at("copy");
+    assert!(!numbered(&copy.join(OWN), 1).exists());
+    let list = std::fs::read_to_string(copy.join(format!("{OWN}.before"))).unwrap();
+    assert_eq!(list.lines().count(), 3, "{list}");
+    drop(engine);
+    wait_for("the copy whole", || gone_path(&copy.join(OWN)).exists());
+    assert_eq!(read_from_a_state(&copy, &dir.at("third")), (2, end));
+}
+
+/// A relay of whole messages that ends the link half way through the next message of each kind asked
+/// for, in turn, and then waits for the test.
+fn cuts_at(
+    dir: &Fresh,
+    kinds: Vec<fn(&Message) -> bool>,
+) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    let listener = UnixListener::bind(dir.at("relay.sock")).unwrap();
+    let to = dir.at("keep.sock");
+    let ((cut, was_cut), (go, gone_on)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
+    std::thread::spawn(move || {
+        let mut kinds = kinds.into_iter().peekable();
+        for from in listener.incoming() {
+            let mut from = from.unwrap();
+            let Ok(mut keeper) = UnixStream::connect(&to) else {
+                continue;
+            };
+            let (mut back_from, mut back_to) =
+                (keeper.try_clone().unwrap(), from.try_clone().unwrap());
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut back_from, &mut back_to);
+                let _ = back_to.shutdown(Shutdown::Both);
+            });
+            while let Ok(message) = Message::read(&mut from) {
+                let mut bytes = Vec::new();
+                message.send(&mut bytes).unwrap();
+                let here = kinds.peek().is_some_and(|kind| kind(&message));
+                let through = if here { bytes.len() / 2 } else { bytes.len() };
+                if keeper.write_all(&bytes[..through]).is_err() || here {
+                    if here {
+                        kinds.next();
+                        let _ = keeper.shutdown(Shutdown::Both);
+                        let _ = from.shutdown(Shutdown::Both);
+                        cut.send(()).unwrap();
+                        let _ = gone_on.recv();
+                    }
+                    break;
+                }
+            }
+            let _ = keeper.shutdown(Shutdown::Both);
+            let _ = from.shutdown(Shutdown::Both);
+        }
+    });
+    (was_cut, go)
+}
+
+/// Waits until the keeper has done with the connection before: it takes one at a time.
+fn done_with(dir: &Fresh) {
+    wait_for("the keeper to be free", || {
+        let mut stream = UnixStream::connect(dir.at("keep.sock")).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        // One it takes hears nothing until it says hello.
+        !matches!(Message::read(&mut stream), Ok(Message::Refused { .. }))
+    });
+}
+
+fn of_state(message: &Message) -> bool {
+    matches!(message, Message::Whole { name, offset, .. } if name.ends_with(".state") && *offset > 0)
+}
+
+// Derivation: the link ends half way through a piece of the state the copy begins with, then of the
+// list, then of the first bytes of its first file, and then of a later state. At each of the first three
+// the folder has no file of the log, so no standby can begin on half of it; at the fourth the later state
+// has no name. In the end the copy has both states, nothing half made, and a standby of it begins at the
+// later one.
+// REQ: OA-REG-151, OA-REG-156
+#[test]
+fn a_link_cut_in_the_state_the_list_the_first_file_and_a_later_state_leaves_a_copy_to_read() {
+    let dir = Fresh::new("moments");
+    let own = with_states(&dir);
+    std::fs::rename(state_of(&own, 3), dir.at("3.state")).unwrap();
+    let engine = held(&own);
+    let _keeper = keeper(&dir);
+    let (was_cut, go) = cuts_at(
+        &dir,
+        vec![
+            of_state,
+            |message| matches!(message, Message::Whole { name, .. } if name.ends_with(".before")),
+            |message| matches!(message, Message::Data { name, .. } if name.ends_with(".000002")),
+            |message| {
+                of_state(message)
+                    && matches!(message, Message::Whole { name, .. } if name.ends_with(".000003.state"))
+            },
+        ],
+    );
+    let _sending = send_from(&own, &dir, "relay.sock", 512);
+    let copy = dir.at("copy");
+    let log = |number| numbered(&copy.join(OWN), number);
+    for moment in ["the state", "the list", "the first file"] {
+        was_cut.recv_timeout(LIMIT).unwrap();
+        done_with(&dir);
+        assert!(!log(2).exists(), "cut in {moment}");
+        go.send(()).unwrap();
+    }
+    counted(&dir, "relay.sock", total_from(&own, 0));
+    std::fs::rename(dir.at("3.state"), state_of(&own, 3)).unwrap();
+    was_cut.recv_timeout(LIMIT).unwrap();
+    done_with(&dir);
+    assert!(!state_of(&copy, 3).exists(), "half a state has no name");
+    go.send(()).unwrap();
+    wait_for("the later state", || state_of(&copy, 3).exists());
+    for number in [2, 3] {
+        let sent = std::fs::read(state_of(&own, number)).unwrap();
+        assert!(
+            std::fs::read(state_of(&copy, number)).unwrap() == sent,
+            "{number}"
+        );
+    }
+    assert!(!names_of(&copy).iter().any(|name| name.ends_with(".part")));
+    drop(engine);
+    wait_for("the copy whole", || gone_path(&copy.join(OWN)).exists());
+    let direct = read_from_a_state(&own, &dir.at("direct"));
+    assert_eq!(read_from_a_state(&copy, &dir.at("copied")), direct);
+    assert_eq!(direct.0, 3);
 }

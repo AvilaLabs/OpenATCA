@@ -10,6 +10,8 @@ pub const CHUNK: usize = 64 * 1024;
 pub const MOST_BODY: usize = CHUNK + 512;
 /// The longest file that is made whole: more than a weather file can be.
 pub const MOST_WHOLE: u64 = 8 * 1024 * 1024;
+/// The longest state of a session, which is made whole under a bound of its own.
+pub const MOST_STATE: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Message {
@@ -45,6 +47,9 @@ pub enum Message {
     Pair { received: u64, synced: u64 },
     /// The keeper takes nothing more from this connection. With `again` the sender may try later.
     Refused { again: bool, why: String },
+    /// To a keeper that has no file of the log: the number of the first it will get, and the bytes the
+    /// sender's log had in its own files before that one, which count as had by the copy.
+    Begin { first: u32, before: u64 },
 }
 
 /// Why no message was had.
@@ -121,6 +126,11 @@ impl Message {
                 body.extend(why.bytes().take(CHUNK));
                 9
             }
+            Self::Begin { first, before } => {
+                body.extend(first.to_le_bytes());
+                body.extend(before.to_le_bytes());
+                10
+            }
         };
         (kind, body)
     }
@@ -176,6 +186,10 @@ impl Message {
             9 => Self::Refused {
                 again: *take(rest, 1)?.first()? == 1,
                 why: String::from_utf8_lossy(std::mem::take(rest)).into_owned(),
+            },
+            10 => Self::Begin {
+                first: u32::from_le_bytes(*take(rest, 4)?.first_chunk()?),
+                before: number(rest)?,
             },
             _ => return None,
         };

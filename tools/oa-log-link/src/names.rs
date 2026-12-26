@@ -17,6 +17,10 @@ pub const GONE: &str = ".gone";
 pub const WEATHER: &str = ".weather";
 /// The end of the name of an evidence file.
 const EVIDENCE: &str = ".evidence";
+/// The end of the name of the state a file of a log begins with (OA-REG-156).
+const STATE: &str = ".state";
+/// The end of the name of the list beside a log of the files before its own.
+pub const BEFORE: &str = ".before";
 /// The ends of the names of the end marks.
 pub const MARKS: [&str; 4] = [".durable", ".stopped", ".successor", ".panic"];
 /// The mark a standby of the copy makes itself when it goes on from it.
@@ -36,6 +40,10 @@ pub enum Name {
     Mark(&'static str),
     /// A weather file, by the digest its name is.
     Weather,
+    /// The state that the numbered file of the log begins with.
+    State(u32),
+    /// The list of the files before the first the copy has.
+    Before,
 }
 
 impl Name {
@@ -51,19 +59,24 @@ impl Name {
         if let Some(&mark) = MARKS.iter().find(|mark| **mark == rest) {
             return Some(Self::Mark(mark));
         }
-        let (file, evidence) = match rest.strip_suffix(EVIDENCE) {
-            Some(file) => (file, true),
-            None => (rest, false),
-        };
+        if rest == BEFORE {
+            return Some(Self::Before);
+        }
+        let (file, end) = [EVIDENCE, STATE]
+            .into_iter()
+            .find_map(|end| Some((rest.strip_suffix(end)?, end)))
+            .unwrap_or((rest, ""));
         let number = match file.strip_prefix('.') {
             None if file.is_empty() => 0,
             None => return None,
             Some(digits) => digits.parse().ok().filter(|n| *n > 0)?,
         };
-        let name = if evidence {
-            Self::Evidence(number)
-        } else {
-            Self::Log(number)
+        let name = match end {
+            EVIDENCE => Self::Evidence(number),
+            // The first file of a log begins with no state.
+            STATE if number == 0 => return None,
+            STATE => Self::State(number),
+            _ => Self::Log(number),
         };
         // One spelling for each file.
         (name.wire(log).as_deref() == Some(wire)).then_some(name)
@@ -80,6 +93,8 @@ impl Name {
             Self::Evidence(n) => Some(numbered(n) + EVIDENCE),
             Self::Chain => Some(CHAIN.to_owned()),
             Self::Mark(mark) => Some(format!("{log}{mark}")),
+            Self::State(n) => Some(numbered(n) + STATE),
+            Self::Before => Some(format!("{log}{BEFORE}")),
             Self::Weather => None,
         }
     }

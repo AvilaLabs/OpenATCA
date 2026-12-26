@@ -34,6 +34,10 @@ const LISTENERS: usize = 4;
 /// Names that are said to be not sent; more are not said.
 const SAID_MOST: usize = 256;
 
+#[path = "send_state.rs"]
+mod state;
+use state::{Begun, Going};
+
 /// How the bytes are sent. A test sends small messages, or slowly.
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
@@ -163,6 +167,13 @@ struct Session<'a> {
     first: bool,
     /// Bytes of the log or the chain have gone since the keeper was last asked.
     grew: bool,
+    /// Where the copy begins.
+    begun: Begun,
+    /// The state on the way, and the number of the newest the copy has.
+    state: Option<Going>,
+    state_sent: u32,
+    /// It has been said that the copy cannot begin yet.
+    waiting_said: bool,
 }
 
 /// The files that grow, with their lengths when looked at, in the order they are sent in.
@@ -198,11 +209,11 @@ impl Session<'_> {
         length.transpose().map_err(failed)
     }
 
-    fn snapshot(&mut self) -> Result<Snapshot, End> {
+    fn snapshot(&mut self, first: u32) -> Result<Snapshot, End> {
         let mut logs = Vec::new();
         // Each file before the next is looked for: a record that the log goes on, within the length
         // seen, was written after the next file had its number.
-        for number in 0.. {
+        for number in first.. {
             let wire = Name::Log(number).wire(self.log).unwrap_or_default();
             let Some(length) = self.length(&wire)? else {
                 break;
@@ -213,7 +224,7 @@ impl Session<'_> {
         let chain = self.length(names::CHAIN)?;
         let mut evidence = Vec::new();
         for number in 0..logs.len() {
-            let number = u32::try_from(number).unwrap_or(u32::MAX);
+            let number = u32::try_from(number).map_or(u32::MAX, |n| first.saturating_add(n));
             let wire = Name::Evidence(number).wire(self.log).unwrap_or_default();
             if let Some(length) = self.length(&wire)? {
                 evidence.push((wire, length));
@@ -300,12 +311,20 @@ impl Session<'_> {
         Ok(seen)
     }
 
-    /// Sends all there is now.
-    fn round(&mut self) -> Result<(), End> {
+    /// Sends all there is now, and of a state one piece after it. Whether to go on at once.
+    fn round(&mut self) -> Result<bool, End> {
+        let Begun::From(first) = self.begun else {
+            // What the first file of the log stands on goes before it.
+            self.weather()?;
+            if let Some(length) = self.length(names::CHAIN)? {
+                self.grow(names::CHAIN, length)?;
+            }
+            return self.begin_copy();
+        };
         // Both before the lengths, so that each comes after every byte written before it.
         let gone = engine_gone(&self.folder.join(format!("{}{}", self.log, names::LOCK)));
         let marks = self.seen_marks()?;
-        let now = self.snapshot()?;
+        let now = self.snapshot(first)?;
         let grew = |(wire, length): &(String, u64)| self.sent.get(wire) != Some(length);
         if std::mem::take(&mut self.first) || now.logs.iter().any(grew) {
             self.weather()?;
@@ -346,7 +365,11 @@ impl Session<'_> {
             self.say(&Message::Gone)?;
             self.told_gone = true;
         }
-        Ok(())
+        // A copy marked whole takes nothing more.
+        if self.told_gone {
+            return Ok(false);
+        }
+        self.later_state(first, now.logs.len())
     }
 
     /// What the keeper has, checked against the files here. Nothing is sent before all of it agrees.
@@ -356,6 +379,7 @@ impl Session<'_> {
                 Message::Ready => return Ok(()),
                 Message::Refused { again, why } => return Err(refused(again, why)),
                 Message::Have { name, length, tail } => match Name::of(self.log, &name) {
+                    Some(Name::State(number)) => self.state_sent = self.state_sent.max(number),
                     Some(Name::Weather) => {
                         self.weather.insert(name);
                     }
@@ -374,6 +398,12 @@ impl Session<'_> {
                             return Err(other());
                         }
                         self.sent.insert(name, length);
+                        if let Name::Log(number) = file {
+                            self.begun = match self.begun {
+                                Begun::From(first) => Begun::From(first.min(number)),
+                                _ => Begun::From(number),
+                            };
+                        }
                     }
                     _ => return Err(End::Never(format!("the keeper has {name:?}"))),
                 },
@@ -423,7 +453,13 @@ fn engine_gone(path: &Path) -> bool {
 fn log_of(folder: &Path, stop: &AtomicBool) -> Result<Option<String>, String> {
     while !stop.load(Ordering::Acquire) {
         let mut logs = names_in(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-        logs.retain(|name| names::is_log(name));
+        // A log that began from a state has no file under its own name: its list says it.
+        logs = (logs.iter())
+            .map(|name| name.strip_suffix(names::BEFORE).unwrap_or(name))
+            .filter(|name| names::is_log(name))
+            .map(str::to_owned)
+            .collect();
+        logs.dedup();
         if logs.len() > 1 {
             return Err(format!("{}: more than one log", folder.display()));
         }
@@ -440,7 +476,10 @@ fn say_unsent(folder: &Path, log: &str, said: &mut BTreeSet<String>) {
     let weather = format!("{log}{}", names::WEATHER);
     let beside = [format!("{log}{}", names::LOCK), weather.clone()];
     let mut names = names_in(folder).unwrap_or_default();
-    names.retain(|name| !beside.contains(name) && Name::of(log, name).is_none());
+    // A state or a list still being written has a name of its writer's.
+    names.retain(|name| {
+        !beside.contains(name) && Name::of(log, name).is_none() && !name.contains(".new-")
+    });
     for name in names_in(&folder.join(&weather)).unwrap_or_default() {
         if Name::of(log, &name) != Some(Name::Weather) {
             names.push(format!("{weather}/{name}"));
@@ -509,20 +548,25 @@ fn connected(
             say_unsent(session.folder, session.log, unsent);
             looked_at = Some(Instant::now());
         }
-        if let Err(end) = session.round() {
-            // A refusal that the keeper sent says more than the write that then failed.
-            let why = told.recv_timeout(AGAIN);
-            return Err(match why {
-                Ok(Err(refusal @ End::Never(_))) => refusal,
-                _ => end,
-            });
-        }
+        let at_once = match session.round() {
+            Ok(at_once) => at_once,
+            Err(end) => {
+                // A refusal that the keeper sent says more than the write that then failed.
+                let why = told.recv_timeout(AGAIN);
+                return Err(match why {
+                    Ok(Err(refusal @ End::Never(_))) => refusal,
+                    _ => end,
+                });
+            }
+        };
         // Whoever waits on the numbers has them as soon as the keeper does, not at the next quarter second.
         if std::mem::take(&mut session.grew) && !said.listeners.is_empty() {
             session.say(&Message::Ask)?;
             asked_at = Some(Instant::now());
         }
-        std::thread::sleep(POLL);
+        if !at_once {
+            std::thread::sleep(POLL);
+        }
     }
     Err(End::Stopped)
 }
@@ -566,6 +610,10 @@ pub fn send(
                     told_gone: false,
                     first: true,
                     grew: false,
+                    begun: Begun::No,
+                    state: None,
+                    state_sent: 0,
+                    waiting_said: false,
                 };
                 let ended = connected(&mut session, &mut said, &mut unsent, stop);
                 // The thread that reads ends with the link.

@@ -5,7 +5,7 @@
 //! succeed and the bytes not be there.
 
 use crate::names::{self, names_in, Name};
-use crate::wire::{Bad, Message, CHUNK, MOST_WHOLE};
+use crate::wire::{Bad, Message, CHUNK, MOST_STATE, MOST_WHOLE};
 use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
@@ -47,6 +47,9 @@ struct Files {
     named: bool,
     /// Why nothing more is taken: a sync has failed.
     lost: Option<String>,
+    /// The bytes of the log that the sender had in its own files before the first of the copy, which
+    /// count as had and on disk once the copy has a file of the log.
+    before: u64,
 }
 
 fn lock(files: &Mutex<Files>) -> MutexGuard<'_, Files> {
@@ -98,6 +101,8 @@ struct Kept {
     /// The lock of that log, until the sender says that the engine is gone. A copy marked whole
     /// is never locked or changed again.
     held: Option<File>,
+    /// The number of the first file of the log the copy gets.
+    first: u32,
     files: Arc<Mutex<Files>>,
     sync: ToDisk,
 }
@@ -114,11 +119,18 @@ impl Kept {
             dir: dir.to_owned(),
             log: None,
             held: None,
+            first: 0,
             files: Arc::default(),
             sync,
         };
-        let mut logs = names_in(dir).map_err(at)?;
-        logs.retain(|name| names::is_log(name));
+        // A copy that begins at a later file has no file under the log's own name: its mark says it.
+        let mut logs: Vec<String> = (names_in(dir).map_err(at)?.iter())
+            .map(|name| name.strip_suffix(names::COPY).unwrap_or(name))
+            .filter(|name| names::is_log(name))
+            .map(str::to_owned)
+            .collect();
+        logs.sort_unstable();
+        logs.dedup();
         match logs.as_slice() {
             [] => {}
             [log] if kept.beside(log, names::GONE).exists() => kept.log = Some(log.clone()),
@@ -135,9 +147,15 @@ impl Kept {
 
     /// Makes the empty mark `<log><end>`, whole and on the disk.
     fn mark(&self, log: &str, end: &str) -> Result<(), End> {
+        self.mark_with(log, end, "")
+    }
+
+    /// As `mark`, with `text` in it.
+    fn mark_with(&self, log: &str, end: &str, text: &str) -> Result<(), End> {
         let path = self.beside(log, end);
         oa_sealed::refuse(&path).map_err(End::no)?;
-        let file = File::create(part_of(&path)).map_err(End::disk)?;
+        let mut file = File::create(part_of(&path)).map_err(End::disk)?;
+        file.write_all(text.as_bytes()).map_err(End::disk)?;
         self.sync(&file)?;
         self.place(&path)
     }
@@ -193,7 +211,23 @@ impl Kept {
         held.try_lock().map_err(|_| {
             End::no("another program holds the lock of the copy: a standby has gone on from it")
         })?;
+        let mark = oa_sealed::read(self.beside(log, names::COPY))
+            .map_err(|e| End::no(format!("the mark of the copy: {e}")))?;
+        let mark =
+            String::from_utf8(mark).map_err(|_| End::no("the mark of the copy cannot be read"))?;
+        let said: Vec<&str> = mark.split_whitespace().collect();
+        let (first, before) = match said.as_slice() {
+            [] => (0, 0),
+            [first, before] => first
+                .parse()
+                .ok()
+                .zip(before.parse().ok())
+                .ok_or_else(|| End::no("the mark of the copy cannot be read"))?,
+            _ => return Err(End::no("the mark of the copy cannot be read")),
+        };
+        self.first = first;
         let mut files = lock(&self.files);
+        files.before = before;
         for wire in names_in(&self.dir).map_err(End::disk)? {
             let Some(name) = Name::of(log, &wire).filter(|name| name.grows()) else {
                 continue;
@@ -217,6 +251,25 @@ impl Kept {
         drop(files);
         self.held = Some(held);
         self.log = Some(log.to_owned());
+        Ok(())
+    }
+
+    /// Whether the copy has a file of the log.
+    fn has_log(&self) -> bool {
+        has_log(&lock(&self.files))
+    }
+
+    /// The sender says where the copy begins, before it sends a file of the log: kept with the mark of
+    /// the copy, so that a keeper started again counts as this one.
+    fn begin_at(&mut self, first: u32, before: u64) -> Result<(), End> {
+        self.takes()?;
+        if self.has_log() {
+            return Err(End::no("the copy has begun its log already"));
+        }
+        let log = self.log.clone().unwrap_or_default();
+        self.mark_with(&log, names::COPY, &format!("{first}\t{before}\n"))?;
+        self.first = first;
+        lock(&self.files).before = before;
         Ok(())
     }
 
@@ -246,6 +299,12 @@ impl Kept {
         let weather = self.dir.join(format!("{log}{}", names::WEATHER));
         for name in names_in(&weather).unwrap_or_default() {
             if Name::of(log, &name) == Some(Name::Weather) {
+                have.push((name, 0, [0; 32]));
+            }
+        }
+        // Its states, so that one is not sent again.
+        for name in names_in(&self.dir).map_err(End::disk)? {
+            if let Some(Name::State(_)) = Name::of(log, &name) {
                 have.push((name, 0, [0; 32]));
             }
         }
@@ -292,9 +351,13 @@ impl Kept {
             }
             return Ok(());
         }
-        if let Name::Log(number @ 1..) = name {
+        if let Some(number) = match name {
+            Name::Log(number) if number != self.first => Some(number),
+            _ => None,
+        } {
             let log = self.log.as_deref().unwrap_or_default();
-            let before = Name::Log(number - 1).wire(log).unwrap_or_default();
+            let before = number.checked_sub(1).and_then(|n| Name::Log(n).wire(log));
+            let before = before.unwrap_or_default();
             if !files.growing.contains_key(&before) {
                 return Err(End::no(format!("{wire} before {before}")));
             }
@@ -325,7 +388,14 @@ impl Kept {
     ) -> Result<(), End> {
         self.takes()?;
         let (name, path) = self.named(wire)?;
-        if name.grows() || total > MOST_WHOLE {
+        let most = match name {
+            Name::State(_) => MOST_STATE,
+            _ => MOST_WHOLE,
+        };
+        if name == Name::Before && self.has_log() {
+            return Err(End::no(format!("{wire} comes before the log")));
+        }
+        if name.grows() || total > most {
             return Err(End::no(format!(
                 "{wire}: a file of {total} bytes is not made whole"
             )));
@@ -397,6 +467,10 @@ pub(crate) fn tail_of(path: &Path, length: u64) -> io::Result<[u8; 32]> {
     Ok(oa_sha256::sha256(&bytes))
 }
 
+fn has_log(files: &Files) -> bool {
+    (files.growing.values()).any(|g| matches!(g.name, Name::Log(_)))
+}
+
 /// Syncs what has come, and gives the bytes of the log the copy has and those it has on its disk; why
 /// not, once a sync has failed.
 fn sync_round(dir: &Path, files: &Mutex<Files>, sync: ToDisk) -> Result<(u64, u64), String> {
@@ -425,9 +499,11 @@ fn sync_round(dir: &Path, files: &Mutex<Files>, sync: ToDisk) -> Result<(u64, u6
     Ok(of_the_log(&lock(files)))
 }
 
-/// The bytes of the log the copy has, and those of them it has on its disk.
+/// The bytes of the log the copy has, and those of them it has on its disk; the sender's own files before
+/// the first of the copy count in both once it has a file of the log.
 fn of_the_log(files: &Files) -> (u64, u64) {
-    let (mut received, mut synced) = (0u64, 0u64);
+    let before = if has_log(files) { files.before } else { 0 };
+    let (mut received, mut synced) = (before, before);
     for g in files.growing.values() {
         if matches!(g.name, Name::Log(_)) {
             received = received.saturating_add(g.length);
@@ -518,7 +594,8 @@ fn take(kept: &mut Kept, stream: &UnixStream) -> Result<(), End> {
             .spawn(move || answer(&dir, &files, sync, &asked, &to))
             .map_err(End::disk)?
     };
-    let mut part = None;
+    // A state comes in pieces between other files made whole.
+    let (mut part, mut state) = (None, None);
     let ended = loop {
         let done = match Message::read(&mut reader) {
             Err(bad) => Err(link(bad)),
@@ -532,7 +609,13 @@ fn take(kept: &mut Kept, stream: &UnixStream) -> Result<(), End> {
                 total,
                 offset,
                 bytes,
-            }) => kept.whole(&mut part, &name, total, offset, &bytes),
+            }) => {
+                let log = kept.log.as_deref().unwrap_or_default();
+                let of_state = matches!(Name::of(log, &name), Some(Name::State(_)));
+                let part = if of_state { &mut state } else { &mut part };
+                kept.whole(part, &name, total, offset, &bytes)
+            }
+            Ok(Message::Begin { first, before }) => kept.begin_at(first, before),
             Ok(Message::Gone) => kept.gone(),
             Ok(Message::Ask) => {
                 // The thread ends only with this connection.
