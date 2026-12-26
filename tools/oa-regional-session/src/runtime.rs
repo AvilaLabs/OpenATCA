@@ -35,7 +35,9 @@ use std::path::Path;
 
 use crate::stage_clock::{self, Stage};
 
+mod conformance;
 mod flight_refusals;
+use conformance::{conformance_levels, level_came_late};
 mod held;
 mod hold_entries;
 mod host_power;
@@ -457,25 +459,6 @@ fn traffic_detail_for_current_view(
 /// Exactly one flight claims the address and exactly one of its views was written.
 fn plan_found_alone(result: FlightViewResult) -> bool {
     result.claimants == 1 && result.views_written == 1
-}
-
-/// The assigned and interim altitudes the altitude conformance check judges a flight against, feet:
-/// each only as one level. A cleared or never-stated interim altitude leaves the assigned one as
-/// the reference; any other interim form (a block, VFR, at a fix) is authoritative but not one
-/// level, so nothing is judged. Either altitude marked in doubt (OA-FLT-045) leaves nothing sure to
-/// judge against, as it does in the predictor.
-fn conformance_levels(view: &SharedFlightView) -> (Option<i32>, Option<i32>) {
-    if view.in_doubt(oa_flight::DOUBT_ASSIGNED) || view.in_doubt(oa_flight::DOUBT_INTERIM) {
-        return (None, None);
-    }
-    let level = |altitude: &flight::SharedAltitude| {
-        (altitude.form == oa_flight::ALT_SIMPLE).then_some(altitude.a_ft)
-    };
-    match view.interim.form {
-        oa_flight::ALT_NONE | oa_flight::ALT_NIL => (level(&view.assigned), None),
-        oa_flight::ALT_SIMPLE => (level(&view.assigned), level(&view.interim)),
-        _ => (None, None),
-    }
 }
 
 /// The owner the scope may draw as sure: none when it was never stated or is marked in doubt.
@@ -1944,7 +1927,7 @@ fn record_live_end(
 /// receipt to 13.5 km, best lag 65 to 70 s), so the tracker's 60 s drop would never renew one. The
 /// margin over the largest lag is 20 s. How much of the lag is the FAA's and how much our
 /// recorder's is not known. Every other flight message keeps the tracker's drop time.
-const LIVE_MAX_AGE_NS: i64 = 90 * surveillance::SECOND_NS;
+pub(crate) const LIVE_MAX_AGE_NS: i64 = 90 * surveillance::SECOND_NS;
 
 /// The age limit of `event`'s source time for renewing its flight's lease.
 fn flight_lease_max_age_ns(
@@ -6556,6 +6539,7 @@ fn execute(
         };
         let route_on = surveillance::route_conform_enabled(&runtime.surveillance);
         let finish_mark = stage_clock::enter(Stage::FinishOther);
+        let late = |address| level_came_late(&current_flight_views, &corroborated_views, address);
         // The controls redraw below draws and digests the frame of record (it is run whenever
         // the scope is rendered), so the finish need not draw it first.
         surveillance::surveillance_defer_raster_to_controls(
@@ -6576,6 +6560,7 @@ fn execute(
                 route_source: route_on
                     .then_some(&mut route_source as &mut dyn crate::route_conform::RouteSource),
                 plan_joined: Some(&plan_joined),
+                level_from_feed: Some(&late),
             },
         );
         surveillance::surveillance_defer_published_draw(&mut runtime.surveillance, false);
@@ -8833,6 +8818,7 @@ mod transaction_tests {
     mod flight_doubt_tests;
     mod frame_buffer_runtime_tests;
     mod ground_report_tests;
+    mod level_bust_tests;
     mod measurement_age_tests;
     mod overflow_pixels;
     mod pointout_tag_tests;

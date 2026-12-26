@@ -17,11 +17,19 @@ pub(in crate::surveillance) fn level_bust_encode(
         let AltConformSlot {
             source_ns,
             mem,
+            reference_ft,
+            left_ns,
+            deviates,
             alert,
         } = slot;
         enc.u32(*address);
         enc.i64(*source_ns);
         alt_conform_mem_encode(mem, enc);
+        enc.bool(reference_ft.is_some());
+        enc.i32(reference_ft.unwrap_or(0));
+        enc.bool(left_ns.is_some());
+        enc.i64(left_ns.unwrap_or(0));
+        enc.bool(*deviates);
         enc.bool(*alert);
     }
     enc.usize(raised.len());
@@ -52,6 +60,15 @@ pub(in crate::surveillance) fn level_bust_decode(
         let slot = AltConformSlot {
             source_ns: dec.i64()?,
             mem: alt_conform_mem_decode(dec)?,
+            reference_ft: {
+                let (held, feet) = (dec.bool()?, dec.i32()?);
+                held.then_some(feet)
+            },
+            left_ns: {
+                let (held, at) = (dec.bool()?, dec.i64()?);
+                held.then_some(at)
+            },
+            deviates: dec.bool()?,
             alert: dec.bool()?,
         };
         let new = conform.insert(address, slot).is_none();

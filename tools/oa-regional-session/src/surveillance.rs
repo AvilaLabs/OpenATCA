@@ -55,7 +55,6 @@ use oa_track::{
     NONE_I32, NO_IDENT, NO_IDENT_NS, O_COAST, O_HAS_ALT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY,
     O_TICK, O_UNCERTAIN, O_VELOCITY_UNKNOWN,
 };
-use oa_track_core::alt_conform::{altitude_conform, AltConformMem};
 use std::collections::BTreeMap;
 
 pub(crate) mod alert_state;
@@ -63,6 +62,8 @@ use alert_state::clone_with_room;
 mod key_rename;
 pub use key_rename::KeyRename;
 mod fused_notes;
+mod level_bust;
+use level_bust::{altitude_deviation_marks, AltConformSlot};
 mod ground_records;
 mod publish;
 pub(crate) mod rest_state;
@@ -441,15 +442,6 @@ impl GroundRule {
     }
 }
 
-/// One track's altitude conformance: the memory, the newest measurement it has folded in (the
-/// decision runs once for each track update, not once a frame) and the alert it gave.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct AltConformSlot {
-    source_ns: i64,
-    mem: AltConformMem,
-    alert: bool,
-}
-
 impl SurveillanceProfile {
     /// What the drawing reads of the profile.
     pub fn scope(&self) -> ScopeProfile {
@@ -696,6 +688,8 @@ pub struct Surveillance {
     /// The frame on which each raised level bust alert was first raised, by address: the order of
     /// the strip's `ALT` line (longest raised first). Only raised alerts have an entry.
     alt_raised: BTreeMap<u32, u64>,
+    /// The newest source time of any flight message heard (OA-FLT-091).
+    flight_heard_ns: i64,
     /// The ground rule's state: the column and the level bust counts (OA-CA-079).
     ground: GroundRule,
     /// The aircraft named on the strip's `ALT` line this frame, in its order (OA-DSP-118).
@@ -1474,6 +1468,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         scope_callsigns: source.scope_callsigns.clone(),
         alt_conform: source.alt_conform.clone(),
         alt_raised: source.alt_raised.clone(),
+        flight_heard_ns: source.flight_heard_ns,
         ground: source.ground.copy()?,
         notice_alt: source.notice_alt.clone(),
         route_conform: source.route_conform.clone(),
@@ -1827,6 +1822,7 @@ struct ProductCycleContext<'a, 'policy, 'src> {
     /// Whether the flight table holds a plan for an address; `None` when the flight table was not
     /// told to the frame, and then no pair is left out as untracked (OA-CA-078).
     plan_joined: Option<&'a dyn Fn(u32) -> bool>,
+    level_from_feed: Option<&'a dyn Fn(u32) -> bool>,
     /// Aircraft the nets did not see this frame: told to both nets as rows lost before them.
     tracks_not_shown: u32,
 }
@@ -3012,6 +3008,7 @@ pub fn surveillance_new_with_profile_and_ca(
         scope_callsigns: Callsigns::default(),
         alt_conform: BTreeMap::new(),
         alt_raised: BTreeMap::new(),
+        flight_heard_ns: 0,
         ground: GroundRule::new(profile.max_tracks),
         notice_alt: Vec::new(),
         route_conform: None,
@@ -4933,6 +4930,9 @@ pub fn surveillance_event_backed(
         EventKind::EmergencyStatus { status } => apply_emergency_status(s, event, status),
         EventKind::Operator(_) => {}
         _ => {
+            if matches!(event.kind, EventKind::Flight(_)) {
+                s.flight_heard_ns = s.flight_heard_ns.max(event.source_ns);
+            }
             let index = source_index(event.source);
             *s.seen.get_mut(index).ok_or("source index")? = Some(event.receipt_ns);
             *s.down.get_mut(index).ok_or("source index")? = false;
@@ -5548,6 +5548,7 @@ pub(crate) fn surveillance_finish_with_plans(
         FrameSources {
             route_source: None,
             plan_joined: Some(plan_joined),
+            level_from_feed: None,
         },
     )
 }
@@ -5578,6 +5579,8 @@ pub(crate) fn surveillance_finish_with_visibility(
 pub(crate) struct FrameSources<'a, 'src> {
     pub(crate) route_source: Option<&'a mut (dyn crate::route_conform::RouteSource + 'src)>,
     pub(crate) plan_joined: Option<&'a dyn Fn(u32) -> bool>,
+    /// Whether the altitude an address is judged against came over a feed, late (OA-FLT-091).
+    pub(crate) level_from_feed: Option<&'a dyn Fn(u32) -> bool>,
 }
 
 type TrafficPolicySelector<'a> = dyn FnMut(
@@ -6390,91 +6393,6 @@ fn append_msaw_track(
     Ok(())
 }
 
-/// The altitude conformance of every track that has an assigned or interim altitude, run once for
-/// each track update, and the `ALT` mark of each one in `Deviation`. `policies` and `tracks` are
-/// both strictly increasing by address. A track that has left the list takes its memory with it; a
-/// track with no reference holds none.
-fn altitude_deviation_marks(
-    s: &mut Surveillance,
-    tracks: &[ObservedTrack],
-    policies: &[oa_display::core::traffic::TrafficBlockPolicy],
-) -> Vec<BlockAlertMark> {
-    s.alt_conform
-        .retain(|address, _| tracks.binary_search_by_key(address, |t| t.address).is_ok());
-    let mut marks = Vec::new();
-    s.ground.alt_on_ground = 0;
-    for policy in policies {
-        let Ok(index) = tracks.binary_search_by_key(&policy.address, |t| t.address) else {
-            continue;
-        };
-        let Some(track) = tracks.get(index) else {
-            continue;
-        };
-        if policy.assigned_ft.is_none() && policy.interim_ft.is_none() {
-            s.alt_conform.remove(&policy.address);
-            continue;
-        }
-        // An aircraft on the ground holds no level to bust: its memory and any alert end, and it is
-        // counted (OA-CA-079).
-        if on_ground_at(&s.ground.col, index) {
-            s.alt_conform.remove(&policy.address);
-            s.ground.alt_on_ground = s.ground.alt_on_ground.saturating_add(1);
-            continue;
-        }
-        if !s.alt_conform.contains_key(&policy.address)
-            && s.alt_conform.len() >= s.profile.max_tracks
-        {
-            continue;
-        }
-        let slot = s.alt_conform.entry(policy.address).or_default();
-        // A slot with no update folded yet has `source_ns` 0 and no memory: the first update
-        // folds whatever its time, and a later frame with the same update only repeats the alert.
-        let first = slot.mem == AltConformMem::default();
-        if first || slot.source_ns != track.newest_source_ns {
-            let alt = (track.altitude_ft != NONE_I32).then_some(track.altitude_ft);
-            // The level rule counts time from the update's own measurement time.
-            slot.alert = altitude_conform(
-                &mut slot.mem,
-                track.newest_source_ns,
-                alt,
-                policy.assigned_ft,
-                policy.interim_ft,
-            )
-            .is_alert();
-            slot.source_ns = track.newest_source_ns;
-        }
-        if slot.alert {
-            marks.push(BlockAlertMark {
-                address: policy.address,
-                conflict: AlertState::None,
-                terrain: AlertState::None,
-                // The decision has no acknowledge input: the tag is solid.
-                altitude: AlertState::Acknowledged,
-                route: AlertState::None,
-                sua: AlertState::None,
-                conflict_grade: 0,
-            });
-        }
-    }
-    // The aircraft the strip names, longest raised first and then by address, whether or not a
-    // block is drawn for them.
-    let alerting: Vec<u32> = marks.iter().map(|mark| mark.address).collect();
-    s.alt_raised.retain(|address, _| alerting.contains(address));
-    for address in &alerting {
-        if !s.alt_raised.contains_key(address) {
-            s.ground.alt_alerts_raised = s.ground.alt_alerts_raised.saturating_add(1);
-        }
-        s.alt_raised.entry(*address).or_insert(s.frames as u64);
-    }
-    let mut order: Vec<(u64, u32)> = s.alt_raised.iter().map(|(a, f)| (*f, *a)).collect();
-    order.sort_unstable();
-    s.notice_alt = order
-        .iter()
-        .map(|&(_, address)| crate::route_conform::ident_of(policies, address))
-        .collect();
-    marks
-}
-
 /// The `RTE` mark of each track with a route conformance alert (OA-DSP-126), and the strip lines
 /// of the cutoff. Nothing when the feature is off. Without flight policies or a source of routes
 /// there is nothing to judge against: the memory is dropped and no mark is made.
@@ -6720,7 +6638,10 @@ fn run_frame_products(
     };
     s.work.admit(crate::frame_work::FrameWork::AlertMarks);
     let mut altitude_marks = match traffic_block_policies.as_deref() {
-        Some(policies) => altitude_deviation_marks(s, context.tracks, policies),
+        Some(policies) => {
+            let told = (context.time_ns, context.level_from_feed);
+            altitude_deviation_marks(s, context.tracks, policies, told)
+        }
         None => {
             s.alt_conform.clear();
             s.alt_raised.clear();
@@ -6954,7 +6875,7 @@ fn track_callsign_note(
         // The track goes on with its name: the evidence is as new as this report.
         if let Some(held) = s.track_callsigns.get_mut(&address) {
             held.source_ns = held.source_ns.max(source_ns);
-            s.separation.rules.name_held = true;
+            s.separation.rules.rules_10_differ = true;
         }
         return;
     };
@@ -8721,6 +8642,7 @@ fn surveillance_finish_with_policy(
     let FrameSources {
         route_source,
         plan_joined,
+        level_from_feed,
     } = sources;
     let time_ns = finish_frame_preconditions(s, include_surveillance, unavailable_reason)?;
     // From this point the tracker, CA and scope are mutated. Any later error makes this object
@@ -8803,6 +8725,7 @@ fn surveillance_finish_with_policy(
             policy_for_track,
             route_source,
             plan_joined,
+            level_from_feed,
             tracks_not_shown: if include_surveillance {
                 track_loss.tracks_not_shown
             } else {
@@ -12902,14 +12825,14 @@ mod tests {
             let altitude_ft = if update <= 5 { 30_000 } else { 30_400 };
             let track = at(update, altitude_ft);
             s.ground.col = vec![oa_ca::GROUND_UNKNOWN];
-            marks = altitude_deviation_marks(&mut s, &[track], &[policy]);
+            marks = altitude_deviation_marks(&mut s, &[track], &[policy], (0, None));
         }
         assert_eq!(marks.len(), 1, "400 ft high for the hold is the alert");
         assert_eq!(s.alt_conform.len(), 1);
         assert_eq!((s.ground.alt_on_ground, s.ground.alt_alerts_raised), (0, 1));
         // The aircraft reports on the ground: no mark, and the memory goes with the alert.
         s.ground.col = vec![oa_ca::ON_GROUND];
-        let marks = altitude_deviation_marks(&mut s, &[at(10, 30_400)], &[policy]);
+        let marks = altitude_deviation_marks(&mut s, &[at(10, 30_400)], &[policy], (0, None));
         assert!(marks.is_empty());
         assert_eq!(s.alt_conform.len(), 0);
         assert_eq!(s.ground.alt_on_ground, 1);
@@ -12919,7 +12842,7 @@ mod tests {
             let altitude_ft = if update <= 5 { 30_000 } else { 30_400 };
             let track = at(update, altitude_ft);
             s.ground.col = vec![oa_ca::ON_GROUND];
-            assert!(altitude_deviation_marks(&mut s, &[track], &[policy]).is_empty());
+            assert!(altitude_deviation_marks(&mut s, &[track], &[policy], (0, None)).is_empty());
         }
         assert_eq!(s.alt_conform.len(), 0);
     }
@@ -12999,6 +12922,7 @@ mod tests {
                 FrameSources {
                     route_source: Some(&mut routes),
                     plan_joined: None,
+                    level_from_feed: None,
                 },
             )?;
             let rows: Vec<&str> = (0..s.scope.list.texts.layer.len())
@@ -24040,7 +23964,7 @@ mod tests {
                 conformance_track(1, second, altitude_ft),
                 conformance_track(2, second, altitude_ft),
             ];
-            altitude_deviation_marks(&mut s, &tracks, &policies)
+            altitude_deviation_marks(&mut s, &tracks, &policies, (0, None))
                 .iter()
                 .map(|mark| mark.address)
                 .collect()

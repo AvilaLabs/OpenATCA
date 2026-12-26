@@ -66,9 +66,10 @@ pub(crate) struct SessionRules {
     pub(crate) area_inhibit: bool,
     /// Two cutoffs in turn were over 60 s apart: the rules before 3 refused the later one.
     pub(crate) long_gap: bool,
-    /// A report without a callsign left a held one standing: the rules before 10 dropped it. Not
-    /// part of a state: a state of earlier rules is refused.
-    pub(crate) name_held: bool,
+    /// A report without a callsign left a held one standing, which the rules before 10 dropped, or a
+    /// level bust waited on a late feed, which they told at once. Not part of a state: a state of
+    /// earlier rules is refused.
+    pub(crate) rules_10_differ: bool,
 }
 
 pub(crate) fn encode(enc: &mut Enc, number: u16) -> u8 {
@@ -135,7 +136,7 @@ pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>;
     let hold = (rules.named < HOLD_NEAR_FIX && told).then_some(HOLD_NEAR_FIX_ADDED);
     let full = crate::runtime::regional_flights_not_taken_told(runtime);
     let full = (rules.named < NOT_TAKEN_TOLD && full).then_some(NOT_TAKEN_ADDED);
-    let named = rules.name_held || crate::runtime::regional_plan_passed_over(runtime);
+    let named = rules.rules_10_differ || crate::runtime::regional_plan_passed_over(runtime);
     let name = (rules.named < NAMES_HELD && named).then_some(NAMES_HELD_CHANGED);
     let Some(config) = crate::runtime::regional_ca_config_in_use(runtime) else {
         return [
@@ -219,8 +220,9 @@ run's while it does.";
 
 pub(crate) const NAMES_HELD_CHANGED: &str = "CALLSIGN AND FLIGHT RULE CHANGED: the log is of rules \
 before 10, under which a report without a callsign dropped the one held, and a plan that held a track's \
-code could be taken over the plan that states its address. The replay holds the callsign (OA-REG-085) and \
-takes the address first (OA-FLT-090). Its blocks, flight data and alerts may differ from the run's.";
+code could be taken over the plan that states its address, and a level bust did not wait for a late feed. \
+The replay holds the callsign (OA-REG-085), takes the address first (OA-FLT-090) and waits (OA-FLT-091). Its \
+blocks, flight data and alerts may differ from the run's.";
 
 #[cfg(test)]
 mod tests {
