@@ -125,11 +125,11 @@ VARIABLES
     late,    \* late[e][v]: a question of e to v that e waits for no more and that may still arrive
     stale,   \* whether an engine's machine has started again and nothing has been heard since
     ord,     \* the orders given
-    lost,    \* whether an order left confirmed entries behind
+    dropped, \* whether an order left confirmed entries behind
     both     \* 1 once time went on with two that serve and can talk
-past == <<stale, ord, lost, both>>
+past == <<stale, ord, dropped, both>>
 vars == <<rec, lease, prom, up, link, ch, faults, log, conf, dark, slow, run, on, bound, word, late,
-          stale, ord, lost, both>>
+          stale, ord, dropped, both>>
 Max(x,y) == IF x > y THEN x ELSE y
 Dec(x) == IF x > 0 THEN x - 1 ELSE 0
 Linked(x,y) == up[x] /\ up[y] /\ L(x,y) \in link
@@ -158,7 +158,7 @@ Init ==
   /\ run = [e \in Eng |-> 1] /\ on = [e \in Eng |-> TRUE]
   /\ bound = IF FromBlank THEN [n \in Node |-> 0] ELSE [a |-> 0, b |-> 1, w |-> 1]
   /\ word = [e \in Eng |-> [v \in Node |-> 0]] /\ late = NoneLate
-  /\ stale = [e \in Eng |-> FALSE] /\ ord = 0 /\ lost = FALSE /\ both = 0
+  /\ stale = [e \in Eng |-> FALSE] /\ ord = 0 /\ dropped = FALSE /\ both = 0
 
 \* The generation of a term: an order begins a later one.
 Span == MaxT + 1
@@ -283,7 +283,7 @@ Clear(e, v) ==
      THEN rec' = [rec EXCEPT ![e] = rec[v]] /\ lease' = [lease EXCEPT ![e] = 0]
      ELSE UNCHANGED <<rec, lease>>
   /\ stale' = [stale EXCEPT ![e] = FALSE]
-  /\ UNCHANGED <<prom, up, link, ch, faults, log, conf, dark, slow, run, on, bound, word, late, ord, lost, both>>
+  /\ UNCHANGED <<prom, up, link, ch, faults, log, conf, dark, slow, run, on, bound, word, late, ord, dropped, both>>
 
 \* A person's order past the rule, at the machine of e.
 Order(e) ==
@@ -293,7 +293,7 @@ Order(e) ==
      IN rec' = [rec EXCEPT ![e] = [t |-> g * Span + 1, h |-> e, alone |-> TRUE]]
   /\ lease' = [lease EXCEPT ![e] = 0] /\ stale' = [stale EXCEPT ![e] = FALSE]
   /\ ord' = ord + 1
-  /\ lost' = (lost \/ log[e] < conf)
+  /\ dropped' = (dropped \/ log[e] < conf)
   /\ conf' = IF log[e] < conf THEN log[e] ELSE conf
   /\ UNCHANGED <<prom, up, link, ch, faults, log, dark, slow, run, on, bound, word, late, both>>
 
@@ -393,10 +393,10 @@ Tick ==
   /\ prom' = [n \in Node |-> Dec(prom[n])]
   /\ both' = IF Mistake /\ Serving("a") /\ Serving("b") /\ Reach("a","b") THEN 1 ELSE both
   /\ dark' = IF ~Prompt \/ \E e \in Eng : Serving(e) THEN 0 ELSE IF dark < 9 THEN dark + 1 ELSE dark
-  /\ UNCHANGED <<rec, up, link, faults, log, conf, run, on, bound, word, stale, ord, lost>>
+  /\ UNCHANGED <<rec, up, link, faults, log, conf, run, on, bound, word, stale, ord, dropped>>
 Next == \/ Work
         \/ (\E e \in Eng : Write(e) \/ \E v \in Voters(e) : Late(e,v) \/ GiveUp(e,v)) /\ UNCHANGED past
-        \/ /\ Fault /\ UNCHANGED <<ord, lost, both>>
+        \/ /\ Fault /\ UNCHANGED <<ord, dropped, both>>
            /\ stale' = IF Past THEN [e \in Eng |-> stale[e] \/ (up[e] /\ ~up'[e])] ELSE stale
         \/ Mend /\ UNCHANGED past
         \/ \E e \in Eng : Order(e)
@@ -413,7 +413,7 @@ AloneNeverBehind == \A e \in Eng : Serving(e) /\ rec[e].alone =>
 BothEnd == both = 0
 NeverOrdered == ord = 0
 NeverOrderedTwice == ord < 2
-NeverLostByOrder == ~lost
+NeverLostByOrder == ~dropped
 NeverTakesOver == ~Serving("b")
 NeverAlone == ~(Serving("a") /\ rec["a"].alone)
 \* For the reach checks of a part: its first fault happens, and its second.
