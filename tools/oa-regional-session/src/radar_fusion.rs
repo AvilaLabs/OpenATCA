@@ -401,8 +401,6 @@ pub(crate) struct OfferedCallsign {
     /// Degrees times 1e7, as the report gave them: they tell it from another of the same time.
     pub(crate) lat_lon_e7: (i32, i32),
     pub(crate) callsign: Option<[u8; 8]>,
-    /// Set as the frame's record of what was applied is read; not part of the session's state.
-    pub(crate) applied: bool,
 }
 
 /// Reports of one address and time that do not all say one callsign, and the position of the one
@@ -833,7 +831,6 @@ impl SessionRadar {
             source_ns,
             lat_lon_e7,
             callsign,
-            applied: false,
         });
     }
 
