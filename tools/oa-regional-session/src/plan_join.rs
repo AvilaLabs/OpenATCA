@@ -154,6 +154,18 @@ pub struct CodeJoin {
     pub gufi: u128,
 }
 
+/// What became of a flying plan that states a track's address: drawn on it, or the first
+/// condition of the drawing that failed.
+pub const STATED_KINDS: [&str; 7] = [
+    "stated-drawn",
+    "stated-no-name",
+    "stated-other-name",
+    "stated-old-message",
+    "stated-key-shared",
+    "stated-several-plans",
+    "stated-other",
+];
+
 /// What one frame found.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct JoinFrame {
@@ -233,6 +245,8 @@ pub struct JoinTally {
     /// it as joined: what a wrong aircraft is counted on (OA-FLT-083).
     pub drawn_spans: Spans,
     pub published_spans: Spans,
+    /// Where a flying plan stated a track's address, by what became of it: see [`STATED_KINDS`].
+    pub stated_spans: [Spans; STATED_KINDS.len()],
     /// Where the address join put each plan, and where its code alone picked (refused picks too).
     pub by_address_spans: Spans,
     pub pick_spans: Spans,

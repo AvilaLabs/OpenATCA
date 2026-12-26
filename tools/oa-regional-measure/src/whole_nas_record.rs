@@ -29,7 +29,8 @@
 //!   each span of cutoffs a plan stood on a track, with how: `address` (the address join), `pick`
 //!   (the plan's code alone named the track, whether or not it was joined), `joined` (a code join
 //!   the position check confirmed) and `refused` (a pick the plan's address refused and the check
-//!   confirmed). The GUFI, the track's address, the first and last cutoff in Unix ns.
+//!   confirmed). A flying plan that states the track's address has also a `stated-` line, which says
+//!   that it was drawn on it or the first condition that failed. The GUFI, the track's address, the first and last cutoff in Unix ns.
 //!
 //! The terrain, final-monitor and Mode C alerts are not in `alerts.tsv` yet: the day runs
 //! terrain warning without terrain, and the others have no real adaptation values.
@@ -59,6 +60,8 @@ pub const FLIGHTS_HEADER: &str = "time_ns\tgufi\taddr\tcentre\tcallsign\tplan_st
 /// The text of `joins.tsv`: where the tally saw each plan, by each way it can reach a track.
 fn joins_text(join: &oa_regional_session::plan_join::JoinTally) -> String {
     let mut text = String::from("kind\tgufi\taddr\tfirst_ns\tlast_ns\n");
+    let stated = oa_regional_session::plan_join::STATED_KINDS;
+    let stated = stated.into_iter().zip(&join.stated_spans);
     for (kind, spans) in [
         ("drawn", &join.drawn_spans),
         ("published", &join.published_spans),
@@ -66,7 +69,10 @@ fn joins_text(join: &oa_regional_session::plan_join::JoinTally) -> String {
         ("pick", &join.pick_spans),
         ("joined", &join.confirm.joined_spans),
         ("refused", &join.confirm.refused_spans),
-    ] {
+    ]
+    .into_iter()
+    .chain(stated)
+    {
         for ((gufi, key), times) in &spans.0 {
             for (first, last) in times {
                 let _ = writeln!(text, "{kind}\t{gufi:032x}\t{key:06X}\t{first}\t{last}");

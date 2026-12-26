@@ -322,8 +322,9 @@ fn a_plan_whose_aircraft_broadcasts_another_name_is_not_given_as_joined() {
 // Derivation: the aircraft broadcasts its callsign at 2 s and reports without one at 4 and 6 s.
 // The track holds the name, so the block still has the flight of the plan at its address. A log
 // of rules 9 is told that the rule has changed; one of the present rules, or a session with no
-// name and no flight, is told nothing.
-// REQ: OA-REG-085, OA-REG-136
+// name and no flight, is told nothing. A measuring run's record has the plan drawn, and once the
+// aircraft says another callsign twice, not drawn for the other name.
+// REQ: OA-REG-085, OA-REG-136, OA-MEAS-007
 #[test]
 fn a_report_without_a_callsign_leaves_the_flight_on_its_block() {
     use crate::session_rules::{apply, changes_since, NAMES_HELD_CHANGED, PRESENT};
@@ -340,6 +341,7 @@ fn a_report_without_a_callsign_leaves_the_flight_on_its_block() {
         changes_since(runtime).contains(&Some(NAMES_HELD_CHANGED))
     };
     assert!(!told(&mut runtime, 9), "nothing held yet");
+    regional_enable_association_tally(&mut runtime).unwrap();
     regional_step(&mut runtime, &plans).expect("plans");
     for (at, name) in [(2, Some("AAL1")), (4, None), (6, None)] {
         regional_step(&mut runtime, &batch(at, None, name)).expect("cutoff");
@@ -353,6 +355,10 @@ fn a_report_without_a_callsign_leaves_the_flight_on_its_block() {
     }
     assert!(told(&mut runtime, 9));
     assert!(!told(&mut runtime, PRESENT));
+    regional_step(&mut runtime, &batch(8, None, Some("UAL2"))).expect("cutoff");
+    let tally = regional_association_tally(&runtime).unwrap().unwrap().join;
+    let seen = tally.stated_spans.map(|spans| !spans.0.is_empty());
+    assert_eq!(seen, [true, false, true, false, false, false, false]);
 }
 
 // Derivation: the active plan holds 4123 and states no address; its next leg is proposed at the
