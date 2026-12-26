@@ -6408,7 +6408,7 @@ fn execute(
                     },
                     observed,
                 )
-                .filter(|_| !unassociated && !join.address_holds(observed.address, &result, &views))
+                .filter(|_| !unassociated && result.status != FlightViewStatus::Found)
             };
             let by_code = code_view.is_some();
             let result = if by_code {
