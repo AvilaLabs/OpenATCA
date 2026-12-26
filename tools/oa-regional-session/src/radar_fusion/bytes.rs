@@ -71,7 +71,6 @@ impl SessionRadar {
                 source_ns,
                 lat_lon_e7,
                 callsign,
-                applied: _,
             } = o;
             enc.u32(address);
             enc.i64(source_ns);
@@ -117,7 +116,6 @@ impl SessionRadar {
                 source_ns: dec.i64()?,
                 lat_lon_e7: (dec.i32()?, dec.i32()?),
                 callsign: option_decode(dec, |dec| dec.arr())?,
-                applied: false,
             })
         })?;
         match self.targets.as_mut() {

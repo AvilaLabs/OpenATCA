@@ -2498,18 +2498,25 @@ fn msaw_input_altitude_ft(predicted_ft: f32, measured_ft: i32) -> f32 {
     }
 }
 
-/// Drops the callsigns of the tracks that are gone, and of those whose ADS-B reports have been
-/// silent for as long as a track without one is kept.
 fn prune_track_callsigns(s: &mut Surveillance, tracks: &[ObservedTrack], now_ns: i64) {
     let max_age_ns = s.tracker_drop_after_ns;
+    let held_by = &s.tracks;
     let table = &mut s.scope_callsigns;
     s.track_callsigns.retain(|address, evidence| {
         let kept = tracks
             .binary_search_by_key(address, |track| track.address)
-            .is_ok()
-            && now_ns
-                .checked_sub(evidence.source_ns)
-                .is_some_and(|age| age >= 0 && age <= max_age_ns);
+            .ok()
+            .and_then(|index| tracks.get(index))
+            .is_some_and(|track| {
+                callsign_is_current(
+                    held_by,
+                    *address,
+                    evidence.source_ns,
+                    track.newest_source_ns,
+                ) && now_ns
+                    .checked_sub(evidence.source_ns)
+                    .is_some_and(|age| age >= 0 && age <= max_age_ns)
+            });
         if !kept {
             callsigns_remove(table, *address);
         }
@@ -3583,7 +3590,10 @@ fn live_tracks_into(
                 // aircraft was seen.
                 let (row, ..) = tracker_predict(tracker, key, newest_ns)?;
                 let radius_mm = oa_ieee::round(r95_m_of(&row.pos_cov_m2) * 1000.0);
-                let callsign = s.track_callsigns.get(&key);
+                let callsign = s
+                    .track_callsigns
+                    .get(&key)
+                    .filter(|e| callsign_is_current(&s.tracks, key, e.source_ns, newest_ns));
                 Some((
                     key,
                     crate::emergency_marks::LiveTrack {
@@ -6941,9 +6951,8 @@ fn track_callsign_set(s: &mut Surveillance, address: u32, evidence: TrackCallsig
     }
 }
 
-/// Takes what a track's newest report says of its callsign. One without a callsign says nothing of
-/// it: the one held stands. One that differs from the one held drops it, so the block shows the
-/// address until one repeats.
+/// Takes the callsign a track's newest report carried (none when it carried none): a callsign
+/// that differs from the one held drops it, so the block shows the address until one repeats.
 fn track_callsign_note(
     s: &mut Surveillance,
     address: u32,
@@ -6951,17 +6960,13 @@ fn track_callsign_note(
     source_ns: i64,
 ) {
     let Some(callsign) = callsign else {
-        // The track goes on with its name: the evidence is as new as this report.
-        if let Some(held) = s.track_callsigns.get_mut(&address) {
-            held.source_ns = held.source_ns.max(source_ns);
-            s.separation.rules.name_held = true;
-        }
+        track_callsign_drop(s, address);
         return;
     };
     // One walk of the map for the common case, a report that repeats the callsign held.
     let held_callsign = match s.track_callsigns.get_mut(&address) {
         Some(held) if held.callsign == callsign => {
-            held.source_ns = held.source_ns.max(source_ns);
+            held.source_ns = source_ns;
             return;
         }
         Some(_) => true,
@@ -6983,9 +6988,19 @@ fn track_callsign_note(
     }
 }
 
+/// Whether the callsign a report gave at `source_ns` is what the track `address`, last updated at
+/// `newest_ns`, says now: the report is the track's newest. With the radar fusion a plot updates
+/// the track too and says no callsign, so the newest report is the newest ADS-B report applied.
+fn callsign_is_current(tracks: &Tracks, address: u32, source_ns: i64, newest_ns: i64) -> bool {
+    match tracks {
+        Tracks::Fused(radar) => radar.last_adsb_ns(address) == Some(source_ns),
+        Tracks::Own(_) => source_ns == newest_ns,
+    }
+}
+
 /// Forgets the callsign of `address` from both: its block shows the address again.
 fn track_callsign_drop(s: &mut Surveillance, address: u32) {
-    // The table is searched only for a held callsign.
+    // Most reports carry no callsign and have none held; the table is searched only for a held one.
     if s.track_callsigns.remove(&address).is_some() {
         callsigns_remove(&mut s.scope_callsigns, address);
     }
@@ -7566,7 +7581,8 @@ pub(crate) fn surveillance_draw_frame(
     Ok(())
 }
 
-/// The callsign of each track that holds one; the label of any other falls back to the address.
+/// The callsign of each track whose callsign evidence is from the track's newest report: older
+/// evidence names no aircraft, and the label falls back to the address.
 fn current_callsigns_into(names: &mut CaNames, s: &Surveillance, tracks: &[ObservedTrack]) {
     names.rows.clear();
     for track in tracks {
@@ -7576,10 +7592,19 @@ fn current_callsigns_into(names: &mut CaNames, s: &Surveillance, tracks: &[Obser
     }
 }
 
-/// The callsign the track holds: the last its reports said (OA-REG-085).
+/// The callsign of a track when its evidence is from the track's newest report; older evidence
+/// names no aircraft.
 pub(crate) fn current_callsign(s: &Surveillance, track: &ObservedTrack) -> Option<[u8; 8]> {
     s.track_callsigns
         .get(&track.address)
+        .filter(|evidence| {
+            callsign_is_current(
+                &s.tracks,
+                track.address,
+                evidence.source_ns,
+                track.newest_source_ns,
+            )
+        })
         .map(|evidence| evidence.callsign)
 }
 
@@ -8388,8 +8413,11 @@ pub(crate) fn surveillance_unshown(s: &Surveillance) -> bool {
 /// The callsign a held track says, all zero for none; `None` for a track the tracker does not
 /// hold, or one a controller dropped from its flight.
 pub(crate) fn surveillance_held_callsign(s: &Surveillance, key: u32) -> Option<[u8; 8]> {
-    tracker_last_update_ns(s.trk(), key)?;
-    let said = s.track_callsigns.get(&key);
+    let newest = tracker_last_update_ns(s.trk(), key)?;
+    let said = s
+        .track_callsigns
+        .get(&key)
+        .filter(|evidence| callsign_is_current(&s.tracks, key, evidence.source_ns, newest));
     (!s.control.unassociated(key)).then(|| said.map_or([0; 8], |evidence| evidence.callsign))
 }
 
@@ -8401,7 +8429,9 @@ pub(crate) fn surveillance_held_callsigns(
     s.track_callsigns
         .iter()
         .filter_map(move |(&key, evidence)| {
-            tracker_last_update_ns(tracker, key).map(|_| (key, evidence.callsign))
+            tracker_last_update_ns(tracker, key)
+                .is_some_and(|at| callsign_is_current(&s.tracks, key, evidence.source_ns, at))
+                .then_some((key, evidence.callsign))
         })
 }
 
@@ -14615,18 +14645,15 @@ mod tests {
             &position_with_callsign(missing_receipt, address, 6, None),
         )?;
         let missing_evidence = finish_with_call_sign_evidence(&mut s)?;
-        assert!(missing_evidence
-            .iter()
-            .flatten()
-            .any(|evidence| { evidence.callsign == *b"N999ZZ\0\0" }));
-        assert!(s.track_callsigns.contains_key(&address));
+        assert!(missing_evidence.iter().all(Option::is_none));
+        assert!(!s.track_callsigns.contains_key(&address));
         Ok(())
     }
 
     // A report is judged against its own track's newest update, not the newest of every track:
     // reports of other aircraft arrive with later source times, and the callsign of a report that
-    // is its track's newest is still taken (and one without a callsign leaves it), so a block
-    // shows what its address last said.
+    // is its track's newest is still taken (and one without a callsign still removes it), so a
+    // block shows what its address last reported.
     // REQ: OA-REG-085
     #[test]
     fn a_callsign_is_taken_from_the_tracks_newest_report_when_other_tracks_are_ahead(
@@ -14666,11 +14693,7 @@ mod tests {
         assert_eq!(held.map(|held| held.callsign), Some(*b"UAL222\0\0"));
         assert_eq!(held.map(|held| held.source_ns), Some(14 * SECOND_NS));
         send(&mut s, 15, a, None)?;
-        let held = s.track_callsigns.get(&a).copied();
-        assert_eq!(
-            held.map(|held| (held.callsign, held.source_ns)),
-            Some((*b"UAL222\0\0", 15 * SECOND_NS))
-        );
+        assert!(!s.track_callsigns.contains_key(&a));
         Ok(())
     }
 
@@ -17220,8 +17243,9 @@ mod tests {
     }
 
     // The scope's callsign table follows the callsign each track last reported: set with the
-    // evidence, dropped with it (a conflicting callsign, the track gone, or no report read for as
-    // long as a track without one is kept), so the block then shows the address again.
+    // evidence, dropped with it (the report without a callsign, a conflicting one, the track gone
+    // or its evidence older than its newest report), so a callsign the address stopped sending does
+    // not stay on the block and the block shows the address again.
     // REQ: OA-REG-085
     #[test]
     fn the_scope_callsigns_follow_what_each_track_last_reported() {
@@ -17249,7 +17273,7 @@ mod tests {
         assert_eq!(at(&s, 1).callsign, *b"UAL123\0\0");
         assert!(!at(&s, 1).conflict);
         assert_eq!(at(&s, 3).callsign, [0; 8]);
-        // A new callsign replaces the old one.
+        // A new callsign replaces the old one, and a report without one removes it.
         track_callsign_set(&mut s, 1, held(b"UAL456\0\0", 55));
         assert_eq!(at(&s, 1).callsign, *b"UAL456\0\0");
         // The same callsign again takes the newer time and leaves the table as it was.
@@ -17264,17 +17288,15 @@ mod tests {
         track_callsign_drop(&mut s, 1);
         assert_eq!(at(&s, 1).callsign, [0; 8]);
         assert!(!s.track_callsigns.contains_key(&1));
-        // Pruning keeps the name of a track that has had newer reports, and drops the track that
-        // left.
+        // Pruning drops the evidence older than the track's newest report, and the track that left.
         s.tracker_drop_after_ns = 1_000;
         track_callsign_set(&mut s, 1, held(b"UAL456\0\0", 55));
-        prune_track_callsigns(&mut s, &[track(1, 70), track(2, 60)], 70);
+        prune_track_callsigns(&mut s, &[track(1, 55), track(2, 60)], 60);
         assert_eq!(at(&s, 1).callsign, *b"UAL456\0\0");
-        assert_eq!(at(&s, 2).callsign, *b"DAL9\0\0\0\0");
+        assert_eq!(at(&s, 2).callsign, [0; 8]);
+        assert!(!s.track_callsigns.contains_key(&2));
         prune_track_callsigns(&mut s, &[track(2, 60)], 60);
         assert_eq!(at(&s, 1).callsign, [0; 8]);
-        // With no report read for longer than a track is kept, the name goes, track or not.
-        prune_track_callsigns(&mut s, &[track(2, 60)], 1_041);
         assert!(s.track_callsigns.is_empty());
     }
 
@@ -23115,7 +23137,7 @@ mod tests {
 
     // A frame refills the callsign buffer where it lies: the same room and address after a second
     // fill of the same size, and only the tracks whose callsign evidence is from their newest
-    // report are in it. Mutation killed: building a new buffer.
+    // report are in it. Mutation killed: building a new buffer, and dropping the source-time test.
     // REQ: OA-REG-081
     #[test]
     fn a_frame_refills_the_callsign_rows_in_place_with_current_evidence_only() {
@@ -23146,11 +23168,11 @@ mod tests {
         let tracks = [track(7, 10), track(8, 21), track(9, 10)];
         let mut names = CaNames::new();
         current_callsigns_into(&mut names, &s, &tracks);
-        assert_eq!(names.rows, [(7, *b"ABC123  "), (8, *b"ABC123  ")]);
+        assert_eq!(names.rows, [(7, *b"ABC123  ")]);
         names.rows.reserve(32);
         let at = names.rows.as_ptr();
         current_callsigns_into(&mut names, &s, &tracks);
-        assert_eq!((names.rows.as_ptr(), names.rows.len()), (at, 2));
+        assert_eq!((names.rows.as_ptr(), names.rows.len()), (at, 1));
     }
 
     // The marks buffer of a declutter pass is the one the last frame kept: emptied, same room.
