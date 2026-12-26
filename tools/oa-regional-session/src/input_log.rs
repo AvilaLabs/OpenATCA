@@ -138,8 +138,7 @@ pub enum LogInput {
     AlertControl(AlertControlCommand),
     /// One controller-tool entry.
     CtlApply(CtlCommand),
-    /// Starts the entry audit chain from genesis with the principal registry given as its text
-    /// form.
+    /// Starts the entry audit chain from genesis with the principal registry given as its text form.
     SetAudit {
         registry: Vec<u8>,
     },
@@ -224,8 +223,7 @@ pub enum LogInput {
         distance_mm: u16,
         brightness_pct: Option<u8>,
     },
-    /// The log goes on in its next file, or here if that file could not be made
-    /// (`crate::input_log_set`).
+    /// The log goes on in its next file, or here if that file could not be made (`crate::input_log_set`).
     GoesOn,
     /// The run's 3 NM separation settings (tag 54), logged once before the first cutoff: they say
     /// which tracks are held at 5 NM, so a replay takes them from the log (OA-CA-090, OA-CA-091).
@@ -945,18 +943,19 @@ pub(crate) fn framed_record(
     (record, digest)
 }
 
-/// Bounded appender. Every failure is counted; after one (a full log, a failing sink, an input with
-/// no log form) the log is closed and every append is refused, so what it holds stays a valid
-/// prefix with nothing after a gap. What a session does then is the session's: the live one goes
-/// on without the log ([`SessionLog::apply_live`]).
+/// Bounded appender. Every failure is counted; after one (a full log, a failing sink, an input with no log
+/// form) the log is closed and every append is refused, so what it holds stays a valid prefix with nothing
+/// after a gap. What a session does then is the session's: the live one goes on without the log
+/// ([`SessionLog::apply_live`]).
 // A7.2: cold struct, size guard waived; one per session.
 pub struct InputLogWriter<W: Write> {
     sink: W,
     next_sequence: u64,
     tail: [u8; 32],
-    /// The records and bytes in the file being written: the limits are each file's.
+    /// The records and bytes in the file being written (the limits are each file's), and the bytes before it.
     file_records: u64,
     bytes: u64,
+    earlier: u64,
     max_records: u64,
     max_bytes: u64,
     failures: u64,
@@ -987,6 +986,7 @@ impl<W: Write> InputLogWriter<W> {
             tail: oa_sha256::sha256(&head),
             file_records: 0,
             bytes: HEADER_BYTES as u64,
+            earlier: 0,
             max_records,
             max_bytes,
             failures: 0,

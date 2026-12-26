@@ -97,11 +97,14 @@ impl Said {
         })
     }
 
+    /// Each word of the keeper goes to whoever waits, so that one who hears none knows that the keeper or the
+    /// link is silent; the file changes only when the numbers do.
     fn put(&mut self, received: u64, synced: u64) {
         let mut pair = [0; 16];
         let (low, high) = pair.split_at_mut(8);
         low.copy_from_slice(&received.to_le_bytes());
         high.copy_from_slice(&synced.to_le_bytes());
+        self.listeners.retain_mut(|to| to.write_all(&pair).is_ok());
         if self.pair == Some(pair) {
             return;
         }
@@ -115,7 +118,6 @@ impl Said {
         if let Err(e) = written {
             eprintln!("oa-log-link: {}: {e}", self.file.display());
         }
-        self.listeners.retain_mut(|to| to.write_all(&pair).is_ok());
     }
 
     /// Takes new listeners, and whether one of them has asked.

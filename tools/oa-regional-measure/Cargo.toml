@@ -60,6 +60,8 @@ name = "regional-recovery-worker"
 path = "src/bin/regional-recovery-worker.rs"
 
 [dev-dependencies]
+# The link between the two machines, run by the tests of an engine in its own folder.
+oa-log-link = { path = "../oa-log-link" }
 # The placing of the data blocks, timed over made-up aircraft in an alert.
 oa-display-interface = { path = "../../crates/oa-display-interface" }
 oa-display-kit = { path = "../../crates/oa-display-kit" }

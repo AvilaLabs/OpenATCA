@@ -198,9 +198,10 @@ fn spawned(
     (heard, standby)
 }
 
-// Derivation: a standby is in step with 2 cutoffs of its feed past the last from the live log and not with
-// 3, judged when the live log gives a new one: a feed that goes on while the log gives none changes
-// nothing, since a live engine that is gone leaves it so. One whose own log stopped is never in step.
+// Derivation: a standby is in step with the newest cutoff of its feed at most 2 past the last from the live
+// log and at most 2 before it, so not with a feed that is dead. It is judged when the live log gives a new
+// one: a feed that goes on while the log gives none changes nothing, since a live engine that is gone leaves
+// it so. One whose own log stopped is never in step.
 // REQ: OA-REG-144
 #[test]
 fn a_standby_with_a_seat_is_in_step_by_what_it_had_when_the_live_log_last_gave_a_cutoff() {
@@ -233,7 +234,7 @@ fn a_standby_with_a_seat_is_in_step_by_what_it_had_when_the_live_log_last_gave_a
         dropped: None,
     };
     let at = |second| Some(fed(&load, second).receipt_ns);
-    let mut judged = (None, false);
+    let mut judged = Judged::default();
     seated.tell(&mut judged, None, Some(&held));
     assert!(!told.0.get(), "no cutoff from the log yet");
     seated.tell(&mut judged, at(1), Some(&held));
@@ -245,8 +246,18 @@ fn a_standby_with_a_seat_is_in_step_by_what_it_had_when_the_live_log_last_gave_a
     assert!(!told.0.get(), "4 behind");
     seated.tell(&mut judged, at(2), Some(&held));
     assert!(told.0.get());
+    // The feed is dead at its cutoff 4: in step 2 cutoffs before the last from the log, and not 3.
+    for second in 4..=6 {
+        seated.tell(&mut judged, at(second), Some(&held));
+        assert!(told.0.get(), "the log at {second}");
+    }
+    seated.tell(&mut judged, at(7), Some(&held));
+    assert!(!told.0.get(), "3 before");
+    held.cutoffs.push_back(fed(&load, 7));
+    seated.tell(&mut judged, at(8), Some(&held));
+    assert!(told.0.get());
     seated.own_stopped.set(true);
-    seated.tell(&mut judged, at(2), Some(&held));
+    seated.tell(&mut judged, at(8), Some(&held));
     assert!(!told.0.get(), "its own log stopped");
 }
 

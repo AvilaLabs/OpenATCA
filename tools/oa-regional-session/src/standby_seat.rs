@@ -24,6 +24,14 @@ pub(crate) struct Seated<'a> {
     pub(crate) own_stopped: Cell<bool>,
 }
 
+/// What was judged of a standby's place: the last cutoff of the live log it had applied, the one judged
+/// before that and the one before, and whether it was in step.
+#[derive(Default)]
+pub(crate) struct Judged {
+    applied: [Option<i64>; 3],
+    in_step: bool,
+}
+
 impl<'a> Seated<'a> {
     /// The seat of a standby that has one.
     pub(crate) fn of(own: &Own<'a>) -> Option<Self> {
@@ -35,22 +43,21 @@ impl<'a> Seated<'a> {
     }
 
     /// Tells the seat whether the standby is in step. That is judged each time the live log has given a
-    /// new cutoff, by the cutoffs its own feed has given past it: once the live engine is gone the log
-    /// gives none, and the feed goes on.
-    pub(crate) fn tell(
-        &self,
-        judged: &mut (Option<i64>, bool),
-        applied: Option<i64>,
-        held: Option<&Held<'_>>,
-    ) {
-        if judged.0 != applied {
-            let behind = held.map(|held| {
-                let newer = held.cutoffs.iter();
-                newer.filter(|c| Some(c.receipt_ns) > applied).count()
+    /// new cutoff: once the live engine is gone the log gives none, and the feed goes on. In step, the newest
+    /// cutoff of its own feed is at most [`IN_STEP_BEHIND`] cutoffs before the last applied one and at most
+    /// as many past it; a feed that is dead falls behind.
+    pub(crate) fn tell(&self, judged: &mut Judged, applied: Option<i64>, held: Option<&Held<'_>>) {
+        if judged.applied[0] != applied {
+            judged.applied = [applied, judged.applied[0], judged.applied[1]];
+            let oldest = judged.applied.iter().rev().find_map(|at| *at);
+            judged.in_step = held.is_some_and(|held| {
+                let newest = held.cutoffs.back().map(|c| c.receipt_ns);
+                let past = held.cutoffs.iter();
+                let past = past.filter(|c| Some(c.receipt_ns) > applied).count();
+                newest.is_some() && newest >= oldest && past <= IN_STEP_BEHIND
             });
-            *judged = (applied, behind.is_some_and(|n| n <= IN_STEP_BEHIND));
         }
-        self.seat.follows(judged.1 && !self.own_stopped.get());
+        self.seat.follows(judged.in_step && !self.own_stopped.get());
     }
 }
 

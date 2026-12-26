@@ -11,10 +11,11 @@ impl<W: Write> SessionLog<W> {
     /// The other machine's copy of this log, for whoever hears it to say what it has. From this call on an
     /// entry and a frame wait for it; a session never asked behaves as one with no standby.
     pub fn other_copy(&mut self) -> Arc<OtherCopy> {
-        let wake = self.wake();
+        let (wake, end) = (self.wake(), self.log().position());
         let other = self
             .other
             .get_or_insert_with(|| Arc::new(OtherCopy::new(wake)));
+        other.ends_at(end);
         Arc::clone(other)
     }
 
@@ -25,13 +26,11 @@ impl<W: Write> SessionLog<W> {
         let Some(other) = self.other.as_ref() else {
             return;
         };
+        let end = self.log().position();
+        other.ends_at(end);
         if resolved || shows_an_outcome(input) {
             let stopped = self.stop().is_some();
-            other.need(if stopped {
-                u64::MAX
-            } else {
-                self.log().records()
-            });
+            other.need(if stopped { u64::MAX } else { end });
         }
     }
 }

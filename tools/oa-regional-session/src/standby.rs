@@ -23,8 +23,8 @@ use crate::operator::served::Console;
 use crate::operator::ENTRY_AUDIT_FILE;
 use crate::runtime::{regional_adaptation_sha256, RegionalRuntime};
 use crate::spare_rebuild::{named, refuse_training, Mode};
-use crate::standby_seat::Seated;
 pub use crate::standby_seat::{leave_unmarked, Seat};
+use crate::standby_seat::{Judged, Seated};
 use crate::switch_answers::Answers;
 use crate::ReceiptBatch;
 use std::cell::Cell;
@@ -260,8 +260,8 @@ struct Tail<'a, 'b> {
     /// The live log's lock; none with a seat.
     live: Option<&'a mut Watch>,
     seat: Option<&'a Seated<'a>>,
-    /// The last cutoff at which it was judged whether it is in step, and what came of it.
-    judged: (Option<i64>, bool),
+    /// Whether it is in step, for a seat.
+    judged: Judged,
     held: Option<&'a mut Held<'b>>,
     applied: &'a Cell<Option<i64>>,
     end: &'a Cell<Option<End>>,
@@ -340,6 +340,7 @@ impl Tail<'_, '_> {
         } else if self.finished.exists() && !seat.ordered.load(Ordering::Acquire) {
             Some(End::Finished)
         } else {
+            // What a copy gets after this was confirmed to nobody: all that was waited until the copy had it.
             let mine = seat.seat.mine().map_err(std::io::Error::other)?;
             mine.then_some(End::Mine)
         })
@@ -505,7 +506,7 @@ fn follow_out(
         successor: successor_path(log),
         live: live.as_mut(),
         seat,
-        judged: (None, false),
+        judged: Judged::default(),
         held,
         applied: &applied,
         end: &end,

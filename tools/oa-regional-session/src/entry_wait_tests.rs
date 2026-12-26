@@ -45,6 +45,11 @@ fn records(live: &Live) -> u64 {
     live.log.session.log().records()
 }
 
+/// Where the log ends, as the other's copy counts it.
+fn end(live: &Live) -> u64 {
+    live.log.session.log().position()
+}
+
 fn chain(live: &Live) -> Vec<u8> {
     bytes_of(&live.dir.join("entry-audit.log"))
 }
@@ -79,13 +84,13 @@ fn until_settled(live: &mut Live) {
 fn an_engine_ended_at_any_step_of_an_entry_has_shown_nothing_the_other_lacks() {
     let mut live = Live::start_alerts("waits", None, None, &[]);
     let other = live.log.other_copy();
-    other.on_disk(records(&live));
+    other.on_disk(end(&live));
 
     // Queued, then its row written and flushed on this disk: the other has the command and no more.
     live.enter(SECOND);
     assert!(!other.frames_may_go(), "the step's frame shows the command");
     let command = records(&live);
-    other.received(command);
+    other.received(end(&live));
     assert!(other.frames_may_go(), "shown as recording, not accepted");
     until_flushed(&mut live);
     let queued = Had {
@@ -104,7 +109,7 @@ fn an_engine_ended_at_any_step_of_an_entry_has_shown_nothing_the_other_lacks() {
         records: records(&live),
         chain: chain(&live),
     };
-    other.on_disk(flushed.records);
+    other.on_disk(end(&live));
     until_settled(&mut live);
     assert_eq!(live.open_pointouts(), 1);
     assert!(!other.frames_may_go(), "accepted, and the other lacks it");
@@ -112,7 +117,7 @@ fn an_engine_ended_at_any_step_of_an_entry_has_shown_nothing_the_other_lacks() {
         records: records(&live),
         chain: chain(&live),
     };
-    other.received(shown.records);
+    other.received(end(&live));
     assert!(other.frames_may_go());
 
     let now_ns = live.now_ns;
@@ -140,12 +145,12 @@ fn a_frame_waits_for_a_command_that_takes_effect_at_once_and_for_a_sign_in() {
         request: crate::signin::SignInRequest::SignOut,
     });
     for input in [LogInput::Deselect, sign_in] {
-        other.received(records(&live));
+        other.received(end(&live));
         assert!(other.frames_may_go());
         live.log.apply(&mut live.rt, &input);
         assert!(!other.frames_may_go(), "{input:?}");
     }
-    other.received(records(&live));
+    other.received(end(&live));
     live.step(SECOND, Vec::new());
     assert!(other.frames_may_go(), "a cutoff of the feed alone");
     let (_, dir) = live.finish();
@@ -182,7 +187,7 @@ fn an_entry_the_other_never_takes_is_refused_at_its_limit_and_the_refusal_waits_
     let other = live.log.other_copy();
     live.enter(SECOND);
     until_flushed(&mut live);
-    other.received(records(&live));
+    other.received(end(&live));
     live.log
         .set_entry_limit_for_test(Duration::from_millis(100));
     until_settled(&mut live);

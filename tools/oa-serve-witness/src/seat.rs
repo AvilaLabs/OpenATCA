@@ -61,6 +61,9 @@ pub struct Seat {
     pub ordered: bool,
     /// It has the whole log, which it says in its answers.
     pub whole: bool,
+    /// As the engine that serves: the other's copy of the log has said nothing for [`SILENT`], which counts
+    /// as the other engine being silent.
+    pub copy_silent: bool,
     /// The other engine's last answer said that it has the whole log.
     other_is_whole: bool,
     number: u64,
@@ -82,6 +85,7 @@ impl Seat {
             ready: false,
             ordered: false,
             whole: false,
+            copy_silent: false,
             other_is_whole: false,
             number: 0,
             begins: None,
@@ -197,7 +201,13 @@ impl Seat {
             Peer::Engine => self.witness,
             Peer::Witness => self.other_engine,
         };
-        let silent = now.saturating_sub(third.quiet_since) >= SILENT;
+        let quiet = now.saturating_sub(third.quiet_since) >= SILENT;
+        // With the copy silent the other engine is, whatever its seat answers: then only the witness is asked
+        // for ALONE, and with the witness silent as well nobody is.
+        let silent = match peer {
+            Peer::Witness => quiet || self.copy_silent,
+            Peer::Engine => quiet && !self.copy_silent,
+        };
         let asked = *self.other(peer);
         let term = match asked.record_of(held.session) {
             Some(theirs) if theirs.engine != self.engine => {
@@ -297,6 +307,13 @@ impl Seat {
                 .is_some_and(|theirs| theirs.engine == self.engine)
     }
 
+    /// Whether both others answered lately and the other engine is in step, as the end of ALONE takes it.
+    pub fn others_back(&self, now: Duration) -> bool {
+        self.mine().is_some_and(|held| {
+            self.witness.answered_within_silent(now) && self.other_is_in_step(held, now)
+        })
+    }
+
     /// Ends ALONE when both others answer again and the other engine is in step. `Some` is the record to
     /// write before the next question.
     pub fn end_alone(&mut self, now: Duration) -> Option<Record> {
@@ -304,8 +321,7 @@ impl Seat {
         let on_its_way = |o: &Other| o.asked.is_some_and(|q| q.alone);
         let may = held.alone
             && now < self.lease_until
-            && self.witness.answered_within_silent(now)
-            && self.other_is_in_step(held, now)
+            && self.others_back(now)
             && !on_its_way(&self.other_engine)
             && !on_its_way(&self.witness);
         if !may {
@@ -490,6 +506,21 @@ mod tests {
         };
         seat.answered(Peer::Engine, &no, ms(30), ms(30));
         assert_eq!(seat.ask(Peer::Engine, ms(40)).unwrap().term, 6);
+    }
+
+    // REQ: OA-REG-157
+    #[test]
+    fn a_silent_copy_has_the_witness_asked_for_alone_and_with_the_witness_silent_nobody() {
+        let mut seat = holder();
+        agreed(&mut seat, Peer::Witness, ms(100), ms(100));
+        seat.copy_silent = true;
+        assert!(seat.ask(Peer::Witness, ms(200)).unwrap().alone);
+        seat.lost(Peer::Witness);
+        // The witness has not answered for more than a second: the other engine's seat is not asked.
+        assert!(!seat.ask(Peer::Engine, ms(1_200)).unwrap().alone);
+        seat.lost(Peer::Engine);
+        seat.copy_silent = false;
+        assert!(seat.ask(Peer::Engine, ms(1_200)).unwrap().alone);
     }
 
     // REQ: OA-REG-144

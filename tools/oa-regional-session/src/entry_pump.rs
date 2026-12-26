@@ -87,7 +87,7 @@ pub(super) struct EntryPump {
     /// When each admitted entry was first seen, for its time limit.
     ages: Vec<(u64, Instant)>,
     /// Entries recorded by a flush whose cutoff number must be durable before they take effect.
-    awaiting: Vec<(u64, Option<u64>, u64)>,
+    awaiting: Vec<Recorded>,
     /// Tests: for each entry applied, the records durable at that moment and the records the log
     /// held when its flush was written.
     #[cfg(test)]
@@ -493,8 +493,8 @@ impl<W: Write> SessionLog<W> {
                 let flushed = pump
                     .awaiting
                     .iter()
-                    .find(|(t, _, _)| t == ticket)
-                    .map_or(0, |(_, _, records)| *records);
+                    .find(|(t, ..)| t == ticket)
+                    .map_or(0, |(_, _, records, _)| *records);
                 pump.trail.push((*ticket, durable, flushed));
             }
         }
@@ -774,14 +774,14 @@ impl<W: Write> SessionLog<W> {
 
     /// The entries the flush just recorded wait for its cutoff to be on disk.
     fn note_recorded(&mut self, runtime: &RegionalRuntime, cutoff: Option<u64>) {
-        let records = self.log.records();
+        let at = (self.log.records(), self.log.position());
         let Some(pump) = self.pump.as_mut() else {
             return;
         };
         let Some(pending) = crate::runtime::regional_pending_entries(runtime) else {
             return;
         };
-        pump.drain_flushed(pending, cutoff, records);
+        pump.drain_flushed(pending, cutoff, at);
     }
 
     /// What each entry applied or refused since this was last called came to: its ticket and the
@@ -1030,7 +1030,7 @@ impl EntryPump {
         &mut self,
         pending: &crate::entry_pending::PendingEntries,
         cutoff: Option<u64>,
-        records: u64,
+        (records, end): (u64, u64),
     ) {
         // The pump's own copy of the base follows the table's: rows before `flushed` are gone.
         let flushed = pending.flushed();
@@ -1042,9 +1042,9 @@ impl EntryPump {
                 && !self
                     .awaiting
                     .iter()
-                    .any(|(ticket, _, _)| *ticket == row.ticket)
+                    .any(|(ticket, ..)| *ticket == row.ticket)
             {
-                self.awaiting.push((row.ticket, cutoff, records));
+                self.awaiting.push((row.ticket, cutoff, records, end));
             }
         }
         self.ages
@@ -1063,19 +1063,20 @@ impl EntryPump {
         durable: u64,
         other: Option<&crate::other_copy::OtherCopy>,
     ) -> bool {
-        let noted = self.awaiting.iter().find(|(of, _, _)| *of == ticket);
-        let (cutoff, records) = noted.map_or((None, 0), |(_, cutoff, records)| (*cutoff, *records));
+        let noted = self.awaiting.iter().find(|(of, ..)| *of == ticket);
+        let (cutoff, end) = noted.map_or((None, 0), |(_, cutoff, _, end)| (*cutoff, *end));
         (stopped || cutoff.is_none_or(|cutoff| durable >= cutoff))
-            && other.is_none_or(|other| other.may_apply(records))
+            && other.is_none_or(|other| other.may_apply(end))
     }
 }
 
+/// An entry whose record is on the chain: its ticket, the cutoff that record reaches this disk in, and the
+/// records and bytes the log then held.
+type Recorded = (u64, Option<u64>, u64, u64);
+
 /// Forgets the entries that are no longer waiting.
-fn drop_in(
-    awaiting: &mut Vec<(u64, Option<u64>, u64)>,
-    pending: &crate::entry_pending::PendingEntries,
-) {
-    awaiting.retain(|(ticket, _, _)| pending.rows.iter().any(|row| row.ticket == *ticket));
+fn drop_in(awaiting: &mut Vec<Recorded>, pending: &crate::entry_pending::PendingEntries) {
+    awaiting.retain(|(ticket, ..)| pending.rows.iter().any(|row| row.ticket == *ticket));
 }
 
 #[path = "log_behind.rs"]
