@@ -418,6 +418,27 @@ impl DayRecorder {
         } else {
             String::new()
         };
+        for row in frame
+            .conflict_probe
+            .iter()
+            .flat_map(|probe| &probe.aircraft)
+        {
+            for alert in &row.alerts {
+                use oa_regional_session::probe_cycle::{AlertStatus, ProbeTarget};
+                if let (ProbeTarget::Aircraft(peer), AlertStatus::Predicted) =
+                    (&alert.target, alert.status)
+                {
+                    let (a, b) = (row.key.aircraft_address, peer.aircraft_address);
+                    if a < b {
+                        eprintln!(
+                            "probepair\t{}\t{a:06X}\t{b:06X}\t{}",
+                            s.time_ns,
+                            alert.time_to_loss_ms.unwrap_or(-1)
+                        );
+                    }
+                }
+            }
+        }
         let flights = self.changed_flights(s.time_ns, &frame.flight_data);
         let block = std::mem::replace(&mut self.block, std::mem::take(&mut lock(&self.spare)));
         let (files, spare) = (Arc::clone(&self.files), Arc::clone(&self.spare));

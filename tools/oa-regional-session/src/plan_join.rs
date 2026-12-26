@@ -156,7 +156,7 @@ pub struct CodeJoin {
 
 /// What became of a flying plan that states a track's address: drawn on it, or the first
 /// condition of the drawing that failed.
-pub const STATED_KINDS: [&str; 7] = [
+pub const STATED_KINDS: [&str; 9] = [
     "stated-drawn",
     "stated-no-name",
     "stated-other-name",
@@ -164,6 +164,8 @@ pub const STATED_KINDS: [&str; 7] = [
     "stated-key-shared",
     "stated-several-plans",
     "stated-other",
+    "alert-bust",
+    "alert-route",
 ];
 
 /// What one frame found.
