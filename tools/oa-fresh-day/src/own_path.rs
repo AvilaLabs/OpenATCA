@@ -36,6 +36,9 @@ pub struct PathCheck {
 /// Positions of one track: time (ms), latitude and longitude (1e-7 degree).
 type Path = Vec<(i64, i32, i32)>;
 
+/// The reference's paths by producing facility and track number.
+type TheirPaths = HashMap<([u8; 4], u32), Path>;
+
 /// Ground speed (kt) and track angle (degree).
 type Motion = (f64, f64);
 
@@ -136,9 +139,9 @@ fn paths(
     checks: &[PathCheck],
     records: &[Track],
     frames: &[(i64, Vec<(u32, Own)>)],
-) -> (HashMap<([u8; 4], u32), Path>, HashMap<u32, Path>) {
+) -> (TheirPaths, HashMap<u32, Path>) {
     let key = |r: &Track| r.track_num.map(|n| (r.src, n));
-    let mut theirs: HashMap<([u8; 4], u32), Path> = checks
+    let mut theirs: TheirPaths = checks
         .iter()
         .filter_map(|c| Some((key(&c.record)?, Path::new())))
         .collect();
