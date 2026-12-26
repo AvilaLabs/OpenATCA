@@ -342,6 +342,7 @@ impl PlanJoin {
 
     /// Whether a flight view found by address keeps a code join's plan off the track: it does,
     /// but for a proposed plan the join does not take as the address's (OA-FLT-090).
+    #[allow(dead_code)]
     pub(crate) fn address_holds(
         &self,
         address: u32,
