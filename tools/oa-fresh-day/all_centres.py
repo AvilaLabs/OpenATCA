@@ -35,7 +35,7 @@ WRONG = re.compile(r"^wrong aircraft, (.+) \(plans\): (.+)$", re.M)
 # The figures of report.txt the table reads, by the start of the output's name.
 FIGURES = {
     "held": "flight data: flights ERAM published for",
-    "altitude": "flight data: assigned altitude",
+    "altitude": "flight data: assigned altitude, SFDPS",
     "unit": "flight data: controlling unit",
     "status": "flight data: plan status",
     "events": "handoffs: SFDPS events",

@@ -50,6 +50,18 @@ class SplitTest(unittest.TestCase):
             "ZJX\t10\t2\t1\nZTL\t10\t3\t1\nsum\t20\t5\t2\n",
         )
 
+    # REQ: OA-MEAS-007
+    def test_the_altitude_of_the_table_is_the_one_set_against_sfdps_not_the_one_against_stars(self):
+        report = "".join(
+            f"== {start} x [y]\ncompared 1\tagree 1\tunexplained 0\n"
+            for name, start in all_centres.FIGURES.items()
+            if name != "altitude"
+        )
+        for feed, compared in (("SFDPS", 7), ("STARS", 3)):
+            report += f"== flight data: assigned altitude, {feed} against the session [y]\n"
+            report += f"compared {compared}\tagree 1\tunexplained 0\n"
+        self.assertEqual(all_centres.figures(report)["altitude"]["compared"], 7)
+
 
 if __name__ == "__main__":
     unittest.main()
