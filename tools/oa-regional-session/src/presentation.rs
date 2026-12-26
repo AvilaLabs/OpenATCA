@@ -17,6 +17,7 @@
 //! alerts or sounds does (OA-REG-081). Class: shell, a child of `runtime` for its private tables.
 
 use self::state::StartBook;
+use super::read_frame::published::join_of;
 use super::{regional_signin_holder, RegionalFrame, RegionalRuntime};
 use crate::aural_events::{AuralBook, AURAL_ROOM};
 use crate::emergency_alerts;
@@ -1156,46 +1157,6 @@ fn callsign_field(callsign: Option<[u8; 8]>) -> [u8; 8] {
 }
 
 // ---- flights ----
-
-/// How the plan of `view` is joined to a track, and the track's key: by the address the plan
-/// states, by its assigned beacon code with the position check confirming it, or by the code
-/// with the check not (yet) confirming it. None joined has no key.
-fn join_of(rt: &RegionalRuntime, view: &crate::flight::SharedFlightView) -> (u8, u32) {
-    use crate::plan_join::NO_SLOT;
-    let Some(buffers) = rt.frame_buffers.as_ref() else {
-        return (dif::JOIN_NONE, 0);
-    };
-    if view.address != 0 {
-        let by_address = buffers
-            .join
-            .row(view.address)
-            .is_some_and(|row| row.address_claims == 1 && row.by_address != NO_SLOT);
-        if by_address {
-            return (dif::JOIN_ADDRESS, view.address);
-        }
-    }
-    match buffers
-        .join
-        .code_joins()
-        .iter()
-        .find(|join| join.gufi == view.gufi)
-    {
-        Some(join) => {
-            let confirmed = buffers
-                .confirm
-                .find(join.key)
-                .and_then(|(_, row)| row.judged)
-                .is_some_and(|judged| judged.outcome.confirmed());
-            let kind = if confirmed {
-                dif::JOIN_CODE_CONFIRMED
-            } else {
-                dif::JOIN_CODE_UNCONFIRMED
-            };
-            (kind, join.key)
-        }
-        None => (dif::JOIN_NONE, 0),
-    }
-}
 
 fn flights(p: &mut Presentation, rt: &RegionalRuntime, frame: &RegionalFrame) {
     let pointouts = surv::surveillance_pointouts(&rt.surveillance);

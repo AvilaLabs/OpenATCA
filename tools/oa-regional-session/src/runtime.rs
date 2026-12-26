@@ -6339,8 +6339,7 @@ fn execute(
         let matched_gufis = std::cell::RefCell::new(Vec::<(u32, u128)>::new());
         let runtime_centre = runtime.centre;
         let quick_looks = surveillance::surveillance_ctl_quick(&runtime.surveillance);
-        // The controller's marks and the area tags, as they are at this frame: a copy, since the
-        // finish below borrows the session whole. Nothing is allocated while none is set.
+        // The marks and area tags at this frame, copied: the finish below borrows the whole session.
         let control = surveillance::surveillance_control(&runtime.surveillance).clone();
         // Whether a track has a plan, for the conflict alert's pairs of untracked aircraft
         // (OA-CA-078): any plan that claims its address, flying or not, of any centre, or a live
@@ -6887,6 +6886,7 @@ fn execute(
     flight_correlation.positive_address_claims_for_runtime_centre =
         u32::try_from(flight_data.iter().filter(|view| view.address > 0).count())
             .unwrap_or(u32::MAX);
+    read_frame::published::note(runtime, &flight_data, batch.receipt_ns);
     stage_clock::leave(data_mark);
     work_admit(runtime, crate::frame_work::FrameWork::FinalMonitor);
     let monitor_mark = stage_clock::enter(Stage::FinalMonitor);

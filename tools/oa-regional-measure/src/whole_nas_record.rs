@@ -60,6 +60,8 @@ pub const FLIGHTS_HEADER: &str = "time_ns\tgufi\taddr\tcentre\tcallsign\tplan_st
 fn joins_text(join: &oa_regional_session::plan_join::JoinTally) -> String {
     let mut text = String::from("kind\tgufi\taddr\tfirst_ns\tlast_ns\n");
     for (kind, spans) in [
+        ("drawn", &join.drawn_spans),
+        ("published", &join.published_spans),
         ("address", &join.by_address_spans),
         ("pick", &join.pick_spans),
         ("joined", &join.confirm.joined_spans),

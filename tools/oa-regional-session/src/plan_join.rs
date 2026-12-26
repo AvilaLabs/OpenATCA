@@ -177,6 +177,10 @@ pub struct JoinTally {
     pub ended_stale: u64,
     pub ended_track_gone: u64,
     pub ended_other: u64,
+    /// Where a plan was drawn (the corroborated plan of the frame) and where the interface gave
+    /// it as joined: what a wrong aircraft is counted on (OA-FLT-083).
+    pub drawn_spans: Spans,
+    pub published_spans: Spans,
     /// Where the address join put each plan, and where its code alone picked (refused picks too).
     pub by_address_spans: Spans,
     pub pick_spans: Spans,
