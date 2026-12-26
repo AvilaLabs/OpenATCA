@@ -19,12 +19,16 @@ on:
         description: Of the large ones only the check that the parts are the whole
         type: boolean
         default: false
+      past:
+        description: Of the large ones only those of the orders past the rule
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   node-model:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: TLA+ tools
@@ -45,16 +49,16 @@ jobs:
           bash tools/check_node_model.sh | tee "$RUNNER_TEMP/model.out"
           { echo '```'; cat "$RUNNER_TEMP/model.out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
   large:
-    if: ${{ inputs.full || inputs.parts }}
+    if: ${{ inputs.full || inputs.parts || inputs.past }}
     strategy:
       fail-fast: false
       max-parallel: 15
       matrix:
         # GitHub takes no empty list, so the check alone stands in the lists of the searches.
-        search: ${{ fromJSON(inputs.full && '["ServingLease_TwoFaults", "ServingLease_TwoFaultsEntry"]' || '["parts"]') }}
+        search: ${{ fromJSON(inputs.full && '["ServingLease_TwoFaults", "ServingLease_TwoFaultsEntry"]' || inputs.past && '["ServingLease_Past", "ServingLease_PastLate", "ServingLease_MistakeEntry"]' || '["parts"]') }}
         pair: ${{ fromJSON(inputs.full && '["link+link", "link+cut", "link+stop", "link+lose", "link+end", "cut+cut",
           "cut+stop", "cut+lose", "cut+end", "stop+stop", "stop+lose", "stop+end", "lose+lose", "lose+end", "end+end"]' || '["all"]') }}
-        include: ${{ fromJSON(inputs.full && '[{"search":"ServingLease_AnyDelay"},{"search":"ServingLease_Past"},{"search":"ServingLease_PastLate"},{"search":"parts"}]' || '[]') }}
+        include: ${{ fromJSON(inputs.full && '[{"search":"ServingLease_AnyDelay"},{"search":"ServingLease_Past"},{"search":"ServingLease_PastLate"},{"search":"ServingLease_MistakeEntry"},{"search":"parts"}]' || '[]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     steps:
