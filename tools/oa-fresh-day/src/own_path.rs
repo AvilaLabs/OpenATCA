@@ -169,18 +169,23 @@ fn paths(
     (theirs, ours)
 }
 
-/// Judges the pairs the last comparison of `records` left in `report`, adds the counts to the
-/// figure of each and lists the suspects and the findings.
-pub fn judge_paths(
-    records: &[Track],
-    frames: &[(i64, Vec<(u32, Own)>)],
-    adsb: &AdsbTimes,
-    report: &mut Report,
+/// How many pairs the paths judged each way, by the output they are of.
+pub type PathCounts = BTreeMap<(&'static str, String), u64>;
+
+/// One update of our record: its time (ns) and the tracks by address.
+pub type Update = (i64, Vec<(u32, Own)>);
+
+/// Judges `checks` by the paths of `records` and `frames`, counts them into `counts` and lists the
+/// suspects and the findings in `report`. `begun` is when the run first held each address (ms),
+/// which `frames` need not reach back to.
+pub fn check_paths(
+    checks: &[PathCheck],
+    (records, frames): (&[Track], &[Update]),
+    (adsb, begun): (&AdsbTimes, &HashMap<u32, i64>),
+    (counts, report): (&mut PathCounts, &mut Report),
 ) {
-    let checks = std::mem::take(&mut report.path_checks);
-    let (theirs, ours) = paths(&checks, records, frames);
-    let mut counts: BTreeMap<(&str, String), u64> = BTreeMap::new();
-    for c in &checks {
+    let (theirs, ours) = paths(checks, records, frames);
+    for c in checks {
         let t_ms = c.record.time_ms;
         let their_path = c
             .record
@@ -192,7 +197,7 @@ pub fn judge_paths(
             motion(their_path, t_ms),
             motion(our_path, t_ms),
         );
-        let first = our_path.and_then(|p| p.first()).map(|p| p.0);
+        let first = begun.get(&c.addr).copied();
         let finding = said.starts_with("FINDING");
         let line = if c.suspect {
             let state = flight_state(adsb, c.addr, t_ms, first);
@@ -214,6 +219,10 @@ pub fn judge_paths(
         }
         *counts.entry((c.output, line)).or_default() += 1;
     }
+}
+
+/// Adds the counts to the figure of each output.
+pub fn path_lines(counts: PathCounts, report: &mut Report) {
     for ((output, line), n) in counts {
         if let Some(figure) = report.figures.iter_mut().find(|f| f.output == output) {
             figure.text.push(format!("path\t{line}\t{n}"));

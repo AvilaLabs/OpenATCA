@@ -3,7 +3,7 @@
 
 The SFDPS recording is split in one reading into one for each center, which its session reads
 (`regional-scale-load --whole-nas --center`); the records are then compared together
-(`shadow-compare --center ID,ID`), which reads each feed once, and deleted. `report.txt` and
+(`shadow-compare --center ID,ID`), one center after another, and deleted. `report.txt` and
 `differences.tsv` stay under --out, which holds FAA data and stays out of the repository. One
 process runs at a time unless --at-once says more sessions. Started again after a fall with the
 same folders, it runs no center whose record or report is whole.

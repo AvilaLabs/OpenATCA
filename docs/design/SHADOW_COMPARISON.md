@@ -107,6 +107,14 @@ the controlling unit of the feed) and added the aircraft's own track angle.
    recordings of the same window through the sealed guard and writes `report.txt` (a figure per output) and
    `differences.tsv` (each difference with class and detail). The output holds FAA data and stays out of the repository.
 
+A day is compared in pieces (`--piece-min`, 60 minutes, cut at the clock). The SFDPS messages and the flight table are
+held for the whole run. The record's tracks, the STARS records and the ADS-B reports are read a piece at a time, with 10
+minutes before a piece and 60 s after it read and not judged. What reaches further than that is taken from the whole run by
+a first reading: the radar cover, the addresses STARS reported, the holes of the clip, a STARS record received outside the
+reading of its own time, and when the run first held each address. A run compared in pieces gives the files of the run
+compared whole (`tools/oa-fresh-day/tests/pieces.rs`). `--adsb` is given once for each clip, in time order. The peak
+memory so far is printed after each piece.
+
 Fixed values (OA-MEAS-009), all ours unless named: the first 120 s of a run are not compared (the tracker has not yet
 built its tracks); our track is looked for in the reference one sample a minute, found by a record of its address within
 30 s or by a record inside the 1 NM gate (FRESH_DAY.md); our flight record is read 5 s after an SFDPS message and a later

@@ -74,11 +74,8 @@ fn cell(name: Say, place: Say) -> &'static str {
 /// The two feeds' sides of the judging.
 struct Sides<'a> {
     table: &'a Table,
-    adsb: &'a AdsbTimes,
     /// ERAM's positions of each flight: time, latitude, longitude.
     places: HashMap<u128, Vec<(i64, i32, i32)>>,
-    /// Our track at each address a plan stood on, in time order.
-    tracks: HashMap<u32, Vec<Own>>,
 }
 
 impl Sides<'_> {
@@ -91,8 +88,8 @@ impl Sides<'_> {
 
     /// Wrong when the aircraft broadcast names during a span and none was the plan's: the name of
     /// another leg of the hour or the day says nothing of this one.
-    fn name(&self, plan: &str, addr: u32, spans: &[(i64, i64)]) -> Say {
-        let names = self.adsb.names.get(&addr)?;
+    fn name(&self, adsb: &AdsbTimes, plan: &str, addr: u32, spans: &[(i64, i64)]) -> Say {
+        let names = adsb.names.get(&addr)?;
         if plan.is_empty() {
             return None;
         }
@@ -106,12 +103,20 @@ impl Sides<'_> {
         said.reduce(|all, right| all && right)
     }
 
-    /// Right when at least half of ERAM's positions inside the spans are within the position
-    /// figure's limit of our track.
-    fn place(&self, gufi: u128, addr: u32, spans: &[(i64, i64)]) -> Say {
-        let track = self.tracks.get(&addr)?;
+    /// Of ERAM's positions from `part.0` up to `part.1` inside the spans, those within the position
+    /// figure's limit of `track` and those beyond it.
+    fn place(
+        &self,
+        track: &[Own],
+        gufi: u128,
+        spans: &[(i64, i64)],
+        part: (i64, i64),
+    ) -> (u32, u32) {
         let (mut near, mut far) = (0u32, 0u32);
-        for &(t, lat, lon) in self.places.get(&gufi)? {
+        let all = self.places.get(&gufi).map_or(&[][..], Vec::as_slice);
+        let from = all.partition_point(|p| p.0 < part.0);
+        let to = all.partition_point(|p| p.0 < part.1);
+        for &(t, lat, lon) in all.get(from..to).unwrap_or_default() {
             if !spans
                 .iter()
                 .any(|s| (s.0 - NEAR_MS..=s.1 + NEAR_MS).contains(&t))
@@ -135,7 +140,7 @@ impl Sides<'_> {
                 far += 1;
             }
         }
-        (near + far > 0).then_some(near >= far)
+        (near, far)
     }
 }
 
@@ -195,10 +200,15 @@ fn grouped(drawn: &[Drawn], sides: &Sides<'_>) -> [Pairs; 8] {
 /// What the cause of a wrong verdict is found by: the plan's name and state, the names the
 /// aircraft broadcast, and how many of its reports inside the spans were on the ground, of how
 /// many.
-fn evidence(sides: &Sides<'_>, gufi: u128, addr: u32, spans: &[(i64, i64)]) -> String {
+fn evidence(
+    sides: &Sides<'_>,
+    adsb: &AdsbTimes,
+    (gufi, addr): (u128, u32),
+    spans: &[(i64, i64)],
+) -> String {
     let last = spans.iter().map(|s| s.1).max().unwrap_or(0);
     let state = sides.table.at(gufi, last).map_or(0, |l| l.plan_state);
-    let names = sides.adsb.names.get(&addr).map_or(String::new(), |names| {
+    let names = adsb.names.get(&addr).map_or(String::new(), |names| {
         let during = spans
             .iter()
             .flat_map(|&s| broadcast(names, s, NAME_NEAR_MS));
@@ -215,73 +225,101 @@ fn evidence(sides: &Sides<'_>, gufi: u128, addr: u32, spans: &[(i64, i64)]) -> S
     format!(
         "{}\t{state}\t{names}\t{}\t{}",
         sides.plan(gufi, last).0,
-        inside(sides.adsb.ground.get(&addr)),
-        inside(sides.adsb.all.get(&addr))
+        inside(adsb.ground.get(&addr)),
+        inside(adsb.all.get(&addr))
     )
 }
 
-/// The counts, `judged` lines of group, cell and number, and a line for each pair a judge called
-/// wrong.
-pub fn judge(
-    drawn: &[Drawn],
-    table: &Table,
-    adsb: &AdsbTimes,
-    rows: &[Eram],
-    frames: &[(i64, Vec<(u32, Own)>)],
-) -> (String, String) {
-    let mut places: HashMap<u128, Vec<(i64, i32, i32)>> = HashMap::new();
-    for r in rows {
-        if let Some((t, lat, lon, _)) = r.position {
-            places.entry(r.gufi).or_default().push((t, lat, lon));
+/// The pairs of every group and, for each, how near our track ERAM's positions were.
+pub struct Judges<'a> {
+    sides: Sides<'a>,
+    pairs: [Pairs; 8],
+    /// By the group's number, the flight and the address.
+    places: HashMap<(usize, u128, u32), (u32, u32)>,
+}
+
+impl<'a> Judges<'a> {
+    pub fn new(drawn: &[Drawn], table: &'a Table, rows: &[Eram]) -> Self {
+        let mut places: HashMap<u128, Vec<(i64, i32, i32)>> = HashMap::new();
+        for r in rows {
+            if let Some((t, lat, lon, _)) = r.position {
+                places.entry(r.gufi).or_default().push((t, lat, lon));
+            }
+        }
+        for of in places.values_mut() {
+            of.sort_unstable();
+            of.dedup();
+        }
+        let sides = Sides { table, places };
+        Self {
+            pairs: grouped(drawn, &sides),
+            sides,
+            places: HashMap::new(),
         }
     }
-    for of in places.values_mut() {
-        of.sort_unstable();
-        of.dedup();
-    }
-    let wanted: BTreeSet<u32> = drawn.iter().map(|d| d.addr).collect();
-    let mut tracks: HashMap<u32, Vec<Own>> = HashMap::new();
-    for (_, frame) in frames {
-        for (addr, own) in frame.iter().filter(|(a, _)| wanted.contains(a)) {
-            tracks.entry(*addr).or_default().push(*own);
+
+    /// Sets ERAM's positions from `part.0` up to `part.1` against our tracks in `frames`, which
+    /// must reach [`NEAR_MS`] beyond the part.
+    pub fn add(&mut self, frames: &[(i64, Vec<(u32, Own)>)], part: (i64, i64)) {
+        let wanted: BTreeSet<u32> = self.pairs.iter().flatten().map(|(p, _)| p.1).collect();
+        let mut tracks: HashMap<u32, Vec<Own>> = HashMap::new();
+        for (_, frame) in frames {
+            for (addr, own) in frame.iter().filter(|(a, _)| wanted.contains(a)) {
+                tracks.entry(*addr).or_default().push(*own);
+            }
         }
-    }
-    let sides = Sides {
-        table,
-        adsb,
-        places,
-        tracks,
-    };
-    let (mut counts, mut wrong) = (String::new(), String::new());
-    for (group, pairs) in GROUPS.iter().zip(grouped(drawn, &sides)) {
-        let mut cells: BTreeMap<String, u64> = BTreeMap::new();
-        for ((gufi, addr), spans) in &pairs {
-            let last = spans.iter().map(|s| s.1).max().unwrap_or(0);
-            let (plan_name, plan_addr) = sides.plan(*gufi, last);
-            let name = sides.name(&plan_name, *addr, spans);
-            let place = sides.place(*gufi, *addr, spans);
-            let said = cell(name, place);
-            *cells.entry(said.to_string()).or_default() += 1;
-            if let Some(other) = plan_addr.filter(|a| a != addr) {
-                let seen = if adsb.all.contains_key(&other) {
-                    "an aircraft at the plan's address in the hour"
-                } else {
-                    "no aircraft at the plan's address in the hour"
+        for (group, pairs) in self.pairs.iter().enumerate() {
+            for (&(gufi, addr), spans) in pairs {
+                let Some(track) = tracks.get(&addr) else {
+                    continue;
                 };
-                if *group == GROUPS[4] {
-                    *cells.entry(format!("{seen}: {said}")).or_default() += 1;
+                let (near, far) = self.sides.place(track, gufi, spans, part);
+                let total = self.places.entry((group, gufi, addr)).or_default();
+                *total = (total.0 + near, total.1 + far);
+            }
+        }
+    }
+
+    /// The counts, `judged` lines of group, cell and number, and a line for each pair a judge
+    /// called wrong.
+    pub fn finish(&self, adsb: &AdsbTimes) -> (String, String) {
+        let (mut counts, mut wrong) = (String::new(), String::new());
+        for (at, (group, pairs)) in GROUPS.iter().zip(&self.pairs).enumerate() {
+            let mut cells: BTreeMap<String, u64> = BTreeMap::new();
+            for ((gufi, addr), spans) in pairs {
+                let last = spans.iter().map(|s| s.1).max().unwrap_or(0);
+                let (plan_name, plan_addr) = self.sides.plan(*gufi, last);
+                let name = self.sides.name(adsb, &plan_name, *addr, spans);
+                let (near, far) = self
+                    .places
+                    .get(&(at, *gufi, *addr))
+                    .copied()
+                    .unwrap_or_default();
+                // Right when at least half of the positions are near our track.
+                let place = (near + far > 0).then_some(near >= far);
+                let said = cell(name, place);
+                *cells.entry(said.to_string()).or_default() += 1;
+                if let Some(other) = plan_addr.filter(|a| a != addr) {
+                    let seen = if adsb.all.contains_key(&other) {
+                        "an aircraft at the plan's address in the hour"
+                    } else {
+                        "no aircraft at the plan's address in the hour"
+                    };
+                    if *group == GROUPS[4] {
+                        *cells.entry(format!("{seen}: {said}")).or_default() += 1;
+                    }
+                }
+                if name == Some(false) || place == Some(false) {
+                    let why = evidence(&self.sides, adsb, (*gufi, *addr), spans);
+                    let _ = writeln!(wrong, "{group}\t{gufi:032x}\t{addr:06X}\t{said}\t{why}");
                 }
             }
-            if name == Some(false) || place == Some(false) {
-                let why = evidence(&sides, *gufi, *addr, spans);
-                let _ = writeln!(wrong, "{group}\t{gufi:032x}\t{addr:06X}\t{said}\t{why}");
+            for (said, n) in cells {
+                let _ = writeln!(counts, "judged\t{group}\t{said}\t{n}");
             }
         }
-        for (said, n) in cells {
-            let _ = writeln!(counts, "judged\t{group}\t{said}\t{n}");
-        }
+        (counts, wrong)
     }
-    (counts, wrong)
 }
 
 /// Of the messages of `centre`'s copy that name a controlling unit of that centre with a sector:

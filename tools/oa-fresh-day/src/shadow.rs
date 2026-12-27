@@ -145,8 +145,6 @@ pub struct Report {
     pub figures: Vec<Figure>,
     pub differences: Vec<Difference>,
     pub notes: Vec<String>,
-    /// The track pairs of the last comparison that [`crate::own_path::judge_paths`] judges.
-    pub path_checks: Vec<PathCheck>,
 }
 
 /// The most differences kept in the list per output; the counts are never capped.
@@ -256,18 +254,31 @@ pub fn cell(lat_e7: i32, lon_e7: i32) -> (i32, i32) {
 /// [`COVER_MIN_RECORDS`] records of it over the run, as FRESH_DAY.md reads "outside radar cover".
 pub struct Cover {
     counts: HashMap<(i32, i32, i32), u64>,
+    /// The addresses of the records, whatever their time.
+    addresses: HashSet<u32>,
 }
 
 impl Cover {
     pub fn from_records<'a>(records: impl IntoIterator<Item = &'a Track>) -> Self {
-        let mut counts = HashMap::new();
+        let mut cover = Self {
+            counts: HashMap::new(),
+            addresses: HashSet::new(),
+        };
+        cover.add(records);
+        cover
+    }
+
+    pub fn add<'a>(&mut self, records: impl IntoIterator<Item = &'a Track>) {
         for r in records {
+            self.addresses.extend(r.addr.filter(|a| *a != 0));
             if let Some(a) = r.alt_ft.filter(|a| *a > 0) {
                 let (la, lo) = cell(r.lat_e7, r.lon_e7);
-                *counts.entry((la, lo, a.div_euclid(BAND_FT))).or_insert(0) += 1;
+                *self
+                    .counts
+                    .entry((la, lo, a.div_euclid(BAND_FT)))
+                    .or_insert(0) += 1;
             }
         }
-        Self { counts }
     }
 
     pub fn covers(&self, lat_e7: i32, lon_e7: i32, alt_ft: i32) -> bool {
@@ -551,171 +562,196 @@ pub struct RefFlags {
     pub placeholder: RefKeys,
 }
 
-/// One reference's tracks set against ours: `records` is graded by the sealed-day grader, then each
-/// gross difference and each record with an address of which we hold no track is given a class.
-/// `label` names the output; the independent set (`adsb` false) and the dependent one are two
-/// figures when `split` is true (STDDS), and one consistency figure when it is false (SFDPS).
-pub fn compare_tracks(
-    label: (&'static str, &'static str),
+/// The track figures of a comparison, gathered from the records a part at a time.
+pub struct Tracks {
     split: bool,
-    records: &mut [Track],
-    frames: impl IntoIterator<Item = (i64, Vec<(u32, Own)>)>,
-    adsb: &AdsbTimes,
-    flags: &RefFlags,
-    report: &mut Report,
-) -> Totals {
-    let mut ind = Figure::new(label.0, Basis::Independent);
-    let mut dep = Figure::new(label.1, Basis::Consistency);
-    let (mut ind_radar_only, mut dep_radar_only) = (0u64, 0u64);
-    let (mut ind_adj, mut dep_adj) = (SpeedAdj::default(), SpeedAdj::default());
-    let (mut ind_trk, mut dep_trk) = (TrackAdj::default(), TrackAdj::default());
-    let mut listed = Vec::new();
-    let mut checks = Vec::new();
-    let mut totals = crate::grade::grade_with(records, frames, &mut |o| match o {
-        Outcome::Unmatched { record, by_address } => {
-            let independent = split && record.adsb == Some(false);
-            let fig = if independent { &mut ind } else { &mut dep };
-            let (Some(addr), true) = (record.addr.filter(|a| *a != 0), by_address) else {
-                // A record with no address that no track of ours matches: radar only. This feed
-                // carries no source for it, so it is not a difference by itself.
-                if independent {
-                    ind_radar_only += 1;
-                } else {
-                    dep_radar_only += 1;
-                }
-                return;
-            };
-            fig.compared += 1;
-            let class = input_class(adsb, addr, record.time_ms)
-                .or_else(|| causes::no_track(adsb, addr, record.time_ms))
-                .unwrap_or(Class::Unexplained);
-            fig.differ(class);
-            listed.push(Difference {
-                output: fig.output,
-                class,
-                time_ms: record.time_ms,
-                key: hex6(Some(addr)),
-                detail: "reference has the address, the session has no track of it".to_string(),
-            });
-        }
-        Outcome::Matched {
-            record,
-            own,
-            diff,
-            gross: is_gross,
-            ours_addr,
-            by_address,
-        } => {
-            let independent = split && record.adsb == Some(false);
-            let fig = if independent { &mut ind } else { &mut dep };
-            fig.compared += 1;
-            if !is_gross {
-                fig.agree += 1;
-                return;
-            }
-            let key = record.track_num.map(|n| (record.time_ms, record.src, n));
-            let coasted = key.is_some_and(|k| flags.coasting.contains(&k));
-            let no_measure =
-                unmeasured(record) && key.is_some_and(|k| flags.placeholder.contains(&k));
-            let class = if coasted {
-                Class::Coasting
-            } else if no_measure {
-                Class::NoMeasure
-            } else if let Some(c) = judge_speed(
-                record,
-                &own,
-                &diff,
-                (ours_addr, by_address),
-                adsb,
-                if independent {
-                    &mut ind_adj
-                } else {
-                    &mut dep_adj
-                },
-            ) {
-                c
-            } else if let Some(c) = judge_track(
-                record,
-                &own,
-                &diff,
-                (ours_addr, by_address),
-                adsb,
-                if independent {
-                    &mut ind_trk
-                } else {
-                    &mut dep_trk
-                },
-            ) {
-                c
-            } else {
-                record
-                    .addr
-                    .filter(|a| *a != 0)
-                    .and_then(|a| {
-                        input_class(adsb, a, record.time_ms)
-                            .or_else(|| causes::own_times(adsb, ours_addr, record, &own))
-                    })
-                    .unwrap_or(Class::Unexplained)
-            };
-            fig.differ(class);
-            let pair = PathCheck {
-                output: fig.output,
-                suspect: false,
-                record: *record,
-                addr: ours_addr,
-                own,
-            };
-            note_checks(&mut checks, pair, class, independent, adsb);
-            listed.push(Difference {
-                output: fig.output,
-                class,
-                time_ms: record.time_ms,
-                key: hex6(record.addr),
-                detail: format!(
-                    "position {:.2} NM, speed {}, track {}, reference speed {} ours {}, reference altitude {} ours {}",
-                    diff.position_nm,
-                    diff.speed_kt
-                        .map_or("-".to_string(), |v| format!("{v:.0} kt")),
-                    diff.track_deg
-                        .map_or("-".to_string(), |v| format!("{v:.0} deg")),
-                    speeds_kt(record, &own).map_or("-".to_string(), |v| format!("{:.0} kt", v.0)),
-                    speeds_kt(record, &own).map_or("-".to_string(), |v| format!("{:.0} kt", v.1)),
-                    record.alt_ft.map_or("-".to_string(), |v| format!("{v} ft")),
-                    own.alt_ft,
-                ),
-            });
-        }
-    });
-    for (adj, fig) in [(&ind_adj, &ind), (&dep_adj, &dep)] {
-        for (t, addr, reference, ours, arbiter) in &adj.suspects {
-            listed.push(Difference {
-                output: fig.output,
-                class: Class::Unexplained,
-                time_ms: *t,
-                key: format!("tracker suspect {}", hex6(Some(*addr))),
-                detail: format!(
-                    "reference {reference:.0} kt, ours {ours:.0} kt, the aircraft's own ground speed {arbiter:.0} kt"
-                ),
-            });
-        }
-    }
-    report.path_checks = checks;
-    ind.other.extend(ind_adj.lines());
-    dep.other.extend(dep_adj.lines());
-    ind.other.extend(ind_trk.lines());
-    dep.other.extend(dep_trk.lines());
-    finish_tracks(
-        (ind, dep),
-        (ind_radar_only, dep_radar_only),
-        split,
-        &mut totals,
-        listed,
-        report,
-    );
-    totals
+    ind: Figure,
+    dep: Figure,
+    radar_only: (u64, u64),
+    adj: (SpeedAdj, SpeedAdj),
+    trk: (TrackAdj, TrackAdj),
+    listed: Vec<Difference>,
+    pub totals: Totals,
 }
 
-/// The figures of `compare_tracks` with their counts and distributions, into the report.
+impl Tracks {
+    pub fn new(label: (&'static str, &'static str), split: bool) -> Self {
+        Self {
+            split,
+            ind: Figure::new(label.0, Basis::Independent),
+            dep: Figure::new(label.1, Basis::Consistency),
+            radar_only: (0, 0),
+            adj: Default::default(),
+            trk: Default::default(),
+            listed: Vec::new(),
+            totals: Totals::default(),
+        }
+    }
+
+    /// Grades `records` against `frames` and adds the outcomes. The pairs the paths are to judge
+    /// are returned.
+    pub fn add(
+        &mut self,
+        records: &mut [Track],
+        frames: impl IntoIterator<Item = (i64, Vec<(u32, Own)>)>,
+        adsb: &AdsbTimes,
+        flags: &RefFlags,
+    ) -> Vec<PathCheck> {
+        let Self {
+            split,
+            ind,
+            dep,
+            radar_only: (ind_radar_only, dep_radar_only),
+            adj: (ind_adj, dep_adj),
+            trk: (ind_trk, dep_trk),
+            listed,
+            totals,
+        } = self;
+        let split = *split;
+        let mut checks = Vec::new();
+        let graded = crate::grade::grade_with(records, frames, &mut |o| match o {
+            Outcome::Unmatched { record, by_address } => {
+                let independent = split && record.adsb == Some(false);
+                let fig: &mut Figure = if independent { ind } else { dep };
+                let (Some(addr), true) = (record.addr.filter(|a| *a != 0), by_address) else {
+                    // A record with no address that no track of ours matches: radar only. This feed
+                    // carries no source for it, so it is not a difference by itself.
+                    if independent {
+                        *ind_radar_only += 1;
+                    } else {
+                        *dep_radar_only += 1;
+                    }
+                    return;
+                };
+                fig.compared += 1;
+                let class = input_class(adsb, addr, record.time_ms)
+                    .or_else(|| causes::no_track(adsb, addr, record.time_ms))
+                    .unwrap_or(Class::Unexplained);
+                fig.differ(class);
+                listed.push(Difference {
+                    output: fig.output,
+                    class,
+                    time_ms: record.time_ms,
+                    key: hex6(Some(addr)),
+                    detail: "reference has the address, the session has no track of it".to_string(),
+                });
+            }
+            Outcome::Matched {
+                record,
+                own,
+                diff,
+                gross: is_gross,
+                ours_addr,
+                by_address,
+            } => {
+                let independent = split && record.adsb == Some(false);
+                let fig: &mut Figure = if independent { ind } else { dep };
+                fig.compared += 1;
+                if !is_gross {
+                    fig.agree += 1;
+                    return;
+                }
+                let key = record.track_num.map(|n| (record.time_ms, record.src, n));
+                let coasted = key.is_some_and(|k| flags.coasting.contains(&k));
+                let no_measure =
+                    unmeasured(record) && key.is_some_and(|k| flags.placeholder.contains(&k));
+                let class = if coasted {
+                    Class::Coasting
+                } else if no_measure {
+                    Class::NoMeasure
+                } else if let Some(c) = judge_speed(
+                    record,
+                    &own,
+                    &diff,
+                    (ours_addr, by_address),
+                    adsb,
+                    if independent { ind_adj } else { dep_adj },
+                ) {
+                    c
+                } else if let Some(c) = judge_track(
+                    record,
+                    &own,
+                    &diff,
+                    (ours_addr, by_address),
+                    adsb,
+                    if independent { ind_trk } else { dep_trk },
+                ) {
+                    c
+                } else {
+                    record
+                        .addr
+                        .filter(|a| *a != 0)
+                        .and_then(|a| {
+                            input_class(adsb, a, record.time_ms)
+                                .or_else(|| causes::own_times(adsb, ours_addr, record, &own))
+                        })
+                        .unwrap_or(Class::Unexplained)
+                };
+                fig.differ(class);
+                let pair = PathCheck {
+                    output: fig.output,
+                    suspect: false,
+                    record: *record,
+                    addr: ours_addr,
+                    own,
+                };
+                note_checks(&mut checks, pair, class, independent, adsb);
+                listed.push(Difference {
+                    output: fig.output,
+                    class,
+                    time_ms: record.time_ms,
+                    key: hex6(record.addr),
+                    detail: format!(
+                        "position {:.2} NM, speed {}, track {}, reference speed {} ours {}, reference altitude {} ours {}",
+                        diff.position_nm,
+                        diff.speed_kt
+                            .map_or("-".to_string(), |v| format!("{v:.0} kt")),
+                        diff.track_deg
+                            .map_or("-".to_string(), |v| format!("{v:.0} deg")),
+                        speeds_kt(record, &own).map_or("-".to_string(), |v| format!("{:.0} kt", v.0)),
+                        speeds_kt(record, &own).map_or("-".to_string(), |v| format!("{:.0} kt", v.1)),
+                        record.alt_ft.map_or("-".to_string(), |v| format!("{v} ft")),
+                        own.alt_ft,
+                    ),
+                });
+            }
+        });
+        totals.absorb(graded);
+        checks
+    }
+
+    /// The two figures, their distributions and what is listed, into the report.
+    pub fn finish(mut self, report: &mut Report) -> Totals {
+        for (adj, fig) in [(&self.adj.0, &self.ind), (&self.adj.1, &self.dep)] {
+            for (t, addr, reference, ours, arbiter) in &adj.suspects {
+                self.listed.push(Difference {
+                    output: fig.output,
+                    class: Class::Unexplained,
+                    time_ms: *t,
+                    key: format!("tracker suspect {}", hex6(Some(*addr))),
+                    detail: format!(
+                        "reference {reference:.0} kt, ours {ours:.0} kt, the aircraft's own ground speed {arbiter:.0} kt"
+                    ),
+                });
+            }
+        }
+        self.ind.other.extend(self.adj.0.lines());
+        self.dep.other.extend(self.adj.1.lines());
+        self.ind.other.extend(self.trk.0.lines());
+        self.dep.other.extend(self.trk.1.lines());
+        finish_tracks(
+            (self.ind, self.dep),
+            self.radar_only,
+            self.split,
+            &mut self.totals,
+            self.listed,
+            report,
+        );
+        self.totals
+    }
+}
+
+/// The figures of [`Tracks`] with their counts and distributions, into the report.
 fn finish_tracks(
     figures: (Figure, Figure),
     radar_only: (u64, u64),
@@ -749,6 +785,28 @@ fn finish_tracks(
     for d in listed {
         report.list(d);
     }
+}
+
+/// The names of the two figures against STARS's records and of the two against SFDPS's positions.
+pub fn compare_tracks_labels() -> [(&'static str, &'static str); 2] {
+    [
+        (
+            "tracks: STDDS records with adsb false against the session",
+            "tracks: STDDS records with adsb true against the session",
+        ),
+        (
+            "tracks: SFDPS positions, independent set (none: the feed carries no independence flag)",
+            "tracks: SFDPS positions against the session",
+        ),
+    ]
+}
+
+/// The plan of a STARS record and its minute, which are compared once; `None` when it names none.
+pub fn plan_minute(s: &Stars) -> Option<(String, i64)> {
+    let key = s
+        .gufi_key
+        .map_or_else(|| callsign(&s.acid), |k| format!("{k:016x}"));
+    (!key.is_empty()).then(|| (key, s.track.time_ms.div_euclid(60_000)))
 }
 
 /// A sample of one of our tracks.
@@ -829,7 +887,7 @@ pub fn ours_in_reference(
         } else if !cover.covers(s.lat_e7, s.lon_e7, s.alt_ft) {
             Class::OutsideCover
         } else {
-            causes::not_recorded(adsb, s.addr, s.time_ms, by_addr.contains_key(&s.addr))
+            causes::not_recorded(adsb, s.addr, s.time_ms, cover.addresses.contains(&s.addr))
         };
         fig.differ(class);
         report.list(Difference {
@@ -969,6 +1027,11 @@ impl Table {
         self.by_gufi.get(&gufi).map_or(&[], Vec::as_slice)
     }
 
+    /// Every address a line of the table carries.
+    pub fn addresses(&self) -> impl Iterator<Item = u32> + '_ {
+        self.by_gufi.values().flatten().filter_map(|l| l.addr)
+    }
+
     pub fn flights(&self) -> usize {
         self.by_gufi.len()
     }
@@ -1034,8 +1097,8 @@ pub fn status_matches(published: u8, ours: u8) -> bool {
 }
 
 /// What the published messages of a flight say, in the order they were received.
-fn by_flight(rows: &[Eram]) -> HashMap<u128, Vec<&Eram>> {
-    let mut m: HashMap<u128, Vec<&Eram>> = HashMap::new();
+fn by_flight(rows: &[Eram]) -> BTreeMap<u128, Vec<&Eram>> {
+    let mut m: BTreeMap<u128, Vec<&Eram>> = BTreeMap::new();
     for r in rows {
         m.entry(r.gufi).or_default().push(r);
     }
@@ -1101,7 +1164,7 @@ pub(crate) fn ended(status: u8) -> bool {
 }
 
 /// The flights ERAM published under the run's centre and whether the session holds each.
-fn held_figure(flights: &HashMap<u128, Vec<&Eram>>, ours: &Table, report: &mut Report) -> Figure {
+fn held_figure(flights: &BTreeMap<u128, Vec<&Eram>>, ours: &Table, report: &mut Report) -> Figure {
     let mut held = Figure::new(report.centre.held_output, Basis::Consistency);
     let centre = report.centre;
     for (gufi, msgs) in flights {
@@ -1471,7 +1534,7 @@ pub fn compare_handoffs(rows: &[Eram], ours: &Table, report: &mut Report) {
         from_differs,
     ));
     report.figures.push(fig);
-    crate::shadow_lost::lost_handoffs(&flights.into_iter().collect(), ours, report);
+    crate::shadow_lost::lost_handoffs(&flights, ours, report);
 }
 
 /// Where the session's flights are looked up for a STARS plan: by the SFDPS GUFI the plan carries
@@ -1667,10 +1730,11 @@ pub fn compare_with_stars(
     let (mut via_gufi, mut via_call, mut zero_alt, mut nonzero_alt) = (0u64, 0u64, 0u64, 0u64);
     for s in stars {
         let acid = callsign(&s.acid);
-        let key = s
-            .gufi_key
-            .map_or_else(|| acid.clone(), |k| format!("{k:016x}"));
-        if key.is_empty() || !seen.insert((key.clone(), s.track.time_ms.div_euclid(60_000))) {
+        let Some(plan) = plan_minute(s) else {
+            continue;
+        };
+        let key = plan.0.clone();
+        if !seen.insert(plan) {
             continue;
         }
         let found = lookup.find(s, &acid);

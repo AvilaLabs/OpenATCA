@@ -61,7 +61,7 @@ pub fn stdds_census(files: &[PathBuf], window: Window) -> Result<String, String>
     let (counts, stats) = read_stdds(
         files,
         window,
-        &mut |r, s, text| {
+        &mut |r, s, text, _| {
             records += 1;
             tally(
                 &mut ocr,

@@ -195,6 +195,38 @@ pub struct Totals {
     pub differences: Vec<Listed>,
 }
 
+impl Totals {
+    /// Adds the totals of another part of the records.
+    pub fn absorb(&mut self, o: Totals) {
+        for (a, b) in [
+            (&mut self.records, o.records),
+            (&mut self.in_coverage, o.in_coverage),
+            (&mut self.matched_by_address, o.matched_by_address),
+            (&mut self.matched_by_gate, o.matched_by_gate),
+            (&mut self.unmatched, o.unmatched),
+            (&mut self.independent, o.independent),
+            (&mut self.gross, o.gross),
+        ] {
+            *a += b;
+        }
+        for (a, b) in [
+            (&mut self.position_nm, o.position_nm),
+            (&mut self.speed_kt, o.speed_kt),
+            (&mut self.track_deg, o.track_deg),
+            (&mut self.altitude_ft, o.altitude_ft),
+            (&mut self.ind_position_nm, o.ind_position_nm),
+            (&mut self.ind_speed_kt, o.ind_speed_kt),
+            (&mut self.ind_track_deg, o.ind_track_deg),
+            (&mut self.ind_altitude_ft, o.ind_altitude_ft),
+        ] {
+            a.extend(b);
+        }
+        let room = MAX_LISTED.saturating_sub(self.differences.len());
+        self.differences
+            .extend(o.differences.into_iter().take(room));
+    }
+}
+
 /// The most gross differences kept in the list.
 pub const MAX_LISTED: usize = 5_000;
 
@@ -232,7 +264,8 @@ pub fn grade_with(
     observer: &mut dyn FnMut(Outcome<'_>),
 ) -> Totals {
     let mut totals = Totals::default();
-    records.sort_unstable_by_key(|r| r.time_ms);
+    // Stable, so records of one time keep the order they were read in, whatever else is given.
+    records.sort_by_key(|r| r.time_ms);
     let mut at = 0usize;
     let mut live: HashMap<u32, Pair> = HashMap::new();
     let mut previous: Option<i64> = None;

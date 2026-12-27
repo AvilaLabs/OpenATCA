@@ -3,6 +3,21 @@
 use super::*;
 use crate::feeds::text_key;
 
+/// [`Tracks`] over the whole of a run at once.
+fn compare_tracks(
+    label: (&'static str, &'static str),
+    split: bool,
+    records: &mut [Track],
+    frames: impl IntoIterator<Item = (i64, Vec<(u32, Own)>)>,
+    adsb: &AdsbTimes,
+    flags: &RefFlags,
+    report: &mut Report,
+) {
+    let mut tracks = Tracks::new(label, split);
+    tracks.add(records, frames, adsb, flags);
+    tracks.finish(report);
+}
+
 fn rec(t_s: i64, lat: i32, lon: i32, addr: Option<u32>, adsb: bool) -> Track {
     Track {
         time_ms: t_s * 1000,
@@ -651,6 +666,7 @@ fn stars_and_our_join_agree_on_an_address_and_a_plan_with_no_address_in_the_feed
     ours.push(no_addr);
     let table = Table::new(ours);
     let mk = |acid: &[u8; 8], addr: u32, alt: i32| Stars {
+        recv_ns: 0,
         track: rec(100, 300_000_000, -800_000_000, Some(addr), false),
         acid: *acid,
         assigned_ft: Some(alt),
@@ -715,6 +731,7 @@ fn a_stars_plan_with_an_sfdps_gufi_is_joined_by_it_and_not_by_callsign() {
     let mut gufi_of = HashMap::new();
     gufi_of.insert(text_key(b"us.fdps.test"), 7u128);
     let mut s = Stars {
+        recv_ns: 0,
         track: rec(100, 300_000_000, -800_000_000, Some(0xabc001), false),
         acid: *b"TST1\0\0\0\0",
         assigned_ft: Some(35_000),
@@ -921,6 +938,7 @@ fn an_ownership_difference_is_classed_by_what_eram_had_published() {
     ] {
         gufi_of.insert(text_key(key.as_bytes()), gufi);
         stars.push(Stars {
+            recv_ns: 0,
             track: rec(t_s, 300_000_000, -800_000_000, Some(0xabc001), false),
             acid: *b"TST1\0\0\0\0",
             assigned_ft: None,

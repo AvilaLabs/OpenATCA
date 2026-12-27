@@ -3,6 +3,19 @@
 use super::*;
 use crate::shadow::Ours;
 
+/// [`Judges`] over the whole of a run at once.
+fn judge(
+    drawn: &[Drawn],
+    table: &Table,
+    adsb: &AdsbTimes,
+    rows: &[Eram],
+    frames: &[(i64, Vec<(u32, Own)>)],
+) -> (String, String) {
+    let mut judges = Judges::new(drawn, table, rows);
+    judges.add(frames, (i64::MIN, i64::MAX));
+    judges.finish(adsb)
+}
+
 const ZJX_CODE: [u8; 4] = *b"ZJX\0";
 
 fn line(gufi: u128, addr: Option<u32>) -> Ours {

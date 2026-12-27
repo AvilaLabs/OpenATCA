@@ -134,7 +134,7 @@ fn open_gz(path: &Path) -> Result<GzRead<std::fs::File>, String> {
 
 /// What `read_stdds` hands its caller for each record: the record, the producing TRACON, and the
 /// text of the record.
-pub type StddsFn<'a> = dyn FnMut(&TaisRecord, [u8; 8], &[u8]) + 'a;
+pub type StddsFn<'a> = dyn FnMut(&TaisRecord, [u8; 8], &[u8], i64) + 'a;
 
 /// Calls `f` with every TAIS record of the STDDS recordings whose frame time is in the window,
 /// the producing TRACON, and the text of the record. Returns the parser's own statistics beside the counts.
@@ -158,7 +158,12 @@ pub fn read_stdds(
             match parse_message(&mut parser, frame.payload, &limits, &mut stats) {
                 Ok(Message::Tais(m)) => {
                     for r in &m.records {
-                        f(r, m.src, record_text(frame.payload, r.offset));
+                        f(
+                            r,
+                            m.src,
+                            record_text(frame.payload, r.offset),
+                            frame.recv_unix_ns,
+                        );
                     }
                 }
                 Ok(Message::Other(kind)) => other(kind, frame.payload),
@@ -290,6 +295,8 @@ pub fn read_sfdps(
 /// One STDDS TAIS record in a centre's box with the flight plan it carries. A7.2: cold struct.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stars {
+    /// The receive time of the frame that carried the record.
+    pub recv_ns: i64,
     pub track: Track,
     /// `flightPlan/acid`, zero padded; all zero when the record has none.
     pub acid: [u8; 8],
@@ -342,7 +349,7 @@ pub fn stars_records(
     let (counts, stats) = read_stdds(
         files,
         window,
-        &mut |r, src, text| {
+        &mut |r, src, text, recv_ns| {
             let (Some(t), Some(lat), Some(lon)) = (r.mrt_time_ms, r.lat_e7, r.lon_e7) else {
                 return;
             };
@@ -354,6 +361,7 @@ pub fn stars_records(
                 *o = *s;
             }
             let record = Stars {
+                recv_ns,
                 track: Track {
                     time_ms: t,
                     lat_e7: lat,
@@ -610,39 +618,77 @@ pub struct AdsbTimes {
     pub any_s: Vec<i64>,
 }
 
-/// Reads the clip `path` (an OAF file of ADS-B frames) once for the window of report time, into one
-/// [`AdsbTimes`] for each of `areas`: of the reports inside the box, or of all of them when none.
+/// Reads the clips `paths` (OAF files of ADS-B frames, in time order) for the window of report
+/// time, into one [`AdsbTimes`] for each of `areas`: of the reports inside the box, or of all of
+/// them when none.
 pub fn adsb_times(
-    path: &Path,
+    paths: &[PathBuf],
     window: Window,
     areas: &[Option<[i32; 4]>],
 ) -> Result<Vec<AdsbTimes>, String> {
-    let mut file = oa_sealed::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut out = vec![AdsbTimes::default(); areas.len()];
     let mut reports = oa_adsb::Reports::default();
-    let mut inside = Vec::new();
-    oa_feed::stream::read_frames(&mut file, &mut |frame| {
-        if frame.kind != Kind::Message
-            || frame.recv_unix_ns >= window.to_ns
-            || frame.recv_unix_ns.saturating_add(2_000_000_000) < window.from_ns
-        {
-            return;
-        }
-        for (area, of) in areas.iter().zip(out.iter_mut()) {
-            let payload = match area {
-                Some(area) => {
-                    inside.clear();
-                    inside.extend_from_slice(frame.payload);
-                    oa_adsb::cut_payload(&mut inside, *area);
-                    inside.as_slice()
-                }
-                None => frame.payload,
-            };
+    each_payload(paths, window, areas, &mut |at, payload| {
+        if let Some(of) = out.get_mut(at) {
             add_reports(of, payload, window, &mut reports);
         }
-    })
-    .map_err(|e| format!("{}: {e}", path.display()))?;
+    })?;
     Ok(out)
+}
+
+/// The `any_s` that [`adsb_times`] would list for the window, the reports themselves not held.
+pub fn adsb_seconds(
+    paths: &[PathBuf],
+    window: Window,
+    area: Option<[i32; 4]>,
+) -> Result<Vec<i64>, String> {
+    let mut of = AdsbTimes::default();
+    let mut reports = oa_adsb::Reports::default();
+    each_payload(paths, window, &[area], &mut |_, payload| {
+        add_reports(&mut of, payload, window, &mut reports);
+        let any_s = std::mem::take(&mut of.any_s);
+        of = AdsbTimes {
+            any_s,
+            ..AdsbTimes::default()
+        };
+    })?;
+    Ok(of.any_s)
+}
+
+/// Gives `f` each frame of the clips that can hold reports of the window, cut to each of `areas`
+/// in turn, with the area's number.
+fn each_payload(
+    paths: &[PathBuf],
+    window: Window,
+    areas: &[Option<[i32; 4]>],
+    f: &mut dyn FnMut(usize, &[u8]),
+) -> Result<(), String> {
+    let mut inside = Vec::new();
+    for path in paths {
+        let mut file = oa_sealed::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        oa_feed::stream::read_frames(&mut file, &mut |frame| {
+            if frame.kind != Kind::Message
+                || frame.recv_unix_ns >= window.to_ns
+                || frame.recv_unix_ns.saturating_add(2_000_000_000) < window.from_ns
+            {
+                return;
+            }
+            for (at, area) in areas.iter().enumerate() {
+                let payload = match area {
+                    Some(area) => {
+                        inside.clear();
+                        inside.extend_from_slice(frame.payload);
+                        oa_adsb::cut_payload(&mut inside, *area);
+                        inside.as_slice()
+                    }
+                    None => frame.payload,
+                };
+                f(at, payload);
+            }
+        })
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(())
 }
 
 /// The reports of one frame's payload that fall inside the window, added to `out`.
