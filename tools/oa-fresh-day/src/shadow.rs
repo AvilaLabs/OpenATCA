@@ -145,6 +145,8 @@ pub struct Report {
     pub figures: Vec<Figure>,
     pub differences: Vec<Difference>,
     pub notes: Vec<String>,
+    /// A row for each pair the paths saw, with both sides' values: it names aircraft.
+    pub pairs: Vec<String>,
 }
 
 /// The most differences kept in the list per output; the counts are never capped.
@@ -343,7 +345,8 @@ fn is_suspect(record: &Track, own: &Own, addr: u32, adsb: &AdsbTimes) -> bool {
 }
 
 /// Leaves `pair` to be judged by the paths: as a speed suspect of the tracker, and when it is an
-/// unexplained radar record of the independent set with no address.
+/// unexplained radar record of the independent set with no address. Any other unexplained pair is
+/// left to be written out only.
 fn note_checks(
     checks: &mut Vec<PathCheck>,
     pair: PathCheck,
@@ -359,8 +362,9 @@ fn note_checks(
         });
     }
     let no_address = pair.record.addr.filter(|a| *a != 0).is_none();
-    if independent && no_address && class == Class::Unexplained {
-        checks.push(pair);
+    if class == Class::Unexplained {
+        let counted = independent && no_address;
+        checks.push(PathCheck { counted, ..pair });
     }
 }
 
@@ -691,6 +695,7 @@ impl Tracks {
                 let pair = PathCheck {
                     output: fig.output,
                     suspect: false,
+                    counted: true,
                     record: *record,
                     addr: ours_addr,
                     own,

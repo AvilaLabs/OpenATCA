@@ -87,6 +87,7 @@ pub fn absorb(into: &mut Report, from: Report) {
         into.list(d);
     }
     into.notes.extend(from.notes);
+    into.pairs.extend(from.pairs);
 }
 
 /// The stretches of names of two readings, as one reading would have made them.

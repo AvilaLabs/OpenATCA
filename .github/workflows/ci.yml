@@ -400,6 +400,7 @@ jobs:
           python3 tools/test_gen_capacity.py
           python3 tools/gen_capacity.py --check
           python3 tools/test_disaster_floor_ci.py
+          python3 tools/test_all_centres.py
           python3 tools/test_gen_handbook_ref.py
           python3 tools/gen_handbook_ref.py --check
           python3 tools/test_gen_messages.py

@@ -218,13 +218,13 @@ fn sfdps(dir: &Path) {
     gzip(&dir.join(name), &frames(&sent));
 }
 
-/// The four files of the comparison of the run under `dir` in pieces of `minutes`.
-fn compare(dir: &Path, minutes: &str) -> ([String; 4], String) {
+/// The files of the comparison of the run under `dir` in pieces of `minutes`.
+fn compare(dir: &Path, minutes: &str) -> ([String; 5], String) {
     let out = dir.join(format!("out-{minutes}"));
     // seal-allow: the built comparator, on made-up files of a temp dir
     let run = Command::new(env!("CARGO_BIN_EXE_shadow-compare"))
         .env("OPENATCA_DATA", dir.join("data"))
-        .args(["--piece-min", minutes, "--run"])
+        .args(["--pairs", "--piece-min", minutes, "--run"])
         .arg(dir.join("run"))
         .arg("--adsb")
         .arg(dir.join("clip.oaf"))
@@ -243,6 +243,7 @@ fn compare(dir: &Path, minutes: &str) -> ([String; 4], String) {
         "judged.txt",
         "judged-wrong.tsv",
         "differences.tsv",
+        "pairs.tsv",
     ];
     // seal-allow: reads back the reports written into the temp dir
     let files = files.map(|f| std::fs::read_to_string(out.join(f)).unwrap());
@@ -271,7 +272,11 @@ fn a_run_compared_in_two_pieces_gives_the_files_of_the_run_compared_whole() {
     assert!(two.contains("piece 2 of 2"), "{two}");
     // Each of what lies across the cut is in the comparison: without these lines the files could
     // be equal for holding nothing.
-    let [report, judged, _, differences] = &whole;
+    let [report, judged, _, differences, pairs] = &whole;
+    // A pair counted by its verdict, and one only written out.
+    for kind in ["\tsuspect\t", "\tother\t"] {
+        assert!(pairs.contains(kind), "{pairs}");
+    }
     for line in [
         "class\tinput gap\t",
         "handoffs the center completed",
@@ -284,8 +289,14 @@ fn a_run_compared_in_two_pieces_gives_the_files_of_the_run_compared_whole() {
     // The record received late, 5 NM off, at 18:02.
     let late = format!("\t{}\t", (T0 + 1082) * 1000);
     assert!(differences.contains(&late), "{differences}");
+    // The pairs come in the order the pieces saw them.
+    let sorted = |file: &str| {
+        let mut lines: Vec<String> = file.lines().map(str::to_string).collect();
+        lines.sort();
+        lines
+    };
     for (a, b) in whole.iter().zip(&halves) {
-        assert_eq!(a, b);
+        assert_eq!(sorted(a), sorted(b));
     }
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -1,5 +1,5 @@
 //! `shadow-compare --run DIR --adsb CLIP --out NEWDIR [--stdds-capture DIR | --stdds-extract DIR]
-//! [--sfdps DIR] [--center ID[,ID...]] [--cut-to-center] [--piece-min N]`: the shadow comparison of a recorded run (row w5-03,
+//! [--sfdps DIR] [--center ID[,ID...]] [--cut-to-center] [--piece-min N] [--pairs]`: the shadow comparison of a recorded run (row w5-03,
 //! docs/design/SHADOW_COMPARISON.md). `--center` is the center the run was of, ZJX when not given.
 //! With several centers the record of each is `DIR/ID` and its report `NEWDIR/ID`. `--cut-to-center`
 //! takes of the clip only the reports inside each center's box, as the session run with it did.
@@ -17,6 +17,7 @@ use oa_fresh_day::feeds::{
     eram_rows, recordings_for, sfdps_text_gufis, AdsbTimes, Eram, ReadCounts, Stars, Window,
 };
 use oa_fresh_day::judges::{self, Drawn, Judges};
+use oa_fresh_day::own_path::PAIR_COLUMNS;
 use oa_fresh_day::shadow::{
     compare_flight_data, compare_handoffs, compare_with_stars, hole, parse_flights, Report, Table,
 };
@@ -42,22 +43,28 @@ struct Args {
     centres: Vec<Centre>,
     /// Whether the clip is cut to each centre's box.
     cut: bool,
+    /// Whether the pairs the paths saw are written to `pairs.tsv`.
+    pairs: bool,
     /// Print the messages and our lines of these flights (GUFIs in hex) and stop.
     trace: Vec<u128>,
 }
 
 fn parse() -> Result<Args, String> {
-    let usage = "usage: shadow-compare --run DIR --adsb CLIP --out NEWDIR [--stdds-capture DIR | --stdds-extract DIR] [--sfdps DIR] [--center ID[,ID...]] [--cut-to-center] [--piece-min N]";
+    let usage = "usage: shadow-compare --run DIR --adsb CLIP --out NEWDIR [--stdds-capture DIR | --stdds-extract DIR] [--sfdps DIR] [--center ID[,ID...]] [--cut-to-center] [--piece-min N] [--pairs]";
     let (mut run, mut adsb, mut out) = (None, Vec::new(), None);
     let mut piece_min = 60;
     let (mut capture, mut extract, mut sfdps) = (None, None, None);
     let mut trace: Vec<u128> = Vec::new();
     let mut centres = vec![Centre::default()];
     let mut args = std::env::args().skip(1);
-    let mut cut = false;
+    let (mut cut, mut pairs) = (false, false);
     while let Some(a) = args.next() {
         if a == "--cut-to-center" {
             cut = true;
+            continue;
+        }
+        if a == "--pairs" {
+            pairs = true;
             continue;
         }
         let v = args.next().map(PathBuf::from);
@@ -107,6 +114,7 @@ fn parse() -> Result<Args, String> {
                 centre: centres.first().copied().unwrap_or_default(),
                 centres,
                 cut,
+                pairs,
                 trace,
             })
         }
@@ -393,6 +401,11 @@ fn run(a: &Args) -> Result<(), String> {
     if let (Some((judges, drawn)), Some(rows)) = (&judged, rows) {
         let window = (window.from_ns / 1_000_000, got.updates_ms.1);
         write_judged(a, (judges, drawn), (rows, &table), (&got.adsb, window))?;
+    }
+    if a.pairs {
+        let rows = report.pairs.join("\n");
+        std::fs::write(a.out.join("pairs.tsv"), format!("{PAIR_COLUMNS}\n{rows}\n"))
+            .map_err(|e| e.to_string())?;
     }
     // The report is written last: a folder that has one is whole.
     std::fs::write(a.out.join("differences.tsv"), report.differences_tsv())

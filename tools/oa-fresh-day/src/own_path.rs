@@ -29,6 +29,8 @@ pub struct PathCheck {
     pub output: &'static str,
     /// A speed suspect of the tracker; otherwise an unexplained radar pair with no address.
     pub suspect: bool,
+    /// Counted by its verdict; a pair that is not is only written out.
+    pub counted: bool,
     pub record: Track,
     /// The address of the track of ours the record was set against.
     pub addr: u32,
@@ -169,6 +171,48 @@ fn paths(
     (theirs, ours)
 }
 
+/// The columns of [`pair_row`].
+pub const PAIR_COLUMNS: &str = "output\tkind\ttime_ms\tsrc\ttrack\tlat\tlon\talt\tvx_e2\tvy_e2\taddr\tbeacon\tadsb\tour_addr\tour_lat\tour_lon\tour_alt\tour_east_mmps\tour_north_mmps\tverdict\tstate";
+
+/// A pair as one row of `pairs.tsv`; `-` for what the record does not state.
+fn pair_row(c: &PathCheck, said: &str, state: &str) -> String {
+    fn or<T: ToString>(v: Option<T>) -> String {
+        v.map_or("-".to_string(), |v| v.to_string())
+    }
+    let (r, own) = (&c.record, &c.own);
+    let kind = match (c.suspect, c.counted) {
+        (true, _) => "suspect",
+        (false, true) => "radar",
+        (false, false) => "other",
+    };
+    [
+        c.output.to_string(),
+        kind.to_string(),
+        r.time_ms.to_string(),
+        String::from_utf8_lossy(&r.src)
+            .trim_end_matches('\0')
+            .to_string(),
+        or(r.track_num),
+        r.lat_e7.to_string(),
+        r.lon_e7.to_string(),
+        or(r.alt_ft),
+        or(r.vx_e2),
+        or(r.vy_e2),
+        or(r.addr),
+        or(r.beacon),
+        or(r.adsb.map(u8::from)),
+        c.addr.to_string(),
+        own.lat_e7.to_string(),
+        own.lon_e7.to_string(),
+        own.alt_ft.to_string(),
+        own.east_mmps.to_string(),
+        own.north_mmps.to_string(),
+        said.to_string(),
+        state.to_string(),
+    ]
+    .join("\t")
+}
+
 /// How many pairs the paths judged each way, by the output they are of.
 pub type PathCounts = BTreeMap<(&'static str, String), u64>;
 
@@ -199,11 +243,14 @@ pub fn check_paths(
         );
         let first = begun.get(&c.addr).copied();
         let finding = said.starts_with("FINDING");
+        let state = flight_state(adsb, c.addr, t_ms, first);
+        report.pairs.push(pair_row(c, said, &state));
+        if !c.counted {
+            continue;
+        }
         let line = if c.suspect {
-            let state = flight_state(adsb, c.addr, t_ms, first);
             format!("tracker suspect\t{said}\t{state}")
         } else if finding {
-            let state = flight_state(adsb, c.addr, t_ms, first);
             format!("radar pair\t{said}\t{state}")
         } else {
             format!("radar pair\t{said}\t-")
