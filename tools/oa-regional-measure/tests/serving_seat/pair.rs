@@ -2,6 +2,7 @@
 //! programs of the log link under it, the witness a thread, and relays between the machines that are cut.
 //! Every gap is printed. In every test the frames both engines made show that two never served at once.
 
+mod drill;
 mod order;
 
 use super::*;
@@ -128,35 +129,37 @@ struct Two {
     witness: [Link; 2],
     logs: Link,
     nodes: [Option<Node>; 2],
+    /// The networks the machines are in, for the drill; none with the relays of this process.
+    nets: Option<drill::Nets>,
+    /// The longest a pair takes to be whole.
+    joins: Duration,
 }
 
 impl Two {
     fn new(name: &str) -> Self {
+        Self::wired(name, None)
+    }
+
+    fn wired(name: &str, nets: Option<drill::Nets>) -> Self {
         let dir = std::env::temp_dir().join(format!("oa-pair-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir(&dir).unwrap();
-        let two = Self {
+        let mut two = Self {
             dir,
             from: now(),
             engines: Link::default(),
             witness: Default::default(),
             logs: Link::default(),
             nodes: [None, None],
+            nets,
+            joins: BACK,
         };
         let held = two.dir.join("w");
         let witness = held.join("witness.sock");
         std::thread::spawn(move || oa_serve_witness::serve::run(&held));
         until("a witness", || UnixStream::connect(&witness).is_ok());
         for machine in [1, 2] {
-            let other = 3 - machine;
-            let seat = two.dir.join(format!("s{other}")).join("seat.sock");
-            two.engines
-                .relay(&two.dir.join(format!("{machine}-{other}")), seat);
-            two.witness[machine - 1].relay(&two.dir.join(format!("{machine}-w")), witness.clone());
-            two.logs.relay(
-                &two.dir.join(format!("to{machine}")),
-                two.dir.join(format!("from{other}")),
-            );
+            two.links(machine, &witness);
         }
         let names: String = (0..200).map(|n| format!("controller C{n:03}\n")).collect();
         std::fs::write(two.dir.join("controllers"), names).unwrap();
@@ -169,6 +172,45 @@ impl Two {
         let may_run = std::os::unix::fs::PermissionsExt::from_mode(0o700);
         std::fs::set_permissions(two.dir.join("link"), may_run).unwrap();
         two
+    }
+
+    /// The relays from `machine`: to the other's seat, to the witness, its log to the other, and in the
+    /// drill's networks from the display to its engine.
+    fn links(&mut self, machine: usize, witness: &Path) {
+        let other = 3 - machine;
+        let at = |name: String| self.dir.join(name);
+        let seat = at(format!("s{other}")).join("seat.sock");
+        let (engines, to_witness) = (at(format!("{machine}-{other}")), at(format!("{machine}-w")));
+        let (log, keeper) = (at(format!("to{machine}")), at(format!("from{other}")));
+        let (display, engine) = (self.display(machine), at(format!("d{machine}.sock")));
+        match &mut self.nets {
+            None => {
+                self.engines.relay(&engines, seat);
+                self.witness[machine - 1].relay(&to_witness, witness.to_path_buf());
+                self.logs.relay(&log, keeper);
+            }
+            Some(nets) => {
+                nets.wire(&engines, &seat, machine, other);
+                nets.wire(&to_witness, witness, machine, 3);
+                nets.wire(&log, &keeper, machine, other);
+                nets.wire(&display, &engine, 4, machine);
+            }
+        }
+    }
+
+    /// The cutoffs of the feed: the drill's runs take hours.
+    fn last(&self) -> &'static str {
+        if self.nets.is_some() {
+            "30000"
+        } else {
+            LAST
+        }
+    }
+
+    /// Where the display connects to the engine of `machine`.
+    fn display(&self, machine: usize) -> PathBuf {
+        let end = if self.nets.is_some() { "disp" } else { "d" };
+        self.dir.join(format!("{end}{machine}.sock"))
     }
 
     fn path(&self, name: &str) -> String {
@@ -202,11 +244,24 @@ impl Two {
             args.extend([*option, path.as_str()]);
         }
         args.extend(begin.then_some("--begin"));
-        let mut command = Command::new(env!("CARGO_BIN_EXE_regional-scale-load"));
+        let program = Path::new(env!("CARGO_BIN_EXE_regional-scale-load"));
+        let mut command = match &self.nets {
+            None => Command::new(program),
+            Some(nets) => {
+                let mut command = drill::inside(machine, program);
+                command
+                    .arg("--feed-clip")
+                    .arg(&nets.clip)
+                    .arg(drill::from_s());
+                command
+            }
+        };
+        // The drill's aircraft are the clip's.
+        let small = &SMALL[if self.nets.is_some() { 2 } else { 0 }..];
         command
             .args(args)
-            .args(["--feed-from", &self.from, "--seconds", LAST])
-            .args(SMALL)
+            .args(["--feed-from", &self.from, "--seconds", self.last()])
+            .args(small)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
         command
@@ -293,7 +348,7 @@ impl Two {
         };
         loop {
             let mut serving = None;
-            within("a pair", BACK, || {
+            within("a pair", self.joins, || {
                 serving = there();
                 serving.is_some()
             });
@@ -364,32 +419,51 @@ impl Drop for Two {
     }
 }
 
+/// The names of the alerts open in a picture.
+type Open = BTreeSet<(u8, u32, u32, i64)>;
+
 /// What the display on both engines has taken and been told.
 #[derive(Default)]
 struct Seen {
     /// Each frame it took: its number, when, and the frames the engine said it dropped before it.
     taken: Vec<(u64, i64, u32)>,
+    /// The receipt second of each and the alerts open in it, by their names.
+    alerts: Vec<(i64, Open)>,
     /// The entry to send at the next frame, and each result a frame has given.
     entry: Option<Vec<u8>>,
     results: Vec<(u64, u8)>,
+    /// The bytes of the largest frame, and its aircraft.
+    largest: (usize, usize),
+    /// The numbers of the entries that went to no engine.
+    unsent: Vec<u64>,
 }
 
 struct Shown(Arc<Mutex<Seen>>, u32);
 
 impl DisplayUnderTest for Shown {
+    fn entry_without_result(&mut self, request: &[u8], sent: bool) {
+        if let (false, Ok(request)) = (sent, dif::decode_request(request)) {
+            self.0.lock().unwrap().unsent.push(request.display_seq);
+        }
+    }
+
     fn skipped(&mut self, frames: u32) {
         self.1 = frames;
     }
 
     fn present(&mut self, frame: &[u8]) -> Reply {
+        let bytes = frame.len();
         let frame = dif::decode(frame).unwrap().0;
         let mut seen = self.0.lock().unwrap();
+        seen.largest = seen.largest.max((bytes, frame.tracks.len()));
         let taken = (
             frame.header.sequence,
             wall_ms(),
             std::mem::take(&mut self.1),
         );
         seen.taken.push(taken);
+        let second = frame.header.engine_time_ns / 1_000_000_000;
+        seen.alerts.push((second, Picture::of(&frame).alerts));
         let results = frame.entries.iter().map(|r| (r.entry_seq, r.state));
         seen.results.extend(results);
         Reply {
@@ -414,7 +488,7 @@ impl Screen {
     fn on(two: &Two) -> Self {
         let seen = Arc::<Mutex<Seen>>::default();
         let stop = Arc::<AtomicBool>::default();
-        let paths = Paths::new(&two.dir.join("d1.sock"), Some(&two.dir.join("d2.sock")));
+        let paths = Paths::new(&two.display(1), Some(&two.display(2)));
         let (mut shown, stopped) = (Shown(Arc::clone(&seen), 0), Arc::clone(&stop));
         let thread = std::thread::spawn(move || {
             serve_display(paths, 1, &mut shown, |_| !stopped.load(Ordering::SeqCst))
@@ -456,6 +530,7 @@ impl Screen {
             let mut state = None;
             within("the entry is confirmed", BACK, || {
                 let seen = self.seen.lock().unwrap();
+                assert!(!seen.unsent.contains(&seq), "{line}: it went to no engine");
                 let of = |(of, state): &&(u64, u8)| *of == seq && !waits.contains(state);
                 state = seen.results.iter().find(of).map(|result| result.1);
                 state.is_some()

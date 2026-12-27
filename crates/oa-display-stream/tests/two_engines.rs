@@ -6,7 +6,7 @@
     clippy::panic
 )]
 
-use oa_display_kit::{DisplayUnderTest, Reply};
+use oa_display_kit::{dif, DisplayUnderTest, Reply};
 use oa_display_stream::{
     read_message, serve_display, write_message, Came, Config, FromEngine, IncomingKind, Kind,
     Paths, Polled, Server,
@@ -48,9 +48,45 @@ fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
 enum Seen {
     Frame(Vec<u8>),
     Two(bool),
+    /// An entry with no result: its request, and whether it was sent.
+    NoResult(Vec<u8>, bool),
 }
 
-/// A display that answers a frame with the frame as its report and one entry that names it.
+/// The request a display makes at the frame of `sequence`.
+fn request(sequence: u64) -> Vec<u8> {
+    let request = dif::EntryRequest {
+        display_seq: sequence,
+        kind: dif::request_kind::SIGN_OUT,
+        args: vec![dif::Arg::U32(1)],
+        position: 1,
+        principal: *b"C000\0\0\0\0",
+        flags: 0,
+    };
+    let mut bytes = Vec::new();
+    dif::encode_request(&request, &mut bytes).unwrap();
+    bytes
+}
+
+/// The bytes of the frame of `sequence` that gives the result of each entry of `answered`.
+fn pictured(sequence: u64, answered: &[u64]) -> Vec<u8> {
+    let mut picture = dif::PresentationFrame::default();
+    picture.header.sequence = sequence;
+    picture.entries = answered
+        .iter()
+        .map(|&entry_seq| dif::EntryResult {
+            entry_seq,
+            channel: dif::ENTRY_CHANNEL_CONSOLE,
+            state: dif::ENTRY_ACCEPTED,
+            ..Default::default()
+        })
+        .collect();
+    let mut bytes = Vec::new();
+    dif::encode(&picture, &mut bytes).unwrap();
+    bytes
+}
+
+/// A display that answers a frame with the frame as its report and one entry that names it: a request with
+/// the sequence of a frame that reads as one, and the frame's bytes otherwise.
 struct Recorder(Sender<Seen>);
 
 impl DisplayUnderTest for Recorder {
@@ -58,13 +94,20 @@ impl DisplayUnderTest for Recorder {
         let _ = self.0.send(Seen::Frame(frame.to_vec()));
         Reply {
             report: Some(frame.to_vec()),
-            entries: vec![frame.to_vec()],
+            entries: vec![dif::decode(frame).map_or_else(
+                |_| frame.to_vec(),
+                |(picture, _)| request(picture.header.sequence),
+            )],
             refused: None,
         }
     }
 
     fn two_engines(&mut self, serving: bool) {
         let _ = self.0.send(Seen::Two(serving));
+    }
+
+    fn entry_without_result(&mut self, request: &[u8], sent: bool) {
+        let _ = self.0.send(Seen::NoResult(request.to_vec(), sent));
     }
 }
 
@@ -216,6 +259,7 @@ fn of_two_that_serve_in_one_term_one_is_shown_no_entry_leaves_and_it_is_stated()
     b.publish(b"b1");
     a.publish(b"a2");
     assert_eq!(display.next(), frame(b"a2"));
+    assert_eq!(display.next(), Seen::NoResult(b"a2".to_vec(), false));
     // The report alone: the entry went to neither.
     assert_eq!(said(&a, 1), answered(b"a2")[1..]);
     assert_eq!(said(&b, 0), []);
@@ -224,6 +268,40 @@ fn of_two_that_serve_in_one_term_one_is_shown_no_entry_leaves_and_it_is_stated()
     a.publish(b"a3");
     assert_eq!(display.next(), frame(b"a3"));
     assert_eq!(said(&a, 2), answered(b"a3"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// Derivation: the display enters at each frame. The entry of frame 1 is answered by frame 2 and said no more
+// of. That of frame 2 has no result when the other engine's frame is taken, and that of frame 3, sent to that
+// one, none when it ends.
+// REQ: OA-DIF-065
+#[test]
+fn an_entry_with_no_result_from_an_engine_that_is_lost_is_told_to_the_display() {
+    let dir = folder("lost-entry");
+    let (a_path, b_path) = (dir.join("a"), dir.join("b"));
+    let (a, b) = (engine(&a_path, 1, true), engine(&b_path, 1, false));
+    let display = Display::on(&a_path, &b_path);
+    wait_for("both", || {
+        a.connected().len() == 1 && b.connected().len() == 1
+    });
+    std::thread::sleep(Duration::from_millis(1_100));
+    let first = pictured(1, &[]);
+    a.publish(&first);
+    assert_eq!(display.next(), Seen::Frame(first.clone()));
+    assert_eq!(said(&a, 2)[0].1, request(1));
+    let second = pictured(2, &[1]);
+    a.publish(&second);
+    assert_eq!(display.next(), Seen::Frame(second.clone()));
+    assert_eq!(said(&a, 2)[0].1, request(2));
+
+    b.set_standing(2, true);
+    let third = pictured(3, &[]);
+    b.publish(&third);
+    assert_eq!(display.next(), Seen::Frame(third.clone()));
+    assert_eq!(display.next(), Seen::NoResult(request(2), true));
+    assert_eq!(said(&b, 2)[0].1, request(3));
+    drop(b);
+    assert_eq!(display.next(), Seen::NoResult(request(3), true));
     let _ = std::fs::remove_dir_all(dir);
 }
 

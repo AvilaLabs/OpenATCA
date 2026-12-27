@@ -173,6 +173,7 @@ pub(crate) fn make_next(
         }
         linked => linked.map_err(failed)?,
     }
+    crate::step_io::stall_point(log, "input-log-next-sync");
     begin();
     let folder = path.parent().filter(|p| !p.as_os_str().is_empty());
     let folder = folder.unwrap_or_else(|| Path::new("."));

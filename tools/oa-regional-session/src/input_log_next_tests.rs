@@ -356,6 +356,42 @@ fn drained(run: &mut Run) {
     wait.recv_timeout(Duration::from_secs(30)).unwrap();
 }
 
+// Derivation: file 1 has its name and the writer is held before it is on disk, so the cutoff of second 601,
+// where file 2 is due, does not know what came of file 1 and begins none. The first cutoff after the writer
+// has said it begins file 2.
+// REQ: OA-REG-076
+#[test]
+fn a_file_due_while_the_one_before_is_not_yet_known_is_begun_at_the_next_cutoff() {
+    let dir = scratch("next-unknown");
+    let mut run = Run::new(&dir, 1 << 20);
+    run.log.go_on_at_frame_out();
+    run.log.set_behind_after_for_test(u64::MAX);
+    let held = crate::step_io::arm_held_after(&dir, "input-log-next-sync", 0);
+    let shown = |run: &mut Run, second| {
+        run.step(second);
+        run.log.frame_out(&mut run.runtime);
+    };
+    for second in [1, 301] {
+        shown(&mut run, second);
+    }
+    let until = Instant::now() + Duration::from_secs(30);
+    while !run.file(1).exists() {
+        assert!(Instant::now() < until, "file 1");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    shown(&mut run, 601);
+    assert!(run.log.files.asked, "file 1 is not yet known");
+    held.release();
+    drained(&mut run);
+    assert!(!run.file(2).exists());
+    shown(&mut run, 602);
+    drained(&mut run);
+    assert!(run.file(2).exists());
+    let summary = run.log.finish();
+    replays_whole(&run.path, &summary);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // Derivation: the writer is held behind the record that the log goes on and before the job that moves
 // the evidence, for that record's own line wants the evidence file, which the test holds. The cutoff
 // of second 302 then takes what came of the file. The job still finds it: the line of that cutoff,

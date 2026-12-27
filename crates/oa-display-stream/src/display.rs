@@ -306,8 +306,9 @@ enum Link {
 /// no engine is there yet, it connects again until one is. `each` is called when a message has come, before
 /// the display is given it, and at least every [`CONNECT_EVERY`] when none has: there the caller gives the
 /// display its clock and has it say what it shows of the silence, and ends the run with `false`. The newest
-/// frame an engine gives as the display connects is presented when it is new to the display. Returns the
-/// number of frames presented.
+/// frame an engine gives as the display connects is presented when it is new to the display. An entry that
+/// goes to no engine, or to one that is lost or gone on for before a frame gives its result, is told to the
+/// display ([`DisplayUnderTest::entry_without_result`]). Returns the number of frames presented.
 pub fn serve_display<D: DisplayUnderTest>(
     paths: impl Into<Paths>,
     position: u32,
@@ -325,7 +326,7 @@ pub fn serve_display<D: DisplayUnderTest>(
     }
     drop(tell);
     let mut engines: [Option<Client>; 2] = [None, None];
-    let (mut presented, mut two) = (0, false);
+    let (mut taken, mut two) = (Taken::default(), false);
     loop {
         let came = link.recv_timeout(CONNECT_EVERY);
         if !each(display) || matches!(came, Err(RecvTimeoutError::Disconnected)) {
@@ -345,6 +346,7 @@ pub fn serve_display<D: DisplayUnderTest>(
                 if let Some(engine) = engines.get_mut(i) {
                     *engine = None;
                 }
+                lose(&mut taken.open, |to| to == i, display);
             }
             Ok((i, Link::Said(said, at))) => {
                 message = heard.said(i, said, now).map(|said| (i, said, at))
@@ -359,19 +361,52 @@ pub fn serve_display<D: DisplayUnderTest>(
         }
         if let Some((i, message, at)) = message {
             let entries = heard.choice.entries(heard.ns(now));
-            answer(
-                &mut engines,
-                i,
-                entries,
-                display,
-                message,
-                at,
-                &mut presented,
-            );
+            answer(&mut engines, i, entries, display, message, at, &mut taken);
         }
     }
     engines.iter().flatten().for_each(Client::close);
-    presented
+    taken.presented
+}
+
+/// What a display has taken so far, and what it still waits for.
+#[derive(Default)]
+struct Taken {
+    presented: u64,
+    /// The entries sent that no frame has given the result of.
+    open: Vec<Open>,
+}
+
+/// An entry sent to engine `to`.
+struct Open {
+    to: usize,
+    number: u64,
+    request: Vec<u8>,
+}
+
+/// Tells the display of the entries sent to an engine that `gone` names, which wait no more.
+fn lose(open: &mut Vec<Open>, gone: impl Fn(usize) -> bool, display: &mut impl DisplayUnderTest) {
+    for lost in open.extract_if(.., |entry| gone(entry.to)) {
+        display.entry_without_result(&lost.request, true);
+    }
+}
+
+/// What a frame of engine `i` that the display took says of the entries that wait: those it gives the result
+/// of are done, and those sent to the other engine are lost with it. A frame is read only while one waits.
+fn settle(open: &mut Vec<Open>, i: usize, frame: &[u8], display: &mut impl DisplayUnderTest) {
+    if open.is_empty() {
+        return;
+    }
+    if let Ok((picture, _)) = dif::decode(frame) {
+        let waits = [dif::ENTRY_RECORDING, dif::ENTRY_RECORDING_LATE];
+        open.retain(|entry| {
+            !picture.entries.iter().any(|result| {
+                result.channel == dif::ENTRY_CHANNEL_CONSOLE
+                    && result.entry_seq == entry.number
+                    && !waits.contains(&result.state)
+            })
+        });
+    }
+    lose(open, |to| to != i, display);
 }
 
 /// Sends each engine its beat when one is due. A stream that does not take it is closed.
@@ -426,18 +461,23 @@ fn answer(
     display: &mut impl DisplayUnderTest,
     message: FromEngine,
     at: Instant,
-    presented: &mut u64,
+    taken: &mut Taken,
 ) {
+    let mut shown = None;
     let reply = match message {
         FromEngine::Frame { skipped, frame } => {
             if skipped > 0 {
                 display.skipped(skipped);
             }
-            Some(display.present(&frame))
+            let reply = display.present(&frame);
+            shown = Some(frame);
+            Some(reply)
         }
         FromEngine::Newest { late_ns, frame } => {
             let waited = u64::try_from(at.elapsed().as_nanos()).unwrap_or(u64::MAX);
-            display.present_late(&frame, late_ns.saturating_add(waited))
+            let reply = display.present_late(&frame, late_ns.saturating_add(waited));
+            shown = Some(frame);
+            reply
         }
         FromEngine::Clock(ns) => {
             display.at(ns);
@@ -465,11 +505,31 @@ fn answer(
     let Some(mut reply) = reply else {
         return;
     };
-    *presented += 1;
-    let made = std::mem::take(&mut reply.entries);
-    if let Some(Some(client)) = entries.and_then(|to| engines.get_mut(to)) {
-        let sent = made.iter().try_for_each(|entry| client.send_request(entry));
-        ended_unless(sent, client);
+    taken.presented += 1;
+    if let Some(frame) = shown {
+        settle(&mut taken.open, i, &frame, display);
+    }
+    for request in std::mem::take(&mut reply.entries) {
+        let to = entries.and_then(|to| Some((to, engines.get_mut(to)?.as_mut()?)));
+        let sent = to.and_then(|(to, client)| {
+            let sent = client.send_request(&request);
+            let went = sent.is_ok();
+            ended_unless(sent, client);
+            went.then_some(to)
+        });
+        let Some(to) = sent else {
+            display.entry_without_result(&request, false);
+            continue;
+        };
+        // One that does not read as a request is the engine's to refuse, and no frame will answer it.
+        if let Ok(read) = dif::decode_request(&request) {
+            let number = read.display_seq;
+            taken.open.push(Open {
+                to,
+                number,
+                request,
+            });
+        }
     }
     if let Some(Some(client)) = engines.get_mut(i) {
         ended_unless(client.send_reply(&reply), client);

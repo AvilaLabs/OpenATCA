@@ -3146,7 +3146,10 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   made then. It keeps the engine it has while that one is there, serves and has the highest term, and changes at the first frame of the
   other that passes. Two that serve in one term: it keeps the one it has, sends entries to neither and states `TWO ENGINES SERVE - REPORT TO
   TECHNICIAN` (message 905), until one says that it does not serve, goes higher or has been gone 5 s. Just started it takes no frame for
-  1 s or until both have said their standing. A frame not taken is no new picture, and the silence rule runs on (OA-DIF-046). An engine that
+  1 s or until both have said their standing. A frame not taken is no new picture, and the silence rule runs on (OA-DIF-046). `serve_display` tells
+  the display of an entry that has no result: one that went to no engine, and one sent to an engine that was then lost, or that the other
+  has gone on for, before a frame the display took gave its result (`DisplayUnderTest::entry_without_result`, which does nothing unless a
+  display says otherwise; a display on `Polled` learns the same from `send` and `Came::Down`). An engine that
   does not serve sends no frame and counts the ones offered; displays of versions 1 and 2 are sent the bytes they were. The rules are in
   `docs/interface/STREAM.md`, section 7. An engine of a served session with a seat (OA-REG-144) says the term of its seat's record and that it
   serves as its path opens, before anything is sent there, and again with the next frame once the term has changed; for every frame it sends, one
@@ -3169,7 +3172,9 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
     `of_two_that_serve_in_one_term_one_is_shown_no_entry_leaves_and_it_is_stated`, `an_engine_that_hangs_holds_up_nothing_of_the_other`,
     `the_highest_term_is_kept_when_both_go_and_the_older_comes_back_first`,
     `a_display_on_one_thread_says_that_its_engine_changed_and_enters_at_the_new_one`,
-    `a_display_of_version_1_or_2_is_sent_the_bytes_it_was`), `crates/oa-display-stream/src/choose_tests.rs`
+    `a_display_of_version_1_or_2_is_sent_the_bytes_it_was`,
+    `an_entry_with_no_result_from_an_engine_that_is_lost_is_told_to_the_display`), `tools/oa-display-demo/tests/demo.rs`
+    (`pictures_that_are_all_refused_as_too_old_leave_the_notice_standing`), `crates/oa-display-stream/src/choose_tests.rs`
     (`a_counter_is_good_for_two_seconds_and_one_never_sent_for_none`,
     `two_that_serve_in_one_term_are_stated_until_one_steps_back`,
     `a_display_just_started_waits_a_second_or_for_both_to_say_their_standing`,

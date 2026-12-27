@@ -163,6 +163,74 @@ fn a_display_connects_again_by_itself_and_says_the_picture_is_old_only_when_no_e
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Publishes pictures to the displays of `server` for 7 s, each with the look of 2.1 s before, so that
+/// every one is refused as too old.
+fn publish_stale(server: &Server) {
+    let (began, mut looks) = (Instant::now(), std::collections::VecDeque::new());
+    while began.elapsed() < Duration::from_secs(7) {
+        looks.push_back((Instant::now(), server.look()));
+        while looks
+            .front()
+            .is_some_and(|(at, _)| at.elapsed() >= Duration::from_millis(2_100))
+        {
+            let (_, look) = looks.pop_front().unwrap();
+            server.publish_served(b"too old", &look);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+// Derivation: a picture refused as too old is no frame to the silence rule. While such pictures arrive, a
+// display that has had none says that no frame has come, and one that has had a picture says from 5 s after
+// it that the picture is not updating.
+// REQ: OA-DIF-065, OA-DIF-046
+#[test]
+fn pictures_that_are_all_refused_as_too_old_leave_the_notice_standing() {
+    let dir = scratch("stale");
+    let socket = dir.join("s.sock");
+    let mut engine = Engine::new(&socket, Config::default()).unwrap();
+    let said = Said::default();
+    let done = Arc::new(AtomicBool::new(false));
+    let (path, tell, stop) = (socket.clone(), Arc::clone(&said), Arc::clone(&done));
+    let display = std::thread::spawn(move || {
+        let mut d = reference_display().unwrap();
+        let began = Instant::now();
+        let mut frames = 0;
+        serve_display(&path, 1, &mut Counted(&mut d, &mut frames), |d| {
+            d.0.at(u64::try_from(began.elapsed().as_nanos()).unwrap());
+            *tell.lock().unwrap() = (*d.1, d.0.silence());
+            !stop.load(Ordering::Acquire)
+        })
+    });
+    let shown = || *said.lock().unwrap();
+    let stands = || shown().1.is_some_and(|now| now.shown);
+    wait_for("the display", || !engine.server.connected().is_empty());
+    let sent = |engine: &Engine| engine.server.stats().iter().map(|s| s.sent).sum::<u64>();
+    publish_stale(&engine.server);
+    assert!(sent(&engine) > 20, "no pictures arrived");
+    let (given, notice) = shown();
+    assert_eq!(given, 0);
+    assert!(stands() && notice.unwrap().age_ns == 0, "{notice:?}");
+
+    for _ in 0..3 {
+        tick_and_wait_for_report(&mut engine);
+    }
+    wait_for("the picture", || !stands());
+    // What is said of the display is that of its last message but one.
+    std::thread::sleep(Duration::from_millis(500));
+    let (given, before) = (shown().0, sent(&engine));
+    publish_stale(&engine.server);
+    assert!(sent(&engine) > before + 20, "no pictures arrived");
+    let (after, notice) = shown();
+    assert_eq!(after, given);
+    assert!(stands(), "{notice:?}");
+    assert!(notice.unwrap().age_ns >= 5_000_000_000, "{notice:?}");
+    done.store(true, Ordering::Release);
+    display.join().unwrap();
+    drop(engine);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A display that counts the frames it is given.
 struct Counted<'a, D>(&'a mut D, &'a mut u64);
 

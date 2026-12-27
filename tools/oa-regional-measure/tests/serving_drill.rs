@@ -10,19 +10,16 @@
 mod common;
 
 use common::switches::{
-    connect, enter, in_step, scratch, send, spread, switch, Arrival, Picture, Switch, Watch,
-    GAP_LIMIT, HOW,
+    connect, enter, in_step, scratch, send, spread, switch, uninterrupted, Arrival, Picture,
+    Switch, Watch, GAP_LIMIT, HOW,
 };
 use common::Session;
 use oa_display_interface as dif;
 use oa_display_stream::Client;
 use oa_regional_input::recordings::test_support::{adsb_frame, encode_adsb_frame, valid_adsb_row};
 use oa_regional_measure::serving::served_runtime;
-use oa_regional_measure::serving_feed::{cutoffs, Hearer, Source};
-use oa_regional_session::durable_sync::Pacing;
-use oa_regional_session::entry_audit::Stamp;
 use oa_regional_session::input_log::{LogInput, StreamReader};
-use oa_regional_session::input_log_file::{open_log, FileLog};
+use oa_regional_session::input_log_file::open_log;
 use oa_regional_session::runtime::regional_adaptation_sha256;
 use oa_regional_session::scale_load::LoadVariant;
 use std::collections::{BTreeMap, BTreeSet};
@@ -67,42 +64,6 @@ fn made_clip(dir: &Path) -> PathBuf {
     let clip = dir.join("made.oaf");
     std::fs::write(&clip, bytes).unwrap();
     clip
-}
-
-/// What the run nobody interrupts has at each receipt second, for the `count` cutoffs from `from_s` of
-/// the clip. It steps the batches the engines hear through a log of its own, as they do.
-fn uninterrupted(clip: &Path, from_s: u32, count: u32) -> BTreeMap<i64, Picture> {
-    let (dir, _) = scratch("reference");
-    let mut runtime = served_runtime(LoadVariant::Conus, true).unwrap();
-    let adaptation = regional_adaptation_sha256(&runtime);
-    let mut log = FileLog::create(&dir.join("log"), adaptation).unwrap();
-    log.set_pacing(Pacing::Unpaced);
-    oa_regional_session::input_log_audit::start(&mut log, &mut runtime).unwrap();
-    let (mut run, origin) = (BTreeMap::new(), Instant::now());
-    let source = Source::Clip {
-        path: clip.to_path_buf(),
-        from_s,
-    };
-    let mut wanted = |_: u32| true;
-    let mut take = |batch: oa_regional_session::ReceiptBatch| {
-        let second = batch.receipt_ns / 1_000_000_000;
-        let stamp = Stamp {
-            wall_ms: wall_ms(),
-            monotonic_ns: u64::try_from(origin.elapsed().as_nanos()).unwrap(),
-        };
-        let applied = log.apply(&mut runtime, &LogInput::Step { batch, stamp });
-        assert!(applied.frame.is_some(), "{}", applied.evidence.line());
-        run.insert(second, Picture::of(runtime.presentation_frame().unwrap()));
-        true
-    };
-    let hearer = Hearer {
-        wanted: &mut wanted,
-        take: &mut take,
-    };
-    cutoffs(&source, count, hearer).unwrap();
-    log.finish();
-    let _ = std::fs::remove_dir_all(dir);
-    run
 }
 
 /// Gives `each` the records of the log of the engine in `folder`, as far as they are whole.

@@ -152,6 +152,12 @@ An entry goes to the engine whose frames the display takes, and a report or a re
 takes a display of version 3 for one once the first beat is in. A display that sends no beat for 2 s is shown no frame, so beats go on
 while a frame is drawn or the drawing is short.
 
+A display that `serve_display` runs is told of an entry that has no result (`entry_without_result`): one that went to no engine,
+and one sent to an engine that was then lost, or that the other has gone on for, before a frame the display took gave its result.
+
+A link that carries a frame in more than 2,000 ms is not one a display is served over: rule 2 refuses every frame, and the display
+says that its picture is not updating.
+
 **An order past the rule.** A term is its **generation** in the high 40 bits and the count within it in the low 24. A switch raises the count.
 Only a person's order, that an engine serve although the other has not agreed (OA-REG-144), begins a later generation, and every engine says
 it in its term. The generation is twice the time of the order in seconds since 1970, plus one for the second engine's order. What the other

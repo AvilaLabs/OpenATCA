@@ -99,27 +99,38 @@ fn the_state_beside_a_file_is_the_session_just_before_its_first_record() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// Derivation: the write of the state is stalled for 2 s. The cutoffs behind it, and the next file of
-// the log, are not held by it: each takes under a second. The file due while it is still stalled has
-// no state, and one is counted as skipped.
+// Derivation: the write of the state is stalled until the test lets it go. The cutoffs behind it, and the
+// next file of the log, are not held by it: each takes under a second. The file due while it is still
+// stalled has no state, and one is counted as skipped. File 2 is begun at the first cutoff from second
+// 601 that knows what came of file 1, which a slow disk may not have said by then: a cutoff a second
+// goes on until it is there.
 // REQ: OA-REG-156
 #[test]
 fn a_stalled_write_of_a_state_holds_no_cutoff_and_the_next_is_skipped() {
     let dir = scratch("state-stall");
     let mut run = taking(&dir);
     run.log.set_behind_after_for_test(u64::MAX);
-    crate::step_io::arm_stall(&dir, "state-piece", Duration::from_secs(2));
+    let stalled = crate::step_io::arm_held_after(&dir, "state-piece", 0);
     for second in [1, 301] {
         shown(&mut run, second);
     }
     wait_for("file 1", || run.file(1).exists());
-    for second in [302, 303, 601] {
+    let timed = |run: &mut Run, second| {
         let began = Instant::now();
-        shown(&mut run, second);
+        shown(run, second);
         assert!(began.elapsed() < Duration::from_secs(1), "{second}");
+    };
+    for second in [302, 303] {
+        timed(&mut run, second);
     }
-    wait_for("file 2", || run.file(2).exists());
+    let mut second = 600;
+    wait_for("file 2", || {
+        second += 1;
+        timed(&mut run, second);
+        run.file(2).exists()
+    });
     assert_eq!(run.log.states_for_test(), (false, 1, 0));
+    stalled.release();
     idle(&run);
     assert!(state_path(&run.path, 1).exists());
     assert!(!state_path(&run.path, 2).exists());

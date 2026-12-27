@@ -1322,9 +1322,34 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     - **Not searched.** Three faults, or two with any delay; longer leases, more terms or entries; a beginning with two faults or a question
       given up; a pause between the look at the clock and the sending of a frame; an old copy of a record put back; a second session; a wrong
       engine; clocks that are apart; a third order. The model is of the rule, not of the code.
+  - **Measured, two machines each in a network of its own** (`measure.yml`, `view_ranges=pair-drill`, run 52064744499 on `267c78d`):
+    machine 1, machine 2, the witness and the displays in four network namespaces on one runner, with a cable of its own between each two
+    that talk; the real recorded hour, a picture of up to 1,125,237 bytes and 7,315 aircraft once a second, an entry each second, one
+    display on both engines. A gap is from the last picture the display took of the old engine to the first of the new, in ms as least,
+    middle and worst. The machine that serves lost whole, 25 times: 1857, 2528, 2858. Its engine hangs, 15: 1887, 2340, 2762; aborts, 15:
+    1257, 2004, 2584. It is cut off from the other and the witness and not from the display, 15: 1862, 2365, 2922. An ordered switch, 25:
+    990, 1602, 2161. From the second line of `serve past` to the first picture, 5: 277, 780, 868. A cable between the machines, or from a
+    machine to the witness, cut alone, and the witness lost, 10 each: no switch, and no gap over 1959. With the cables between the machines
+    and to the witness at 40 ms, 20 ms of jitter and 1 % of packets lost, 10 ordered switches and 10 losses: 2041 to 3114 and 1854 to 3260.
+    In all of these no accepted entry was lacking from the log of the engine that served after it, two engines never served at once, no picture's alerts
+    differed from those of a run nobody interrupts, and there was no switch where none was due.
+  - **What a display needs of its cable.** With that picture, about 9 Mbit/s, one display, 1 ms and nothing lost: at 10, 20, 50 and
+    100 Mbit/s the display took every one of the 300 pictures of 5 minutes. 10 was the least tried; a picture then takes about 0.9 s of
+    the 2 s after which it is refused (OA-DIF-065). **A display over a cable of 40 ms, 20 ms of jitter and 1 % lost is not served**: with
+    all cables so, the engines switched in time and the display went without a picture for up to 95 s in four jobs of ten, and took none
+    of the new engine's for as long as was waited, 30 minutes or 180 s, in the other six (runs 52043930380 and 52048207095). It says that
+    its picture is not updating; it shows no old one as new. The drill's `slow-display` jobs go on reporting this as a figure: in run 52064744499, of 8 switches 5 were
+    seen within 2.8 to 6.3 s, 2 gave no picture in 180 s and 1 gave one after the display had had none for 23 minutes.
+  - **Limits of what was measured.** The four networks are on one machine with one clock: clocks that run apart, a machine asleep, a
+    pulled plug and a disk that loses its last write are not tried. No session in which a gap had to hold was older than 15 minutes. A new copy fetches the newest
+    state of the log, 19 MB at 7,300 aircraft, and the log since that state's file, up to 300 s of it at 146 kB a second; before the
+    first state, at 300 s, the whole log. Until it has them there is no standby. Over a cable of 40 ms, 20 ms of
+    jitter and 1 % lost that took up to 100 s in a session a few minutes old, and, with the display's cables slow too, 215, 784 and
+    1,103 s in one of 4 to 40 minutes: such a cable carries little more than the log grows by.
   - **Source.** Ours.
   - **Tests.** `tools/oa-serve-witness/src/seat.rs`, `src/rule.rs`, `src/folder.rs`, `src/chair.rs`, `tests/seat_world.rs`, `tests/chair.rs`,
-    `tools/oa-regional-session/src/standby_tests.rs`, `tools/oa-regional-measure/tests/serving_seat.rs`.
+    `tools/oa-regional-session/src/standby_tests.rs`, `tools/oa-regional-measure/tests/serving_seat.rs`,
+    `tools/oa-regional-measure/tests/serving_seat/drill.rs` (`the_pair_drill`, run by `measure.yml`).
 - **OA-REG-146** While the flight table or its key ledger is full and a flight has been refused for want of room in the
   last 10 minutes, the strip says `FLIGHT TABLE FULL <n> FLIGHTS NOT TAKEN - NO FLIGHT DATA FOR THEM - REPORT TO TECHNICIAN`,
   a capacity status (subject 4). `<n>` is the number of different flight keys refused in those 10 minutes, up to 1,024;

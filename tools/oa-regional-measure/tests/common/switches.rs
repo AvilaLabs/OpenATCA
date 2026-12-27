@@ -7,13 +7,21 @@ use oa_display_kit::{DisplayUnderTest, Reply};
 use oa_display_kit_reference::reference_display;
 use oa_display_stream::{serve_display, Client, FromEngine};
 use oa_reference_adapter::ReferenceDisplay;
+use oa_regional_measure::serving::served_runtime;
+use oa_regional_measure::serving_feed::{cutoffs, Hearer, Source};
+use oa_regional_session::durable_sync::Pacing;
+use oa_regional_session::entry_audit::Stamp;
 use oa_regional_session::entry_request::parse_request;
-use std::collections::BTreeSet;
+use oa_regional_session::input_log::LogInput;
+use oa_regional_session::input_log_file::FileLog;
+use oa_regional_session::runtime::regional_adaptation_sha256;
+use oa_regional_session::scale_load::LoadVariant;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{sleep, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// The cutoffs of the feed, one a second, of a session with several switches.
 pub const LONG: &str = "900";
@@ -120,6 +128,42 @@ impl Picture {
                 .collect(),
         }
     }
+}
+
+/// What the run nobody interrupts has at each receipt second, for the `count` cutoffs from `from_s` of
+/// the clip. It steps the batches the engines hear through a log of its own, as they do.
+pub fn uninterrupted(clip: &Path, from_s: u32, count: u32) -> BTreeMap<i64, Picture> {
+    let (dir, _) = scratch("reference");
+    let mut runtime = served_runtime(LoadVariant::Conus, true).unwrap();
+    let adaptation = regional_adaptation_sha256(&runtime);
+    let mut log = FileLog::create(&dir.join("log"), adaptation).unwrap();
+    log.set_pacing(Pacing::Unpaced);
+    oa_regional_session::input_log_audit::start(&mut log, &mut runtime).unwrap();
+    let (mut run, origin) = (BTreeMap::new(), Instant::now());
+    let source = Source::Clip {
+        path: clip.to_path_buf(),
+        from_s,
+    };
+    let mut wanted = |_: u32| true;
+    let mut take = |batch: oa_regional_session::ReceiptBatch| {
+        let second = batch.receipt_ns / 1_000_000_000;
+        let stamp = Stamp {
+            wall_ms: now_ms(),
+            monotonic_ns: u64::try_from(origin.elapsed().as_nanos()).unwrap(),
+        };
+        let applied = log.apply(&mut runtime, &LogInput::Step { batch, stamp });
+        assert!(applied.frame.is_some(), "{}", applied.evidence.line());
+        run.insert(second, Picture::of(runtime.presentation_frame().unwrap()));
+        true
+    };
+    let hearer = Hearer {
+        wanted: &mut wanted,
+        take: &mut take,
+    };
+    cutoffs(&source, count, hearer).unwrap();
+    log.finish();
+    let _ = std::fs::remove_dir_all(dir);
+    run
 }
 
 /// What the display showed at one look: the milliseconds since the last frame of a new number arrived, how
@@ -412,4 +456,10 @@ pub fn spread(what: &str, mut values: Vec<i64>) {
     } else {
         say!("{what}\t{values:?}");
     }
+}
+
+/// This wall millisecond.
+fn now_ms() -> i64 {
+    let now = UNIX_EPOCH.elapsed().unwrap();
+    i64::try_from(now.as_millis()).unwrap()
 }

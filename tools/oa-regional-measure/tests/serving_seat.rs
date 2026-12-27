@@ -7,7 +7,7 @@ mod common;
 #[path = "serving_seat/pair.rs"]
 mod pair;
 
-use common::switches::{connect, enter, next_frame, send};
+use common::switches::{connect, enter, next_frame, send, Picture};
 use common::{now, signal, Engine, SMALL};
 use oa_display_interface as dif;
 use oa_display_stream::Client;

@@ -10,7 +10,7 @@ const WAITS: &str = "this machine was started again: waiting to hear engine ";
 
 impl Two {
     /// The machine `machine` has started again since its record was written.
-    fn started_again(&self, machine: usize) {
+    pub(super) fn started_again(&self, machine: usize) {
         let path = self.dir.join(format!("s{machine}")).join("record");
         let text = std::fs::read_to_string(&path).unwrap();
         let start = |line: &str| match line.starts_with("start ") {
@@ -32,7 +32,7 @@ impl Two {
 
     /// Types the order at `machine` until its first line says what it would do, and gives that line. It is
     /// refused while the seat has not listened long enough, or the other was heard lately.
-    fn would(&mut self, machine: usize) -> String {
+    pub(super) fn would(&mut self, machine: usize) -> String {
         let order = format!("serve past {}", 3 - machine);
         let count = |two: &mut Self| {
             let lines = two.node(machine).lines();

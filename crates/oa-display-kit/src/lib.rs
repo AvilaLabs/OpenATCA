@@ -66,6 +66,13 @@ pub trait DisplayUnderTest {
     /// (OA-DIF-065). Called at each change. The default states nothing.
     fn two_engines(&mut self, _serving: bool) {}
 
+    /// Says that an entry given in a reply has no result and may get none. `sent` false: it went to no
+    /// engine and is to be made again. True: it went to an engine that was then lost, or that another has
+    /// gone on for, before a frame the display took gave its result. The default shows nothing.
+    fn entry_without_result(&mut self, request: &[u8], sent: bool) {
+        let _ = (request, sent);
+    }
+
     /// Takes one encoded presentation frame, draws it as the display would for a controller, and
     /// gives back its report. The kit times the call with its own clock.
     fn present(&mut self, frame: &[u8]) -> Reply;
