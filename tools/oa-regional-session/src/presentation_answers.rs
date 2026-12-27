@@ -1,15 +1,75 @@
-//! The entry results of the console in the frame: those of this engine, each once, and for its first
-//! seconds those of the engine it went on from (OA-REG-139).
+//! The entry results in the frame: those of this engine, the console's for some seconds each (OA-DIF-011),
+//! and for its first seconds those of the engine it went on from (OA-REG-139).
 
 use super::state::{entry_decode, entry_encode};
 use super::{next_step, set_text, Presentation, DISPLAY_SEQ_ROOM, ENTRY_ROOM};
-use crate::runtime::RegionalRuntime;
+use crate::runtime::{RegionalFrame, RegionalRuntime};
 use crate::switch_answers::{said_behind, state_of, Answer, ROOM};
 use oa_display_interface as dif;
 use oa_field_codec::{CodecError, Dec, Enc};
 
 /// How long after its first frame an engine answers for the one before.
 const CARRIED_NS: i64 = 10_000_000_000;
+
+/// How long the frames say a result of the console again: a display that missed the frame with the news of
+/// it has it from the next one it takes.
+const SAID_NS: i64 = 10_000_000_000;
+
+/// The console's results of the last seconds, the newest of each entry, in the order they came in, each with
+/// the engine time of its first frame.
+pub(super) struct Said(Vec<(i64, dif::EntryResult)>);
+
+impl Said {
+    pub(super) fn with_room() -> Self {
+        Self(Vec::with_capacity(ENTRY_ROOM))
+    }
+
+    pub(super) fn held(&self) -> &Vec<(i64, dif::EntryResult)> {
+        &self.0
+    }
+
+    /// Puts the results held into `frame`, then the `new` ones, which it empties and holds in their turn. The
+    /// new ones have the room first, then the newest held. A line that answers no request is said once.
+    fn publish(&mut self, frame: &mut dif::PresentationFrame, new: &mut Vec<dif::EntryResult>) {
+        let now = frame.header.engine_time_ns;
+        self.0.retain(|(since, held)| {
+            now.saturating_sub(*since) < SAID_NS
+                && !new.iter().any(|result| result.entry_seq == held.entry_seq)
+        });
+        let room = ENTRY_ROOM.saturating_sub(new.len());
+        self.0.drain(..self.0.len().saturating_sub(room));
+        frame.entries.extend(self.0.iter().map(|(_, held)| *held));
+        for result in new.iter().filter(|result| result.entry_seq != 0) {
+            // Two in one frame: the later is the news.
+            self.0
+                .retain(|(_, held)| held.entry_seq != result.entry_seq);
+            self.0.push((now, *result));
+        }
+        frame.entries.append(new);
+    }
+
+    /// Appends the results held (OA-REG-154).
+    pub(super) fn state_encode(&self, enc: &mut Enc) {
+        enc.usize(self.0.len());
+        for (since, result) in &self.0 {
+            enc.i64(*since);
+            entry_encode(result, enc);
+        }
+    }
+
+    /// Reads what [`Self::state_encode`] wrote.
+    pub(super) fn state_decode(&mut self, dec: &mut Dec<'_>) -> Result<(), CodecError> {
+        let held = dec.usize()?;
+        if held > ENTRY_ROOM {
+            return Err(CodecError::BadValue("said.len"));
+        }
+        self.0.clear();
+        for _ in 0..held {
+            self.0.push((dec.i64()?, entry_decode(dec)?));
+        }
+        Ok(())
+    }
+}
 
 /// The answers of the engine before.
 #[derive(Default)]
@@ -162,6 +222,8 @@ impl RegionalRuntime {
             let result = result_of(p, answer.seq, answer.state, &answer.text);
             carried.results.push(result);
         }
+        // These are of a longer time than what it says itself, and are the newer of the two.
+        p.said.0.clear();
         p.carried = carried;
     }
 
@@ -186,6 +248,38 @@ impl RegionalRuntime {
         }
         true
     }
+}
+
+/// The entry results of `frame`.
+pub(super) fn entries(p: &mut Presentation, rt: &RegionalRuntime, frame: &RegionalFrame) {
+    use oa_display::interaction::CommandOutcome;
+    p.said.publish(&mut p.frame, &mut p.console_entries);
+    let state = match frame.controller_outcome {
+        CommandOutcome::None => return,
+        CommandOutcome::Pending => dif::ENTRY_RECORDING,
+        CommandOutcome::Accepted => dif::ENTRY_ACCEPTED,
+        CommandOutcome::Refused => dif::ENTRY_REFUSED,
+        CommandOutcome::Stale => dif::ENTRY_EXPIRED,
+    };
+    // An entry made on the scope is published once: when its sequence or its state is not the one
+    // last published.
+    let seq = u64::from(oa_display::interaction::last_completed_sequence(
+        &rt.interaction,
+    ));
+    if p.last_entry == Some((seq, state)) {
+        return;
+    }
+    p.last_entry = Some((seq, state));
+    let mut result = dif::EntryResult {
+        entry_seq: seq,
+        channel: dif::ENTRY_CHANNEL_SCOPE,
+        state,
+        msg: p.messages.number(&frame.console_text),
+        next_step: next_step(&frame.console_text),
+        ..dif::EntryResult::default()
+    };
+    set_text(&mut p.clipped_texts, &mut result.text, &frame.console_text);
+    p.frame.entries.push(result);
 }
 
 fn result_of(p: &mut Presentation, entry_seq: u64, state: u8, text: &str) -> dif::EntryResult {

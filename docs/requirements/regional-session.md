@@ -1544,7 +1544,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   same profile, which then makes the frames the written one makes. A state without it would begin every standing alert
   again and sound it again.
   - **Written.** When each alert began, what is sounding, the reports expected of the display with the ring of frames
-    sent and its counts, the entry results waiting for a frame, the answers of the engine before that are still
+    sent and its counts, the entry results waiting for a frame and those still said again, the answers of the engine before that are still
     shown, the display numbers of entries in their ring, the last entry published, what the overlays were published
     from, the counts of reports and of cut texts, the bytes of the last frame, and whether that frame showed no tracks. The frame is read back from its bytes: a redraw and a
     display's report read it between two cutoffs (`tools/oa-regional-session/src/presentation_state.rs`,

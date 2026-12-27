@@ -244,11 +244,13 @@ The engine answers each request in the entry results of the next frame, on chann
 console): the result's `entry_seq` is the request's `display_seq`. A display matches its request to
 its result by that number. A result for an entry that waits for its record is first sent as
 recording and later as accepted, recording late or not recorded, each under the same number
-(`PRESENTATION_FRAME.md`, section 3.6). The engine does not check that a display's numbers rise or
-differ: a display that sends one number twice gets two results under it. With more than one display
-on an engine the frame carries no display name, so each display must keep its numbers apart from the
-others' (for example by a range of its own). No display uses 0, which is the number of a result that answers no request
-(`PRESENTATION_FRAME.md`, section 3.6).
+(`PRESENTATION_FRAME.md`, section 3.6). Each result is said again in the frames of the next 10 s, so
+a display never uses a number a second time, also after it was started again: the first frame after
+the entry could give it the result of the one before. A number made from the time of its start is
+enough. The engine does not check that a display's numbers rise or differ. With more than one
+display on an engine the frame carries no display name, so each display must keep its numbers apart
+from the others' (for example by a range of its own). No display uses 0, which is the number of a
+result that answers no request (`PRESENTATION_FRAME.md`, section 3.6).
 
 ## 7. Log
 

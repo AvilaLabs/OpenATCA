@@ -33,6 +33,8 @@ struct Open {
     doubtful: bool,
     /// Sent to an engine that another has gone on for, which has not answered for it yet.
     before: bool,
+    /// What the engine last said of it.
+    state: Option<u8>,
 }
 
 /// The entries of one display.
@@ -47,8 +49,8 @@ pub struct Entries {
     since_break: Option<u32>,
     words: String,
     switch: dif::SwitchWatch,
-    /// The highest number whose result the words are.
-    said: u64,
+    /// The highest number whose result the words are, and that result's state.
+    said: (u64, u8),
     /// The lines of the entries no engine took, until the controller clears them.
     not_made: Vec<String>,
 }
@@ -69,7 +71,7 @@ impl Entries {
             since_break: None,
             words: String::new(),
             switch: dif::SwitchWatch::default(),
-            said: 0,
+            said: (0, 0),
             not_made: Vec::new(),
         })
     }
@@ -130,6 +132,7 @@ impl Entries {
             action,
             doubtful: false,
             before: false,
+            state: None,
         });
         self.next += 1;
         Ok(())
@@ -198,10 +201,17 @@ impl Entries {
     fn result(&mut self, result: &dif::EntryResult) {
         let of = |open: &Open| open.number == result.entry_seq;
         let at = self.open.iter().position(of);
-        // An engine that goes on sends old results again: one that is closed does not take the words from a
-        // later entry's.
-        if at.is_some() || result.entry_seq >= self.said {
-            self.said = self.said.max(result.entry_seq);
+        // An engine says a result again for some seconds, and one that goes on sends old ones: what is no news
+        // does not take the words from a later entry's.
+        let said = (result.entry_seq, result.state);
+        let news = match at.and_then(|at| self.open.get_mut(at)) {
+            Some(open) => open.state.replace(result.state) != Some(result.state),
+            None => said.0 >= self.said.0 && said != self.said,
+        };
+        if news {
+            if said.0 >= self.said.0 {
+                self.said = said;
+            }
             self.words = result.text.as_str().to_owned();
         }
         let Some(at) = at else {
@@ -217,7 +227,9 @@ impl Entries {
             open.doubtful &= !old;
             match open.action {
                 // The engine takes a position at once; only the record of it waits.
-                Action::Actor(unit) if !old && (waits || result.state == dif::ENTRY_ACCEPTED) => {
+                Action::Actor(unit)
+                    if news && !old && (waits || result.state == dif::ENTRY_ACCEPTED) =>
+                {
                     self.position = unit;
                 }
                 Action::SignIn(action) if result.state == dif::ENTRY_ACCEPTED => {

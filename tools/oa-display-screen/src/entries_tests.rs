@@ -73,6 +73,28 @@ fn an_entry_with_no_answer_after_a_break_is_said_not_to_be_confirmed_and_is_not_
     assert_eq!(entries.words(), format!("UNDO {NOT_CONFIRMED}"));
 }
 
+// Derivation: the frames after it say each result again. Neither one of a closed entry nor one of an entry
+// that still waits takes the words from the entry made since, and what waits no more is news once.
+// REQ: OA-DIF-011, OA-DIF-058
+#[test]
+fn a_result_said_again_does_not_take_the_words_from_a_later_entry() {
+    let mut entries = Entries::new(1, 0).unwrap();
+    let closed = enter(&mut entries, "SELECT ABC101").display_seq;
+    entries.take(&frame(&[(closed, dif::ENTRY_ACCEPTED)]), 0);
+    assert_eq!(entries.words(), "THE ENGINE'S WORDS");
+    let waits = enter(&mut entries, "ASSIGNED 15000").display_seq;
+    entries.take(&frame(&[(closed, dif::ENTRY_ACCEPTED)]), 0);
+    assert_eq!(entries.words(), "ASSIGNED 15000: SENT");
+    let recording = (waits, dif::ENTRY_RECORDING);
+    entries.take(&frame(&[(closed, dif::ENTRY_ACCEPTED), recording]), 0);
+    assert_eq!(entries.words(), "THE ENGINE'S WORDS");
+    enter(&mut entries, "UNDO");
+    entries.take(&frame(&[recording]), 0);
+    assert_eq!(entries.words(), "UNDO: SENT");
+    entries.take(&frame(&[(waits, dif::ENTRY_ACCEPTED)]), 0);
+    assert_eq!(entries.words(), "THE ENGINE'S WORDS");
+}
+
 // REQ: OA-DIF-058
 #[test]
 fn an_entry_made_with_no_engine_is_said_not_to_be_sent_and_is_not_held() {

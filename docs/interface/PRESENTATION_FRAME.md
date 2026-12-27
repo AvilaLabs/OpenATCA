@@ -313,10 +313,13 @@ An `entry_seq` of 0 on channel 1 is a line of the console that answers no reques
 
 The frames of the first 10 s of an engine that went on from another also carry the results of that engine's requests of its last 20 s, each in every one of those frames that has room for it (OA-REG-139). The digest of those frames covers them.
 
-Otherwise an entry result is sent in the frame in which its state changes and is not repeated. A scope entry
-is sent as recording, accepted, refused or expired. A console entry is sent as recording when it
-waits for its record, then as accepted, recording late or not recorded when the record is
-decided; or as accepted or refused at once.
+A result of a scope entry is sent in the frame in which its state changes and is not repeated: recording,
+accepted, refused or expired. A result on channel 1 is sent in that frame and in each one of the next 10 s,
+until there is a newer result for the same number, so a display that was not given a frame has the results
+of it from the next one it takes. It is sent as recording when the entry waits for its record, then as
+accepted, recording late or not recorded when the record is decided; or as accepted or refused at once.
+The results sent before come first, the oldest first, then those new in the frame. A frame has room for 64:
+the new ones have it first, then the newest of the others. A result with number 0 is sent once.
 
 ### 3.7 Route (section 7, optional), 41 bytes plus 16 for each point
 

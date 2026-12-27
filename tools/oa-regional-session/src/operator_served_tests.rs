@@ -890,7 +890,8 @@ fn a_line_of_the_console_is_never_the_answer_to_another_entry() {
     }
     session.served.look().unwrap();
     let results = session.cutoff(&[]);
-    assert_eq!(state(&results, 706), None, "{results:?}");
+    // The entry's own result is said again; the notice is not taken for it.
+    assert_eq!(state(&results, 706), Some(ENTRY_ACCEPTED), "{results:?}");
     assert_eq!(state(&results, 0), Some(ENTRY_REFUSED), "{results:?}");
     session.served.close().unwrap();
     let _ = fs::remove_dir_all(dir);

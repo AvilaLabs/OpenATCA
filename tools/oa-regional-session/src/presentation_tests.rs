@@ -622,9 +622,24 @@ fn a_list_the_profile_does_not_make_says_so_and_a_made_one_does_not() {
     assert_eq!(coast(&silent), vec![dif::LIST_STATE_NOT_PROVIDED]);
 }
 
-// REQ: OA-DIF-006
+/// The number and state of each result in the last frame, in its order.
+fn results(runtime: &RegionalRuntime) -> Vec<(u64, u8)> {
+    let entries = &runtime.presentation_frame().unwrap().entries;
+    let console = |entry: &&dif::EntryResult| entry.channel == dif::ENTRY_CHANNEL_CONSOLE;
+    entries
+        .iter()
+        .filter(console)
+        .map(|entry| (entry.entry_seq, entry.state))
+        .collect()
+}
+
+// Derivation: a display that is not given a frame has the results of it from the next one. A result is in each
+// frame of 10 s from its first, so in ten of one a second; the news of entry 7 in the frame of second 4 takes
+// the place of what was said of it before and begins its own ten. A line that answers no request is said once.
+// The newest news is last.
+// REQ: OA-DIF-006, OA-DIF-011
 #[test]
-fn an_entry_the_console_made_is_published_once_with_the_state_the_console_gave_it() {
+fn a_result_of_the_console_is_in_each_frame_for_ten_seconds_or_until_there_is_news_of_its_entry() {
     let load = ScaleLoad::new(LoadSpec {
         seed: SEED,
         aircraft: 30,
@@ -637,22 +652,53 @@ fn an_entry_the_console_made_is_published_once_with_the_state_the_console_gave_i
     runtime.bind_display_seq(7, 7);
     runtime.bind_display_seq(8, 8);
     runtime.note_console_entry(7, dif::ENTRY_RECORDING_LATE, late);
-    runtime.note_console_entry(
-        8,
-        dif::ENTRY_NOT_RECORDED,
-        "COMMAND 8 NOT RECORDED, NOT ACCEPTED: LOG FAILED",
-    );
-    regional_step(&mut runtime, &load.batch(2).unwrap()).unwrap();
-    let entries = &runtime.presentation_frame().unwrap().entries;
-    assert_eq!(entries.len(), 2);
-    assert_eq!(
-        (entries[0].entry_seq, entries[0].channel, entries[0].state),
-        (7, dif::ENTRY_CHANNEL_CONSOLE, dif::ENTRY_RECORDING_LATE)
-    );
-    assert_eq!(entries[0].text.as_str(), late);
-    assert_eq!(entries[1].state, dif::ENTRY_NOT_RECORDED);
-    regional_step(&mut runtime, &load.batch(3).unwrap()).unwrap();
-    assert!(runtime.presentation_frame().unwrap().entries.is_empty());
+    let failed = "COMMAND 8 NOT RECORDED, NOT ACCEPTED: LOG FAILED";
+    runtime.note_console_entry(8, dif::ENTRY_NOT_RECORDED, failed);
+    runtime.note_console_entry(9, dif::ENTRY_REFUSED, "a line no display asked about");
+    let (seven, eight) = ((7, dif::ENTRY_RECORDING_LATE), (8, dif::ENTRY_NOT_RECORDED));
+    let news = (7, dif::ENTRY_ACCEPTED);
+    for second in 2..=14 {
+        if second == 4 {
+            runtime.note_console_entry(7, dif::ENTRY_ACCEPTED, "ACCEPTED");
+        }
+        regional_step(&mut runtime, &load.batch(second).unwrap()).unwrap();
+        let due = match second {
+            2 => vec![seven, eight, (0, dif::ENTRY_REFUSED)],
+            3 => vec![seven, eight],
+            4..=11 => vec![eight, news],
+            12..=13 => vec![news],
+            _ => vec![],
+        };
+        assert_eq!(results(&runtime), due, "second {second}");
+        if second == 3 {
+            let entries = &runtime.presentation_frame().unwrap().entries;
+            assert_eq!(entries[0].text.as_str(), late);
+        }
+    }
+}
+
+// Derivation: 40 results and then 40 more, where a frame has room for 64: the new ones are all there, behind
+// the newest 24 of those before.
+// REQ: OA-DIF-011
+#[test]
+fn new_results_have_the_room_of_a_frame_before_those_said_already() {
+    let load = ScaleLoad::new(LoadSpec {
+        seed: SEED,
+        aircraft: 30,
+        variant: LoadVariant::Dense,
+    });
+    let mut runtime =
+        new_runtime(centre_for(LoadVariant::Dense), profile_for(false), false).expect("runtime");
+    regional_step(&mut runtime, &load.batch(1).unwrap()).unwrap();
+    for (second, numbers) in [(2, 1..=40), (3, 41..=80)] {
+        for number in numbers {
+            runtime.bind_display_seq(number, number);
+            runtime.note_console_entry(number, dif::ENTRY_ACCEPTED, "ACCEPTED");
+        }
+        regional_step(&mut runtime, &load.batch(second).unwrap()).unwrap();
+    }
+    let shown: Vec<u64> = results(&runtime).iter().map(|result| result.0).collect();
+    assert_eq!(shown, (17..=80).collect::<Vec<u64>>());
 }
 
 // Derivation: 100 answers of the engine before do not fit the 64 results of a frame. The new result comes first,

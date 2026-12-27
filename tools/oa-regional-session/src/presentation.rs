@@ -222,6 +222,7 @@ pub(crate) struct Presentation {
     last_entry: Option<(u64, u8)>,
     /// Entry results the operator console made since the last frame.
     console_entries: Vec<dif::EntryResult>,
+    said: answers::Said,
     carried: answers::CarriedOver,
     /// The display sequence of the newest entries by the console's number of them, written round a
     /// fixed ring: a result is published under the sequence of the request it answers (OA-DIF-011).
@@ -288,6 +289,7 @@ impl Presentation {
             aural: AuralBook::new(),
             last_entry: None,
             console_entries: Vec::with_capacity(ENTRY_ROOM),
+            said: answers::Said::with_room(),
             carried: Default::default(),
             display_seqs: [(0, 0); DISPLAY_SEQ_ROOM],
             display_seq_at: 0,
@@ -378,6 +380,7 @@ impl Presentation {
             "presentation: console entries",
             &self.console_entries,
         );
+        rows.vec(RUNTIME, "presentation: results said", self.said.held());
         rows.vec(RUNTIME, "presentation: message rows", &self.messages.rows);
         rows.string(RUNTIME, "presentation: message texts", &self.messages.pool);
         rows.vec(RUNTIME, "presentation: block marks", &self.marks.alerts);
@@ -734,7 +737,7 @@ fn assemble(
     neighbours::notice_statuses(p, &rt.surveillance, input.time_ns);
     emergency_records(p, rt, frame);
     lists(p, rt, frame);
-    entries(p, rt, frame);
+    answers::entries(p, rt, frame);
     p.carried.publish(&mut p.frame);
     scope_facts(p, &rt.surveillance, &input);
     scope_overlays(p, &rt.surveillance);
@@ -2525,40 +2528,6 @@ fn scope_facts(p: &mut Presentation, s: &Surveillance, input: &ScopeIn<'_>) {
             u32::try_from(msaw.open_table_refused_warning).unwrap_or(u32::MAX);
     }
     p.frame.facts = Some(facts);
-}
-
-// ---- entry results ----
-
-fn entries(p: &mut Presentation, rt: &RegionalRuntime, frame: &RegionalFrame) {
-    use oa_display::interaction::CommandOutcome;
-    // The entries the operator console made since the last frame, each published once.
-    p.frame.entries.append(&mut p.console_entries);
-    let state = match frame.controller_outcome {
-        CommandOutcome::None => return,
-        CommandOutcome::Pending => dif::ENTRY_RECORDING,
-        CommandOutcome::Accepted => dif::ENTRY_ACCEPTED,
-        CommandOutcome::Refused => dif::ENTRY_REFUSED,
-        CommandOutcome::Stale => dif::ENTRY_EXPIRED,
-    };
-    // An entry made on the scope is published once: when its sequence or its state is not the one
-    // last published.
-    let seq = u64::from(oa_display::interaction::last_completed_sequence(
-        &rt.interaction,
-    ));
-    if p.last_entry == Some((seq, state)) {
-        return;
-    }
-    p.last_entry = Some((seq, state));
-    let mut result = dif::EntryResult {
-        entry_seq: seq,
-        channel: dif::ENTRY_CHANNEL_SCOPE,
-        state,
-        msg: p.messages.number(&frame.console_text),
-        next_step: next_step(&frame.console_text),
-        ..dif::EntryResult::default()
-    };
-    set_text(&mut p.clipped_texts, &mut result.text, &frame.console_text);
-    p.frame.entries.push(result);
 }
 
 #[path = "presentation_state.rs"]

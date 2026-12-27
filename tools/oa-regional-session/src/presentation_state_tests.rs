@@ -70,6 +70,9 @@ pub(in crate::runtime) fn history() -> (Fixture, Vec<u8>) {
         regional_accept_report(&mut f.runtime, &bytes).expect("taken");
     }
     follow(&mut f.runtime, *b"ABC101\0\0");
+    f.runtime.bind_display_seq(8, 76);
+    f.runtime
+        .note_console_entry(8, dif::ENTRY_ACCEPTED, "ACCEPTED");
     step_emergency(&mut f.runtime, WRITTEN_AT, &squawks, &[]);
     let due = report(&mut f.runtime);
     f.runtime.bind_display_seq(9, 77);
@@ -203,7 +206,12 @@ fn the_presentation_read_back_makes_the_same_frames_as_the_one_written() {
         if second == WRITTEN_AT + 1 {
             let entries = &a.runtime.presentation_frame().unwrap().entries;
             let numbers: Vec<u64> = entries.iter().map(|e| e.entry_seq).collect();
-            assert_eq!(numbers, [77, 77]);
+            assert_eq!(numbers, [76, 77, 77]);
+        }
+        if second == WRITTEN_AT + 2 {
+            let entries = &a.runtime.presentation_frame().unwrap().entries;
+            let said: Vec<_> = entries.iter().map(|e| (e.entry_seq, e.state)).collect();
+            assert_eq!(said, [76, 77].map(|number| (number, dif::ENTRY_ACCEPTED)));
         }
         let made = report(&mut a.runtime);
         assert_eq!(report(&mut b.runtime), made);
@@ -390,8 +398,10 @@ fn a_state_that_does_not_fit_is_refused_by_the_name_of_the_field() {
     let aural = starts + 8 + 21 * count_at(&good, starts);
     let entries = aural + 8 + 32 * count_at(&good, aural) + 10;
     let text_len = entries + 8 + 13;
+    let said = text_len + 1 + usize::from(good[text_len]);
+    assert_eq!(count_at(&good, said), 1, "a result of a frame before");
     // The answers of an engine before: none, so two counts, a place and no time.
-    let carried = text_len + 1 + usize::from(good[text_len]);
+    let carried = said + 8 + 8 + 13 + 1 + "ACCEPTED".len();
     let seq_at = carried + 8 + 8 + 8 + 9 + 256 * 16;
     let ownership = seq_at + 16;
     assert_eq!(good[ownership], 2, "a flight not in view");
@@ -421,6 +431,7 @@ fn a_state_that_does_not_fit_is_refused_by_the_name_of_the_field() {
         (swapped(aural + 8, 32), bad_value("aural.order")),
         (number(entries, 65), bad_value("console_entries.len")),
         (byte(text_len + 1, 1), bad_value("console_entries.text")),
+        (number(said, 65), bad_value("said.len")),
         (number(carried, 257), bad_value("carried")),
         (number(carried + 8, 257), bad_value("carried")),
         (number(seq_at, 256), bad_value("display_seq_at")),

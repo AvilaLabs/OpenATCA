@@ -777,7 +777,7 @@
     {
       "requirement_id": "OA-DIF-006",
       "file": "tools/oa-regional-session/src/presentation_tests.rs",
-      "test_name": "an_entry_the_console_made_is_published_once_with_the_state_the_console_gave_it"
+      "test_name": "a_result_of_the_console_is_in_each_frame_for_ten_seconds_or_until_there_is_news_of_its_entry"
     },
     {
       "requirement_id": "OA-DIF-006",

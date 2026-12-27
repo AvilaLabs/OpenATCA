@@ -2751,7 +2751,9 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   console records, replays to the same state.
 - **OA-DIF-011** The result of an entry request is published in the entry results of a frame under the display sequence
   of the request it answers, in each state it passes through (recording, then accepted, recording late or not recorded;
-  or refused), so a display matches its request to its result.
+  or refused), so a display matches its request to its result. Each result is in the frames of 10 s, or until there is
+  a newer one of the same entry, so a frame that a display is not given takes no result with it. The display program
+  takes a result said again as no news.
 - **OA-DIF-012** Each value rule an entry meets (an address, a unit, a point, a hold course, turn, leg or time, a control's
   seconds, reason, members, vertices, volume or role, a sign-in unit or page, a profile size, a status, the sectors of a
   move) is one function that the console grammar calls on what it has read from typed text and the entry point calls on

@@ -148,6 +148,7 @@ fn encode(p: &Presentation, enc: &mut Enc) {
         aural,
         last_entry,
         console_entries,
+        said,
         carried,
         display_seqs,
         display_seq_at,
@@ -176,6 +177,7 @@ fn encode(p: &Presentation, enc: &mut Enc) {
     for entry in console_entries {
         entry_encode(entry, enc);
     }
+    said.state_encode(enc);
     carried.state_encode(enc);
     for (ordinal, display_seq) in display_seqs {
         enc.u64(*ordinal);
@@ -213,6 +215,7 @@ fn decode(p: &mut Presentation, dec: &mut Dec<'_>) -> Result<(), CodecError> {
     for _ in 0..entries {
         p.console_entries.push(entry_decode(dec)?);
     }
+    p.said.state_decode(dec)?;
     p.carried.state_decode(dec)?;
     for slot in &mut p.display_seqs {
         *slot = (dec.u64()?, dec.u64()?);
