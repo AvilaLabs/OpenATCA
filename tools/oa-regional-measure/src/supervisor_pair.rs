@@ -256,6 +256,22 @@ pub struct Pair<'a> {
     pub begin: bool,
 }
 
+/// Removes the socket on which a `command` of the log link given `socket` listens. A keeper or a sender
+/// left by a supervisor that was killed then ends by itself. The seat's folder is held by this
+/// supervisor, so nobody else has a right to one.
+fn free_socket(command: &str, socket: &Path) -> Result<(), String> {
+    let mut listens = socket.as_os_str().to_owned();
+    if command == "send" {
+        listens.push(".answers");
+    }
+    match std::fs::remove_file(&listens) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{}: {e}", Path::new(&listens).display()))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// A program of the log link that runs, or ran.
 #[derive(Default)]
 struct Carrier {
@@ -289,6 +305,12 @@ impl Carrier {
         }
         self.started = Some(Instant::now());
         let (command, number) = role;
+        // One started by the supervisor before this one, just before it was killed, may have taken the
+        // socket since this supervisor began.
+        if let Err(e) = free_socket(command, args[1]) {
+            println!("{command}\t{number}\tNOT STARTED: {e}");
+            return;
+        }
         // seal-allow: starts the log link this program was given, on its folder and socket
         let mut link = Command::new(program);
         link.arg(command).args(args);
@@ -443,17 +465,8 @@ impl Pair<'_> {
         }
         let failed = |e: std::io::Error| format!("{}: {e}", self.dir.display());
         std::fs::create_dir_all(self.dir.join("copies")).map_err(failed)?;
-        // A keeper or a sender left by a supervisor that was killed ends by itself once its socket is gone.
-        let mut answers = self.to_other.clone().into_os_string();
-        answers.push(".answers");
-        for socket in [self.from_other.as_path(), Path::new(&answers)] {
-            match std::fs::remove_file(socket) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(format!("{}: {e}", socket.display()))
-                }
-                _ => {}
-            }
-        }
+        free_socket("keep", &self.from_other)?;
+        free_socket("send", &self.to_other)?;
         let (send, events) = channel();
         hear_orders(send.clone());
         let mut machine = Machine {
@@ -827,6 +840,27 @@ mod tests {
             engine,
             alone,
         })
+    }
+
+    // Derivation: a keeper and a sender of a lost supervisor listen on the sockets after this supervisor
+    // began. Starting its own takes both sockets away, so that the left ones end and its own can listen.
+    // REQ: OA-REG-140
+    #[test]
+    fn a_program_of_the_link_is_started_with_its_socket_free() {
+        let dir = std::env::temp_dir().join(format!("oa-carrier-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let socket = dir.join("link");
+        for (command, listens) in [("keep", "link"), ("send", "link.answers")] {
+            let listens = dir.join(listens);
+            let _left = std::os::unix::net::UnixListener::bind(&listens).unwrap();
+            let mut carrier = Carrier::default();
+            carrier.keep(Path::new("/bin/true"), [&dir, &socket], (command, 1));
+            assert!(carrier.child.is_some());
+            assert!(!listens.exists(), "{command}");
+            carrier.stop();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     // Derivation: engine 1's machine with no engine. ALONE in its own record it resumes at once. Named

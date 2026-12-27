@@ -1138,7 +1138,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     - **An order** (`switch`) goes to the engine that serves as `hand over` (OA-REG-144); the other supervisor refuses it and names the engine that serves. `close` closes the session, and the
       supervisor of an engine that ends well without handing over ends too.
     - A supervisor started where an engine still holds the seat's folder starts nothing and ends. Else it removes the sockets of its keeper and sender, so that any left by a supervisor that was
-      killed end by themselves (OA-REG-151), and starts its own.
+      killed end by themselves (OA-REG-151), and starts its own. It removes the socket again before each start of
+      one, since one left behind may take it later (seen once: no standby from then on).
     - **The order past the rule** (`serve past N`, OA-REG-144), for when engine N's machine is off, at the supervisor of the other. It names the other engine
       and is refused with its own number, where the engine serves, with no record, with no log to go on with, and as `Seat::order_past` refuses. Typed once it
       says which log it would go on with, the time that log reaches (what engine N confirmed after it is not here) and how long ago engine N's seat was heard, by an answer or by a question of its own,
