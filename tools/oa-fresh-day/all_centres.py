@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """One recorded window for each en route center, one session a center, and one table for the country.
 
-The SFDPS recording is split in one reading into one for each center, which its session reads
-(`regional-scale-load --whole-nas --center`); the records are then compared together
-(`shadow-compare --center ID,ID`), one center after another, and deleted. `report.txt` and
-`differences.tsv` stay under --out, which holds FAA data and stays out of the repository. One
-process runs at a time unless --at-once says more sessions. Started again after a fall with the
-same folders, it runs no center whose record or report is whole.
+The SFDPS recordings are split in one reading into those of each center, which its session reads
+(`regional-scale-load --whole-nas --center`) and then its comparison (`shadow-compare --center`);
+the center's record and feed are deleted when the comparison is done. `report.txt` and
+`differences.tsv` stay under --out, which holds FAA data and stays out of the repository. --at-once
+sessions run at the same time, and at most two comparisons beside them. Started again after a fall
+with the same folders, it runs no center that is done, and no session whose record is whole.
+The three figures of the finish line are printed first, and after them what the machine did. The
+whole run stops at --max-written-gb written, or --min-free-gb free on the disk of --records.
 With --no-traffic the sessions are given one report of each second of the ADS-B cut, which steps
 them through the window; no figure of aircraft, time, memory or bytes of a center comes from that.
 Needs OPENATCA_DATA.
@@ -14,11 +16,16 @@ Needs OPENATCA_DATA.
 import argparse
 import concurrent.futures
 import gzip
+import json
+import os
 import re
 import shutil
+import signal
 import struct
 import subprocess
 import sys
+import threading
+import time
 import zlib
 from pathlib import Path
 
@@ -69,7 +76,7 @@ def thin(clip, out, start_s):
             sink.write(frame + struct.pack("<I", zlib.crc32(frame)))
 
 
-def split(feed, out, centers, window):
+def split(feed, out, centers, window, check=lambda: None):
     """One recording for each center of the frames of the window that name it or no center, in one
     reading of the feed. Under the name of the recording, in a folder of the center's own."""
     start, end = (int(t) * 1_000_000_000 for t in window.split(","))
@@ -77,22 +84,25 @@ def split(feed, out, centers, window):
     for center in centers:
         (out / center).mkdir(parents=True, exist_ok=True)
         sinks[center.encode()] = gzip.open(out / center / feed.name, "wb", compresslevel=1)
-    with gzip.open(feed, "rb") as source:
-        while head := source.read(HEADER.size):
-            magic, _, _, _, _, recv, _, length = HEADER.unpack(head)
-            if magic != b"OAF1":
-                raise SystemExit(f"{feed}: not an OAF1 recording")
-            body = source.read(length + 4)
-            if recv >= end:
-                break
-            if recv < start:
-                continue
-            named = set(CENTRE.findall(body))
-            for center, sink in sinks.items():
-                if not named or center in named:
-                    sink.write(head + body)
-    for sink in sinks.values():
-        sink.close()
+    try:
+        with gzip.open(feed, "rb") as source:
+            while head := source.read(HEADER.size):
+                magic, _, _, _, _, recv, _, length = HEADER.unpack(head)
+                if magic != b"OAF1":
+                    raise SystemExit(f"{feed}: not an OAF1 recording")
+                body = source.read(length + 4)
+                check()
+                if recv >= end:
+                    break
+                if recv < start:
+                    continue
+                named = set(CENTRE.findall(body))
+                for center, sink in sinks.items():
+                    if not named or center in named:
+                        sink.write(head + body)
+    finally:
+        for sink in sinks.values():
+            sink.close()
 
 
 def figures(report):
@@ -146,7 +156,7 @@ def table(results, centers, no_traffic):
     rows = {}
     for center in centers:
         report = results / center / "report.txt"
-        if report.is_file():
+        if done(results, center):
             rows[center] = row(figures(report.read_text()))
     heads = (
         "published held completed lost lost-unexpl lost-15min offer-never onward offers not-shown "
@@ -193,7 +203,8 @@ def judged_table(results, centers):
     sums, wrong = {}, {}
     for center in centers:
         judged = results / center / "judged.txt"
-        if judged.is_file():
+        # The comparator writes the report last: without it the other files may be cut short.
+        if judged.is_file() and (results / center / "report.txt").is_file():
             for line in judged.read_text().splitlines():
                 key, count = line.rsplit("\t", 1)
                 sums[key] = sums.get(key, 0) + int(count)
@@ -222,124 +233,295 @@ def traced(differences):
     return gufis
 
 
+def finish_figures(results, center):
+    """Plans on a wrong aircraft (matched without the address, which only checks), completed
+    handoffs lost, and differences with no cause named; None for one its files do not give."""
+    report = (results / center / "report.txt").read_text()
+    said = dict(WRONG.findall((results / center / "wrong.txt").read_text()))
+    wrong = re.search(r"\bwrong (\d+)", said.get("code and position check", ""))
+    completed = figures(report)["completed"]
+    unexplained = [int(n) for n in re.findall(r"^compared .*\tunexplained (\d+)$", report, re.M)]
+    lost = completed["compared"] - completed["agree"]
+    return [int(wrong[1]) if wrong else None, lost, sum(unexplained)]
+
+
+def finish_line(results, centers, ended):
+    """The three figures, a line a center and the country's sum of those that have them."""
+    out = ["finish line", "center\twrong aircraft\thandoffs lost\tdifferences with no cause"]
+    sums, have = [0, 0, 0], [0, 0, 0]
+    for center in centers:
+        here = center not in ended and done(results, center)
+        figures_of = finish_figures(results, center) if here else None
+        if figures_of is None:
+            out.append(f"{center}\t{ended.get(center, 'not run')}")
+            continue
+        out.append("\t".join([center, *("not known" if f is None else str(f) for f in figures_of)]))
+        for at, figure in enumerate(figures_of):
+            if figure is not None:
+                sums[at], have[at] = sums[at] + figure, have[at] + 1
+    cells = [
+        "not known" if not n else str(total) if n == len(centers) else f"{total} in {n} of {len(centers)}"
+        for total, n in zip(sums, have)
+    ]
+    out.append("\t".join(["country", *cells]))
+    return "".join(f"{line}\n" for line in out)
+
+
+def done(results, center):
+    """Whether the center's comparison ended and everything of it is under --out."""
+    return (results / center / "machine.json").is_file()
+
+
 def whole(a, center):
     """Whether the center's session ended well and left its record under --records."""
     return (a.records / center / "whole").is_file()
 
 
-def run_sessions(a, centers, clip):
-    """The sessions of `centers`, --at-once at a time, those whose record is whole not run again.
-    Gives the centers with a whole record and those whose session failed, each in order."""
+class Stopped(Exception):
+    """The run reached what it may write, or what must stay free."""
 
-    def one(center):
+
+def written_by(pid):
+    """The bytes a running process has caused to be written to disk; 0 once it is gone."""
+    try:
+        said = Path(f"/proc/{pid}/io").read_text()
+    except OSError:
+        return 0
+    return int(re.search(r"^write_bytes: (\d+)$", said, re.M)[1])
+
+
+def free_bytes(folder):
+    return shutil.disk_usage(folder).free
+
+
+class Machine:
+    """The processes of the run, what each one used, and the stop. What earlier starts wrote is
+    in `--records/written` and counts."""
+
+    def __init__(self, records, max_written, min_free, every_s=2.0):
+        self.records, self.max_written, self.min_free = records, max_written, min_free
+        self.tally = records / "written"
+        self.before = int(self.tally.read_text()) if self.tally.is_file() else 0
+        self.own = written_by("self")
+        self.ended, self.live, self.why = 0, set(), None
+        self.lock, self.finished = threading.Lock(), threading.Event()
+        self.watcher = threading.Thread(target=self._watch, args=(every_s,), daemon=True)
+
+    def __enter__(self):
+        self._look()
+        self.watcher.start()
+        return self
+
+    def __exit__(self, *_):
+        self.finished.set()
+        self.watcher.join()
+        self._look()
+
+    def written(self):
+        with self.lock:
+            live = sum(written_by(pid) for pid in self.live)
+            return self.before + self.ended + live + written_by("self") - self.own
+
+    def _look(self):
+        total = self.written()
+        self.tally.write_text(str(total))
+        free = free_bytes(self.records)
+        if total > self.max_written:
+            self.why = f"stopped: {total / 1e9:.1f} GB written"
+        elif free < self.min_free:
+            self.why = f"stopped: {free / 1e9:.1f} GB free"
+        with self.lock:
+            for pid in self.live if self.why else ():
+                os.kill(pid, signal.SIGKILL)
+
+    def _watch(self, every_s):
+        while not self.finished.wait(every_s):
+            self._look()
+
+    def check(self):
+        if self.why:
+            raise Stopped(self.why)
+
+    def run(self, command, stdout, stderr):
+        """Runs one process to its end and gives its CPU and wall seconds, peak resident MB and
+        MB written."""
+        began = time.monotonic()
+        with self.lock:
+            self.check()
+            process = subprocess.Popen(command, stdout=stdout, stderr=stderr)
+            self.live.add(process.pid)
+        # Not reaped until it is out of the set, so that no other process has its number there.
+        os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
+        with self.lock:
+            self.live.discard(process.pid)
+            _, status, used = os.wait4(process.pid, 0)
+            self.ended += used.ru_oublock * 512
+        process.returncode = os.waitstatus_to_exitcode(status)
+        self.check()
+        if process.returncode:
+            raise subprocess.CalledProcessError(process.returncode, command)
+        return {
+            "cpu_s": round(used.ru_utime + used.ru_stime, 1),
+            "wall_s": round(time.monotonic() - began, 1),
+            "peak_mb": used.ru_maxrss // 1024,
+            "written_mb": used.ru_oublock * 512 // 1_000_000,
+        }
+
+
+def run_centres(a, machine, centers, clips):
+    """The session of each center, --at-once at a time and none whose record is whole, and after it
+    its comparison, at most two at a time. Gives what did not end, by center."""
+    ended = {}
+
+    def session(center):
         if not whole(a, center):
-            run_session(a, center, clip, a.records / "feed" / center / a.sfdps_file.name)
-            (a.records / center / "whole").write_text("")
+            used = run_session(a, machine, center, clips)
+            (a.records / center / "whole").write_text(json.dumps(used))
+        print(f"{center} run", flush=True)
+        return comparisons.submit(compare, a, machine, center, clips)
 
-    failed = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=a.at_once) as pool:
-        running = {pool.submit(one, center): center for center in centers}
-        for done in concurrent.futures.as_completed(running):
-            center, error = running[done], done.exception()
-            if error is None:
-                print(f"{center} run", flush=True)
-            elif isinstance(error, (subprocess.CalledProcessError, OSError)):
-                failed.append(center)
-                print(f"{center} failed: {type(error).__name__}, see its log", flush=True)
+    def said(center, what, error):
+        if isinstance(error, Stopped):
+            ended[center] = f"{what} did not end ({error})"
+        elif isinstance(error, (subprocess.CalledProcessError, OSError, ValueError)):
+            ended[center] = f"{what} did not end ({type(error).__name__}, see its log)"
+        else:
+            raise error
+        print(f"{center} {ended[center]}", flush=True)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as comparisons:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=a.at_once) as sessions:
+            running = {sessions.submit(session, center): center for center in centers}
+            compared = {}
+            for one in concurrent.futures.as_completed(running):
+                if one.exception() is None:
+                    compared[one.result()] = running[one]
+                else:
+                    said(running[one], "session", one.exception())
+        for one in concurrent.futures.as_completed(compared):
+            if one.exception() is None:
+                print(f"{compared[one]} compared", flush=True)
             else:
-                raise error
-    return [c for c in centers if c not in failed], [c for c in centers if c in failed]
+                said(compared[one], "comparison", one.exception())
+    return ended
 
 
-def run_session(a, center, clip, feed):
+def run_session(a, machine, center, clips):
     """The session of one center, its record under --records, in place of one a fall left."""
     record = a.records / center
     if record.exists():
         shutil.rmtree(record)
     record.mkdir(parents=True)
     snapshot = a.airspace / f"{center.lower()}-{a.release}.snap"
-    load = [a.load, "--whole-nas", "--daily", "--clip", clip, "--snapshot", snapshot]
-    load += ["--center", center, "--sfdps", feed, "--receive-window", a.window]
-    load += ["--record", record, "--grade-files"]
+    load = [a.load, "--whole-nas", "--daily", "--clip", clips[0]]
+    load += [word for clip in clips[1:] for word in ("--then", clip)]
+    load += ["--snapshot", snapshot, "--center", center]
+    feeds = [a.records / "feed" / center / feed.name for feed in a.sfdps_file]
+    load += [word for feed in feeds for word in ("--sfdps", feed)]
+    load += ["--receive-window", a.window, "--record", record, "--grade-files"]
     if not a.no_traffic:
         load.append("--cut-to-center")
     with open(a.records / f"{center}.log", "w") as log:
-        subprocess.run(load, check=True, stdout=log, stderr=log)
+        return machine.run(load, log, log)
 
 
-def compare(a, centers, clip):
-    """The records of `centers` compared together, each result under --out, and the traces asked."""
-    command = [a.compare, "--adsb", clip, "--sfdps", a.sfdps_dir]
+def compare(a, machine, center, clips):
+    """The record of one center compared, the result under --out, with the traces asked; then its
+    record and its feed are deleted."""
+    command = [a.compare, "--sfdps", a.records / "feed" / center, "--center", center]
+    command += [word for clip in clips for word in ("--adsb", clip)]
+    command += ["--run", a.records / center]
     if not a.no_traffic:
         command.append("--cut-to-center")
     if a.stdds_dir:
         command += ["--stdds-capture", a.stdds_dir]
-    # One center's record and result are named; several are folders under the two.
-    one = len(centers) == 1
-    run, out = (a.records / centers[0], a.out / centers[0]) if one else (a.records, a.records / "results")
-    with open(a.records / "compare.log", "w") as log:
-        together = [*command, "--center", ",".join(centers), "--run", run, "--out", out]
-        subprocess.run(together, check=True, stdout=log, stderr=log)
-        if not one:
-            for center in centers:
-                shutil.move(out / center, a.out / center)
-            out.rmdir()
-        for center in centers if a.trace else []:
-            gufis = traced(a.out / center / "differences.tsv")
-            if gufis:
-                with open(a.records / f"{center}.trace", "w") as trace:
-                    again = [*command, "--center", center, "--run", a.records / center]
-                    again += ["--out", a.records / "unused", "--trace", ",".join(gufis)]
-                    subprocess.run(again, check=True, stdout=trace, stderr=log)
+    out = a.out / center
+    if out.exists():
+        # A comparison that fell left it, and the comparator writes into no folder that is there.
+        shutil.rmtree(out)
+    log_path = a.records / f"{center}.compare.log"
+    with open(log_path, "w") as log:
+        used = machine.run([*command, "--out", out], log, log)
+        gufis = traced(out / "differences.tsv") if a.trace else []
+        if gufis:
+            with open(a.records / f"{center}.trace", "w") as trace:
+                again = [*command, "--out", a.records / "unused", "--trace", ",".join(gufis)]
+                machine.run(again, trace, log)
+    used["peaks_mb"] = [int(n) for n in re.findall(r"^piece .*: peak (\d+) MB", log_path.read_text(), re.M)]
+    session = json.loads((a.records / center / "whole").read_text())
+    for key, folder in (("record_mb", a.records / center), ("feed_mb", a.records / "feed" / center)):
+        session[key] = sum(f.stat().st_size for f in folder.iterdir()) // 1_000_000
+    said = (a.records / f"{center}.log").read_text().splitlines()
+    kept = [line for line in said if line.startswith("wrong aircraft,") or "wrong join:" in line]
+    (out / "wrong.txt").write_text("".join(f"{line}\n" for line in kept))
+    # Written last: a center that has it is done.
+    (out / "machine.json").write_text(json.dumps({"session": session, "comparison": used}))
+    shutil.rmtree(a.records / center)
+    shutil.rmtree(a.records / "feed" / center, ignore_errors=True)
 
 
-def main():
+def machine_table(results, centers, written):
+    """What the sessions and the comparisons of the centers that are done used."""
+    keys = ("cpu_s", "wall_s", "peak_mb", "written_mb")
+    head = [f"{who}-{key}" for who in ("session", "comparison") for key in keys]
+    out = ["what the machine did", "\t".join(["center", *head, "record_mb", "feed_mb", "peak MB after each piece"])]
+    for center in centers:
+        if done(results, center):
+            used = json.loads((results / center / "machine.json").read_text())
+            cells = [used[who][key] for who in ("session", "comparison") for key in keys]
+            cells += [used["session"]["record_mb"], used["session"]["feed_mb"]]
+            peaks = " ".join(map(str, used["comparison"]["peaks_mb"]))
+            out.append("\t".join([center, *map(str, cells), peaks]))
+    out.append(f"written in all, every start: {written / 1e9:.2f} GB")
+    return "".join(f"{line}\n" for line in out)
+
+
+def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--load", required=True, help="the regional-scale-load binary")
     p.add_argument("--compare", required=True, help="the shadow-compare binary")
-    p.add_argument("--clip", required=True, type=Path, help="the ADS-B clip, of the centers or wider")
-    p.add_argument("--sfdps-file", required=True, type=Path, help="the SFDPS recording of the window")
-    p.add_argument("--sfdps-dir", required=True, help="the folder of SFDPS the comparator reads")
+    p.add_argument("--clip", required=True, type=Path, action="append", help="each ADS-B clip, in time order")
+    p.add_argument("--sfdps-file", required=True, type=Path, action="append", help="each SFDPS recording of the window")
     p.add_argument("--stdds-dir", help="the folder of STDDS, when STARS is compared too")
     p.add_argument("--airspace", required=True, type=Path, help="the folder of map packages")
     p.add_argument("--release", default="2026-10-29.v3")
     p.add_argument("--window", required=True, help="receive window, START,END in UTC epoch seconds")
     p.add_argument("--out", required=True, type=Path, help="results, one folder a center")
-    p.add_argument("--records", required=True, type=Path, help="scratch for the records and logs")
+    p.add_argument("--records", required=True, type=Path, help="scratch for the feeds, records and logs")
     p.add_argument("--centers", default=",".join(CENTERS))
     p.add_argument("--no-traffic", action="store_true")
     p.add_argument("--trace", action="store_true", help="keep the trace of what is lost or unexplained")
     p.add_argument("--at-once", type=int, default=1, help="sessions run at the same time")
-    a = p.parse_args()
+    p.add_argument("--max-written-gb", type=float, default=60)
+    p.add_argument("--min-free-gb", type=float, default=60)
+    a = p.parse_args(argv)
     a.records.mkdir(parents=True, exist_ok=True)
     a.out.mkdir(parents=True, exist_ok=True)
     centers = a.centers.split(",")
-    wanted = [c for c in centers if not (a.out / c / "report.txt").is_file()]
-    clip = a.clip
-    if a.no_traffic:
-        clip = a.records / "no-traffic.oaf"
-        thin(a.clip, clip, int(a.window.split(",")[0]))
-    split(a.sfdps_file, a.records / "feed", [c for c in wanted if not whole(a, c)], a.window)
-    ran, failed = run_sessions(a, wanted, clip)
-    if ran:
+    wanted = [c for c in centers if not done(a.out, c)]
+    with Machine(a.records, a.max_written_gb * 1e9, a.min_free_gb * 1e9) as machine:
         try:
-            compare(a, ran, clip)
-            for center in ran:
-                said = (a.records / f"{center}.log").read_text().splitlines()
-                kept = [line for line in said if line.startswith("wrong aircraft,") or "wrong join:" in line]
-                (a.out / center / "wrong.txt").write_text("".join(f"{line}\n" for line in kept))
-        except (subprocess.CalledProcessError, OSError) as error:
-            failed += ran
-            print(f"comparison failed: {type(error).__name__}, see compare.log", flush=True)
-    for center in ran:
-        if center not in failed:
-            shutil.rmtree(a.records / center)
-    shutil.rmtree(a.records / "feed", ignore_errors=True)
-    text = table(a.out, centers, a.no_traffic) + wrong_table(a.out, centers)
+            clips = a.clip
+            if a.no_traffic:
+                clips = []
+                for at, clip in enumerate(a.clip):
+                    clips.append(a.records / f"no-traffic-{at}.oaf")
+                    thin(clip, clips[-1], int(a.window.split(",")[0]))
+                    if Path(f"{clip}.source").is_file():
+                        shutil.copy(f"{clip}.source", f"{clips[-1]}.source")
+            new = [c for c in wanted if not whole(a, c)]
+            for feed in a.sfdps_file if new else []:
+                split(feed, a.records / "feed", new, a.window, machine.check)
+            ended = run_centres(a, machine, wanted, clips)
+        except Stopped as stop:
+            ended = {c: f"not run ({stop})" for c in wanted}
+    text = finish_line(a.out, centers, ended) + "\n"
+    text += machine_table(a.out, centers, machine.written()) + "\n"
+    text += table(a.out, centers, a.no_traffic) + wrong_table(a.out, centers)
     text += judged_table(a.out, centers)
     (a.out / "country.txt").write_text(text)
     print(text, end="")
-    return 1 if failed else 0
+    return 1 if ended else 0
 
 
 if __name__ == "__main__":

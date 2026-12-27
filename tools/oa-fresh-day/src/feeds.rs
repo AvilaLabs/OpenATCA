@@ -12,7 +12,10 @@ use oa_feed::frame::Kind;
 use oa_fixm::{Events, Field};
 use oa_stdds::{new_stats, parse_message, Limits, Message, TaisRecord};
 use oa_xml::Parser;
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 /// A half-open window of receive time, Unix ns.
@@ -79,16 +82,9 @@ fn files_in(dir: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(files)
 }
 
-/// The recordings of a capture folder (a day folder with `rec/`, or the folder of the files
-/// itself) that can hold frames of `window`: each runs from its own
-/// start to the next one's, so one whose successor starts at or before the window, or which
-/// itself starts at or after its end, is left out. A name with no time is kept.
-pub fn recordings_for(dir: &Path, window: Window) -> Result<Vec<PathBuf>, String> {
-    let files = if dir.join("rec").is_dir() {
-        source_files(dir)?
-    } else {
-        files_in(dir)?
-    };
+/// Those of `files`, a capture's recordings in name order, that can hold frames of `window`, by
+/// the rule of [`recordings_for`]; no file is opened.
+pub fn reaching(files: &[PathBuf], window: Window) -> Vec<PathBuf> {
     let starts: Vec<Option<i64>> = files.iter().map(|f| name_start_ns(f)).collect();
     let mut out = Vec::new();
     for (i, f) in files.iter().enumerate() {
@@ -99,6 +95,20 @@ pub fn recordings_for(dir: &Path, window: Window) -> Result<Vec<PathBuf>, String
         }
         out.push(f.clone());
     }
+    out
+}
+
+/// The recordings of a capture folder (a day folder with `rec/`, or the folder of the files
+/// itself) that can hold frames of `window`: each runs from its own
+/// start to the next one's, so one whose successor starts at or before the window, or which
+/// itself starts at or after its end, is left out. A name with no time is kept.
+pub fn recordings_for(dir: &Path, window: Window) -> Result<Vec<PathBuf>, String> {
+    let files = if dir.join("rec").is_dir() {
+        source_files(dir)?
+    } else {
+        files_in(dir)?
+    };
+    let out = reaching(&files, window);
     if out.is_empty() {
         return Err(format!(
             "{}: no recording reaches the window",
@@ -655,8 +665,38 @@ pub fn adsb_seconds(
     Ok(of.any_s)
 }
 
+/// How far from its end a clip is searched for its last frame.
+const CLIP_TAIL: u64 = 1 << 20;
+
+/// The receive time of the last whole frame near the end of a clip; none when none is found there.
+fn last_frame_ns(file: &mut File) -> std::io::Result<Option<i64>> {
+    let end = file.seek(SeekFrom::End(0))?;
+    file.seek(SeekFrom::Start(end.saturating_sub(CLIP_TAIL)))?;
+    let mut last = None;
+    oa_feed::stream::read_frames(file, &mut |frame| last = Some(frame.recv_unix_ns))?;
+    file.seek(SeekFrom::Start(0))?;
+    Ok(last)
+}
+
+/// A clip read until `done` is set.
+struct Until<'a> {
+    file: File,
+    done: &'a Cell<bool>,
+}
+
+impl Read for Until<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.done.get() {
+            return Ok(0);
+        }
+        self.file.read(buf)
+    }
+}
+
 /// Gives `f` each frame of the clips that can hold reports of the window, cut to each of `areas`
-/// in turn, with the area's number.
+/// in turn, with the area's number. A clip's frames never go back in time (`oa-adsb-clip` sorts
+/// the reports before it frames them, and a frame's time is its first report's), so one that ends
+/// before the window is not read, and reading stops at the first frame past it.
 fn each_payload(
     paths: &[PathBuf],
     window: Window,
@@ -665,12 +705,21 @@ fn each_payload(
 ) -> Result<(), String> {
     let mut inside = Vec::new();
     for path in paths {
-        let mut file = oa_sealed::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        oa_feed::stream::read_frames(&mut file, &mut |frame| {
-            if frame.kind != Kind::Message
-                || frame.recv_unix_ns >= window.to_ns
-                || frame.recv_unix_ns.saturating_add(2_000_000_000) < window.from_ns
-            {
+        // A frame holds reports of up to 2 s from its time.
+        let before = |ns: i64| ns.saturating_add(2_000_000_000) < window.from_ns;
+        let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+        let mut file = oa_sealed::open(path).map_err(failed)?;
+        if last_frame_ns(&mut file)
+            .map_err(failed)?
+            .is_some_and(before)
+        {
+            continue;
+        }
+        let past = Cell::new(false);
+        let mut clip = Until { file, done: &past };
+        oa_feed::stream::read_frames(&mut clip, &mut |frame| {
+            past.set(past.get() || frame.recv_unix_ns >= window.to_ns);
+            if past.get() || frame.kind != Kind::Message || before(frame.recv_unix_ns) {
                 return;
             }
             for (at, area) in areas.iter().enumerate() {
@@ -741,6 +790,52 @@ fn add_reports(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // REQ: OA-MEAS-007
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn a_clip_that_ends_before_the_window_is_not_read_and_reading_stops_past_it() {
+        let dir = std::env::temp_dir().join(format!("oa-clip-times-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Frames at these seconds, one payload byte naming each.
+        let clip = |name: &str, seconds: &[i64]| {
+            let mut out = Vec::new();
+            for (seq, s) in seconds.iter().enumerate() {
+                let mut frame = [0; 80];
+                let (kind, ns) = (Kind::Message as u8, s * 1_000_000_000);
+                let n = oa_feed::frame::encode_frame(
+                    &mut frame,
+                    kind,
+                    0,
+                    seq as u64,
+                    ns,
+                    0,
+                    &[*s as u8],
+                );
+                out.extend_from_slice(frame.get(..n.unwrap()).unwrap());
+            }
+            let path = dir.join(name);
+            std::fs::write(&path, out).unwrap();
+            path
+        };
+        // The first ends before the window: what stands out of order inside it is not read. The
+        // second goes past the window and back.
+        let clips = [
+            clip("a.oaf", &[105, 90]),
+            clip("b.oaf", &[99, 101, 130, 102]),
+        ];
+        let mut seen: Vec<u8> = Vec::new();
+        let window = Window {
+            from_ns: 100_000_000_000,
+            to_ns: 120_000_000_000,
+        };
+        each_payload(&clips, window, &[None], &mut |_, payload| {
+            seen.extend(payload)
+        })
+        .unwrap();
+        assert_eq!(seen, [99, 101]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     // REQ: OA-MEAS-010
     #[test]

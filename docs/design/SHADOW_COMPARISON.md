@@ -113,7 +113,10 @@ minutes before a piece and 60 s after it read and not judged. What reaches furth
 a first reading: the radar cover, the addresses STARS reported, the holes of the clip, a STARS record received outside the
 reading of its own time, and when the run first held each address. A run compared in pieces gives the files of the run
 compared whole (`tools/oa-fresh-day/tests/pieces.rs`). `--adsb` is given once for each clip, in time order. The peak
-memory so far is printed after each piece.
+memory so far is printed after each piece. A piece opens only the STARS recordings whose names say they can hold its
+frames. A clip is read up to the first frame past the piece, and one whose last frame is before it is not read; both rest
+on the frames of a clip never going back in time, which `oa-adsb-clip` makes so by sorting the reports before it frames
+them.
 
 Fixed values (OA-MEAS-009), all ours unless named: the first 120 s of a run are not compared (the tracker has not yet
 built its tracks); our track is looked for in the reference one sample a minute, found by a record of its address within

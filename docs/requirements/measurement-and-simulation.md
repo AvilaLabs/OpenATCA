@@ -1184,20 +1184,27 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   is named): only that center's copy of the feed judges the record, and positions are taken inside that center's box.
   The run takes the same flag and refuses a map package of another center. The two figures of what a sector would miss
   also count apart what was missed in the first 15 minutes of the run, when a session that started cold in the traffic
-  holds less than one that ran on. `all_centres.py` beside the tool runs the centers' sessions one after another, or
-  `--at-once` of them side by side, and prints one table for the country; started again on the same folders it runs no
-  center whose record or report is whole; a run with the flight feed alone (`--no-traffic`) says so in that table's heading. Tests: a center by name and its codes, the
+  holds less than one that ran on. `all_centres.py` beside the tool runs the centers' sessions, `--at-once` at a time,
+  each followed by its comparison, at most two at a time. It prints first, for each center and the country, the plans on
+  a wrong aircraft (matched without the address, which only checks), the completed handoffs lost and the differences with
+  no cause; a center that did not end is named and never counted as 0. Started again it runs no center that is done and no
+  session whose record is whole, and it stops itself at 60 GB written in all or under 60 GB free. A run with the flight
+  feed alone (`--no-traffic`) says so in the table's heading. Tests: `test_all_centres.py`; a center by name and its codes, the
   report of another center, the refused package and the refused name.
   The comparison takes several centers at once (`--center ID,ID`, a record and a report in a folder of each), one center
   after another. It holds a center's SFDPS messages and flight table for the whole run and reads its tracks, STARS
   records and ADS-B reports a piece of the run at a time; a run compared in pieces gives the files of the run compared
-  whole. `all_centres.py` splits the SFDPS recording in one reading into one for each center, of the messages that name
+  whole. A piece opens only the STARS recordings that can hold its frames, and reads of a clip only up to the first
+  frame past it, or nothing when the clip ends before it: the frames of an `oa-adsb-clip` output are in time order, and a
+  clip that was not would lose what stands out of order. `all_centres.py` splits the SFDPS recordings in one reading into
+  those of each center, of the messages that name
   that center and those that name none, which its session reads; the session's record is that of a run on the whole
   recording, but for the count of other centers' copies it was not given. A session on a clip of a wider area takes it
   cut to the center's box as it is read (`--cut-to-center`), so no cut of each center is written; the comparison of such
   a run takes the same flag, and counts as ADS-B given to the session only what is inside the box. Tests: a payload cut
   to a box; a frame cut to a center gives the comparison the reports inside its box only; a run compared in two pieces
-  gives the files of the run compared whole.
+  gives the files of the run compared whole; a piece opens only the STARS recordings that can hold its frames; a clip
+  that ends before the window is not read, and reading stops past it.
 
 - **OA-MEAS-008** Each figure of the shadow comparison says on what basis it was made. `independent`: the reference is
   not an input of the session (STDDS records with `adsb` false against our tracks; the STARS association of a plan

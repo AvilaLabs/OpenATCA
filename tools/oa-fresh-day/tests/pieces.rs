@@ -175,8 +175,12 @@ fn stars(dir: &Path) {
     // Of the first piece, received in the second.
     sent.push((1500, tais(A, 1082, 800_000, 120)));
     sent.sort_by_key(|x| x.0);
-    let name = "scds-stdds-20300102T030000Z-0001.oaf.gz";
-    gzip(&dir.join(name), &frames(&sent));
+    // Two recordings, the second from 21:40 on: the first 20 minutes are not all a piece opens.
+    let (first, second) = sent.split_at(sent.partition_point(|x| x.0 < 1300));
+    for (from, of) in [("030000", first), ("032140", second)] {
+        let name = format!("scds-stdds-20300102T{from}Z-0001.oaf.gz");
+        gzip(&dir.join(name), &frames(of));
+    }
 }
 
 fn flight(s: i64, body: &str) -> Vec<u8> {

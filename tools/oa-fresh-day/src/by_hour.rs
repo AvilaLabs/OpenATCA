@@ -6,7 +6,8 @@
 
 use crate::centre::Centre;
 use crate::feeds::{
-    adsb_seconds, adsb_times, stars_records, AdsbTimes, Eram, Named, ReadCounts, Stars, Window,
+    adsb_seconds, adsb_times, reaching, stars_records, AdsbTimes, Eram, Named, ReadCounts, Stars,
+    Window,
 };
 use crate::grade::Own;
 use crate::judges::Judges;
@@ -186,6 +187,20 @@ fn add_new<'a>(into: &mut Vec<String>, names: impl Iterator<Item = &'a String>) 
     }
 }
 
+/// STARS's records of `centre` received in `window`, read from those of the recordings that can
+/// hold them. A name gives its recording's start to the second, so the one before it is kept for
+/// that second.
+fn stars_of(
+    files: &[PathBuf],
+    window: Window,
+    centre: Centre,
+) -> Result<(Vec<Stars>, ReadCounts, oa_stdds::Stats), String> {
+    let from_ns = window.from_ns.saturating_sub(1_000_000_000);
+    let of = reaching(files, Window { from_ns, ..window });
+    let (rows, counts, stats) = stars_records(&of, window, &[centre])?;
+    Ok((rows.into_iter().next().unwrap_or_default(), counts, stats))
+}
+
 /// The first pass over STARS, whose readings do not overlap: the radar cover, the addresses of the
 /// run, into `plans` the first record received of each plan and minute, and for each piece the
 /// records of its times that were received outside what it reads.
@@ -208,8 +223,7 @@ fn count_stars(
                     from_ns: run.from_ns.max(piece.judged.0.saturating_mul(1_000_000)),
                     to_ns: run.to_ns.min(piece.judged.1.saturating_mul(1_000_000)),
                 };
-                let (rows, counts, stats) = stars_records(files, core, &[centre])?;
-                let rows = rows.into_iter().next().unwrap_or_default();
+                let (rows, counts, stats) = stars_of(files, core, centre)?;
                 let all = &mut seen.counts;
                 all.frames_in_window += counts.frames_in_window;
                 seen.records += rows.len();
@@ -387,9 +401,9 @@ pub fn gather(i: &Inputs<'_>, mut judges: Option<&mut Judges<'_>>) -> Result<Gat
         let mut flags = RefFlags::default();
         let read: &[Track] = match &i.stars {
             StarsFrom::Capture(files) => {
-                let (mut of, _, _) = stars_records(files, piece.read, &[i.centre])?;
+                let (of, _, _) = stars_of(files, piece.read, i.centre)?;
                 let [mut before, after] = late.get_mut(at).map(std::mem::take).unwrap_or_default();
-                before.extend(of.pop().unwrap_or_default());
+                before.extend(of);
                 before.extend(after);
                 rows = before;
                 for s in &rows {
@@ -481,5 +495,33 @@ fn keep(out: &mut Gathered, adsb: &AdsbTimes, judged: (i64, i64), wanted: &HashS
         let n = gs.iter().filter(|r| within(judged, r.0)).count();
         out.seen.speed_reports += n;
         speed.extend((n > 0).then_some(*addr));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::feeds::name_start_ns;
+
+    // REQ: OA-MEAS-007
+    #[test]
+    fn a_piece_opens_only_the_stars_recordings_that_can_hold_its_frames() {
+        // Neither file is there: reading one fails.
+        let files = ["030000", "050000"]
+            .map(|t| PathBuf::from(format!("made-up/scds-stdds-20300102T{t}Z-0001.oaf.gz")));
+        let at =
+            |s: i64| files.first().and_then(|f| name_start_ns(f)).unwrap_or(0) + s * 1_000_000_000;
+        let read = |from, to| {
+            let window = Window {
+                from_ns: at(from),
+                to_ns: at(to),
+            };
+            stars_of(&files, window, Centre::default()).map(|r| r.0.len())
+        };
+        assert_eq!(read(-600, 0), Ok(0));
+        assert!(read(-600, 1).is_err_and(|e| e.contains("T030000")));
+        // The second in which the next recording starts is still the first's.
+        assert!(read(7200, 7300).is_err_and(|e| e.contains("T030000")));
+        assert!(read(7201, 7300).is_err_and(|e| e.contains("T050000")));
     }
 }

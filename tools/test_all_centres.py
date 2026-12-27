@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""The split of an SFDPS recording into one for each center (tools/oa-fresh-day/all_centres.py)."""
-import argparse
+"""The run of every center's session and comparison (tools/oa-fresh-day/all_centres.py)."""
+import contextlib
 import gzip
+import io
 import struct
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "oa-fresh-day"))
 import all_centres  # noqa: E402
@@ -35,29 +38,6 @@ class SplitTest(unittest.TestCase):
             got = {c: gzip.decompress((Path(scratch) / "out" / c / feed.name).read_bytes()) for c in ("ZJX", "ZTL")}
         self.assertEqual(got["ZJX"], frames[1] + frames[3] + frames[4])
         self.assertEqual(got["ZTL"], frames[2] + frames[3] + frames[4])
-
-    # REQ: OA-MEAS-007
-    def test_a_center_whose_record_is_whole_is_not_run_again_and_a_failure_is_named(self):
-        ran = []
-
-        def session(a, center, clip, feed):
-            ran.append(center)
-            (a.records / center).mkdir(exist_ok=True)
-            if center == "ZTL":
-                raise OSError("fell")
-
-        kept, all_centres.run_session = all_centres.run_session, session
-        try:
-            with tempfile.TemporaryDirectory() as scratch:
-                a = argparse.Namespace(records=Path(scratch), sfdps_file=Path("feed"), at_once=2)
-                (a.records / "ZAB").mkdir()
-                (a.records / "ZAB" / "whole").write_text("")
-                got = all_centres.run_sessions(a, ["ZAB", "ZJX", "ZTL"], "clip")
-                self.assertEqual(got, (["ZAB", "ZJX"], ["ZTL"]))
-                self.assertEqual(sorted(ran), ["ZJX", "ZTL"])
-                self.assertEqual([all_centres.whole(a, c) for c in ("ZJX", "ZTL")], [True, False])
-        finally:
-            all_centres.run_session = kept
 
     # REQ: OA-MEAS-007
     def test_the_wrong_aircraft_counts_are_a_line_a_center_and_their_sum(self):
@@ -92,6 +72,7 @@ class SplitTest(unittest.TestCase):
             for center, wrong in (("ZJX", 2), ("ZTL", 0)):
                 folder = Path(scratch) / center
                 folder.mkdir()
+                (folder / "report.txt").write_text("")
                 said = "judged\tcode alone\tboth right\t5\n"
                 if wrong:
                     said += f"judged\tcode alone\tboth wrong\t{wrong}\n"
@@ -102,6 +83,126 @@ class SplitTest(unittest.TestCase):
             "\njudged\tcode alone\tboth right\t10\njudged\tcode alone\tboth wrong\t2"
             "\na judge says wrong\tcode alone\tZJX 2\n",
         )
+
+
+# A made-up session: it says which center ran, writes a record and the counts of its log, and
+# falls while a file `<center>.fails` stands beside it.
+LOAD = """
+center = args["--center"]
+with open(here / "ran", "a") as ran:
+    print("session", center, args.get("--then", "-"), file=ran)
+(Path(args["--record"]) / "tracks-0000.bin.gz").write_bytes(b"made up")
+print("wrong aircraft, code and position check (plans): right 10, wrong 2, no address 0")
+if (here / f"{center}.fails").is_file():
+    sys.exit(1)
+if (here / f"{center}.sleeps").is_file():
+    (here / "disk-is-full").write_text("")
+    time.sleep(60)
+"""
+# A made-up comparison: 3 handoffs lost, and one difference with no cause in each figure.
+COMPARE = """
+center = args["--center"]
+with open(here / "ran", "a") as ran:
+    print("comparison", center, Path(args["--sfdps"]).name, file=ran)
+out = Path(args["--out"])
+out.mkdir()
+report = ""
+for name, start in all_centres.FIGURES.items():
+    agree = 7 if name == "completed" else 10
+    report += f"== {start} x [y]\\ncompared 10\\tagree {agree}\\tunexplained 1\\n"
+(out / "report.txt").write_text(report)
+(out / "differences.tsv").write_text("head\\n")
+print("piece 1 of 1: peak 12 MB so far", file=sys.stderr)
+"""
+
+
+def made_up(folder):
+    """The two made-up programs and a feed under `folder`, and the arguments of a run on them."""
+    head = f"#!{sys.executable}\nimport sys, time\nfrom pathlib import Path\n"
+    head += f"sys.path.insert(0, {str(Path(all_centres.__file__).parent)!r})\nimport all_centres\n"
+    head += "here = Path(__file__).parent\nargs = dict(zip(sys.argv, sys.argv[1:]))\n"
+    for name, body in (("load", LOAD), ("compare", COMPARE)):
+        (folder / name).write_text(head + body)
+        (folder / name).chmod(0o755)
+    with gzip.open(folder / "scds-sfdps.oaf.gz", "wb") as sink:
+        sink.write(frame(15, b'<flight centre="ZJX"/>'))
+    said = ["--load", folder / "load", "--compare", folder / "compare", "--clip", "a.oaf", "--clip", "b.oaf"]
+    said += ["--sfdps-file", folder / "scds-sfdps.oaf.gz", "--airspace", folder, "--window", "10,20"]
+    said += ["--out", folder / "out", "--records", folder / "records", "--centers", "ZJX,ZTL"]
+    return [str(word) for word in [*said, "--min-free-gb", "0"]]
+
+
+def run(argv):
+    with contextlib.redirect_stdout(io.StringIO()):
+        code = all_centres.main(argv)
+    return code, (Path(argv[argv.index("--out") + 1]) / "country.txt").read_text()
+
+
+class RunTest(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.folder = Path(scratch.name)
+        self.argv = made_up(self.folder)
+
+    def ran(self):
+        said = self.folder / "ran"
+        lines = said.read_text().splitlines() if said.is_file() else []
+        said.unlink(missing_ok=True)
+        return sorted(lines)
+
+    # REQ: OA-MEAS-007
+    def test_a_center_that_failed_is_named_and_not_counted_and_a_second_start_runs_only_it(self):
+        (self.folder / "ZTL.fails").write_text("")
+        code, text = run(self.argv)
+        self.assertEqual(code, 1)
+        self.assertIn("\nZJX\t2\t3\t7\n", text)
+        self.assertIn("\nZTL\tsession did not end (CalledProcessError, see its log)\n", text)
+        self.assertIn("\ncountry\t2 in 1 of 2\t3 in 1 of 2\t7 in 1 of 2\n", text)
+        self.assertEqual(self.ran(), ["comparison ZJX ZJX", "session ZJX b.oaf", "session ZTL b.oaf"])
+        records = self.folder / "records"
+        self.assertEqual([(records / c).exists() for c in ("ZJX", "feed/ZJX", "feed/ZTL")], [False, False, True])
+        (self.folder / "ZTL.fails").unlink()
+        code, text = run(self.argv)
+        self.assertEqual(code, 0)
+        self.assertIn("\ncountry\t4\t6\t14\n", text)
+        self.assertEqual(self.ran(), ["comparison ZTL ZTL", "session ZTL b.oaf"])
+
+    # REQ: OA-MEAS-007
+    def test_a_session_that_ended_whole_is_not_run_again_when_its_comparison_fell(self):
+        compare = self.folder / "compare"
+        kept = compare.read_text()
+        compare.write_text(f"#!{sys.executable}\nraise SystemExit(1)\n")
+        code, text = run(self.argv)
+        self.assertEqual(code, 1)
+        self.assertIn("\nZJX\tcomparison did not end (CalledProcessError, see its log)\n", text)
+        self.assertIn("\ncountry\tnot known\tnot known\tnot known\n", text)
+        self.assertEqual(self.ran(), ["session ZJX b.oaf", "session ZTL b.oaf"])
+        compare.write_text(kept)
+        code, text = run(self.argv)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.ran(), ["comparison ZJX ZJX", "comparison ZTL ZTL"])
+        self.assertRegex(text, r"\nZJX\t.*\t12\n")
+
+    # REQ: OA-MEAS-007
+    def test_the_run_stops_at_its_disk_limits_and_ends_what_it_started(self):
+        records = self.folder / "records"
+        records.mkdir()
+        (records / "written").write_text(str(61 * 10**9))
+        code, text = run(self.argv)
+        self.assertEqual((code, self.ran()), (1, []))
+        self.assertIn("\nZJX\tnot run (stopped: 61.0 GB written)\n", text)
+        (records / "written").unlink()
+        (self.folder / "ZJX.sleeps").write_text("")
+        free = lambda _: 0 if (self.folder / "disk-is-full").is_file() else 10**12
+        with mock.patch.object(all_centres, "free_bytes", free):
+            began = time.monotonic()
+            code, text = run([*self.argv, "--min-free-gb", "1"])
+        self.assertLess(time.monotonic() - began, 30)
+        self.assertEqual(code, 1)
+        self.assertIn("\nZJX\tsession did not end (stopped: 0.0 GB free)\n", text)
+        self.assertIn("\nZTL\tsession did not end (stopped: 0.0 GB free)\n", text)
+        self.assertEqual(self.ran(), ["session ZJX b.oaf"])
 
 
 if __name__ == "__main__":
