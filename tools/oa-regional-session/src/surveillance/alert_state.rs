@@ -54,7 +54,10 @@ pub(crate) fn encode(s: &Surveillance, part: usize, enc: &mut Enc) {
         2 => inhibit_table_encode(&s.inhibits, enc),
         3 => ended_encode(&s.ended_controls, enc),
         4 => emergency_table_encode(&s.emergency_marks, enc),
-        5 => level_bust_encode(&s.alt_conform, &s.alt_raised, &s.ground, enc),
+        5 => {
+            enc.i64(s.flight_heard_ns);
+            level_bust_encode(&s.alt_conform, &s.alt_raised, &s.ground, enc);
+        }
         6 => route_encode(s.route_conform.as_deref(), enc),
         _ => msaw_encode(s.msaw.as_ref(), enc),
     }
@@ -100,6 +103,7 @@ pub(crate) fn decode(
         5 => {
             let (mut conform, mut raised) = (BTreeMap::new(), BTreeMap::new());
             let max = s.profile.max_tracks;
+            s.flight_heard_ns = dec.i64()?;
             level_bust_decode(max, &mut conform, &mut raised, &mut s.ground, dec)?;
             (s.alt_conform, s.alt_raised) = (conform, raised);
         }

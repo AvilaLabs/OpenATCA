@@ -924,7 +924,7 @@
     {
       "requirement_id": "OA-DSP-116",
       "file": "tools/oa-regional-session/src/runtime.rs",
-      "test_name": "a_flight_outside_the_home_centre_gets_a_full_block_only_under_quick_look"
+      "test_name": "a_flight_of_any_centre_gets_a_full_block"
     }
   ],
   "proof_refs": []

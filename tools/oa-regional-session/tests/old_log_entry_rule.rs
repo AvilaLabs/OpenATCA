@@ -6,6 +6,9 @@
 //! The evidence was written again, from the same logs, by the code that first kept an alerting
 //! aircraft's block through both halves of the flash (OA-DSP-149) and still had the old rule. Only the
 //! digests of pictures and of the state moved. A later change of the drawing moves them again.
+//! Written again since: a flight under way has its full block at every center (OA-DSP-116), where
+//! the rules of these logs gave one at `ZAU` only, and their replay says so first (OA-REG-136). With
+//! that one rule put back the evidence written before passed (run 52036056611).
 //!
 //! * `take`: a console session that defers its entry records. An offer is entered, unit 2 enters a
 //!   take and lets it expire, and unit 1 enters a point-out and its cancellation. Main appended the
@@ -36,10 +39,16 @@ fn main_wrote(name: &str, log_sha256: &str, evidence_sha256: &str) -> (PathBuf, 
     (log, evidence)
 }
 
-/// The first line of `report`. The fixtures are without the other files of their session, which the
-/// one line after it names; there is no other.
+/// The line of `report` that follows its first, which says that the rules have changed since. The
+/// fixtures are without the other files of their session, which the one line after it names; there
+/// is no other.
 fn matched(report: Result<String, String>) -> String {
     let report = report.unwrap();
+    let (told, report) = report.split_once('\n').unwrap();
+    assert!(
+        told.starts_with("CALLSIGN AND FLIGHT RULE CHANGED: "),
+        "{told}"
+    );
     let (matched, missing) = report.split_once('\n').unwrap();
     assert!(
         missing.starts_with("LOOKED FOR BESIDE THE LOG AND NOT FOUND: ")
@@ -71,7 +80,7 @@ fn a_log_with_an_expired_take_in_a_deferred_session_replays_as_main_ran_it() {
     let (log, evidence) = main_wrote(
         "take",
         "68070f7b5b608f2e69b2ac255ef566072da9876760dd0b1eb760b3b3ed0d1a93",
-        "e9621d17e8ae7a72a2fa37da926a660b6176e456221baa35af7a7dd59a533cba",
+        "3e4fade0d4b4788510cb35700637512751e14d17bbaaf7a6c5d7a726837ed5f1",
     );
     assert_eq!(
         matched(replayed_as_a_console(&log, &evidence)),
@@ -87,7 +96,7 @@ fn a_log_whose_refusal_was_lost_replays_without_the_strip_line_main_did_not_have
     let (log, evidence) = main_wrote(
         "lost",
         "1a8dfcf091e772fde1381aaceca4257e4d41c3285a25315dc108f14997aa79fd",
-        "ec97000747f09c49ae025caa3c933a9ade8b65b824e2c386f012e9798479f418",
+        "8ab2a8df0dd5c236574dfca12b97fd6a752479703446ec0924d5e5ad04d33ec6",
     );
     assert_eq!(
         matched(replayed_as_a_console(&log, &evidence)),
@@ -103,7 +112,7 @@ fn a_run_log_with_entries_and_no_chain_replays_with_the_entries_taken() {
     let (log, evidence) = main_wrote(
         "run",
         "3f2079458456ec3809d65712a412337c0747f5483eed7a87db97a00fd3cada69",
-        "c9628038e6bd582c10041ba6772c19737df100071eb82e9ec6030f3c3f725ab2",
+        "d610c54e47dbec7e197f0dad6c99eb1739eaa75cfc96fbd9d1cb437bd1b7b3b3",
     );
     assert_eq!(
         matched(oa_regional_session::cli::replay_input_log(

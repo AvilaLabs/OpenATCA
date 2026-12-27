@@ -1158,6 +1158,17 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   controlling unit named, the holder STARS shows named within 60 s, a centre or a terminal unit named that we show,
   and `???` as the newest unit, the owner then kept and in doubt (OA-FLT-018).
   A class is added only by an amendment of the page that names why it is about the input or a known limit.
+  Where an unexplained pair of a STARS radar record with no address, or a speed pair that suspects the tracker, is left,
+  the report also says whose velocity is off (`path` lines): the motion the reference's own positions of the track make
+  between two of them 20 to 40 s apart around the record is set against the velocity each side states, within the limits
+  of the track figures, and ours against the motion of our own positions, so that a velocity of ours off both paths (a
+  finding, listed) is told from two tracks on different paths. A finding and a suspect say the state of the flight:
+  turning, just started, sparse reports or steady. These lines change no class and no count of the figures.
+  Those figures are of the flight table. What was on the scope is counted beside them, in `judged.txt`: of the same offers
+  and completed handoffs, those of a flight whose aircraft gave a report within 10 s of the message, and of those the
+  ones for which the frames had made the flight's full block with its data on a track, a limited one, or none,
+  at that time or within 2 s after. Tests:
+  `a_handoff_counts_the_block_the_flight_had_at_the_offer` (`shadow_scope_tests.rs`).
   The handoff events are read as OA-FLT-088 says the record takes them. Two figures say
   what a sector would miss: the handoffs the session's center completed (an acceptance or a take of control in its own copy,
   one unit told again inside 60 s counted once) that the record did not show within 30 s as the acceptance or the new owner,

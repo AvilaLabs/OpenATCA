@@ -36,7 +36,10 @@ const LOG_SHA256: &str = "300111789e27296a4b99ec7cb9617c238b142639c46338e07a6876
 /// Re-recorded again (17 Dec 2026, OA-DIF-032) for the aural events the frames now carry (the frame's digest) and
 /// the sound marks on the strip (the picture), which move the same records and the chain hashes that follow from
 /// them; the file before it hashed to 817ded2f...bc3bab.
-const EVIDENCE_SHA256: &str = "1a12ba7851df7ab3b7452486a0e0a3c5e7f5855233d994a903b3300f8763c5e1";
+/// Re-recorded (OA-DSP-116) for the full block at every center, where only ZAU gave one before: this session is
+/// not ZAU's by code, so its own flights' blocks move the frames and the chain hashes that follow. With the old
+/// block rule back the file before it is reached again; it hashed to 1a12ba78...c5e1.
+const EVIDENCE_SHA256: &str = "cbfe87d13f908850ec5ae701669b1c110bb9df5f2630901da5a6296581baf66f";
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -75,7 +78,13 @@ fn a_console_log_main_wrote_replays_here_to_the_evidence_main_recorded() {
         Some(&config),
     );
     // The fixtures are without the files of their session, which the replay names.
+    // It also tells first that the log is of rules under which only ZAU gave a full block.
     let report = report.unwrap();
+    let (notice, report) = report.split_once('\n').unwrap();
+    assert!(
+        notice.starts_with("CALLSIGN AND FLIGHT RULE CHANGED: "),
+        "{notice}"
+    );
     let (matched, missing) = report.split_once('\n').unwrap();
     assert_eq!(matched, "replay matches live evidence: 48 records");
     assert!(

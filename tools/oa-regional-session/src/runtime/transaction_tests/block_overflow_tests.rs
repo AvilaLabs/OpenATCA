@@ -1128,8 +1128,8 @@ fn composed_blocks_drawn(runtime: &RegionalRuntime) -> (usize, usize) {
 }
 
 // Mutation killed: drop an overflow row or allow it to collide with other status/map text.
-// The 129 symbols are close together, so not every block has room on the review canvas: 121 of the
-// 129 are drawn whole and the notice counts the other 8 as not placed. None is shortened, since a
+// The 129 symbols are close together, so not every block has room on the review canvas: 124 of the
+// 129 are drawn whole and the notice counts the other 5 as not placed. None is shortened, since a
 // block without a callsign has no shorter form (OA-DSP-085).
 // REQ: OA-REG-020, OA-DSP-078, OA-DSP-085
 #[test]
@@ -1137,12 +1137,12 @@ fn simultaneous_alert_overflows_have_disjoint_text_at_review_canvas() {
     let runtime = composed_overflow_runtime(1_600 + ALERT_BAND_AT_10_PX);
     super::overflow_pixels::assert_all_text_disjoint(&runtime);
     let rows = surveillance::surveillance_text_rows(&runtime.surveillance).unwrap();
-    assert_eq!(overflow_count(&rows, "DATA BLOCK +8 NOT PLACED"), 1);
+    assert_eq!(overflow_count(&rows, "DATA BLOCK +5 NOT PLACED"), 1);
     assert!(rows.iter().all(|row| !row.text.contains("DECLUTTERED")));
-    assert_eq!(composed_blocks_drawn(&runtime), (121, 121));
+    assert_eq!(composed_blocks_drawn(&runtime), (124, 124));
     super::overflow_pixels::assert_notice_isolated(
         &runtime,
-        "DATA BLOCK +8 NOT PLACED",
+        "DATA BLOCK +5 NOT PLACED",
         oa_display::core::status_strip::StatusStripRow::DataBlockOmitted,
     );
     // 128 retained MSAW alerts are drawn; the 129th was refused by the open table.
@@ -1151,7 +1151,7 @@ fn simultaneous_alert_overflows_have_disjoint_text_at_review_canvas() {
 
 // The compact canvas has room for fewer blocks, 100, and the notice counts the other 29. Each block
 // not placed held the `UNC LQ` tag, so each leaves UNPLACED_MARK_LINES dashes on its symbol; the review
-// canvas, where 8 are not placed, has 21 blocks' dashes fewer on the symbol layer.
+// canvas, where 5 are not placed, has 24 blocks' dashes fewer on the symbol layer.
 // REQ: OA-REG-020, OA-DSP-078, OA-DSP-085
 #[test]
 fn simultaneous_alert_overflows_keep_notice_pixels_at_compact_canvas() {
@@ -1167,7 +1167,7 @@ fn simultaneous_alert_overflows_keep_notice_pixels_at_compact_canvas() {
     assert_eq!(
         surveillance::surveillance_symbol_layer_target_lines(&runtime.surveillance)
             - surveillance::surveillance_symbol_layer_target_lines(&review.surveillance),
-        21 * oa_display::core::traffic::UNPLACED_MARK_LINES
+        24 * oa_display::core::traffic::UNPLACED_MARK_LINES
     );
     super::overflow_pixels::assert_notice_isolated(
         &runtime,

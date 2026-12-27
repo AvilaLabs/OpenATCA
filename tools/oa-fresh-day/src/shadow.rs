@@ -16,6 +16,7 @@ use crate::grade::{
     angle_between, compare, gross, report as grade_text, speed_track, speeds_kt, Outcome, Own,
     Totals, MMPS_PER_KT, SPEED_KT,
 };
+use crate::own_path::PathCheck;
 use crate::shadow_unfed::unfed_class;
 use crate::stdds_extract::Track;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -144,6 +145,8 @@ pub struct Report {
     pub figures: Vec<Figure>,
     pub differences: Vec<Difference>,
     pub notes: Vec<String>,
+    /// The track pairs of the last comparison that [`crate::own_path::judge_paths`] judges.
+    pub path_checks: Vec<PathCheck>,
 }
 
 /// The most differences kept in the list per output; the counts are never capped.
@@ -317,6 +320,39 @@ fn nearest_report(v: &[(i64, u16)], t_ms: i64) -> Option<f64> {
     ((best.0 - t_ms).abs() <= ARBITER_NEAR_S * 1000).then(|| f64::from(best.1) / 10.0)
 }
 
+/// Speeds far apart with the aircraft's own nearer the reference's: the tracker is the suspect.
+fn suspect_speeds(reference: f64, ours: f64, arbiter: f64) -> bool {
+    (reference - ours).abs() >= BIG_SPEED_KT && (reference - arbiter).abs() < (ours - arbiter).abs()
+}
+
+/// Whether the pair is one the speed adjudication suspects the tracker of.
+fn is_suspect(record: &Track, own: &Own, addr: u32, adsb: &AdsbTimes) -> bool {
+    let speeds = speeds_kt(record, own).zip(arbiter_kt(adsb, addr, record.time_ms));
+    speeds.is_some_and(|((reference, ours), arbiter)| suspect_speeds(reference, ours, arbiter))
+}
+
+/// Leaves `pair` to be judged by the paths: as a speed suspect of the tracker, and when it is an
+/// unexplained radar record of the independent set with no address.
+fn note_checks(
+    checks: &mut Vec<PathCheck>,
+    pair: PathCheck,
+    class: Class,
+    independent: bool,
+    adsb: &AdsbTimes,
+) {
+    let held = !matches!(class, Class::Coasting | Class::NoMeasure);
+    if held && is_suspect(&pair.record, &pair.own, pair.addr, adsb) {
+        checks.push(PathCheck {
+            suspect: true,
+            ..pair
+        });
+    }
+    let no_address = pair.record.addr.filter(|a| *a != 0).is_none();
+    if independent && no_address && class == Class::Unexplained {
+        checks.push(pair);
+    }
+}
+
 /// The speed of a gross pair set against the aircraft's own reported ground speed. Notes it in
 /// `adj`; the class [`Class::ReferenceSpeedOff`] when the reference is more than
 /// [`SPEED_NEAR_KT`] from the arbiter and ours is not, the pair is gross by speed alone, and
@@ -340,10 +376,7 @@ fn judge_speed(
         return None;
     };
     adj.note(reference, ours, arbiter);
-    if (reference - ours).abs() >= BIG_SPEED_KT
-        && (reference - arbiter).abs() < (ours - arbiter).abs()
-        && adj.suspects.len() < MAX_SUSPECTS
-    {
+    if suspect_speeds(reference, ours, arbiter) && adj.suspects.len() < MAX_SUSPECTS {
         adj.suspects
             .push((record.time_ms, ours_addr, reference, ours, arbiter));
     }
@@ -537,6 +570,7 @@ pub fn compare_tracks(
     let (mut ind_adj, mut dep_adj) = (SpeedAdj::default(), SpeedAdj::default());
     let (mut ind_trk, mut dep_trk) = (TrackAdj::default(), TrackAdj::default());
     let mut listed = Vec::new();
+    let mut checks = Vec::new();
     let mut totals = crate::grade::grade_with(records, frames, &mut |o| match o {
         Outcome::Unmatched { record, by_address } => {
             let independent = split && record.adsb == Some(false);
@@ -624,6 +658,14 @@ pub fn compare_tracks(
                     .unwrap_or(Class::Unexplained)
             };
             fig.differ(class);
+            let pair = PathCheck {
+                output: fig.output,
+                suspect: false,
+                record: *record,
+                addr: ours_addr,
+                own,
+            };
+            note_checks(&mut checks, pair, class, independent, adsb);
             listed.push(Difference {
                 output: fig.output,
                 class,
@@ -657,6 +699,7 @@ pub fn compare_tracks(
             });
         }
     }
+    report.path_checks = checks;
     ind.other.extend(ind_adj.lines());
     dep.other.extend(dep_adj.lines());
     ind.other.extend(ind_trk.lines());

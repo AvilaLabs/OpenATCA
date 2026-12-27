@@ -10,7 +10,9 @@ use oa_regional_session::{flush_receipt_group, session_cursor_new};
 
 const SESSION: &str = include_str!("../examples/synthetic-session.tsv");
 const MSAW_SESSION: &str = include_str!("../examples/synthetic-msaw.tsv");
-const FRAMES: &str = "6ba30fb0ded931444336594bd1831aafee11aabd8e7443d7d5dbae2302bd8eb2";
+// Re-recorded (OA-DSP-116): this session, at ZAU1, now draws its own flights' full block, as a session at
+// every center does; only the frame text moves. Cut proof: with the old block rule back the old value returns.
+const FRAMES: &str = "84f6043506015de8654348e17c908a595be89fe85312a9ef0c25ec94f2b58574";
 const PIXELS: &str = "0263008735bb2398cedc3a326f0e7cad826099e0581c13567c21d16038366d76";
 const MSAW_FRAMES: &str = "27982c15334fd962e59f8ee2aa0df65513ba84f4e4477f023fa0bed07f9d1f91";
 const MSAW_PIXELS: &str = "7649a322f8ac5fc9ea05462e2e7ac8824f748944af5efe2b25f89a6265a81a00";

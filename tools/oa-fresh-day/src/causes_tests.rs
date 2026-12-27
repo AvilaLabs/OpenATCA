@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use super::*;
+use crate::feeds::Named;
 
 const ZJX_CODE: [u8; 4] = *b"ZJX\0";
 
@@ -141,7 +142,12 @@ fn two_trackers_that_each_hold_a_value_the_aircraft_reported_differ_in_time() {
 fn an_address_only_eram_uses_is_the_feeds_and_one_we_hold_against_it_is_not() {
     let rows = [message(10, Some(0xa), 0)];
     let published = Published::new(&rows, ZJX_CODE);
-    let names = Names::from([(0xb, vec![*b"TST1\0\0\0\0"])]);
+    let named = Named {
+        name: *b"TST1\0\0\0\0",
+        first_ms: 0,
+        last_ms: 0,
+    };
+    let names = Names::from([(0xb, vec![named])]);
     let of =
         |held: u32| published.address_class(&[&line(Some(held), 0)], (0xb, "TST1", 20_000), &names);
     assert_eq!(of(0xa), Class::FeedAddressOther);

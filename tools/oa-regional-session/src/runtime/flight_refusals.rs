@@ -164,6 +164,13 @@ pub(super) fn cutoff_notice(runtime: &mut RegionalRuntime, now_ns: i64) -> Optio
     runtime.flights_not_taken.notice(now_ns, full)
 }
 
+/// Whether the plan join or a full block made the frame differ from what the rules before 10 drew
+/// (OA-REG-136).
+pub(crate) fn regional_join_differs_before_10(runtime: &RegionalRuntime) -> bool {
+    let buffers = runtime.frame_buffers.as_ref();
+    buffers.is_some_and(|buffers| buffers.join.differs_before_10())
+}
+
 /// Whether the session has shown the notice.
 pub(crate) fn regional_flights_not_taken_told(runtime: &RegionalRuntime) -> bool {
     runtime.flights_not_taken.told

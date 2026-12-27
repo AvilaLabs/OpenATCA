@@ -46,7 +46,7 @@ fn gone_at_once(msgs: &[&Eram], at: usize, m: &Eram, unit: &str) -> Option<Class
     None
 }
 
-fn is_offer(m: &Eram, own: [u8; 4]) -> bool {
+pub(crate) fn is_offer(m: &Eram, own: [u8; 4]) -> bool {
     m.centre == own
         && matches!(
             m.handoff_event,
@@ -89,7 +89,7 @@ fn offered_on(lines: &[Ours], t_ms: i64, unit: &str) -> bool {
 }
 
 /// Whether `unit` was counted less than [`AGAIN_MS`] before `t_ms`; counts it if not.
-fn again(seen: &mut Vec<(String, i64)>, unit: &str, t_ms: i64) -> bool {
+pub(crate) fn again(seen: &mut Vec<(String, i64)>, unit: &str, t_ms: i64) -> bool {
     let again = seen.iter().any(|(u, t)| u == unit && t_ms - *t < AGAIN_MS);
     if !again {
         seen.push((unit.to_string(), t_ms));

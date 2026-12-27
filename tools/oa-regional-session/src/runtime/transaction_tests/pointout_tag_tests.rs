@@ -482,3 +482,25 @@ fn the_sweep_goes_on_past_a_failed_record_and_the_party_reads_the_count_on_the_s
     );
     assert!(rows(None).is_empty(), "a scope with no position");
 }
+
+// A proposed plan at the address of a point-out on a flight under way is not counted: the tag stays.
+// REQ: OA-DSP-141, OA-FLT-090
+#[test]
+fn a_proposed_plan_takes_no_mark_off_a_flight_under_way() {
+    let mut runtime = runtime_with_flight(Some(ONE));
+    open_one(&mut runtime, 2_000);
+    let receipt_ns = 3 * surveillance::SECOND_NS;
+    let rows = ["PLAN\tPLAN00000002\t1", "ADDRESS"]
+        .iter()
+        .zip(201..)
+        .map(|(operation, n)| {
+            parse_event_line(&format!(
+                "v1\t{receipt_ns}\t{receipt_ns}\t{n}\tFLIGHT\t{:032x}\t{TRACK_ADDRESS:06x}\tZAU\tFLIGHT\t{operation}",
+                2
+            ))
+            .expect("flight line")
+        })
+        .collect();
+    regional_step(&mut runtime, &with_flights(3, rows)).expect("a proposed plan");
+    assert_eq!((open(&runtime), tags(&runtime)), (1, 1));
+}

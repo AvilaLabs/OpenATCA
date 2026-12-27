@@ -13,6 +13,7 @@ use oa_track::radar::{polar_of, radar_geom};
 use std::collections::BTreeSet;
 
 mod altitude_tests;
+mod callsign_tests;
 mod coast_tests;
 mod ground_tests;
 mod late_sources_tests;
@@ -325,7 +326,7 @@ fn said_with_radar(
     (said, last)
 }
 
-// Derivation: with radar the callsign of an aircraft is that of its newest report, as without. The
+// Derivation: with radar the callsign of an aircraft is the last its reports said, as without. The
 // report at 1 s begins the track and the next is the first applied, so it is known by 5 s. A plot
 // says no callsign and takes none away: with no report after 20 s it is kept for the 60 s a track
 // without one is, though the radars go on with the track.
@@ -341,8 +342,7 @@ fn a_callsign_is_read_with_radar_and_a_plot_takes_none_away() {
     assert_eq!(last, [ADDRESS], "the radars have the track still");
 }
 
-// Derivation: a report without a callsign, or with another than the one held, leaves none; the
-// other is held once the next report repeats it. The same as without radar.
+// Derivation: no callsign says nothing; another leaves none until repeated. As without radar.
 // REQ: OA-REG-098
 #[test]
 fn with_radar_a_callsign_that_changes_is_held_when_it_is_repeated() {
@@ -355,7 +355,7 @@ fn with_radar_a_callsign_that_changes_is_held_when_it_is_repeated() {
         })
     });
     let (ual, dal) = (Some(*b"UAL101\0\0"), Some(*b"DAL202\0\0"));
-    assert_eq!(said[8..16], [ual, None, dal, dal, dal, dal, None, dal]);
+    assert_eq!(said[8..16], [ual, None, dal, dal, dal, dal, dal, dal]);
 }
 
 /// A report of [`ADDRESS`] at `second`, `east_deg` east of its path, that says `callsign`.

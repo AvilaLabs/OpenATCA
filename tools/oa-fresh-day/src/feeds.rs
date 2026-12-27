@@ -565,6 +565,29 @@ pub fn eram_rows(
     Ok((out, counts, stats))
 }
 
+/// A flight name over one stretch of reports: those of it no more than [`NAME_GAP_MS`] apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Named {
+    pub name: [u8; 8],
+    pub first_ms: i64,
+    pub last_ms: i64,
+}
+
+/// Reports of one name further apart than this are two stretches of it.
+const NAME_GAP_MS: i64 = 60_000;
+
+/// Notes a report of `name` at `ms`; the reports of an address come in time order.
+fn note_name(of: &mut Vec<Named>, name: [u8; 8], ms: i64) {
+    match of.iter_mut().rev().find(|n| n.name == name) {
+        Some(n) if ms - n.last_ms <= NAME_GAP_MS => n.last_ms = n.last_ms.max(ms),
+        _ => of.push(Named {
+            name,
+            first_ms: ms,
+            last_ms: ms,
+        }),
+    }
+}
+
 /// Every address the ADS-B clip reported inside the window, with the times of its reports
 /// (ms, in file order, which is time order), the times at which the report said the aircraft
 /// was on the ground, and those that carried code 1200.
@@ -580,8 +603,8 @@ pub struct AdsbTimes {
     /// The track angle the aircraft itself reported (ADS-B airborne velocity), 0.1 degree, with
     /// the report time (ms): the arbiter of a track-angle difference between two trackers.
     pub trk: std::collections::HashMap<u32, Vec<(i64, u16)>>,
-    /// The flight names the aircraft broadcast, each once.
-    pub names: std::collections::HashMap<u32, Vec<[u8; 8]>>,
+    /// The flight names the aircraft broadcast, each with the times it did.
+    pub names: std::collections::HashMap<u32, Vec<Named>>,
     /// The distinct seconds (Unix s) with a report of any aircraft, in time order: where the clip
     /// has a hole of its own.
     pub any_s: Vec<i64>,
@@ -644,10 +667,7 @@ fn add_reports(
         }
         out.all.entry(icao).or_default().push(ms);
         if let Some(name) = reports.callsign.get(i).filter(|n| n.first() != Some(&0)) {
-            let names = out.names.entry(icao).or_default();
-            if !names.contains(name) {
-                names.push(*name);
-            }
+            note_name(out.names.entry(icao).or_default(), *name, ms);
         }
         let ground = reports
             .flags

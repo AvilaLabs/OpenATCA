@@ -68,6 +68,7 @@ fn every_field_is_decided(s: &Surveillance) {
         msaw: _, wake: _,
         ca: _, alerts: _, events: _, states: _, inhibits: _, ended_controls: _,
         emergency_marks: _, alt_conform: _, alt_raised: _, ground: _, route_conform: _,
+        flight_heard_ns: _,
         // Another part's: the presentation.
         frame_unshown: _, published: _, standalone: _,
         // The run's own: from its files and settings, given to it again.
@@ -658,6 +659,7 @@ fn controls_encode(s: &Surveillance, enc: &mut Enc) {
         named,
         area_inhibit,
         long_gap,
+        rules_10_differ: _,
     } = s.separation.rules;
     enc.u16(named);
     enc.bool(area_inhibit);
@@ -728,6 +730,7 @@ fn controls_decode(s: &mut Surveillance, dec: &mut Dec<'_>) -> Result<(), CodecE
         named: dec.u16()?,
         area_inhibit: dec.bool()?,
         long_gap: dec.bool()?,
+        rules_10_differ: false,
     };
     Ok(())
 }

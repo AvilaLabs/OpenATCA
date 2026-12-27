@@ -189,7 +189,9 @@ fn a_seed_gives_the_same_trace_hash_with_the_real_engine_on_every_run() {
 // half of the flash, and has shortened forms that end in a mark, so the pictures of such seconds move, and a checkpoint's
 // state holds the picture's hash (was 0x69d3_4bdf_dd17_afb1). Cut proof: with the off half's blank tag row and alert mark,
 // those forms and their mark removed the old value comes back (checked).
-const PINNED_TRACE: u64 = 0xfa42_da07_8811_e34d;
+// Re-recorded (OA-REG-085): a track's callsign is held over reports without one, and a checkpoint's state holds the names
+// (was 0xfa42_da07_8811_e34d). Cut proof: with such a report dropping the name the old value comes back (checked).
+const PINNED_TRACE: u64 = 0x7fb6_7f55_937b_e889;
 
 // REQ: OA-NOD-034
 #[test]

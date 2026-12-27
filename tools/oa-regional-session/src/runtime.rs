@@ -35,7 +35,9 @@ use std::path::Path;
 
 use crate::stage_clock::{self, Stage};
 
+mod conformance;
 mod flight_refusals;
+use conformance::{conformance_levels, level_came_late};
 mod held;
 mod hold_entries;
 mod host_power;
@@ -58,7 +60,9 @@ use read_frame::mark_links;
 mod presentation;
 pub(crate) mod state_part;
 mod unwaited;
-pub(crate) use flight_refusals::regional_flights_not_taken_told;
+pub(crate) use flight_refusals::{
+    regional_flights_not_taken_told, regional_join_differs_before_10,
+};
 pub(crate) use held::{run_held, HeldPass};
 use hold_entries::hold_flight_lookup;
 pub(crate) use hold_entries::regional_hold_told;
@@ -417,35 +421,19 @@ fn traffic_detail_for_current_view(
     track: &crate::surveillance::ObservedTrack,
     result: FlightViewResult,
     view: Option<SharedFlightView>,
-    runtime_centre: [u8; 4],
     identity_corroborated: bool,
-    quick_look: bool,
 ) -> oa_display::core::traffic::TrafficBlockDetail {
     use oa_display::core::traffic::TrafficBlockDetail;
 
-    if result.status != FlightViewStatus::Found {
-        return if track.altitude_ft == i32::MIN {
-            TrafficBlockDetail::SymbolOnly
-        } else {
-            TrafficBlockDetail::AltitudeOnly
-        };
-    }
-    if !identity_corroborated || view.is_none() {
-        return if track.altitude_ft == i32::MIN {
-            TrafficBlockDetail::SymbolOnly
-        } else {
-            TrafficBlockDetail::AltitudeOnly
-        };
-    }
-    // A flight owned by a sector under quick look gets its full block at any facility.
-    let at_home = runtime_centre == *b"ZAU\0"
-        && view.is_some_and(|row| {
-            matches!(
-                row.plan_state,
-                oa_flight::ST_ACTIVE | oa_flight::ST_DEPARTED
-            )
-        });
-    if (quick_look && view.is_some()) || at_home {
+    // A flight under way of this aircraft has its full block at any centre; who owns it makes the
+    // block full or limited on a display (OA-DSP-104, OA-DSP-151).
+    let under_way = view.is_some_and(|row| {
+        matches!(
+            row.plan_state,
+            oa_flight::ST_ACTIVE | oa_flight::ST_DEPARTED
+        )
+    });
+    if result.status == FlightViewStatus::Found && identity_corroborated && under_way {
         TrafficBlockDetail::Full
     } else if track.altitude_ft == i32::MIN {
         TrafficBlockDetail::SymbolOnly
@@ -457,25 +445,6 @@ fn traffic_detail_for_current_view(
 /// Exactly one flight claims the address and exactly one of its views was written.
 fn plan_found_alone(result: FlightViewResult) -> bool {
     result.claimants == 1 && result.views_written == 1
-}
-
-/// The assigned and interim altitudes the altitude conformance check judges a flight against, feet:
-/// each only as one level. A cleared or never-stated interim altitude leaves the assigned one as
-/// the reference; any other interim form (a block, VFR, at a fix) is authoritative but not one
-/// level, so nothing is judged. Either altitude marked in doubt (OA-FLT-045) leaves nothing sure to
-/// judge against, as it does in the predictor.
-fn conformance_levels(view: &SharedFlightView) -> (Option<i32>, Option<i32>) {
-    if view.in_doubt(oa_flight::DOUBT_ASSIGNED) || view.in_doubt(oa_flight::DOUBT_INTERIM) {
-        return (None, None);
-    }
-    let level = |altitude: &flight::SharedAltitude| {
-        (altitude.form == oa_flight::ALT_SIMPLE).then_some(altitude.a_ft)
-    };
-    match view.interim.form {
-        oa_flight::ALT_NONE | oa_flight::ALT_NIL => (level(&view.assigned), None),
-        oa_flight::ALT_SIMPLE => (level(&view.assigned), level(&view.interim)),
-        _ => (None, None),
-    }
 }
 
 /// The owner the scope may draw as sure: none when it was never stated or is marked in doubt.
@@ -518,7 +487,7 @@ fn flight_identity_matches(
     let Some(observation) = observation else {
         return false;
     };
-    // Callsign is tied to the exact accepted track observation. Flight-message receipt time is a
+    // Callsign is the one the track holds, said as of its newest update. Flight-message receipt time is a
     // separate freshness witness; identity change stamps do not refresh when a message is
     // successfully consumed without changing the identity fields.
     observation.source_ns == track.newest_source_ns
@@ -1944,7 +1913,7 @@ fn record_live_end(
 /// receipt to 13.5 km, best lag 65 to 70 s), so the tracker's 60 s drop would never renew one. The
 /// margin over the largest lag is 20 s. How much of the lag is the FAA's and how much our
 /// recorder's is not known. Every other flight message keeps the tracker's drop time.
-const LIVE_MAX_AGE_NS: i64 = 90 * surveillance::SECOND_NS;
+pub(crate) const LIVE_MAX_AGE_NS: i64 = 90 * surveillance::SECOND_NS;
 
 /// The age limit of `event`'s source time for renewing its flight's lease.
 fn flight_lease_max_age_ns(
@@ -4740,7 +4709,7 @@ fn refuse_joins_over_tags(runtime: &mut RegionalRuntime, join: &crate::plan_join
             .into_iter()
             .filter(|slot| *slot != crate::plan_join::NO_SLOT)
             .any(|slot| flight::plan_gufi(&runtime.flights, slot).is_some_and(|g| g != gufi));
-        refused += u32::from(names_other || row.address_claims > 1);
+        refused += u32::from(names_other || row.open());
     }
     for _ in 0..refused {
         surveillance::surveillance_control_mut(&mut runtime.surveillance).note_join_refused();
@@ -4806,7 +4775,7 @@ fn tag_facts(runtime: &RegionalRuntime, key: u32, gufi: u128) -> crate::track_co
                 }
             }
         }
-        facts.target_other |= row.address_claims > 1;
+        facts.target_other |= row.open();
     }
     for row in buffers.join.rows().iter().filter(|row| row.key != key) {
         if [row.by_address, row.by_code]
@@ -6338,9 +6307,7 @@ fn execute(
         let corroborated_views = std::cell::RefCell::new(std::mem::take(&mut buffers.corroborated));
         let matched_gufis = std::cell::RefCell::new(Vec::<(u32, u128)>::new());
         let runtime_centre = runtime.centre;
-        let quick_looks = surveillance::surveillance_ctl_quick(&runtime.surveillance);
-        // The controller's marks and the area tags, as they are at this frame: a copy, since the
-        // finish below borrows the session whole. Nothing is allocated while none is set.
+        // The marks and area tags at this frame, copied: the finish below borrows the whole session.
         let control = surveillance::surveillance_control(&runtime.surveillance).clone();
         // Whether a track has a plan, for the conflict alert's pairs of untracked aircraft
         // (OA-CA-078): any plan that claims its address, flying or not, of any centre, or a live
@@ -6409,7 +6376,7 @@ fn execute(
                     },
                     observed,
                 )
-                .filter(|_| !unassociated && result.status != FlightViewStatus::Found)
+                .filter(|_| !unassociated && !join.address_holds(observed.address, &result, &views))
             };
             let by_code = code_view.is_some();
             let result = if by_code {
@@ -6483,33 +6450,20 @@ fn execute(
                     )
                 });
             let view = candidate.filter(|_| identity_corroborated);
+            if view.is_some() && !by_code {
+                join.note_drawn(observed.address);
+            }
             let conformance_levels = view.map_or((None, None), |row| conformance_levels(&row));
             // What the scope draws of a free track is what it draws of one with no flight.
             let flightless = control.is_freed(observed.address);
             let detail = if flightless {
-                traffic_detail_for_current_view(
-                    observed,
-                    NO_FLIGHT_VIEW,
-                    None,
-                    runtime_centre,
-                    false,
-                    false,
-                )
+                traffic_detail_for_current_view(observed, NO_FLIGHT_VIEW, None, false)
             } else {
-                traffic_detail_for_current_view(
-                    observed,
-                    result,
-                    candidate,
-                    runtime_centre,
-                    identity_corroborated,
-                    identity_corroborated
-                        && candidate.is_some_and(|row| {
-                            quick_looks.iter().any(|&name| {
-                                oa_display::core::ctl_tools::owner_matches(row.owner_unit, name)
-                            })
-                        }),
-                )
+                traffic_detail_for_current_view(observed, result, candidate, identity_corroborated)
             };
+            if detail == oa_display::core::traffic::TrafficBlockDetail::Full {
+                join.note_full_block(runtime_centre);
+            }
 
             let place = match view {
                 Some(found) => {
@@ -6557,6 +6511,7 @@ fn execute(
         };
         let route_on = surveillance::route_conform_enabled(&runtime.surveillance);
         let finish_mark = stage_clock::enter(Stage::FinishOther);
+        let late = |address| level_came_late(&current_flight_views, &corroborated_views, address);
         // The controls redraw below draws and digests the frame of record (it is run whenever
         // the scope is rendered), so the finish need not draw it first.
         surveillance::surveillance_defer_raster_to_controls(
@@ -6577,6 +6532,7 @@ fn execute(
                 route_source: route_on
                     .then_some(&mut route_source as &mut dyn crate::route_conform::RouteSource),
                 plan_joined: Some(&plan_joined),
+                level_from_feed: Some(&late),
             },
         );
         surveillance::surveillance_defer_published_draw(&mut runtime.surveillance, false);
@@ -6887,6 +6843,7 @@ fn execute(
     flight_correlation.positive_address_claims_for_runtime_centre =
         u32::try_from(flight_data.iter().filter(|view| view.address > 0).count())
             .unwrap_or(u32::MAX);
+    read_frame::published::note(runtime, &flight_data, batch.receipt_ns);
     stage_clock::leave(data_mark);
     work_admit(runtime, crate::frame_work::FrameWork::FinalMonitor);
     let monitor_mark = stage_clock::enter(Stage::FinalMonitor);
@@ -8833,6 +8790,7 @@ mod transaction_tests {
     mod flight_doubt_tests;
     mod frame_buffer_runtime_tests;
     mod ground_report_tests;
+    mod level_bust_tests;
     mod measurement_age_tests;
     mod overflow_pixels;
     mod pointout_tag_tests;
@@ -10518,10 +10476,10 @@ mod transaction_tests {
         );
     }
 
-    // Kills mismatched-call-sign authority and verifies missing-call-sign and terminal views stay advisory.
+    // Kills mismatched-call-sign authority; a nameless report keeps the name, terminal views advise.
     // REQ: OA-REG-002
     #[test]
-    fn flight_identity_requires_co_timed_observation_callsign_at_consumers() {
+    fn flight_identity_requires_the_tracks_callsign_at_consumers() {
         let base = 1_800_000_000_000_000_000i64;
         let first_identity_receipt = base + surveillance::SECOND_NS;
         let unchanged_receipt = base + 2 * surveillance::SECOND_NS;
@@ -10571,15 +10529,15 @@ mod transaction_tests {
             None,
             None,
         );
-        assert_eq!(missing.flight_correlation.matched_observed_tracks, 0);
+        assert_eq!(missing.flight_correlation.matched_observed_tracks, 1);
         assert!(missing
             .controller_views
             .first()
-            .is_some_and(|row| row.identity_present == 0));
+            .is_some_and(|row| row.identity_present == 1));
         assert!(missing
             .surveillance
             .traffic_stats
-            .is_some_and(|stats| stats.full_blocks == 0));
+            .is_some_and(|stats| stats.full_blocks == 1));
 
         let mut terminal = runtime_with_centre(*b"ZAU\0");
         seeded_claim_frame(&mut terminal, &claims, base);
@@ -12929,39 +12887,77 @@ mod quick_look_detail_tests {
         assert_eq!(core::mem::size_of::<Option<u32>>(), 8);
     }
 
+    // Derivation: the altitude in force is the interim one when it is a level, or was cleared after
+    // the assigned one was set; it came late when its own stamp says so.
+    // REQ: OA-FLT-091
+    #[test]
+    fn an_altitude_came_late_by_the_stamp_of_the_one_in_force() {
+        let stamp = |ts_ms, avail_ms| oa_flight::Stamp {
+            ts_ms,
+            avail_ms,
+            ..oa_flight::Stamp::default()
+        };
+        let late = |assigned, form, interim| {
+            let mut row = view();
+            row.assigned_stamp = assigned;
+            row.interim.form = form;
+            row.interim_stamp = interim;
+            let current = std::cell::RefCell::new(vec![CurrentFlightView {
+                address: 1,
+                result: found(),
+                view: Some(0),
+                identity_corroborated: true,
+                gates: 0,
+                by_code: false,
+            }]);
+            level_came_late(&current, &std::cell::RefCell::new(vec![row]), 1)
+        };
+        let (none, simple, nil) = (
+            oa_flight::ALT_NONE,
+            oa_flight::ALT_SIMPLE,
+            oa_flight::ALT_NIL,
+        );
+        let never = oa_flight::Stamp::default();
+        assert!(late(stamp(1_000, 60_000), none, never));
+        assert!(!late(stamp(1_000, 1_000), none, never));
+        assert!(!late(stamp(1_000, 60_000), simple, stamp(70_000, 70_000)));
+        assert!(late(stamp(1_000, 1_000), simple, stamp(2_000, 60_000)));
+        assert!(late(stamp(20_000, 20_000), nil, stamp(10_000, 70_000)));
+        assert!(!late(stamp(1_000, 20_000), nil, stamp(70_000, 70_000)));
+    }
+
+    // Derivation: a flight under way of this aircraft has the full block whatever the centre is
+    // called; a view that is absent, not found, not corroborated or not under way does not.
     // REQ: OA-DSP-116
     #[test]
-    fn a_flight_outside_the_home_centre_gets_a_full_block_only_under_quick_look() {
-        let zme = *b"ZME\0";
-        let detail = |view: Option<SharedFlightView>, corroborated, look| {
-            traffic_detail_for_current_view(&track(), found(), view, zme, corroborated, look)
-        };
-        // Without quick look, another centre's flight shows the altitude only.
-        assert_eq!(
-            detail(Some(view()), true, false),
-            TrafficBlockDetail::AltitudeOnly
-        );
-        assert_eq!(detail(Some(view()), true, true), TrafficBlockDetail::Full);
-        // Quick look never overrides identity: an uncorroborated or absent view stays reduced.
-        assert_eq!(
-            detail(Some(view()), false, true),
-            TrafficBlockDetail::AltitudeOnly
-        );
-        assert_eq!(detail(None, true, true), TrafficBlockDetail::AltitudeOnly);
-        // Not found stays reduced too.
-        let missing = FlightViewResult {
-            status: FlightViewStatus::UnknownFlight,
-            claimants: 0,
-            views_written: 0,
-        };
-        assert_eq!(
-            traffic_detail_for_current_view(&track(), missing, Some(view()), zme, true, true),
-            TrafficBlockDetail::AltitudeOnly
-        );
-        // The owner the look is matched against is the view's own.
-        assert!(oa_display::core::ctl_tools::owner_matches(
-            view().owner_unit,
-            *b"ZME14\0\0\0"
-        ));
+    fn a_flight_of_any_centre_gets_a_full_block() {
+        for centre in [*b"ZME\0", *b"ZAU1"] {
+            let mut of_centre = view();
+            of_centre.centre = centre;
+            let detail = |view: Option<SharedFlightView>, corroborated| {
+                traffic_detail_for_current_view(&track(), found(), view, corroborated)
+            };
+            assert_eq!(detail(Some(of_centre), true), TrafficBlockDetail::Full);
+            assert_eq!(
+                detail(Some(of_centre), false),
+                TrafficBlockDetail::AltitudeOnly
+            );
+            assert_eq!(detail(None, true), TrafficBlockDetail::AltitudeOnly);
+            let mut proposed = of_centre;
+            proposed.plan_state = oa_flight::ST_PROPOSED;
+            assert_eq!(
+                detail(Some(proposed), true),
+                TrafficBlockDetail::AltitudeOnly
+            );
+            let missing = FlightViewResult {
+                status: FlightViewStatus::UnknownFlight,
+                claimants: 0,
+                views_written: 0,
+            };
+            assert_eq!(
+                traffic_detail_for_current_view(&track(), missing, Some(of_centre), true),
+                TrafficBlockDetail::AltitudeOnly
+            );
+        }
     }
 }

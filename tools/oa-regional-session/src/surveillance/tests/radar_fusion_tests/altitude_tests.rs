@@ -621,7 +621,7 @@ fn levels(second: i64) -> Vec<(ObservedTrack, TrafficBlockPolicy)> {
 fn level_frame(s: &mut Surveillance, second: i64) -> (Vec<u32>, Vec<String>) {
     let (tracks, policies): (Vec<_>, Vec<_>) = levels(second).into_iter().unzip();
     s.frames = second as usize;
-    let marks = altitude_deviation_marks(s, &tracks, &policies);
+    let marks = altitude_deviation_marks(s, &tracks, &policies, (0, None));
     let tagged = marks.iter().map(|mark| mark.address).collect();
     (tagged, s.notice_alt.clone())
 }
@@ -690,9 +690,20 @@ fn bytes_that_do_not_fit_the_level_bust_memory_are_refused_by_field() {
         level_read(3, &written[..cut]).err(),
         Some(CodecError::Truncated)
     );
+    // In the first record: a false flag with a value (the reference altitude's, the departure's),
+    // an alert with no deviation, a deviation with no departure and a term with no alert.
+    for (at, value) in [(42, 0), (48, 1), (57, 1), (56, 1), (58, 1)] {
+        let mut wrong = written.clone();
+        wrong[at] = value;
+        assert_eq!(
+            level_read(3, &wrong).err(),
+            Some(CodecError::BadValue("level_bust.conform")),
+            "byte {at}"
+        );
+    }
     let mut twice = written.clone();
-    // The second track's address, after the count and the first's 35 bytes.
-    twice[8 + 35] = 1;
+    // The second track's address, after the count and the first's 59 bytes.
+    twice[8 + 59] = 1;
     assert_eq!(
         level_read(3, &twice).err(),
         Some(CodecError::BadValue("level_bust.conform"))

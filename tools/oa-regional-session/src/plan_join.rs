@@ -13,8 +13,13 @@
 //! conformance is the position check of [`crate::plan_confirm`] (OA-FLT-084).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-use crate::flight::FlightDriver;
+use oa_flight::{Claimants, Flight};
+
+use crate::flight::{
+    live_plans_into, FlightDriver, FlightViewResult, FlightViewStatus, SharedFlightView,
+};
 
 /// How old the last report of a track's code may be, at a frame, for it to count as what the
 /// aircraft reports now: three scans of 12 s, the age a code may have to count in the radar
@@ -77,18 +82,66 @@ pub struct LivePlan {
     pub address: u32,
     /// The assigned beacon code; 0 when none.
     pub code: u16,
+    /// Active or departed in the facility; a plan not under way is proposed.
+    pub underway: bool,
 }
 
 /// What one track is joined to. 12 bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TrackJoin {
     pub key: u32,
-    /// The one live plan that states the track's address, or [`NO_SLOT`].
+    /// The plan the track's address names (OA-FLT-090), or [`NO_SLOT`].
     pub by_address: u32,
     /// The plan the track's code joins it to, or [`NO_SLOT`].
     pub by_code: u32,
-    /// How many live plans state the address (a second makes the address join none).
+    /// How many live plans state the address, in any live state.
     pub address_claims: u8,
+}
+
+impl TrackJoin {
+    /// Whether several plans state the address and none of them is the one it names.
+    pub fn open(&self) -> bool {
+        self.address_claims > 1 && self.by_address == NO_SLOT
+    }
+}
+
+/// The plan the track's address names among those that state it (OA-FLT-090): the one under way,
+/// whatever is proposed beside it; with none under way the only one, when the track reports now the
+/// discrete code that plan was assigned.
+fn address_plan(plans: &[LivePlan], track: &TrackCode) -> u32 {
+    let mut under = plans.iter().filter(|plan| plan.underway);
+    match (under.next(), under.next(), plans) {
+        (Some(plan), None, _) => plan.slot,
+        (None, _, [only])
+            if track.state == CodeState::Current
+                && track.code == only.code
+                && oa_flight::code_is_discrete(only.code) =>
+        {
+            only.slot
+        }
+        _ => NO_SLOT,
+    }
+}
+
+/// Whether the facility holds the flight under way: its plan view is active or departed.
+pub(crate) fn underway(flight: &Flight, centre: &[u8; 4]) -> bool {
+    oa_flight::view_of(flight, centre)
+        .is_some_and(|view| matches!(view.state, oa_flight::ST_ACTIVE | oa_flight::ST_DEPARTED))
+}
+
+/// How many of the claimants of an address decide which plan it names, `claimed` keeping them:
+/// those under way when any is, as a proposed plan beside them does not count (OA-FLT-090), else
+/// as [`Claimants::deciding`] says.
+pub(crate) fn deciding_claimants(
+    claimed: &mut Vec<Flight>,
+    found: Claimants,
+    centre: &[u8; 4],
+) -> usize {
+    if !claimed.iter().any(|flight| underway(flight, centre)) {
+        return found.deciding();
+    }
+    claimed.retain(|flight| underway(flight, centre));
+    claimed.len()
 }
 
 /// A join made by code: kept between frames so that its end can be counted.
@@ -101,6 +154,30 @@ pub struct CodeJoin {
     pub agrees: bool,
     pub gufi: u128,
 }
+
+/// What became of a flying plan that states a track's address: drawn on it, or the first
+/// condition of the drawing that failed.
+pub const STATED_KINDS: [&str; 7] = [
+    "stated-drawn",
+    "stated-no-name",
+    "stated-other-name",
+    "stated-old-message",
+    "stated-key-shared",
+    "stated-several-plans",
+    "stated-other",
+];
+
+/// What a flight under way has of its block on the scope, as the frame made it: the full block
+/// with its data, a block without them, or none. `own-` are the flights the session's center
+/// owns or is offered, `rest-` the others.
+pub const BLOCK_KINDS: [&str; 6] = [
+    "own-full",
+    "own-limited",
+    "own-none",
+    "rest-full",
+    "rest-limited",
+    "rest-none",
+];
 
 /// What one frame found.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -177,6 +254,16 @@ pub struct JoinTally {
     pub ended_stale: u64,
     pub ended_track_gone: u64,
     pub ended_other: u64,
+    /// Where a plan was drawn (the corroborated plan of the frame) and where the interface gave
+    /// it as joined: what a wrong aircraft is counted on (OA-FLT-083).
+    pub drawn_spans: Spans,
+    pub published_spans: Spans,
+    /// Where the interface gave a plan as a code join the position check has not confirmed.
+    pub unconfirmed_spans: Spans,
+    /// The block of each flight under way, by [`BLOCK_KINDS`].
+    pub block_spans: [Spans; BLOCK_KINDS.len()],
+    /// Where a flying plan stated a track's address, by what became of it: see [`STATED_KINDS`].
+    pub stated_spans: [Spans; STATED_KINDS.len()],
     /// Where the address join put each plan, and where its code alone picked (refused picks too).
     pub by_address_spans: Spans,
     pub pick_spans: Spans,
@@ -200,6 +287,9 @@ pub struct PlanJoin {
     last: JoinFrame,
     /// The time of the cutoff whose tracks are held.
     now_ns: i64,
+    /// The rules before 10 drew something else at least once: a proposed plan was passed over for
+    /// a code or stood beside the plan drawn, or a full block was made at a center that had none.
+    differs_before_10: AtomicBool,
 }
 
 impl PlanJoin {
@@ -216,6 +306,7 @@ impl PlanJoin {
             previous: Vec::with_capacity(max_tracks),
             last: JoinFrame::default(),
             now_ns: 0,
+            differs_before_10: AtomicBool::new(false),
         }
     }
 
@@ -270,6 +361,45 @@ impl PlanJoin {
             .is_some_and(|row| row.address_claims > 0 || row.by_code != NO_SLOT)
     }
 
+    /// Whether a flight view found by address keeps a code join's plan off the track: it does,
+    /// but for a proposed plan the join does not take as the address's (OA-FLT-090).
+    pub(crate) fn address_holds(
+        &self,
+        address: u32,
+        result: &FlightViewResult,
+        views: &[SharedFlightView],
+    ) -> bool {
+        let proposed = views
+            .first()
+            .is_some_and(|view| view.plan_state == oa_flight::ST_PROPOSED);
+        let found = result.status == FlightViewStatus::Found;
+        let unnamed = self
+            .row(address)
+            .is_some_and(|row| row.by_address == NO_SLOT);
+        let passed = found && proposed && unnamed;
+        self.differs_before_10.fetch_or(passed, Relaxed);
+        found && !passed
+    }
+
+    /// Notes a full block made at a center whose flights the rules before 10 gave none.
+    pub(crate) fn note_full_block(&self, centre: [u8; 4]) {
+        let new = centre != crate::session_rules::FULL_BLOCK_CENTRE_BEFORE_10;
+        self.differs_before_10.fetch_or(new, Relaxed);
+    }
+
+    /// Notes a plan drawn on the track of `address` while another plan states it, which can only
+    /// be a proposed one: the rules before 10 left that open.
+    pub(crate) fn note_drawn(&self, address: u32) {
+        let beside = self
+            .row(address)
+            .is_some_and(|row| row.by_address != NO_SLOT && row.address_claims > 1);
+        self.differs_before_10.fetch_or(beside, Relaxed);
+    }
+
+    pub(crate) fn differs_before_10(&self) -> bool {
+        self.differs_before_10.load(Relaxed)
+    }
+
     /// The plan the track is joined to, by address first: its place in the flight table.
     pub fn plan_of(&self, key: u32) -> Option<u32> {
         let row = self.row(key)?;
@@ -298,7 +428,7 @@ impl PlanJoin {
         mut tally: Option<&mut JoinTally>,
     ) -> JoinFrame {
         let mut f = JoinFrame::default();
-        crate::flight::live_plans_into(driver, centre, &mut self.plans);
+        live_plans_into(driver, centre, &mut self.plans);
         self.tracks.sort_unstable_by_key(|t| t.key);
         f.plans_live = count(self.plans.len());
         f.tracks = count(self.tracks.len());
@@ -339,10 +469,7 @@ impl PlanJoin {
                 )
             };
             let claims = end - first;
-            let by_address = match (claims, self.plans.get(first)) {
-                (1, Some(plan)) => plan.slot,
-                _ => NO_SLOT,
-            };
+            let by_address = address_plan(self.plans.get(first..end).unwrap_or_default(), t);
             self.rows.push(TrackJoin {
                 key: t.key,
                 by_address,

@@ -133,7 +133,7 @@ its velocity, vertical rate and radius not provided.
 | 0 | 4 | key | key of the joined track (the address, or for a code join the track's key), 0 for none |
 | 4 | 16 | gufi | the flight's unique identifier, 16 bytes |
 | 20 | 8 | callsign | space padded |
-| 28 | 1 | join | 0 none, 1 by address, 2 by assigned beacon code with the position check confirming it, 3 by code not (yet) confirmed |
+| 28 | 1 | join | 0 none, 1 by address, 2 by assigned beacon code with the position check confirming it, 3 by code not (yet) confirmed, 4 the plan states the address and is not the aircraft's |
 | 29 | 1 | plan_state | the flight plan state number |
 | 30 | 4 | assigned_ft | i32; 0x80000000 (i32 minimum) when not stated |
 | 34 | 4 | interim_ft | same |
@@ -147,8 +147,11 @@ its velocity, vertical rate and radius not provided.
 | 95 | 1 | pointout | 1 when a point-out is open for the flight |
 | 96 | 1 | doubt | the flight view's own doubt bits: a set bit means that field is known to be unknown |
 
-A join by address is one the plan states and exactly one track answers. A join by code is the
-engine's own (OA-FLT-083, OA-FLT-084); a code join the position check has not confirmed is sent as 3.
+A join by address (1) is one the plan states and the engine takes as that track's: the plan it
+draws there. A join by code is the engine's own (OA-FLT-083, OA-FLT-084); a code join the position
+check has not confirmed is sent as 3. A plan that states the address of the track the key names and
+is not taken as that aircraft's is sent as 4 (OA-FLT-090): a display must not draw it as the
+aircraft's, nor put its data on the track.
 
 ### 3.3 Alert (section 3), 40 bytes plus text
 

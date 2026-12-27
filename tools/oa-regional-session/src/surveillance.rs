@@ -55,7 +55,6 @@ use oa_track::{
     NONE_I32, NO_IDENT, NO_IDENT_NS, O_COAST, O_HAS_ALT, O_IDENTITY_UNCONFIRMED, O_LOW_QUALITY,
     O_TICK, O_UNCERTAIN, O_VELOCITY_UNKNOWN,
 };
-use oa_track_core::alt_conform::{altitude_conform, AltConformMem};
 use std::collections::BTreeMap;
 
 pub(crate) mod alert_state;
@@ -63,6 +62,8 @@ use alert_state::clone_with_room;
 mod key_rename;
 pub use key_rename::KeyRename;
 mod fused_notes;
+mod level_bust;
+use level_bust::{altitude_deviation_marks, AltConformSlot};
 mod ground_records;
 mod publish;
 pub(crate) mod rest_state;
@@ -441,15 +442,6 @@ impl GroundRule {
     }
 }
 
-/// One track's altitude conformance: the memory, the newest measurement it has folded in (the
-/// decision runs once for each track update, not once a frame) and the alert it gave.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct AltConformSlot {
-    source_ns: i64,
-    mem: AltConformMem,
-    alert: bool,
-}
-
 impl SurveillanceProfile {
     /// What the drawing reads of the profile.
     pub fn scope(&self) -> ScopeProfile {
@@ -696,6 +688,8 @@ pub struct Surveillance {
     /// The frame on which each raised level bust alert was first raised, by address: the order of
     /// the strip's `ALT` line (longest raised first). Only raised alerts have an entry.
     alt_raised: BTreeMap<u32, u64>,
+    /// The newest source time of any flight message heard (OA-FLT-091).
+    flight_heard_ns: i64,
     /// The ground rule's state: the column and the level bust counts (OA-CA-079).
     ground: GroundRule,
     /// The aircraft named on the strip's `ALT` line this frame, in its order (OA-DSP-118).
@@ -1474,6 +1468,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         scope_callsigns: source.scope_callsigns.clone(),
         alt_conform: source.alt_conform.clone(),
         alt_raised: source.alt_raised.clone(),
+        flight_heard_ns: source.flight_heard_ns,
         ground: source.ground.copy()?,
         notice_alt: source.notice_alt.clone(),
         route_conform: source.route_conform.clone(),
@@ -1827,6 +1822,7 @@ struct ProductCycleContext<'a, 'policy, 'src> {
     /// Whether the flight table holds a plan for an address; `None` when the flight table was not
     /// told to the frame, and then no pair is left out as untracked (OA-CA-078).
     plan_joined: Option<&'a dyn Fn(u32) -> bool>,
+    level_from_feed: Option<&'a dyn Fn(u32) -> bool>,
     /// Aircraft the nets did not see this frame: told to both nets as rows lost before them.
     tracks_not_shown: u32,
 }
@@ -2410,6 +2406,12 @@ fn note_event_callsign(
         } = event.kind
         {
             let place = (latitude_e7, longitude_e7);
+            // Nothing is applied before the frame, so this is what earlier frames read. A report
+            // older than that says nothing of the name; a time read that is after this receipt is
+            // from before the sources' clock stepped back.
+            let read = radar.last_adsb_ns(address);
+            let older = read.is_some_and(|read| event.source_ns < read && read <= event.receipt_ns);
+            let callsign = callsign.filter(|_| !older);
             radar.offer_callsign(address, event.source_ns, place, callsign);
         }
         return;
@@ -2498,25 +2500,18 @@ fn msaw_input_altitude_ft(predicted_ft: f32, measured_ft: i32) -> f32 {
     }
 }
 
+/// Drops the callsigns of the tracks that are gone, and of those whose ADS-B reports have been
+/// silent for as long as a track without one is kept.
 fn prune_track_callsigns(s: &mut Surveillance, tracks: &[ObservedTrack], now_ns: i64) {
     let max_age_ns = s.tracker_drop_after_ns;
-    let held_by = &s.tracks;
     let table = &mut s.scope_callsigns;
     s.track_callsigns.retain(|address, evidence| {
         let kept = tracks
             .binary_search_by_key(address, |track| track.address)
-            .ok()
-            .and_then(|index| tracks.get(index))
-            .is_some_and(|track| {
-                callsign_is_current(
-                    held_by,
-                    *address,
-                    evidence.source_ns,
-                    track.newest_source_ns,
-                ) && now_ns
-                    .checked_sub(evidence.source_ns)
-                    .is_some_and(|age| age >= 0 && age <= max_age_ns)
-            });
+            .is_ok()
+            && now_ns
+                .checked_sub(evidence.source_ns)
+                .is_some_and(|age| age >= 0 && age <= max_age_ns);
         if !kept {
             callsigns_remove(table, *address);
         }
@@ -3019,6 +3014,7 @@ pub fn surveillance_new_with_profile_and_ca(
         scope_callsigns: Callsigns::default(),
         alt_conform: BTreeMap::new(),
         alt_raised: BTreeMap::new(),
+        flight_heard_ns: 0,
         ground: GroundRule::new(profile.max_tracks),
         notice_alt: Vec::new(),
         route_conform: None,
@@ -3590,10 +3586,7 @@ fn live_tracks_into(
                 // aircraft was seen.
                 let (row, ..) = tracker_predict(tracker, key, newest_ns)?;
                 let radius_mm = oa_ieee::round(r95_m_of(&row.pos_cov_m2) * 1000.0);
-                let callsign = s
-                    .track_callsigns
-                    .get(&key)
-                    .filter(|e| callsign_is_current(&s.tracks, key, e.source_ns, newest_ns));
+                let callsign = s.track_callsigns.get(&key);
                 Some((
                     key,
                     crate::emergency_marks::LiveTrack {
@@ -4896,6 +4889,11 @@ pub fn surveillance_event_backed(
                 || after.refiltered > before.refiltered
             {
                 forget_restarted_track(s, event.identity.aircraft_address);
+            } else if !in_fusion && report_effect(&before, &after).moved {
+                // A move not yet confirmed, or put back, may be another aircraft: what the track
+                // was called goes, as with the radar fusion, and a report that names the new
+                // place is its first name.
+                track_callsign_drop(s, event.identity.aircraft_address);
             }
             update_position_causality(
                 s,
@@ -4943,6 +4941,9 @@ pub fn surveillance_event_backed(
         EventKind::EmergencyStatus { status } => apply_emergency_status(s, event, status),
         EventKind::Operator(_) => {}
         _ => {
+            if matches!(event.kind, EventKind::Flight(_)) {
+                s.flight_heard_ns = s.flight_heard_ns.max(event.source_ns);
+            }
             let index = source_index(event.source);
             *s.seen.get_mut(index).ok_or("source index")? = Some(event.receipt_ns);
             *s.down.get_mut(index).ok_or("source index")? = false;
@@ -5078,7 +5079,13 @@ fn forget_restarted_track(s: &mut Surveillance, address: u32) {
 fn forget_altitudes(s: &mut Surveillance, address: u32) {
     s.baro_seen.remove(&address);
     s.fast_rates.remove(&address);
-    s.alt_conform.remove(&address);
+    // A level bust that waits is not lost with a filter begun again (OA-FLT-091).
+    if s.alt_conform
+        .get(&address)
+        .is_some_and(|slot| !slot.waits())
+    {
+        s.alt_conform.remove(&address);
+    }
 }
 
 /// Tells the 3 NM mode what this report did to its track (OA-CA-090): without the radar fusion the
@@ -5558,6 +5565,7 @@ pub(crate) fn surveillance_finish_with_plans(
         FrameSources {
             route_source: None,
             plan_joined: Some(plan_joined),
+            level_from_feed: None,
         },
     )
 }
@@ -5588,6 +5596,8 @@ pub(crate) fn surveillance_finish_with_visibility(
 pub(crate) struct FrameSources<'a, 'src> {
     pub(crate) route_source: Option<&'a mut (dyn crate::route_conform::RouteSource + 'src)>,
     pub(crate) plan_joined: Option<&'a dyn Fn(u32) -> bool>,
+    /// Whether the altitude an address is judged against came over a feed, late (OA-FLT-091).
+    pub(crate) level_from_feed: Option<&'a dyn Fn(u32) -> bool>,
 }
 
 type TrafficPolicySelector<'a> = dyn FnMut(
@@ -6400,91 +6410,6 @@ fn append_msaw_track(
     Ok(())
 }
 
-/// The altitude conformance of every track that has an assigned or interim altitude, run once for
-/// each track update, and the `ALT` mark of each one in `Deviation`. `policies` and `tracks` are
-/// both strictly increasing by address. A track that has left the list takes its memory with it; a
-/// track with no reference holds none.
-fn altitude_deviation_marks(
-    s: &mut Surveillance,
-    tracks: &[ObservedTrack],
-    policies: &[oa_display::core::traffic::TrafficBlockPolicy],
-) -> Vec<BlockAlertMark> {
-    s.alt_conform
-        .retain(|address, _| tracks.binary_search_by_key(address, |t| t.address).is_ok());
-    let mut marks = Vec::new();
-    s.ground.alt_on_ground = 0;
-    for policy in policies {
-        let Ok(index) = tracks.binary_search_by_key(&policy.address, |t| t.address) else {
-            continue;
-        };
-        let Some(track) = tracks.get(index) else {
-            continue;
-        };
-        if policy.assigned_ft.is_none() && policy.interim_ft.is_none() {
-            s.alt_conform.remove(&policy.address);
-            continue;
-        }
-        // An aircraft on the ground holds no level to bust: its memory and any alert end, and it is
-        // counted (OA-CA-079).
-        if on_ground_at(&s.ground.col, index) {
-            s.alt_conform.remove(&policy.address);
-            s.ground.alt_on_ground = s.ground.alt_on_ground.saturating_add(1);
-            continue;
-        }
-        if !s.alt_conform.contains_key(&policy.address)
-            && s.alt_conform.len() >= s.profile.max_tracks
-        {
-            continue;
-        }
-        let slot = s.alt_conform.entry(policy.address).or_default();
-        // A slot with no update folded yet has `source_ns` 0 and no memory: the first update
-        // folds whatever its time, and a later frame with the same update only repeats the alert.
-        let first = slot.mem == AltConformMem::default();
-        if first || slot.source_ns != track.newest_source_ns {
-            let alt = (track.altitude_ft != NONE_I32).then_some(track.altitude_ft);
-            // The level rule counts time from the update's own measurement time.
-            slot.alert = altitude_conform(
-                &mut slot.mem,
-                track.newest_source_ns,
-                alt,
-                policy.assigned_ft,
-                policy.interim_ft,
-            )
-            .is_alert();
-            slot.source_ns = track.newest_source_ns;
-        }
-        if slot.alert {
-            marks.push(BlockAlertMark {
-                address: policy.address,
-                conflict: AlertState::None,
-                terrain: AlertState::None,
-                // The decision has no acknowledge input: the tag is solid.
-                altitude: AlertState::Acknowledged,
-                route: AlertState::None,
-                sua: AlertState::None,
-                conflict_grade: 0,
-            });
-        }
-    }
-    // The aircraft the strip names, longest raised first and then by address, whether or not a
-    // block is drawn for them.
-    let alerting: Vec<u32> = marks.iter().map(|mark| mark.address).collect();
-    s.alt_raised.retain(|address, _| alerting.contains(address));
-    for address in &alerting {
-        if !s.alt_raised.contains_key(address) {
-            s.ground.alt_alerts_raised = s.ground.alt_alerts_raised.saturating_add(1);
-        }
-        s.alt_raised.entry(*address).or_insert(s.frames as u64);
-    }
-    let mut order: Vec<(u64, u32)> = s.alt_raised.iter().map(|(a, f)| (*f, *a)).collect();
-    order.sort_unstable();
-    s.notice_alt = order
-        .iter()
-        .map(|&(_, address)| crate::route_conform::ident_of(policies, address))
-        .collect();
-    marks
-}
-
 /// The `RTE` mark of each track with a route conformance alert (OA-DSP-126), and the strip lines
 /// of the cutoff. Nothing when the feature is off. Without flight policies or a source of routes
 /// there is nothing to judge against: the memory is dropped and no mark is made.
@@ -6729,15 +6654,10 @@ fn run_frame_products(
         None
     };
     s.work.admit(crate::frame_work::FrameWork::AlertMarks);
-    let mut altitude_marks = match traffic_block_policies.as_deref() {
-        Some(policies) => altitude_deviation_marks(s, context.tracks, policies),
-        None => {
-            s.alt_conform.clear();
-            s.alt_raised.clear();
-            s.ground.alt_on_ground = 0;
-            Vec::new()
-        }
-    };
+    let told = (context.time_ns, context.level_from_feed);
+    // With no flight policies no altitude is given: only what waits goes on.
+    let policies = traffic_block_policies.as_deref().unwrap_or_default();
+    let mut altitude_marks = altitude_deviation_marks(s, context.tracks, policies, told);
     altitude_marks.extend(route_deviation_marks(
         s,
         context.tracks,
@@ -6951,8 +6871,9 @@ fn track_callsign_set(s: &mut Surveillance, address: u32, evidence: TrackCallsig
     }
 }
 
-/// Takes the callsign a track's newest report carried (none when it carried none): a callsign
-/// that differs from the one held drops it, so the block shows the address until one repeats.
+/// Takes what a track's newest report says of its callsign. One without a callsign says nothing of
+/// it: the one held stands. One that differs from the one held drops it, so the block shows the
+/// address until one repeats.
 fn track_callsign_note(
     s: &mut Surveillance,
     address: u32,
@@ -6960,13 +6881,17 @@ fn track_callsign_note(
     source_ns: i64,
 ) {
     let Some(callsign) = callsign else {
-        track_callsign_drop(s, address);
+        // The track goes on with its name: the evidence is as new as this report.
+        if let Some(held) = s.track_callsigns.get_mut(&address) {
+            held.source_ns = held.source_ns.max(source_ns);
+            s.separation.rules.rules_10_differ = true;
+        }
         return;
     };
     // One walk of the map for the common case, a report that repeats the callsign held.
     let held_callsign = match s.track_callsigns.get_mut(&address) {
         Some(held) if held.callsign == callsign => {
-            held.source_ns = source_ns;
+            held.source_ns = held.source_ns.max(source_ns);
             return;
         }
         Some(_) => true,
@@ -6988,19 +6913,9 @@ fn track_callsign_note(
     }
 }
 
-/// Whether the callsign a report gave at `source_ns` is what the track `address`, last updated at
-/// `newest_ns`, says now: the report is the track's newest. With the radar fusion a plot updates
-/// the track too and says no callsign, so the newest report is the newest ADS-B report applied.
-fn callsign_is_current(tracks: &Tracks, address: u32, source_ns: i64, newest_ns: i64) -> bool {
-    match tracks {
-        Tracks::Fused(radar) => radar.last_adsb_ns(address) == Some(source_ns),
-        Tracks::Own(_) => source_ns == newest_ns,
-    }
-}
-
 /// Forgets the callsign of `address` from both: its block shows the address again.
 fn track_callsign_drop(s: &mut Surveillance, address: u32) {
-    // Most reports carry no callsign and have none held; the table is searched only for a held one.
+    // The table is searched only for a held callsign.
     if s.track_callsigns.remove(&address).is_some() {
         callsigns_remove(&mut s.scope_callsigns, address);
     }
@@ -7581,8 +7496,7 @@ pub(crate) fn surveillance_draw_frame(
     Ok(())
 }
 
-/// The callsign of each track whose callsign evidence is from the track's newest report: older
-/// evidence names no aircraft, and the label falls back to the address.
+/// The callsign of each track that holds one; the label of any other falls back to the address.
 fn current_callsigns_into(names: &mut CaNames, s: &Surveillance, tracks: &[ObservedTrack]) {
     names.rows.clear();
     for track in tracks {
@@ -7592,19 +7506,10 @@ fn current_callsigns_into(names: &mut CaNames, s: &Surveillance, tracks: &[Obser
     }
 }
 
-/// The callsign of a track when its evidence is from the track's newest report; older evidence
-/// names no aircraft.
+/// The callsign the track holds: the last its reports said (OA-REG-085).
 pub(crate) fn current_callsign(s: &Surveillance, track: &ObservedTrack) -> Option<[u8; 8]> {
     s.track_callsigns
         .get(&track.address)
-        .filter(|evidence| {
-            callsign_is_current(
-                &s.tracks,
-                track.address,
-                evidence.source_ns,
-                track.newest_source_ns,
-            )
-        })
         .map(|evidence| evidence.callsign)
 }
 
@@ -8413,11 +8318,8 @@ pub(crate) fn surveillance_unshown(s: &Surveillance) -> bool {
 /// The callsign a held track says, all zero for none; `None` for a track the tracker does not
 /// hold, or one a controller dropped from its flight.
 pub(crate) fn surveillance_held_callsign(s: &Surveillance, key: u32) -> Option<[u8; 8]> {
-    let newest = tracker_last_update_ns(s.trk(), key)?;
-    let said = s
-        .track_callsigns
-        .get(&key)
-        .filter(|evidence| callsign_is_current(&s.tracks, key, evidence.source_ns, newest));
+    tracker_last_update_ns(s.trk(), key)?;
+    let said = s.track_callsigns.get(&key);
     (!s.control.unassociated(key)).then(|| said.map_or([0; 8], |evidence| evidence.callsign))
 }
 
@@ -8429,9 +8331,7 @@ pub(crate) fn surveillance_held_callsigns(
     s.track_callsigns
         .iter()
         .filter_map(move |(&key, evidence)| {
-            tracker_last_update_ns(tracker, key)
-                .is_some_and(|at| callsign_is_current(&s.tracks, key, evidence.source_ns, at))
-                .then_some((key, evidence.callsign))
+            tracker_last_update_ns(tracker, key).map(|_| (key, evidence.callsign))
         })
 }
 
@@ -8751,6 +8651,7 @@ fn surveillance_finish_with_policy(
     let FrameSources {
         route_source,
         plan_joined,
+        level_from_feed,
     } = sources;
     let time_ns = finish_frame_preconditions(s, include_surveillance, unavailable_reason)?;
     // From this point the tracker, CA and scope are mutated. Any later error makes this object
@@ -8833,6 +8734,7 @@ fn surveillance_finish_with_policy(
             policy_for_track,
             route_source,
             plan_joined,
+            level_from_feed,
             tracks_not_shown: if include_surveillance {
                 track_loss.tracks_not_shown
             } else {
@@ -9552,6 +9454,13 @@ pub fn surveillance_ctl_off_scope(
 /// The history length now in force for the scope's dots.
 pub fn surveillance_trail_n(s: &Surveillance) -> (u8, u8) {
     (s.scope.cfg.style.trail_n, s.scope.cfg.convert.trail_n)
+}
+
+/// The block of each track of the last frame, as it was made, by address.
+pub(crate) fn surveillance_block_policies(
+    s: &Surveillance,
+) -> &[oa_display::core::traffic::TrafficBlockPolicy] {
+    &s.published.policies
 }
 
 /// The sectors under quick look (at most `MAX_QUICK`).
@@ -12932,14 +12841,14 @@ mod tests {
             let altitude_ft = if update <= 5 { 30_000 } else { 30_400 };
             let track = at(update, altitude_ft);
             s.ground.col = vec![oa_ca::GROUND_UNKNOWN];
-            marks = altitude_deviation_marks(&mut s, &[track], &[policy]);
+            marks = altitude_deviation_marks(&mut s, &[track], &[policy], (0, None));
         }
         assert_eq!(marks.len(), 1, "400 ft high for the hold is the alert");
         assert_eq!(s.alt_conform.len(), 1);
         assert_eq!((s.ground.alt_on_ground, s.ground.alt_alerts_raised), (0, 1));
         // The aircraft reports on the ground: no mark, and the memory goes with the alert.
         s.ground.col = vec![oa_ca::ON_GROUND];
-        let marks = altitude_deviation_marks(&mut s, &[at(10, 30_400)], &[policy]);
+        let marks = altitude_deviation_marks(&mut s, &[at(10, 30_400)], &[policy], (0, None));
         assert!(marks.is_empty());
         assert_eq!(s.alt_conform.len(), 0);
         assert_eq!(s.ground.alt_on_ground, 1);
@@ -12949,7 +12858,7 @@ mod tests {
             let altitude_ft = if update <= 5 { 30_000 } else { 30_400 };
             let track = at(update, altitude_ft);
             s.ground.col = vec![oa_ca::ON_GROUND];
-            assert!(altitude_deviation_marks(&mut s, &[track], &[policy]).is_empty());
+            assert!(altitude_deviation_marks(&mut s, &[track], &[policy], (0, None)).is_empty());
         }
         assert_eq!(s.alt_conform.len(), 0);
     }
@@ -13029,6 +12938,7 @@ mod tests {
                 FrameSources {
                     route_source: Some(&mut routes),
                     plan_joined: None,
+                    level_from_feed: None,
                 },
             )?;
             let rows: Vec<&str> = (0..s.scope.list.texts.layer.len())
@@ -14645,15 +14555,18 @@ mod tests {
             &position_with_callsign(missing_receipt, address, 6, None),
         )?;
         let missing_evidence = finish_with_call_sign_evidence(&mut s)?;
-        assert!(missing_evidence.iter().all(Option::is_none));
-        assert!(!s.track_callsigns.contains_key(&address));
+        assert!(missing_evidence
+            .iter()
+            .flatten()
+            .any(|evidence| { evidence.callsign == *b"N999ZZ\0\0" }));
+        assert!(s.track_callsigns.contains_key(&address));
         Ok(())
     }
 
     // A report is judged against its own track's newest update, not the newest of every track:
     // reports of other aircraft arrive with later source times, and the callsign of a report that
-    // is its track's newest is still taken (and one without a callsign still removes it), so a
-    // block shows what its address last reported.
+    // is its track's newest is still taken (and one without a callsign leaves it), so a block
+    // shows what its address last said.
     // REQ: OA-REG-085
     #[test]
     fn a_callsign_is_taken_from_the_tracks_newest_report_when_other_tracks_are_ahead(
@@ -14693,7 +14606,11 @@ mod tests {
         assert_eq!(held.map(|held| held.callsign), Some(*b"UAL222\0\0"));
         assert_eq!(held.map(|held| held.source_ns), Some(14 * SECOND_NS));
         send(&mut s, 15, a, None)?;
-        assert!(!s.track_callsigns.contains_key(&a));
+        let held = s.track_callsigns.get(&a).copied();
+        assert_eq!(
+            held.map(|held| (held.callsign, held.source_ns)),
+            Some((*b"UAL222\0\0", 15 * SECOND_NS))
+        );
         Ok(())
     }
 
@@ -17243,9 +17160,8 @@ mod tests {
     }
 
     // The scope's callsign table follows the callsign each track last reported: set with the
-    // evidence, dropped with it (the report without a callsign, a conflicting one, the track gone
-    // or its evidence older than its newest report), so a callsign the address stopped sending does
-    // not stay on the block and the block shows the address again.
+    // evidence, dropped with it (a conflicting callsign, the track gone, or no report read for as
+    // long as a track without one is kept), so the block then shows the address again.
     // REQ: OA-REG-085
     #[test]
     fn the_scope_callsigns_follow_what_each_track_last_reported() {
@@ -17273,7 +17189,7 @@ mod tests {
         assert_eq!(at(&s, 1).callsign, *b"UAL123\0\0");
         assert!(!at(&s, 1).conflict);
         assert_eq!(at(&s, 3).callsign, [0; 8]);
-        // A new callsign replaces the old one, and a report without one removes it.
+        // A new callsign replaces the old one.
         track_callsign_set(&mut s, 1, held(b"UAL456\0\0", 55));
         assert_eq!(at(&s, 1).callsign, *b"UAL456\0\0");
         // The same callsign again takes the newer time and leaves the table as it was.
@@ -17288,15 +17204,17 @@ mod tests {
         track_callsign_drop(&mut s, 1);
         assert_eq!(at(&s, 1).callsign, [0; 8]);
         assert!(!s.track_callsigns.contains_key(&1));
-        // Pruning drops the evidence older than the track's newest report, and the track that left.
+        // Pruning keeps the name of a track that has had newer reports, and drops the track that
+        // left.
         s.tracker_drop_after_ns = 1_000;
         track_callsign_set(&mut s, 1, held(b"UAL456\0\0", 55));
-        prune_track_callsigns(&mut s, &[track(1, 55), track(2, 60)], 60);
+        prune_track_callsigns(&mut s, &[track(1, 70), track(2, 60)], 70);
         assert_eq!(at(&s, 1).callsign, *b"UAL456\0\0");
-        assert_eq!(at(&s, 2).callsign, [0; 8]);
-        assert!(!s.track_callsigns.contains_key(&2));
+        assert_eq!(at(&s, 2).callsign, *b"DAL9\0\0\0\0");
         prune_track_callsigns(&mut s, &[track(2, 60)], 60);
         assert_eq!(at(&s, 1).callsign, [0; 8]);
+        // With no report read for longer than a track is kept, the name goes, track or not.
+        prune_track_callsigns(&mut s, &[track(2, 60)], 1_041);
         assert!(s.track_callsigns.is_empty());
     }
 
@@ -23137,7 +23055,7 @@ mod tests {
 
     // A frame refills the callsign buffer where it lies: the same room and address after a second
     // fill of the same size, and only the tracks whose callsign evidence is from their newest
-    // report are in it. Mutation killed: building a new buffer, and dropping the source-time test.
+    // report are in it. Mutation killed: building a new buffer.
     // REQ: OA-REG-081
     #[test]
     fn a_frame_refills_the_callsign_rows_in_place_with_current_evidence_only() {
@@ -23168,11 +23086,11 @@ mod tests {
         let tracks = [track(7, 10), track(8, 21), track(9, 10)];
         let mut names = CaNames::new();
         current_callsigns_into(&mut names, &s, &tracks);
-        assert_eq!(names.rows, [(7, *b"ABC123  ")]);
+        assert_eq!(names.rows, [(7, *b"ABC123  "), (8, *b"ABC123  ")]);
         names.rows.reserve(32);
         let at = names.rows.as_ptr();
         current_callsigns_into(&mut names, &s, &tracks);
-        assert_eq!((names.rows.as_ptr(), names.rows.len()), (at, 1));
+        assert_eq!((names.rows.as_ptr(), names.rows.len()), (at, 2));
     }
 
     // The marks buffer of a declutter pass is the one the last frame kept: emptied, same room.
@@ -24062,7 +23980,7 @@ mod tests {
                 conformance_track(1, second, altitude_ft),
                 conformance_track(2, second, altitude_ft),
             ];
-            altitude_deviation_marks(&mut s, &tracks, &policies)
+            altitude_deviation_marks(&mut s, &tracks, &policies, (0, None))
                 .iter()
                 .map(|mark| mark.address)
                 .collect()

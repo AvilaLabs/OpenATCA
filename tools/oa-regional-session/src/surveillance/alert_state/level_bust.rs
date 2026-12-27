@@ -17,12 +17,23 @@ pub(in crate::surveillance) fn level_bust_encode(
         let AltConformSlot {
             source_ns,
             mem,
+            reference_ft,
+            left_ns,
+            deviates,
             alert,
+            until_ns,
         } = slot;
         enc.u32(*address);
         enc.i64(*source_ns);
         alt_conform_mem_encode(mem, enc);
+        enc.bool(reference_ft.is_some());
+        enc.i32(reference_ft.unwrap_or(0));
+        enc.bool(left_ns.is_some());
+        enc.i64(left_ns.unwrap_or(0));
+        enc.bool(*deviates);
         enc.bool(*alert);
+        enc.bool(until_ns.is_some());
+        enc.i64(until_ns.unwrap_or(0));
     }
     enc.usize(raised.len());
     for (address, frame) in raised {
@@ -39,6 +50,12 @@ pub(in crate::surveillance) fn level_bust_encode(
     enc.u64(*alt_alerts_raised);
 }
 
+/// The value of a flag and its field; a false flag writes a zero.
+fn held<T: Default + PartialEq>(flag: bool, value: T) -> Result<Option<T>, CodecError> {
+    refuse_unless(flag || value == T::default(), "level_bust.conform")?;
+    Ok(flag.then_some(value))
+}
+
 /// Reads what [`level_bust_encode`] wrote into empty tables; each holds at most `max` tracks.
 pub(in crate::surveillance) fn level_bust_decode(
     max: usize,
@@ -52,8 +69,19 @@ pub(in crate::surveillance) fn level_bust_decode(
         let slot = AltConformSlot {
             source_ns: dec.i64()?,
             mem: alt_conform_mem_decode(dec)?,
+            reference_ft: held(dec.bool()?, dec.i32()?)?,
+            left_ns: held(dec.bool()?, dec.i64()?)?,
+            deviates: dec.bool()?,
             alert: dec.bool()?,
+            until_ns: held(dec.bool()?, dec.i64()?)?,
         };
+        let told_right = !slot.alert || slot.deviates;
+        let left_right = !slot.deviates || slot.left_ns.is_some();
+        let until_right = slot.until_ns.is_none() || slot.alert;
+        refuse_unless(
+            told_right && left_right && until_right,
+            "level_bust.conform",
+        )?;
         let new = conform.insert(address, slot).is_none();
         refuse_unless(new, "level_bust.conform")?;
     }

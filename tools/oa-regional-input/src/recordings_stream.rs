@@ -410,8 +410,9 @@ impl Limits {
     }
 }
 
-/// The normalized events one day may hold; a session of several days has this many for each.
-const NORMALIZED_EVENTS_PER_DAY: u64 = 10_000_000;
+/// Events a day of input, holding no memory: twice the busiest center's day, 24 hours of its
+/// busiest one, 1.1 million with its own copy of the flights (every center's makes five times that).
+const NORMALIZED_EVENTS_PER_DAY: u64 = 53_000_000;
 
 const H2_LIMITS: Limits = Limits {
     physical_bytes: MAX_H2_PHYSICAL_INPUT_BYTES,
@@ -2819,10 +2820,9 @@ mod tests {
         }
     }
 
-    // Derivation: a session of three consecutive days has three times the room of one day in every
-    // cap, and none or one day is one day's room, so a long session is not ended by the cap of a
-    // single day. One day is the 16 GiB, 64 GiB, 20 million frames and 128 Gi work units of the
-    // constants, and 10 million normalized events.
+    // Derivation: a session of three days has three times one day's room in every cap, and none or
+    // one day is one day's room: 16 GiB, 64 GiB, 20 million frames, 128 Gi work units and 53 million
+    // normalized events.
     // REQ: OA-REG-097
     #[test]
     fn a_session_of_several_days_has_the_caps_of_one_day_for_each() {
@@ -2835,7 +2835,7 @@ mod tests {
         let one: Limits = H2_LIMITS;
         assert_eq!(H2_LIMITS.for_days(1), one);
         assert_eq!(H2_LIMITS.for_days(0), one);
-        assert_eq!(NORMALIZED_EVENTS_PER_DAY, 10_000_000);
+        assert_eq!(NORMALIZED_EVENTS_PER_DAY, 53_000_000);
     }
 
     // Kills assigning normalized sequence numbers before overlapping OAF1 rows cross the global

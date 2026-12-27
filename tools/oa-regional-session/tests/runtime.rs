@@ -1778,8 +1778,6 @@ fn flight_evidence_cut_leaves_frame_text_and_hashes_byte_identical() {
     // Re-recorded (10 Dec 2026, row w3-03) for the font's `!`: these frames draw a graded `CA!` tag, which was the crossed
     // box. The first five values move (both columns); unknown_flight draws none and is unchanged. Cut proof: with the `!`
     // glyph removed from `font.rs` the values before this change come back exactly (checked).
-    // Re-recorded (row w5-03) for the two flight-statistics counters the frame text prints (`feed_owner_changes`,
-    // `altitude_forms_not_carried`): the first value of each row moves; the rendered column does not.
     // Re-recorded (17 Dec 2026, OA-DIF-030): status-strip safety row 8 -> 10 px, frame 1200 x 604. Both columns move: the
     // frame text prints the picture's hash and the display counts of the wider scope.
     // Re-recorded again (17 Dec 2026, OA-DSP-175) for the sound marks on the strip's data-block row and the aural events the
@@ -1787,12 +1785,14 @@ fn flight_evidence_cut_leaves_frame_text_and_hashes_byte_identical() {
     // Re-recorded (23 Dec 2026, OA-DSP-085, rows w4-21 and w2-54): a block in an alert keeps its rows, size and place in the
     // off half of the flash. Only plan_changed moves (both columns; was 7a9c4b31...29a2 and eac6be9d...b507). Cut
     // proof: with the off half's blank tag row and alert mark removed the old values come back exactly (checked).
+    // Re-recorded (OA-DSP-116): every center now gives its own flights a full block, and this one, ZAU1, did not.
+    // The first five rows move; unknown_flight has no plan. With the old block rule the old values return (checked).
     let expected: [&str; 6] = [
-        "baseline 50f4eb86f9d72a2baeae3ce0973a8ba0efcf5f3b3fb32a3d6634eeccc6170973 4df989c0e7031c72babb51f9c07b5d6070e5c4a9ef298ec4d8930c9b3fd846d4",
-        "opt_in 0e38012fb489ec372063592aea2c47f94e4bf610b9346c36cfbcb644a430c1c8 4df989c0e7031c72babb51f9c07b5d6070e5c4a9ef298ec4d8930c9b3fd846d4",
-        "mismatched_key 06b042dcedd5eda46ff725b43e031830d794043fab4dade4a8d7939825b5178e 4df989c0e7031c72babb51f9c07b5d6070e5c4a9ef298ec4d8930c9b3fd846d4",
-        "duplicate a2334110cc9580279f2031bbd0f78088eac3bac3aae6d5476a6e032bef7433e0 4df989c0e7031c72babb51f9c07b5d6070e5c4a9ef298ec4d8930c9b3fd846d4",
-        "plan_changed 42deb01fb4e611b42f158d573f8195141fdc921a650aa3dfdd549ec7c8d07923 64f2775cbfbede0cf4cee4b6de542a8a0a8b28f6879cc058c2998eab4b6a00a4",
+        "baseline 09ab9881bb70772c85f89d3cb54c7bebd2289f8934e3a3e6729096bba80b9516 207b546107b869f9b3eaeef57d64c2c272ef65790df76e8dc7f5c1aa849c739d",
+        "opt_in b6ab38906516b0379a32a125dcc4af9426627b96f414101934f0d4ab23f5357a 207b546107b869f9b3eaeef57d64c2c272ef65790df76e8dc7f5c1aa849c739d",
+        "mismatched_key 78b30c9442ae5370881092fd764c2f0f92cca9dbb23501992d79e2255982f056 207b546107b869f9b3eaeef57d64c2c272ef65790df76e8dc7f5c1aa849c739d",
+        "duplicate 1fda9822bcd2a72035b80575bb73e979ff10c5821a013690ab29967a82c8f61a 207b546107b869f9b3eaeef57d64c2c272ef65790df76e8dc7f5c1aa849c739d",
+        "plan_changed c1a42b32d0efe818592d9a2ca16a9444018016708272c84ef127a876bbb8271d 872c20c8b04edbf8738d34d86bae2d001b72701c54db99e1663d038bc1b7746c",
         "unknown_flight 1f4990d1d0bdedfd0c038ba9005bbd0ddf78da82cc4e501d1947ca242b897006 72b728a6f441674afecab786f7b00d5ab9b7e9885ae360d7dec301b104c4620b",
     ];
     assert_eq!(actual, expected, "{actual:#?}");

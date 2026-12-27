@@ -1058,7 +1058,9 @@ frame of their feed has been fed (as the ADS-B table is).
 - **OA-DSP-116** A quick look names a unit, a sector or both (up to 8 letters or digits) and gives
   every flight owned there a full data block from the next frame, at any facility, when its flight
   view is corroborated; it never overrides identity, and an uncorroborated or missing view keeps
-  its reduced block.
+  its reduced block. In the regional session every corroborated flight under way has the full block
+  in the frame at any facility, under quick look or not. **Not yet built:** a display that knows its
+  position draws a flight of another position limited (OA-DSP-104), under quick look too.
 - **OA-DSP-117** The controller tools are entered from the console and the device console (`RBL`,
   `HALO`, `SEP`, `TRAIL`, `LOOK`, `CLEAR`) and held in bounded tables: 4 lines, 4 halos (one per
   target), 4 separation readouts (one per pair) and 2 quick looks. A full table or a bad value is

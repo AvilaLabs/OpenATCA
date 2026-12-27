@@ -662,11 +662,11 @@ wording therefore stay ours, and a source found in one of those documents replac
   - **Current.** A track reports a code only if it was given within `ADOPT_CODE_AGE_NS` (36 s, three scans of 12 s, the age
     the radar fusion already takes a code to be current) of the cutoff, and only if the sources agree: a code older than
     that, in the future, or held as at odds between two sources at one time is no report. Ours, the bound as the fusion's.
-  - **Address wins.** A track whose address exactly one live plan states is joined to that plan by the address, and a code
+  - **Address wins.** A track whose address names a plan (OA-FLT-090) is joined to it by the address, and a code
     join to another plan for that track is refused and counted as a conflict. A plan whose own address names a live track
     is joined only to that track: a code that picks another track for it is a disagreement, refused and counted as a
     conflict, and the plan's address track stands. A plan whose address names no live track may join by code, and counts
-    as one the address cannot check. A track whose address several plans state has no address join and may join by code.
+    as one the address cannot check. A track whose address names no plan has no address join and may join by code.
     The conflict alert and the other products ask one question, whether the track has a joined plan: an address stated by
     one or several live plans, or a code join. Ours.
   - **Ending.** A code join ends at the first cutoff at which any reason of it is gone: the track reports another code or
@@ -684,7 +684,15 @@ wording therefore stay ours, and a source found in one of those documents replac
     lines over the centers (row w5-03).
     The record says which plan stood on which track and by which join (`joins.tsv`), and `shadow-compare` judges each
     by two things the join does not read, the flight name the aircraft broadcasts and ERAM's published position of the
-    flight against the track (`judged.txt`).
+    flight against the track (`judged.txt`). A name counts
+    by when it was broadcast: a span is judged by the names of its own time, or with none in it of a minute either side,
+    so the next leg's name later in the window says nothing of this one. Two kinds of the record say what reached a
+    controller or a display, `drawn` (the plan the cutoff's block holds, corroborated) and `published` (what the
+    interface gave as joined); no flight data on a wrong aircraft is counted on those two. The interface also gives, with
+    its key, a code join the position check has not confirmed: `unconfirmed`, judged in a line of its own. The others
+    (`address`, `pick`, `joined`, `refused`) say what the join found and are diagnosis. `own-` and `rest-` with `full`,
+    `limited` or `none` say what block each flight under way had as the frame made it, the first for the flights the
+    session's center owns or is offered.
   - **Measured (12 December 2026, 15:30 to 16:30 UTC, ZJX, SFDPS plans kept local; row w2-75 first made with two runs that agreed, then remade after the route store was keyed by the plan and the ends of a route were judged by the airports: two further runs, the second with the plans listed).**
     Of the 599 plans joined by code, 390 were confirmed at some cutoff and 209 never (341 and 258 before the two changes:
     the key gave 361 and 238, the ends 390 and 209). Track-cutoffs of code joins by outcome: on the route 171,979, near an
@@ -896,3 +904,45 @@ wording therefore stay ours, and a source found in one of those documents replac
   - **Memory and work.** One row of about 80 bytes a hold. One pass over the tracks a cutoff, and for each held one a trajectory.
   - **Tests.** `hold_fix_time_tests.rs`; `hold_watch_tests.rs`; `runtime/hold_entries_tests.rs`; `tests/operator_holds.rs`
     (`a_hold_with_no_efc_is_told_of_from_five_minutes_before_the_fix_until_the_efc_is_entered`).
+- **OA-FLT-091** A level bust judged against an altitude that reached us late is told only once the feed has been heard
+  as of the leaving (row w5-03; a child of OA-DSP-118, whose decision is unchanged).
+  - **Why.** The SFDPS feed reaches us about a minute after the time it states, so a new altitude given before an
+    aircraft left the old one is often not here yet when the aircraft has left it.
+  - **Which altitude.** The one in force for the flight, when its message stated a time before it reached us. An entry of
+    a controller of this session is stamped as it is made and is judged at once.
+  - **Heard.** The newest source time of any flight message is at or after the first update of the departure that was
+    outside the tolerance. Until then the tag, the strip line and the count wait. They come 90 s after that update at the
+    latest (`LIVE_MAX_AGE_NS`), so a feed that stops hides nothing. An aircraft back within the tolerance, or a new
+    altitude, in the meantime raises nothing.
+  - **Altitude no longer given.** While a bust waits, the flight's altitude can stop being given: its messages
+    stopped, a callsign in conflict, a second claimant, a filter begun again. The bust is then judged against the
+    altitude the aircraft left. Back within the tolerance, it ends. Else it is told at the 90 s, and stands until the
+    aircraft is back within the tolerance, another altitude is given, the aircraft is on the ground or gone, or 60 s
+    after it was told, whichever is first.
+  - **Limits.** A true level bust is told up to 90 s later on a late feed. A bust that waits is lost when its
+    track leaves the list. The feed is not in strict order: a message
+    with a newer source time can arrive before the one that states the altitude, and the bust is then told until that
+    one arrives. Where a second flight feed with a shorter delay is read, its messages end the wait too. An altitude
+    entered at the source after the aircraft left is still told. Ours.
+  - **Tests.** `runtime/transaction_tests/level_bust_tests.rs`.
+
+- **OA-FLT-090** A plan that is only proposed does not take an aircraft from the plan it is flying (row w5-03).
+  - **Which plan the address names.** Of the live plans that state an address, the active and departed ones decide when
+    there is any, and proposed ones beside them do not count: one of them is the track's, two or more leave it open. With
+    none under way, a proposed plan is named only when it is the only plan at the address and the track reports, now, the
+    discrete code that plan was assigned; a departure clearance gives the code, so the aircraft about to fly the plan
+    reports it. Otherwise the proposed plan takes no address join and refuses or hides no other plan's code join. For a
+    tag, a proposed plan beside one under way is no other flight; two proposed plans at an address still count as
+    another flight. Ours.
+  - **Where.** No proposed plan is drawn on an aircraft, named by its address or not: only an active or departed one
+    is. The join of the cutoff and the tags apply the rule above. The flight view of an address, which commands by
+    callsign, the emergency marks and the point-outs read, applies only "under way before proposed": it still finds a
+    proposed plan that is the only one at its address, with a code or without. A point-out of a plan under way counts
+    the plans under way at its address.
+  - **A plan held.** Whether an aircraft has a plan does not change: every live plan that states its address counts, so
+    no conflict alert is lost (OA-FLT-083).
+  - **The interface.** The join by address is given only for the plan the engine draws on the track. A plan that states
+    the track's address and is not that one is given as unconfirmed (`JOIN_ADDRESS_UNCONFIRMED`), with the key; the
+    alert position counts it only when the aircraft has no other plan, and then as it does an address join.
+  - **Limits.** A proposed plan, with a code or without, is drawn on no aircraft until the feed calls it active.
+  - **Tests.** `plan_join_tests.rs`, `runtime/transaction_tests/beacon_join_tests.rs`, `alert_position.rs`.

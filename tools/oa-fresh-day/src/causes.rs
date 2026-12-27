@@ -5,13 +5,13 @@ use std::collections::HashMap;
 
 use oa_adsb::NON_ICAO;
 
-use crate::feeds::{AdsbTimes, Eram};
+use crate::feeds::{AdsbTimes, Eram, Named};
 use crate::grade::{speed_track, Own, MMPS_PER_KT, POSITION_NM, SPEED_KT, TRACK_DEG};
 use crate::shadow::{callsign, our_form, Class, Ours, ADSB_NEAR_S, LAG_S};
 use crate::stdds_extract::Track;
 
 /// The flight names each address broadcast.
-pub type Names = HashMap<u32, Vec<[u8; 8]>>;
+pub type Names = HashMap<u32, Vec<Named>>;
 
 /// The tracker's drop time: a report older than this holds no track (OA-TRK-012).
 const DROP_MS: i64 = 60_000;
@@ -120,7 +120,7 @@ impl<'a> Published<'a> {
         let named = |a: u32| {
             names
                 .get(&a)
-                .is_some_and(|v| v.iter().any(|n| callsign(n) == name))
+                .is_some_and(|v| v.iter().any(|n| callsign(&n.name) == name))
         };
         let from_feed = flights.iter().filter(|f| f.addr.is_some()).all(|f| {
             let last = self.by_gufi.get(&f.gufi).and_then(|rows| {

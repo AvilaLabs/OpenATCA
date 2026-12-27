@@ -190,6 +190,7 @@ pub(super) fn note_fused_callsigns(s: &mut Surveillance) {
         track_callsign_drop(s, address);
     }
     offered.sort_unstable_by_key(|report| (report.address, report.source_ns));
+    mark_applied(s, &mut offered);
     for reports in offered.chunk_by(|a, b| a.address == b.address) {
         read_newest_callsign(s, reports, &begun, &mut same_time);
     }
@@ -205,9 +206,32 @@ pub(super) fn note_fused_callsigns(s: &mut Surveillance) {
     note_unread(s, []);
 }
 
-/// Reads the callsign of the newest report applied of those one aircraft gave in the frame, by
-/// time. `begun` has the filters begun in it. Reports of that time that do not agree go to
-/// `same_time`, and one that is not read to the list of the unread.
+/// Marks the reports of `offered`, which is by address and time, that the fusion's record says it
+/// applied: by address and time.
+fn mark_applied(s: &Surveillance, offered: &mut [OfferedCallsign]) {
+    let changes = s.tracks.radar().map_or(&[][..], |r| r.applied().0);
+    for change in changes {
+        let TrackChange::Applied(report) = change else {
+            continue;
+        };
+        if !matches!(report.source, AppliedSource::Adsb(_)) {
+            continue;
+        }
+        let of = (report.key, report.at_ns);
+        let from = offered.partition_point(|r| (r.address, r.source_ns) < of);
+        for offer in offered.iter_mut().skip(from) {
+            if (offer.address, offer.source_ns) != of {
+                break;
+            }
+            offer.applied = true;
+        }
+    }
+}
+
+/// Reads the callsign of those one aircraft gave in the frame: of the newest report applied that
+/// names one, by time, and that the track was heard at its newest. `begun` has the filters begun in
+/// the frame. Names of that time that do not agree go to `same_time`, and a newest report that is
+/// not read to the list of the unread.
 fn read_newest_callsign(
     s: &mut Surveillance,
     reports: &[OfferedCallsign],
@@ -226,23 +250,34 @@ fn read_newest_callsign(
     let Some(newest) = newest else {
         return;
     };
-    let mut taken = reports.iter().filter(|r| r.source_ns == newest);
-    let Some(first) = taken.next() else {
-        return;
-    };
     let after = begun.partition_point(|b| b.0 <= address);
     let began = after.checked_sub(1).and_then(|at| begun.get(at));
-    if began.is_some_and(|&(key, at_ns)| key == address && at_ns > newest) {
+    let since = began.filter(|b| b.0 == address).map_or(i64::MIN, |b| b.1);
+    if since > newest {
         // It was applied to the filter before the one the track has now.
         s.held_reports.push((address, newest));
-    } else if taken.all(|r| r.callsign == first.callsign) {
-        read_fused_callsign(s, address, first.callsign, newest);
-    } else {
-        same_time.push(SameTime {
-            address,
-            source_ns: newest,
-            applied_e7: None,
-        });
+        return;
+    }
+    let named = reports.iter().rev().find(|r| {
+        r.callsign.is_some()
+            && (since..=newest).contains(&r.source_ns)
+            && (r.applied || r.source_ns == newest)
+    });
+    if let Some(at) = named.map(|r| r.source_ns) {
+        let mut taken = reports.iter().filter(|r| r.source_ns == at);
+        let first = taken.next().and_then(|r| r.callsign);
+        if taken.all(|r| r.callsign == first) {
+            read_fused_callsign(s, address, first, at);
+        } else {
+            same_time.push(SameTime {
+                address,
+                source_ns: at,
+                applied_e7: None,
+            });
+        }
+    }
+    if named.is_none_or(|r| r.source_ns < newest) {
+        read_fused_callsign(s, address, None, newest);
     }
 }
 
@@ -272,12 +307,16 @@ fn read_same_time(s: &mut Surveillance, offered: &[OfferedCallsign], same_time: 
             .iter()
             .skip(from)
             .take_while(|r| (r.address, r.source_ns) == (of.address, of.source_ns))
-            .filter(|r| Some(r.lat_lon_e7) == of.applied_e7);
-        match taken.next() {
-            Some(first) if taken.all(|r| r.callsign == first.callsign) => {
-                read_fused_callsign(s, of.address, first.callsign, of.source_ns);
-            }
-            _ => s.held_reports.push((of.address, of.source_ns)),
+            .filter(|r| Some(r.lat_lon_e7) == of.applied_e7)
+            .peekable();
+        let found = taken.peek().is_some();
+        // One that names none says nothing against the one that does.
+        let mut names = taken.filter_map(|r| r.callsign);
+        let first = names.next();
+        if found && names.all(|name| Some(name) == first) {
+            read_fused_callsign(s, of.address, first, of.source_ns);
+        } else {
+            s.held_reports.push((of.address, of.source_ns));
         }
     }
 }
