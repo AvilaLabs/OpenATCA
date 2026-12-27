@@ -138,6 +138,7 @@ WRITERS = (
     "regional_queue_entry",
     "regional_append_unwaited",
     "record_session_change",
+    "record_order_past",
     "record_terminal",
     "record_end",
     "start_run",

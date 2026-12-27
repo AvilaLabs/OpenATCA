@@ -132,7 +132,7 @@ impl Screen {
     pub fn paint(
         &mut self,
         now_ns: u64,
-        notices: [&str; 2],
+        notices: [&str; 3],
         typed: &str,
         words: &str,
     ) -> Result<&[u8], String> {
@@ -153,7 +153,7 @@ impl Screen {
         Ok(&self.pixels)
     }
 
-    fn entry_rows(&mut self, notices: [&str; 2], typed: &str, words: &str) -> Result<(), String> {
+    fn entry_rows(&mut self, notices: [&str; 3], typed: &str, words: &str) -> Result<(), String> {
         let px = |n: i32| n.saturating_mul(16);
         let size = TEXT_SIZES_TODAY.banner;
         let pitch = i32::from(size) + 2 * PAD_PX;

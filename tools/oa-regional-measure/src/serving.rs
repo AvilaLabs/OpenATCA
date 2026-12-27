@@ -45,7 +45,7 @@ use oa_regional_session::runtime::{regional_adaptation_sha256, RegionalRuntime};
 use oa_regional_session::scale_load::{LoadSpec, LoadVariant};
 use oa_regional_session::scale_run::{centre_for, new_runtime_with_ca_preset, profile_for};
 use oa_regional_session::served_again::{serve_again, Again, Run};
-use oa_regional_session::standby::{leave_order, serve, stand_by_from_state, Own};
+use oa_regional_session::standby::{leave_order, serve, stand_by_from_state, Own, Seat};
 use oa_regional_session::ReceiptBatch;
 use oa_serve_witness::chair::Chair;
 use std::cell::Cell;
@@ -364,6 +364,7 @@ impl ServingArgs {
             resumed: &mut resumed,
             shown: &mut shown,
             cover: &cover,
+            seat: seated.map(|seated| seated as &dyn Seat),
         };
         let served = serve_again(&again, console, run);
         if let Some(term) = not_mine.get() {
@@ -449,7 +450,7 @@ impl ServingArgs {
             // A session that takes entries has its chain beside its log.
             old_chain: None,
             cover: &cover,
-            seat: seated.map(|seated| seated as &dyn oa_regional_session::standby::Seat),
+            seat: seated.map(|seated| seated as &dyn Seat),
         });
         // From the newest state of the log it follows, where it has one.
         let fresh = || served_runtime(load.variant, render);

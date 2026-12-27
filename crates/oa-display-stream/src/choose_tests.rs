@@ -82,6 +82,20 @@ fn a_display_just_started_waits_a_second_or_for_both_to_say_their_standing() {
     assert_eq!(alone.frame(0, 0, None, 0), Ok(()));
 }
 
+// Derivation: 1,000,000,000 s after 1970 was 01:46:40 of a day. An order's generation is twice its time
+// plus the engine's bit, over the 24 bits that count within it. Before any order there is nothing to state.
+// REQ: OA-DIF-065
+#[test]
+fn an_order_is_stated_with_its_time_and_a_switch_states_nothing() {
+    for bit in [0, 1] {
+        let term = (2_000_000_000 + bit) << 24 | 1;
+        let said = "SERVED BY ORDER 01:46:40Z: CHECK ENTRIES MADE BEFORE IT";
+        assert_eq!(served_by_order(term), said);
+        assert_eq!(served_by_order(term + 1), said);
+    }
+    assert_eq!(served_by_order((1 << 24) - 1), "");
+}
+
 fn draw(seed: &mut u64, below: u64) -> u64 {
     *seed ^= *seed << 13;
     *seed ^= *seed >> 7;

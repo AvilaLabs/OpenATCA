@@ -67,6 +67,7 @@ pub const ENTRY_REFUSED: &str = "ENTRY REFUSED";
 pub const TAKE_DROPPED: &str = "TAKE DROPPED";
 pub const PILOT_TOLD: &str = "PILOT TOLD";
 pub const LOSS_ACKNOWLEDGED: &str = "LOSS ACKNOWLEDGED";
+pub const ORDER_PAST_RULE: &str = "ORDER PAST THE RULE";
 
 /// The targets of an [`Action::OfflineTool`] record.
 pub const CLIP_MADE: &str = "CLIP MADE";

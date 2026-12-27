@@ -701,9 +701,8 @@ fn with_displays(site: &mut Site) {
     site.more = vec!["--controllers".into(), site.path("controllers")];
 }
 
-/// Which of `names` the entry chain of the engine that stood by, in `folder`, does not have as signed in. Its
-/// log is no proof: it has the request before the entry is accepted.
-fn lacks(folder: &Path, names: &[String]) -> Vec<String> {
+/// The details of every record of the entry chain in `folder`.
+fn chain_details(folder: &Path) -> Vec<String> {
     let chain = folder.join("entry-audit.log");
     let mut records = Vec::new();
     if chain.exists() {
@@ -714,6 +713,22 @@ fn lacks(folder: &Path, names: &[String]) -> Vec<String> {
         })
         .unwrap();
     }
+    records
+}
+
+/// How many records of that chain say that the session was taken past engine `past`.
+fn ordered_past(folder: &Path, past: u8) -> usize {
+    let said = format!("past_engine\t{past}\nordered_unix_s\t");
+    let records = chain_details(folder).into_iter();
+    records
+        .filter(|record| record.contains(&said) && record.contains("\nlog_to_wall_ms\t"))
+        .count()
+}
+
+/// Which of `names` the entry chain of the engine that stood by, in `folder`, does not have as signed in. Its
+/// log is no proof: it has the request before the entry is accepted.
+fn lacks(folder: &Path, names: &[String]) -> Vec<String> {
+    let records = chain_details(folder);
     let has = |name: &String| {
         let signed_in = format!("\nincoming\t{name}\n");
         records.iter().any(|record| {

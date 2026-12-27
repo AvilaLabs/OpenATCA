@@ -5,10 +5,12 @@
 use oa_regional_session::commands::read_stamp;
 use oa_regional_session::standby::{leave_unmarked, mark_served, Seat};
 use oa_serve_witness::chair::Chair;
+use oa_serve_witness::rule::{generation, order_of, order_time, utc};
+use oa_serve_witness::seat::PAST_AFTER;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// The status of a process that was not to serve: it had no right to, or lost it.
@@ -17,6 +19,8 @@ pub(crate) const NOT_MINE: u8 = 3;
 const SAYS_EVERY: Duration = Duration::from_secs(1);
 /// How long an ordered switch is tried for, when the standby is not heard to be in step yet.
 const HANDS_OVER_WITHIN: Duration = Duration::from_secs(1);
+/// How often a standby says again that the other engine is not heard.
+const SAYS_UNHEARD_EVERY: Duration = Duration::from_secs(60);
 /// How long an engine that has handed over goes on answering.
 const ANSWERS_ON: Duration = Duration::from_secs(2);
 
@@ -31,6 +35,8 @@ pub(crate) struct Seated<'a> {
     marked: OnceLock<bool>,
     /// As a standby, whether it was in step when it last looked.
     in_step: AtomicBool,
+    /// When it last said that the other engine is not heard; none while it is.
+    said_unheard: Mutex<Option<Instant>>,
 }
 
 /// Says once that the right to serve is lost, and when: at that moment, whatever the session is doing.
@@ -94,19 +100,45 @@ pub(crate) fn past(chair: Option<&Chair>, words: &str) -> Option<String> {
     })
 }
 
-/// What a seat with no engine says of the witness, which ends no gate.
-fn witness_line(chair: &Chair) -> String {
-    use oa_serve_witness::rule::{generation, order_time, utc};
+/// What a standby has to say of the other engine.
+#[derive(Debug, PartialEq, Eq)]
+enum Unheard {
+    Held,
+    Heard,
+}
+
+/// What is due, `said` after it was last said that the other is not heard, none while it is, with the
+/// other not heard for `silent` and something (`held`) keeping this standby from the session.
+fn due(said: Option<Duration>, silent: Duration, held: bool) -> Option<Unheard> {
+    if silent < PAST_AFTER {
+        said.map(|_| Unheard::Heard)
+    } else {
+        let again = said.is_none_or(|ago| ago >= SAYS_UNHEARD_EVERY);
+        (held && again).then_some(Unheard::Held)
+    }
+}
+
+/// What a seat says of the witness, which ends no gate.
+fn witness_says(chair: &Chair) -> String {
     let mine = chair.record().map_or(0, |r| generation(r.term));
-    let says = match chair.witness_says() {
+    match chair.witness_says() {
         None => "the witness cannot be reached".to_owned(),
         Some(Some(r)) if generation(r.term) > mine => {
             let at = order_time(r.term).unwrap_or(0);
             format!("the witness knows of the order of {}", utc(at))
         }
         Some(_) => "the witness knows of no order".to_owned(),
-    };
-    format!("witness\t{says}")
+    }
+}
+
+/// The line of a standby that hears nothing of engine `other` and goes on by no rule of its own.
+fn unheard_line(other: u8, silent: Duration, why: &str, witness: &str) -> String {
+    format!(
+        "unheard\tengine {other} has not been heard for {} s. Nobody takes over by itself: {why}. \
+         Of the witness: {witness}. To go on without engine {other}, once a person has confirmed that \
+         machine {other} is off, type: serve past {other}",
+        silent.as_secs()
+    )
 }
 
 /// Holds the seat that `given` says for a machine whose supervisor runs no engine on it, until `over` says
@@ -127,7 +159,7 @@ pub(crate) fn hold(
         if Instant::now() < due {
             continue;
         }
-        let says = witness_line(&held);
+        let says = format!("witness\t{}", witness_says(&held));
         if says != said && writeln!(std::io::stdout(), "{says}").is_ok() {
             said = says;
         }
@@ -158,7 +190,31 @@ impl<'a> Seated<'a> {
             said: Arc::default(),
             marked: OnceLock::new(),
             in_step: AtomicBool::new(false),
+            said_unheard: Mutex::new(None),
         }
+    }
+
+    /// As a standby that will not take the session by itself, says so and what a person types, from
+    /// [`PAST_AFTER`] after the other engine was last heard and then once a minute, and that it is heard
+    /// again.
+    fn say_unheard(&self) {
+        let (silent, why) = self.chair.unheard();
+        let Ok(mut said) = self.said_unheard.lock() else {
+            return;
+        };
+        let other = 3 - self.chair.engine();
+        let line = match (due(said.map(|at| at.elapsed()), silent, why.is_some()), why) {
+            (Some(Unheard::Heard), _) => {
+                *said = None;
+                format!("unheard\tengine {other} is heard again")
+            }
+            (Some(Unheard::Held), Some(why)) => {
+                *said = Some(Instant::now());
+                unheard_line(other, silent, why, &witness_says(&self.chair))
+            }
+            _ => return,
+        };
+        let _ = writeln!(std::io::stdout(), "{line}");
     }
 
     /// Whether, as a standby, it was in step when it last looked.
@@ -265,6 +321,7 @@ impl Seat for Seated<'_> {
         }
         self.in_step.store(in_step, Ordering::Release);
         self.chair.set_ready(in_step);
+        self.say_unheard();
     }
 
     fn ordered(&self) {
@@ -274,5 +331,76 @@ impl Seat for Seated<'_> {
     fn mine(&self) -> Result<bool, String> {
         self.chair.wait_mine(Duration::ZERO)?;
         Ok(self.may_serve())
+    }
+
+    fn past_the_rule(&self, record: &mut dyn FnMut(u8, u64) -> bool) {
+        let Some(term) = self.chair.record().map(|r| r.term) else {
+            return;
+        };
+        let Some((past, at)) = order_of(term) else {
+            return;
+        };
+        if self.chair.order_on_record() == generation(term) || !record(past, at) {
+            return;
+        }
+        if let Err(why) = self.chair.put_order_on_record(generation(term)) {
+            eprintln!("regional-scale-load: seat: {why}");
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use oa_serve_witness::folder::Folder;
+    use oa_serve_witness::rule::Record;
+
+    // Derivation: said from 5 s on where the standby is held back, then once a minute; over once the other
+    // is heard, and nothing where nothing was said.
+    // REQ: OA-REG-144
+    #[test]
+    fn an_engine_not_heard_is_said_from_five_seconds_then_each_minute_and_that_it_is_back() {
+        let s = Duration::from_secs;
+        for (said, silent, held, is) in [
+            (None, 4, true, None),
+            (None, 5, true, Some(Unheard::Held)),
+            (None, 500, false, None),
+            (Some(59), 64, true, None),
+            (Some(60), 65, true, Some(Unheard::Held)),
+            (Some(1), 0, true, Some(Unheard::Heard)),
+            (None, 0, true, None),
+        ] {
+            assert_eq!(due(said.map(s), s(silent), held), is, "{said:?} {silent}");
+        }
+        let line = unheard_line(1, s(7), "it serves ALONE", "the witness cannot be reached");
+        assert!(line.contains("engine 1 has not been heard for 7 s"));
+        assert!(line.ends_with("type: serve past 1"));
+    }
+
+    // Derivation: a seat opened just now has not listened for the other engine. The second word of an order
+    // is refused there, as the first is, and writes nothing.
+    // REQ: OA-REG-144
+    #[test]
+    fn a_seat_that_has_not_listened_long_enough_takes_no_order_at_the_second_word() {
+        let dir = std::env::temp_dir().join(format!("oa-seat-past-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (folder, _) = Folder::open(&dir).unwrap();
+        let record = Record {
+            session: [7; 16],
+            term: 3,
+            engine: 1,
+            alone: true,
+        };
+        folder.write(&record).unwrap();
+        drop(folder);
+        let chair = Chair::open_idle(&dir, 2, &dir.join("no-engine"), &dir.join("no-witness"));
+        let chair = chair.unwrap();
+        for word in ["check 0", "go 0"] {
+            let said = past(Some(&chair), word).unwrap();
+            assert!(said.contains("has not listened"), "{said}");
+        }
+        assert_eq!(chair.record(), Some(record));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

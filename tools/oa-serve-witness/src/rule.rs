@@ -42,6 +42,14 @@ pub fn order_time(term: u64) -> Option<u64> {
     Some(generation(term)).filter(|of| *of > 0).map(|of| of / 2)
 }
 
+/// The engine an order past the rule went past, and when it was given, for the first term of that order:
+/// none for a term of before any order, or of a switch since.
+pub fn order_of(term: u64) -> Option<(u8, u64)> {
+    let at = order_time(term).filter(|_| term & LAST_WITHIN == 1)?;
+    let past = if generation(term) % 2 == 0 { 2 } else { 1 };
+    Some((past, at))
+}
+
 /// `term` as a person is shown it: the term within its generation, and the time of the order where
 /// there was one.
 pub fn shown(term: u64) -> String {
@@ -521,5 +529,18 @@ mod tests {
         assert!(ask(&mut witness, alone, ms(2_300)).is_ok());
         assert_eq!(witness.ended(&ended(1, 8), ms(2_400)), Ok(()));
         assert_eq!(witness.judge(&question(2, 9, 2), ms(2_400)), Err(No::Alone));
+    }
+
+    // Derivation: only the first term of an order names what it went past: engine 1's order went past
+    // engine 2 and the reverse. A switch since has the next term, and before any order there is none.
+    // REQ: OA-REG-144
+    #[test]
+    fn the_first_term_of_an_order_says_which_engine_it_went_past_and_when() {
+        for (engine, past) in [(1, 2), (2, 1)] {
+            let term = ordered_term(engine, 1_000, 0).unwrap();
+            assert_eq!(order_of(term), Some((past, 1_000)));
+            assert_eq!(order_of(term + 1), None);
+        }
+        assert_eq!(order_of(1), None);
     }
 }

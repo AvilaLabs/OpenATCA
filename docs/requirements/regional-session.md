@@ -1143,17 +1143,21 @@ This is a bounded normalized-input composition, not facility, deadline or operat
       and changes nothing; not before the program that holds the seat has listened for 5 s. The same line within 60 s does it. A standby that follows then
       takes over at the end of what it has. Else an engine is started on the log here whose last whole cutoff is the latest in the session, of the newest life
       that has served and of the copies, read from the last file of each; a copy of a closed or stopped log is not one of them, and a copy gone on with is
-      marked as one whose engine is gone. The session's audit chain holds no record of the order.
+      marked as one whose engine is gone. The session's audit chain has a record of the order (OA-AUDIT-019).
+    - **A standby that hears nothing of its engine** and would not take the session by itself has its supervisor say so: that engine N has not been heard
+      for how many seconds, why nobody takes over (N serves ALONE, the standby is not in step, its machine was started again, or nothing says that N has
+      stopped), what the witness says, and the line to type. From 5 s after engine N's seat was last heard, then once a minute, and once when it is
+      heard again. Nothing is said where the witness answers, nobody is ALONE and the standby is in step: it takes over by itself.
     - **A new copy folder** after another waits 5 s, then twice as long each time to 10 minutes, and not at all once a standby has come in step; none is begun
       with less than a tenth of the disk free (`stat -f`), which is said once a minute.
     - **Limits.** Two supervisors started on one machine while it has no engine are not kept apart. A supervisor started again between an order and the first
-      frame looks for its log as with no order, and the order is typed again. A standby that follows and hears nothing more of its engine says nothing of the order.
+      frame looks for its log as with no order, and the order is typed again.
   - **Limits.** Without a supervisor an engine that hangs is not ended and no new standby is started. The supervisor is not started again by anything here. A session with no standby in step when
     its engine is lost is over, and is restarted from its log (OA-REG-109).
   - **Source.** Ours. The 2.5 s is what the 5 s of a switch leave for a hang.
   - **Tests.** `src/host_faults_tests.rs`, `tools/oa-regional-measure/src/supervisor.rs`, `tools/oa-regional-measure/tests/serving_cli.rs`,
     `tools/oa-regional-measure/src/supervisor_pair.rs`, `src/supervisor_pair/order.rs`, `tools/oa-regional-measure/tests/serving_seat/pair.rs`,
-    `tests/serving_seat/order.rs`, `tools/oa-regional-session/src/input_log_newest_tests.rs`.
+    `tests/serving_seat/order.rs`, `tools/oa-regional-session/src/input_log_newest_tests.rs`, `tools/oa-regional-measure/src/serving_seat.rs`.
 - **OA-REG-141** A served session (OA-REG-139) takes the entries and reports of the displays it is shown on, and its standby goes on taking them after a switch.
   - **One path.** An entry is an entry request (`docs/interface/ENTRY_REQUEST.md`) and goes through the console's own entry point: its checks, the sign-in, the input log before anything the
     entry does, the entry audit chain, and the answer under the display's own number in the next frame. Its state is that of the outcome: a command that waits for its record is recording, and a refused one is refused at every step. The sign-in is the engine's, so it is kept over a switch.
@@ -1231,7 +1235,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **The order past the rule**, a person's, when the other engine's machine is off: it writes its own name, ALONE and the first term of a new
     generation, asks no voter, and serves once that is on its disk. The generation is twice the wall time in whole seconds, plus 0 for engine 1 and 1
     for engine 2, or, where that is not above the highest generation heard, the next above it of the engine's own parity: two engines never write the
-    same one, and the later order has the later one. It is refused while this engine serves, when the other engine was heard in the last 5 s, by an answer or a question of its own, on a
+    same one, and the later order has the later one. It is refused while this engine serves, when the other engine was heard in the last 5 s, by an answer or a question of its own (a machine
+    that is on and does not serve is turned off before it is gone past, or the switch is ordered there), on a
     seat with no record, and when this machine's clock is behind the newest thing in the log it would go on with or behind the order of its own record
     (`Chair::order_past`, given by `serve past N` at its supervisor, OA-REG-140).
   - **After a start of its machine** the record was last this engine's own in an earlier one: the file has the machine's `boot_id` in a line `start`,

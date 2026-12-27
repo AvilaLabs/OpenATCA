@@ -4,6 +4,29 @@
 
 /// What the display states while two engines serve in one term (message 905).
 pub const TWO_SERVE: &str = "TWO ENGINES SERVE - REPORT TO TECHNICIAN";
+/// What the display states after an order past the rule of two machines (message 906), with the time of
+/// the order for `{time}`.
+pub const SERVED_BY_ORDER: &str = "SERVED BY ORDER {time}Z: CHECK ENTRIES MADE BEFORE IT";
+
+/// The bits of a term that count within its generation (`docs/interface/STREAM.md` section 7).
+const WITHIN: u32 = 24;
+
+/// The generation of `term`: 0 before any order, and higher after each.
+pub fn generation(term: u64) -> u64 {
+    term >> WITHIN
+}
+
+/// [`SERVED_BY_ORDER`] for the order that began the generation of `term`; empty before any order.
+pub fn served_by_order(term: u64) -> String {
+    let of = generation(term);
+    if of == 0 {
+        return String::new();
+    }
+    // The generation is twice the time of the order in seconds since 1970, plus the engine's bit.
+    let day = of / 2 % 86_400;
+    let time = format!("{:02}:{:02}:{:02}", day / 3_600, day / 60 % 60, day % 60);
+    SERVED_BY_ORDER.replace("{time}", &time)
+}
 
 const MS: u64 = 1_000_000;
 /// How often a beat is sent to each engine.
@@ -143,6 +166,11 @@ impl Choice {
         }
         self.kept = Some(i);
         Ok(())
+    }
+
+    /// The highest term heard from any engine.
+    pub fn highest_term(&self) -> u64 {
+        self.heard
     }
 
     /// The engine whose frames the display takes.

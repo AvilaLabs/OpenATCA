@@ -686,7 +686,11 @@ impl Machine<'_> {
     }
 
     fn heard(&mut self, number: usize, line: &str) {
-        println!("{number}\t{line}");
+        // What a person is to read stands by itself.
+        match line.strip_prefix("unheard\t") {
+            Some(said) => println!("{said}"),
+            None => println!("{number}\t{line}"),
+        }
         if line.starts_with("past\t") {
             self.past_answered(line);
         }

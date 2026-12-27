@@ -11707,3 +11707,16 @@ no_action = false
 held = false
 technician = true
 why = "two engines serving one airspace is a fault of the installation, and no facility procedure for it is known to us"
+
+[[message]]
+id = "MSG-906"
+text = "SERVED BY ORDER {time}Z: CHECK ENTRIES MADE BEFORE IT"
+condition = "a display hears an engine of a term begun by an order past the rule of two machines: entries confirmed before the order, after the time the log it went on with reached, may be missing"
+next_action = "check the entries made before that time, then take the notice away with Escape on an empty line"
+source = "crates/oa-display-stream/src/choose.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false

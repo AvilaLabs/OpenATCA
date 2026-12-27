@@ -3,7 +3,7 @@
 use crate::entries::Entries;
 use crate::screen::{Drawn, Screen};
 use oa_display_interface as dif;
-use oa_display_stream::choose::TWO_SERVE;
+use oa_display_stream::choose::{generation, served_by_order, TWO_SERVE};
 use oa_display_stream::{Came, FromEngine, Kind, Paths, Polled};
 use oa_regional_session::operator::line_has_room;
 use std::os::fd::RawFd;
@@ -17,7 +17,7 @@ const NOTICE_EVERY: Duration = Duration::from_millis(100);
 pub enum Key {
     Typed(char),
     Back,
-    /// Clears the line, and the notice of entries not made when the line is empty.
+    /// Clears the line, and the notices of entries not made and of an order when the line is empty.
     Escape,
     /// Keys were lost, so what was typed is not known: the line is cleared.
     Lost,
@@ -38,6 +38,10 @@ pub struct Desk {
     drawn: Option<(Drawn, Instant, u64)>,
     /// Two engines serve, which the screen states.
     two: bool,
+    /// What it states of an order past the rule, empty when there is none to state, and the generation of
+    /// the newest one a person has taken away.
+    order: String,
+    order_seen: u64,
     /// Why the last frame was refused, until one is taken.
     refused: Option<String>,
     /// Frames taken.
@@ -64,6 +68,8 @@ impl Desk {
             painted: None,
             drawn: None,
             two: false,
+            order: String::new(),
+            order_seen: 0,
             refused: None,
             frames: 0,
         }
@@ -128,6 +134,19 @@ impl Desk {
         let two = self.link.two_engines(now);
         self.stale |= two != self.two;
         self.two = two;
+        let term = self.link.highest_term();
+        let order = if generation(term) > self.order_seen {
+            served_by_order(term)
+        } else {
+            String::new()
+        };
+        self.stale |= order != self.order;
+        self.order = order;
+    }
+
+    /// What is stated of an order past the rule of two machines, empty when there is none.
+    pub fn order(&self) -> &str {
+        &self.order
     }
 
     /// What is stated of the engines; empty while at most one serves.
@@ -167,7 +186,11 @@ impl Desk {
             Key::Back => {
                 self.line.pop();
             }
-            Key::Escape if self.line.is_empty() => self.entries.clear_not_made(),
+            Key::Escape if self.line.is_empty() => {
+                self.entries.clear_not_made();
+                self.order_seen = generation(self.link.highest_term());
+                self.order.clear();
+            }
             Key::Escape | Key::Lost => self.line.clear(),
             Key::Enter => {
                 let line = std::mem::take(&mut self.line);
@@ -203,7 +226,7 @@ impl Desk {
         let not_made = self.entries.not_made();
         let two = if self.two { TWO_SERVE } else { "" };
         self.screen
-            .paint(at, [&not_made, two], &self.line, words)
+            .paint(at, [&not_made, &self.order, two], &self.line, words)
             .map(Some)
     }
 

@@ -3151,6 +3151,8 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   `docs/interface/STREAM.md`, section 7. An engine of a served session with a seat (OA-REG-144) says the term of its seat's record and that it
   serves as its path opens, before anything is sent there, and again with the next frame once the term has changed; for every frame it sends, one
   held for the copy at its release, it looks and then asks its seat. An engine with no seat keeps term 0.
+  `oa-display-screen` draws `SERVED BY ORDER hh:mm:ssZ: CHECK ENTRIES MADE BEFORE IT` (message 906) once it hears a term of an order past the rule
+  (`STREAM.md` section 7), until Escape on an empty line, and again for a later order.
   - **Limits.** A picture taken may be up to 2 s old when an engine was held after its look. The web bridge and its page hear one engine,
     and speak version 2: they refuse no frame by term or counter. `oa-display-screen` takes the second path with `--also` and draws 905 above its
     words on the entries.
@@ -3171,8 +3173,10 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
     (`a_counter_is_good_for_two_seconds_and_one_never_sent_for_none`,
     `two_that_serve_in_one_term_are_stated_until_one_steps_back`,
     `a_display_just_started_waits_a_second_or_for_both_to_say_their_standing`,
+    `an_order_is_stated_with_its_time_and_a_switch_states_nothing`,
     `in_20_000_orders_of_what_comes_no_old_frame_is_taken_and_no_entry_goes_to_two`), `tools/oa-display-screen/src/desk_tests.rs`
-    (`two_engines_that_serve_in_one_term_are_drawn_on_the_screen_before_any_picture`), `tools/oa-display-screen/src/main.rs`
+    (`two_engines_that_serve_in_one_term_are_drawn_on_the_screen_before_any_picture`,
+    `an_order_past_the_rule_is_on_the_screen_until_it_is_taken_away`), `tools/oa-display-screen/src/main.rs`
     (`the_second_engines_path_is_read_and_without_it_there_is_one`), `tools/oa-regional-measure/src/offer.rs`
     (`a_display_that_has_heard_a_higher_term_is_said_once_a_term`), `tools/oa-regional-measure/tests/serving_seat/pair.rs`
     (`seat_supervisors_bring_the_lost_engine_back_as_a_standby`, `seat_supervisors_six_switches_in_a_row_lose_no_entry`,

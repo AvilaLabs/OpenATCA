@@ -273,6 +273,11 @@ The L13 role registry is not yet landed; roles below are plain caller-supplied c
   - **`POSITION SELECTED`** says that `ACTOR` made a position the one the console's entries are made from: the position,
     the controller signed in there and the position before it. It is ahead of every entry made under it. The session
     does not wait for it; one that is lost is counted (OA-AUDIT-018).
+  - **`ORDER PAST THE RULE`** says that the session was taken on by an operator's order past the rule of two machines (OA-REG-144): the engine gone
+    past (`past_engine`), when the order was given (`ordered_unix_s`, from the term) and the wall time of the newest thing the log held then
+    (`log_to_wall_ms`): what that engine confirmed after it may be missing. The first engine to serve after the order writes it, before its first
+    frame, once, and keeps in its seat's folder that it did; a standby that takes over by the order is that engine. The principal is the console.
+    A restart between that record and the mark writes it twice; an engine lost before it was written leaves a chain without it.
   - **Who started it.** The principal of the start is the user of the operating system whose process it is: the
     real user id, with bit 63 set. The details say it as `operating system user 1000`, never as a controller's
     name, with the effective user id when it differs and the login id, which `su` and `sudo` do not change. All

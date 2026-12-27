@@ -22,6 +22,7 @@ use crate::log_stop::{known, stop_path, StopNote};
 use crate::operator::served::Console;
 use crate::operator::ENTRY_AUDIT_FILE;
 use crate::runtime::{regional_adaptation_sha256, RegionalRuntime};
+use crate::session_change::record_order_past;
 use crate::spare_rebuild::{named, refuse_training, Mode};
 use crate::standby_seat::{closed_then_ordered, Judged, Seated};
 pub use crate::standby_seat::{
@@ -805,6 +806,7 @@ fn stand_by_for(
             let last = carried.last_receipt_ns;
             feed_lost = held.dropped > last;
             chain = reached.begin(old_chain, &mut runtime, &mut copy, feed_lost)?;
+            record_order_past(seat, &mut runtime, &mut copy, carried.last_stamp);
             let watch = reached.watch();
             let closed = || closed_or_not_mine(closed, seat);
             let (cutoffs, own) = match console {

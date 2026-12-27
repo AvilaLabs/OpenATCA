@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use super::*;
-use oa_display_stream::choose::TWO_SERVE;
+use oa_display_stream::choose::{served_by_order, TWO_SERVE};
 use oa_display_stream::{Config, IncomingKind, Server};
 use oa_reference_display::display::DisplaySetup;
 use oa_regional_session::scale_load::LoadVariant;
@@ -174,7 +174,55 @@ fn two_engines_that_serve_in_one_term_are_drawn_on_the_screen_before_any_picture
     let mut other = Screen::new(&setup, 1).unwrap();
     let mut drawn = |notices| other.paint(0, notices, "", "").unwrap().to_vec();
     let painted = desk.paint(Instant::now()).unwrap().unwrap();
-    assert!(painted == drawn(["", TWO_SERVE]));
-    assert!(painted != drawn(["", ""]));
+    assert!(painted == drawn(["", "", TWO_SERVE]));
+    assert!(painted != drawn(["", "", ""]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: a switch raises the term within its generation and states nothing. A term of an order's
+// generation is stated, on the screen, until Escape on an empty line; the next switch of that generation
+// states nothing again, and a later order is stated anew.
+// REQ: OA-DIF-065
+#[test]
+fn an_order_past_the_rule_is_on_the_screen_until_it_is_taken_away() {
+    let dir = std::env::temp_dir().join(format!("oa-screen-order-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    let server = Server::bind(&dir.join("e"), Config::default()).unwrap();
+    server.set_standing(2, true);
+    let snapshot = synthetic_snapshot().unwrap();
+    let mut profile = profile_for(true).surveillance.scope();
+    (profile.frame_width, profile.frame_height) = (1200, 604);
+    let setup = DisplaySetup {
+        snapshot: &snapshot,
+        view: centre_for(LoadVariant::Conus).view(),
+        profile,
+        msaw_marker_budget: 0,
+    };
+    let screen = Screen::new(&setup, 1).unwrap();
+    let entries = Entries::new(1, 0).unwrap();
+    let paths = Paths::new(&dir.join("e"), None);
+    let mut desk = Desk::new(paths, 1, screen, entries, Instant::now());
+    connected(&mut desk, &server);
+    let first = (2_000_000_000_u64 << 24) | 1;
+    server.set_standing(first, true);
+    look_until(&mut desk, |desk| !desk.order().is_empty());
+    assert_eq!(desk.order(), served_by_order(first));
+    let painted = desk.paint(Instant::now()).unwrap().unwrap().to_vec();
+    let mut other = Screen::new(&setup, 1).unwrap();
+    let mut drawn = |order: &str| other.paint(0, ["", order, ""], "", "").unwrap().to_vec();
+    assert!(painted == drawn(&served_by_order(first)) && painted != drawn(""));
+    assert!(!desk.key(Key::Escape, Instant::now()).unwrap());
+    assert_eq!(desk.order(), "");
+    server.set_standing(first + 1, true);
+    let later = (2_000_000_200_u64 << 24) | 1;
+    for _ in 0..50 {
+        desk.look(Instant::now());
+        assert_eq!(desk.order(), "");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    server.set_standing(later, true);
+    look_until(&mut desk, |desk| !desk.order().is_empty());
+    assert_eq!(desk.order(), served_by_order(later));
     let _ = std::fs::remove_dir_all(&dir);
 }

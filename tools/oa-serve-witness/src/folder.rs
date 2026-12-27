@@ -2,6 +2,7 @@
 //!
 //! - `record`: what it holds, as text. Written whole beside itself (`record.part`) and then renamed. An
 //!   engine's seat adds which start of its machine the record was last its own in.
+//! - `order-recorded`: see [`order_on_record`].
 //! - `lock`: held by the program that answers for this folder.
 //! - `witness.sock` or `seat.sock`: where it is asked (`serve`).
 
@@ -15,6 +16,8 @@ use std::path::{Path, PathBuf};
 const HEAD: &str = "oa-serve-witness 1";
 /// More than a record ever has: a longer file is not one.
 const MOST_BYTES: u64 = 4_096;
+/// The file that keeps [`order_on_record`].
+const ON_RECORD: &str = "order-recorded";
 
 /// A folder that is held: no other program answers for it until this is dropped.
 pub struct Folder {
@@ -55,6 +58,10 @@ impl Folder {
         Ok((folder, record))
     }
 
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// The start of the machine in the record.
     pub fn start(&self) -> Option<&str> {
         self.start.as_deref()
@@ -74,6 +81,22 @@ impl Folder {
         fs::rename(&part, self.dir.join("record"))?;
         oa_sealed::open(&self.dir)?.sync_all()
     }
+}
+
+/// The generation of the newest order past the rule that the folder's engine has put on its audit chain;
+/// 0 for none, or when it cannot be read: a second record says less wrong than none.
+pub fn order_on_record(dir: &Path) -> u64 {
+    let mut text = String::new();
+    let file = oa_sealed::open(&dir.join(ON_RECORD));
+    let read = file.and_then(|file| file.take(MOST_BYTES).read_to_string(&mut text));
+    read.map_or(0, |_| text.trim().parse().unwrap_or(0))
+}
+
+/// Keeps that the order of `generation` is on the audit chain.
+pub fn put_order_on_record(dir: &Path, generation: u64) -> io::Result<()> {
+    let mut file = File::create(dir.join(ON_RECORD))?;
+    file.write_all(format!("{generation}\n").as_bytes())?;
+    file.sync_all()
 }
 
 /// The record of the folder, none when there is no file. A file that is not exactly a record is an
@@ -243,6 +266,17 @@ mod tests {
             assert!(read(&dir).is_err(), "cut at {length}");
         }
         assert!(boot_id().is_some_and(|id| Some(id) == boot_id()));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // REQ: OA-REG-144
+    #[test]
+    fn the_order_that_is_on_record_is_read_again_and_none_is_0() {
+        let dir = std::env::temp_dir().join(format!("oa-witness-{}-order", std::process::id()));
+        let (folder, _) = Folder::open(&dir).unwrap();
+        assert_eq!(order_on_record(folder.dir()), 0);
+        put_order_on_record(folder.dir(), 4_001).unwrap();
+        assert_eq!(order_on_record(folder.dir()), 4_001);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

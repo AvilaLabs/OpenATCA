@@ -13,6 +13,10 @@ pub trait Seat {
     fn ordered(&self);
     /// Whether the session is its own at this moment. An error is why this process must end.
     fn mine(&self) -> Result<bool, String>;
+    /// Calls `record` once for an order past the rule that this engine is the first to serve after, with
+    /// the engine gone past and when the order was given, in seconds since 1970; not again once `record`
+    /// has said that it is on record.
+    fn past_the_rule(&self, _record: &mut dyn FnMut(u8, u64) -> bool) {}
 }
 
 /// The most cutoffs of its feed that a standby in step is behind, for a seat.

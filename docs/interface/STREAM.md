@@ -151,3 +151,12 @@ clock. No clock of an engine is compared with a clock of a display. An engine or
 An entry goes to the engine whose frames the display takes, and a report or a refusal to the engine its frame came from. An engine
 takes a display of version 3 for one once the first beat is in. A display that sends no beat for 2 s is shown no frame, so beats go on
 while a frame is drawn or the drawing is short.
+
+**An order past the rule.** A term is its **generation** in the high 40 bits and the count within it in the low 24. A switch raises the count.
+Only a person's order, that an engine serve although the other has not agreed (OA-REG-144), begins a later generation, and every engine says
+it in its term. The generation is twice the time of the order in seconds since 1970, plus one for the second engine's order. What the other
+engine confirmed after the last moment of the log the order went on with **may be missing**: entries made before the order may not stand. A
+display that hears a term of a generation above 0 must say so until a person takes it away, and says it again for a later generation. A
+display just started says it too, since it cannot know that nobody has checked. A switch within a generation states nothing.
+
+A display is told the time of the order and not the time the log reached: that is in the engine's audit chain (OA-AUDIT-019).

@@ -8,7 +8,7 @@
 //! does not, so a yes holds only while both say that it is young. What binds a voter is by `Instant`
 //! alone: a sleep only makes it longer.
 
-use crate::folder::{boot_id, Folder};
+use crate::folder::{self, boot_id, Folder};
 use crate::rule::{Ended, No, Record, Ticket};
 use crate::seat::{Peer, Seat, PAST_AFTER, SERVES, SILENT};
 use crate::serve::{self, Door, Voter};
@@ -370,6 +370,11 @@ impl Chair {
         self.lock().ok()?.seat.record()
     }
 
+    /// 1 or 2.
+    pub fn engine(&self) -> u8 {
+        self.engine
+    }
+
     /// The number of this run of the engine, which the word that it has ended carries.
     pub fn run(&self) -> u64 {
         self.run
@@ -453,6 +458,29 @@ impl Chair {
         let now = self.now().awake;
         let state = self.lock().ok()?;
         state.seat.other_heard(now)
+    }
+
+    /// As a standby: how long the other engine has not been heard, since this chair was opened when it
+    /// never was, and why this one does not take the session by itself (`Seat::held_back`).
+    pub fn unheard(&self) -> (Duration, Option<&'static str>) {
+        let now = self.now().awake;
+        let Ok(state) = self.lock() else {
+            return (Duration::ZERO, None);
+        };
+        let silent = state.seat.other_heard(now).unwrap_or(now);
+        (silent, state.seat.held_back(now))
+    }
+
+    /// See `folder::order_on_record`.
+    pub fn order_on_record(&self) -> u64 {
+        self.lock()
+            .map_or(0, |state| folder::order_on_record(state.folder.dir()))
+    }
+
+    pub fn put_order_on_record(&self, generation: u64) -> Result<(), String> {
+        let state = self.lock()?;
+        let put = folder::put_order_on_record(state.folder.dir(), generation);
+        put.map_err(|e| format!("the order's record cannot be kept: {e}"))
     }
 
     /// The witness's record of this session in its last answer; none when it has not answered lately.

@@ -24,6 +24,11 @@ pub(super) struct Past {
     may: Option<Instant>,
 }
 
+/// Whether the first line of an order, answered `ago`, still makes the same line do it.
+fn still_counts(ago: Duration) -> bool {
+    ago < AGAIN_WITHIN
+}
+
 /// The newest cutoff's time in seconds since 1970; 0 for none.
 fn seconds(newest: Option<Newest>) -> u64 {
     newest.map_or(0, |n| u64::try_from(n.wall_ms / 1_000).unwrap_or(0))
@@ -74,7 +79,7 @@ impl Machine<'_> {
         let again = self
             .past
             .take()
-            .filter(|p| p.may.is_some_and(|at| at.elapsed() < AGAIN_WITHIN));
+            .filter(|p| p.may.is_some_and(|at| still_counts(at.elapsed())));
         let given = again.is_some();
         let found = match again {
             Some(past) => Some(past),
@@ -209,5 +214,12 @@ mod tests {
         assert!(said.contains("last heard 7 s ago") && said.contains("type serve past 1 again"));
         let said = would(2, 1, "the copy", 0, "-");
         assert!(said.contains("holds no cutoff") && said.contains("has not been heard since"));
+    }
+
+    // REQ: OA-REG-144
+    #[test]
+    fn an_orders_first_line_lapses_after_a_minute() {
+        assert!(still_counts(Duration::from_millis(59_999)));
+        assert!(!still_counts(Duration::from_secs(60)));
     }
 }

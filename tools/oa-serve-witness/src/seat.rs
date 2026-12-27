@@ -167,6 +167,24 @@ impl Seat {
         Some(now.saturating_sub(last))
     }
 
+    /// Why this engine, standing by for one it hears nothing of, would not take the session from it by
+    /// itself; none when it would, or the record does not name the other. "it" is the other engine.
+    pub fn held_back(&self, now: Duration) -> Option<&'static str> {
+        let held = self.voter.record.filter(|r| r.engine != self.engine)?;
+        let lately = self.witness.answered_within_silent(now);
+        let witness = self.witness.record_of(held.session).filter(|_| lately);
+        let alone = |r: Record| r.alone && r.engine != self.engine;
+        if self.gated {
+            Some("this machine was started again and has not heard it since")
+        } else if alone(held) || witness.is_some_and(alone) {
+            Some("it serves ALONE and may have confirmed entries that are not here")
+        } else if !self.ready {
+            Some("the standby here is not in step")
+        } else {
+            (!lately).then_some("nothing says that it has stopped")
+        }
+    }
+
     /// What an answer says beyond its yes or no, before [`Seat::answered`] takes it. A record there of an
     /// order that gave the other engine the session is taken, and this engine gives up. The other
     /// engine's record ends the gate, and a higher one there that names it is taken too. `Some` is the
@@ -237,7 +255,11 @@ impl Seat {
         if self.serves(now) {
             Some("this engine serves")
         } else if self.other_heard(now).is_some_and(|ago| ago < PAST_AFTER) {
-            Some("the other engine answers: order the switch at its machine")
+            Some(if self.engine == 1 {
+                "the other engine answers: turn machine 2 off, or order the switch there"
+            } else {
+                "the other engine answers: turn machine 1 off, or order the switch there"
+            })
         } else if wall < log || wall < crate::rule::order_time(held.term).unwrap_or(0) {
             Some("the clock of this machine is behind its log: set it first")
         } else {
@@ -1137,7 +1159,7 @@ mod tests {
         let end = ms(2_000) + PAST_AFTER;
         assert_eq!(
             answered.order_past(end - ms(1), 1_000, 0),
-            Err("the other engine answers: order the switch at its machine")
+            Err("the other engine answers: turn machine 1 off, or order the switch there")
         );
         assert!(answered.order_past(end, 1_000, 0).is_ok());
         assert_eq!(
@@ -1190,8 +1212,44 @@ mod tests {
         stands.was_asked(2, ms(0));
         assert_eq!(stands.past_refused(ms(100), 9, 9), None);
         stands.was_asked(1, ms(100));
-        let answers = Some("the other engine answers: order the switch at its machine");
+        let answers =
+            Some("the other engine answers: turn machine 1 off, or order the switch there");
         assert_eq!(stands.past_refused(ms(5_099), 9, 9), answers);
         assert_eq!(stands.past_refused(ms(5_100), 9, 9), None);
+    }
+
+    // Derivation: the standby of engine 1. With the witness's answer young and nobody ALONE it is held back
+    // by nothing. Without that answer, not ready, gated, or with engine 1 ALONE in its own record or the
+    // witness's, it says which. Engine 1 itself is held back by none of them.
+    // REQ: OA-REG-144
+    #[test]
+    fn a_standby_says_why_it_does_not_take_the_session_by_itself() {
+        let mut seat = standby();
+        let why = |seat: &Seat, at| seat.held_back(ms(at)).unwrap_or("nothing");
+        assert!(why(&seat, 100).starts_with("nothing says"));
+        // A standby asks once its yes of the start no longer binds it.
+        // Its no, engine 1 still bound: a yes would be a takeover.
+        let bound = Some(record(1, 1, false));
+        told(&mut seat, Peer::Witness, ms(2_000), bound);
+        assert_eq!(seat.held_back(ms(2_100)), None);
+        assert!(why(&seat, 4_000).starts_with("nothing says"));
+        seat.ready = false;
+        assert!(why(&seat, 2_100).contains("not in step"));
+        let alone = Seat::new(2, 9, Some(record(1, 1, true)));
+        assert!(why(&alone, 0).starts_with("it serves ALONE"));
+        let mut told = standby();
+        let asked = told.ask(Peer::Witness, ms(2_000)).unwrap();
+        let no = Answer {
+            no: Some(No::Alone),
+            record: Some(record(2, 1, true)),
+            number: asked.number,
+            whole: false,
+        };
+        told.answered(Peer::Witness, &no, ms(2_000), ms(2_000));
+        assert!(why(&told, 2_010).starts_with("it serves ALONE"));
+        let mut gated = standby();
+        gated.gate();
+        assert!(why(&gated, 0).contains("started again"));
+        assert_eq!(holder().held_back(ms(0)), None);
     }
 }

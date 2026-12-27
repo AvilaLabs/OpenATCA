@@ -42,10 +42,12 @@ pub enum Change {
     TakeDropped,
     PilotTold,
     LossAcknowledged,
+    /// The session was taken on by an order past the rule of two machines (OA-REG-144).
+    OrderPastRule,
 }
 
 impl Change {
-    const ALL: [(u8, Change, &'static str); 9] = [
+    const ALL: [(u8, Change, &'static str); 10] = [
         (1, Change::Start, oa_audit_core::SESSION_START),
         (2, Change::End, oa_audit_core::SESSION_END),
         (3, Change::TerminalAway, oa_audit_core::TERMINAL_AWAY),
@@ -63,6 +65,7 @@ impl Change {
             Change::LossAcknowledged,
             oa_audit_core::LOSS_ACKNOWLEDGED,
         ),
+        (10, Change::OrderPastRule, oa_audit_core::ORDER_PAST_RULE),
     ];
 
     fn row(self) -> (u8, &'static str) {
@@ -228,6 +231,39 @@ pub(crate) fn record_session_change(
         Evidence::Refused(reason) => Err(reason),
         _ => Ok(()),
     }
+}
+
+/// Records, on a session that has a chain, the order past the rule that `seat` says this engine is the
+/// first to serve after: the engine gone past, when the order was given, and the time of the newest thing
+/// the log held, `reached`. A record that cannot be made is said and tried again by the next engine.
+pub(crate) fn record_order_past(
+    seat: Option<&dyn crate::standby::Seat>,
+    runtime: &mut RegionalRuntime,
+    log: &mut FileLog,
+    reached: Option<Stamp>,
+) {
+    let Some(seat) = seat.filter(|_| crate::runtime::regional_entry_chain(runtime).is_some())
+    else {
+        return;
+    };
+    seat.past_the_rule(&mut |past, at_s| {
+        let at_ns = crate::runtime::regional_clock_ns(runtime).unwrap_or(0);
+        let fields = format!(
+            "past_engine\t{past}\nordered_unix_s\t{at_s}\n{}",
+            reached.map_or_else(
+                || "log_to_wall_ms\tnone\n".to_owned(),
+                |last| format!("log_to_wall_ms\t{}\n", last.wall_ms)
+            )
+        );
+        let stamp = crate::commands::read_stamp();
+        let change = Change::OrderPastRule;
+        let change = SessionChange::new(change, runtime, None, at_ns, stamp, &fields);
+        let made = record_session_change(runtime, Some(log), change);
+        if let Err(reason) = &made {
+            eprintln!("ORDER PAST THE RULE NOT RECORDED; REPORT TO TECHNICIAN ({reason})");
+        }
+        made.is_ok()
+    });
 }
 
 /// What a session was started on. Everything not given is stated as not given.

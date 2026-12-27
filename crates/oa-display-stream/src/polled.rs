@@ -82,6 +82,13 @@ impl Polled {
         stream.map(AsRawFd::as_raw_fd)
     }
 
+    /// The highest term heard from any engine; 0 before any was.
+    pub fn highest_term(&self) -> u64 {
+        self.heard
+            .as_ref()
+            .map_or(0, |heard| heard.choice.highest_term())
+    }
+
     /// Whether two engines serve in one term, which the display states ([`crate::choose::TWO_SERVE`]).
     pub fn two_engines(&mut self, now: Instant) -> bool {
         self.heard

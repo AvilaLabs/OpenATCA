@@ -686,6 +686,22 @@
       "reason": "Nothing takes effect without a record. Only the test fixtures listed in unaudited_callers may take an entry with no chain."
     },
     {
+      "name": "order_past_the_rule",
+      "class": "RECORDED AFTER",
+      "what": "A person's order, at a machine's supervisor, that its engine serve although the other has not agreed (OA-REG-144): the session is taken on, and what the other confirmed after the log's last moment may be missing.",
+      "file": "tools/oa-regional-session/src/session_change.rs",
+      "function": "record_order_past",
+      "record": "the entry chain, ORDER PAST THE RULE, with the engine gone past, the time of the order and the time the log reached",
+      "when": "after",
+      "named": "the console: whoever typed at the supervisor is not known to the engine",
+      "on_failure": "It is said on the engine's error stream, REPORT TO TECHNICIAN, and tried again by the next engine to serve before a switch; the order stands.",
+      "test": "tools/oa-regional-measure/tests/serving_seat/order.rs::seat_supervisors_past_a_lost_machine_the_standby_serves_and_the_other_comes_back_to_stand_by",
+      "reason": "The order is given at the supervisor, which holds no chain, and is in the seat's record before any engine serves by it. The first engine that serves writes it ahead of its first frame.",
+      "actions": [
+        "SessionChange"
+      ]
+    },
+    {
       "name": "position_selected",
       "class": "RECORDED AFTER",
       "what": "ACTOR sets the unit the console's next entries are made and recorded under.",

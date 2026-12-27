@@ -97,10 +97,11 @@ impl Two {
 }
 
 // Derivation: the witness is lost, engine 1 goes on ALONE and its sign-ins reach the copy of engine 2's
-// standby. Then machine 1 is lost. Nobody may take over. The order is refused with the wrong number and
+// standby. Then machine 1 is lost. Nobody may take over, and machine 2 says why and what to type. The order is refused with the wrong number and
 // while engine 1 answers; typed once it changes nothing; typed again the standby takes over, with every
-// sign-in, and the display goes over by itself. Machine 1 comes back, started again, with the witness: it
-// stands by, ALONE ends, and never two serve.
+// sign-in, and the display goes over by itself. The chain says the order, and the display is told NO STANDBY.
+// Machine 1 comes back, started again, with the witness: it stands by with the same record from the log, NO
+// STANDBY goes, ALONE ends, and never two serve.
 // REQ: OA-REG-140, OA-REG-144
 #[test]
 fn seat_supervisors_past_a_lost_machine_the_standby_serves_and_the_other_comes_back_to_stand_by() {
@@ -126,6 +127,14 @@ fn seat_supervisors_past_a_lost_machine_the_standby_serves_and_the_other_comes_b
     let mut earlier = two.times();
     let had = two.frames(2).len();
     two.node(1).lose();
+    let unheard = "engine 1 has not been heard for ";
+    within("the standby says so", BACK, || {
+        two.says(2, unheard).is_some()
+    });
+    let said = two.says(2, unheard).unwrap();
+    assert!(said.contains("it serves ALONE"), "{said}");
+    assert!(said.contains("the witness cannot be reached"), "{said}");
+    assert!(said.ends_with("type: serve past 1"), "{said}");
     let first = two.would(2);
     assert!(
         first.contains("the copy the standby here follows"),
@@ -146,12 +155,24 @@ fn seat_supervisors_past_a_lost_machine_the_standby_serves_and_the_other_comes_b
     });
     screen.in_order();
     assert_eq!(lacks(&two.life(2), &signed), Vec::<String>::new());
+    assert_eq!(ordered_past(&two.life(2), 1), 1);
+    let mut display = connect(&two.dir.join("d2.sock"));
+    within("NO STANDBY", Duration::from_secs(120), || {
+        says_no_standby(&mut display)
+    });
     two.witness_cut(false);
     two.started_again(1);
     earlier.extend(two.times().into_iter().filter(|frame| frame.1 == 1));
     two.start(1, false);
     assert_eq!(two.pair(), 2);
+    within("NO STANDBY is gone", BACK, || {
+        !says_no_standby(&mut display)
+    });
     screen.signs("C002");
+    within("the standby has the order from the log", BACK, || {
+        ordered_past(&two.life(1), 1) == 1
+    });
+    assert_eq!(ordered_past(&two.life(2), 1), 1);
     two.one_at_a_time(&earlier);
 }
 

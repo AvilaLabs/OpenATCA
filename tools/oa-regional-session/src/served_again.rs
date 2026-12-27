@@ -8,7 +8,9 @@ use crate::input_log_recover::{resume_from_state_when, NewLog, Resumed};
 use crate::operator::served::{next_of, Console};
 use crate::operator::ENTRY_AUDIT_FILE;
 use crate::runtime::{regional_defers_entries, RegionalRuntime};
+use crate::session_change::record_order_past;
 use crate::standby::Next;
+use crate::standby::Seat;
 use crate::ReceiptBatch;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,6 +37,8 @@ pub struct Run<'a> {
     pub resumed: &'a mut dyn FnMut(&Resumed),
     pub shown: &'a mut dyn FnMut(&RegionalRuntime, &Applied),
     pub cover: &'a dyn Fn() -> Option<Cover>,
+    /// The seat, of a session that has one.
+    pub seat: Option<&'a dyn Seat>,
 }
 
 /// Restarts the session of `again` from the newest state of its log and serves it until the feed of
@@ -98,6 +102,7 @@ pub fn serve_again(
         let (class, value) = (notice.class, notice.value);
         copy.apply_strict(&mut runtime, &LogInput::HostNotice { class, value })?;
     }
+    record_order_past(run.seat, &mut runtime, &mut copy, resumed.last_stamp);
     (run.resumed)(&resumed);
     let stopped = resumed.stopped.is_some();
     let watch = resumed.last_stamp.map_or_else(HostWatch::new, |last| {
