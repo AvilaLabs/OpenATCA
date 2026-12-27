@@ -1,0 +1,72 @@
+//! The rules a session judges its traffic under and the center whose plans are its own (OA-REG-136).
+
+use super::{flight, surveillance, RegionalRuntime};
+use crate::session_rules::{session_centre, SessionRules, NAMES_HELD, UNNAMED_CENTRE};
+
+/// The strip's words after the center of a session that holds no plan of it.
+const NO_OWN_PLAN: &str = " - CHECK THE FLIGHT FEED - REPORT TO TECHNICIAN";
+
+/// The rules the session's log named, and what of them can have mattered.
+pub(crate) fn regional_rules(runtime: &RegionalRuntime) -> SessionRules {
+    surveillance::surveillance_rules(&runtime.surveillance)
+}
+
+pub(crate) fn regional_set_rules(runtime: &mut RegionalRuntime, number: u16) {
+    surveillance::surveillance_set_rules(&mut runtime.surveillance, number);
+    if number >= NAMES_HELD {
+        // A name that is no center's was refused when the session began.
+        let _ = regional_take_centre(runtime);
+    }
+}
+
+/// Gives a runtime that was built with no center of its own that of its adaptation.
+pub(crate) fn regional_take_centre(runtime: &mut RegionalRuntime) -> Result<(), String> {
+    if runtime.centre == UNNAMED_CENTRE {
+        runtime.centre = session_centre(&runtime.model.meta)?;
+    }
+    Ok(())
+}
+
+/// The center the session has, or will have once it takes its adaptation's, as text.
+pub(crate) fn regional_centre_text(runtime: &RegionalRuntime) -> String {
+    let mut centre = runtime.centre;
+    if centre == UNNAMED_CENTRE {
+        centre = session_centre(&runtime.model.meta).unwrap_or(centre);
+    }
+    text(&centre)
+}
+
+/// Takes the center a state was written with into a runtime new for its run; false for another.
+pub(super) fn take_centre_of_state(runtime: &mut RegionalRuntime, centre: [u8; 4]) -> bool {
+    let own = centre == runtime.centre
+        || (runtime.centre == UNNAMED_CENTRE && session_centre(&runtime.model.meta) == Ok(centre));
+    if own {
+        runtime.centre = centre;
+    }
+    own
+}
+
+/// Told while plans are held and none is of the session's own center: the feed of another facility,
+/// or another facility's adaptation. Only a session that took its adaptation's center says it.
+pub(super) fn other_centre_notice(runtime: &RegionalRuntime) -> Option<String> {
+    let took = runtime.centre != UNNAMED_CENTRE
+        && session_centre(&runtime.model.meta) == Ok(runtime.centre);
+    let own =
+        |gufi| flight::flight_view_for_gufi_quiet(&runtime.flights, gufi, runtime.centre).is_some();
+    let none = took
+        && !runtime.known_flights.is_empty()
+        && !runtime
+            .known_flights
+            .iter()
+            .any(|known| own(known.key.gufi));
+    none.then(|| {
+        let centre = text(&runtime.centre);
+        format!("NO FLIGHT PLAN OF CENTER {centre}{NO_OWN_PLAN}")
+    })
+}
+
+fn text(centre: &[u8; 4]) -> String {
+    String::from_utf8_lossy(centre)
+        .trim_end_matches('\0')
+        .to_owned()
+}

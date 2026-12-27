@@ -64,24 +64,6 @@ impl ModelSource {
     }
 }
 
-fn recorded_hour_centre(artcc: &str) -> Result<[u8; 4], String> {
-    if artcc.is_empty()
-        || artcc.len() > 4
-        || !artcc.bytes().all(|byte| byte.is_ascii_alphanumeric())
-    {
-        return Err("recorded-hour model centre is missing or invalid".into());
-    }
-    let mut centre = [0u8; 4];
-    centre
-        .get_mut(..artcc.len())
-        .ok_or("recorded-hour model centre is missing or invalid")?
-        .copy_from_slice(artcc.as_bytes());
-    if !crate::input::is_valid_centre_code(&centre) {
-        return Err("recorded-hour model centre is missing or invalid".into());
-    }
-    Ok(centre)
-}
-
 pub enum MsawSource {
     Disabled,
     Synthetic,
@@ -1662,15 +1644,13 @@ fn construct_session_runtime(
         .map_or_else(oa_audit_core::genesis, |release| release.audit_checkpoint);
     let mut activation = None;
     let mut startup_processor_report = None;
-    let mut settings_centre = "ZAU1".to_owned();
     let runtime = match request.source {
         ModelSource::Snapshot(path) => {
             let model_bytes = read_guarded(path, MAX_SNAPSHOT_BYTES)?;
             let model = oa_airspace::core::snapshot::decode(&model_bytes)
                 .map_err(|e| format!("snapshot: {e:?}"))?;
             let centre = if request.options.profile == RegionalCliProfile::RecordedHourRendered {
-                settings_centre = model.meta.artcc.clone();
-                recorded_hour_centre(&settings_centre)?
+                crate::session_rules::facility_code(&model.meta.artcc)?
             } else {
                 *b"ZAU1"
             };
@@ -1744,9 +1724,7 @@ fn construct_session_runtime(
                 cfg = resolve_regional_review_view(package.model(), view)?;
             }
             let centre = if request.options.profile == RegionalCliProfile::RecordedHourRendered {
-                let facility = package.identity().facility.clone();
-                settings_centre = facility.clone();
-                recorded_hour_centre(&facility)?
+                crate::session_rules::facility_code(&package.identity().facility)?
             } else {
                 *b"ZAU1"
             };
@@ -1793,6 +1771,7 @@ fn construct_session_runtime(
     if let Some(config) = &request.options.wake {
         crate::runtime::regional_enable_wake(&mut runtime, config)?;
     }
+    let settings_centre = crate::runtime::regional_centre_text(&runtime);
     Ok(RuntimeConstruction {
         runtime,
         cfg,
@@ -2180,13 +2159,13 @@ fn build_session_settings(
     let mut settings = match options.profile {
         // Keep the historical default configuration; append the selected view metadata below.
         RegionalCliProfile::Default => format!(
-            "OA_REGIONAL_SETTINGS\t1\ncentre\tZAU1\nconfiguration\t{cfg:?}\ntracks\t{}\nframes\t512\nmax_events_per_receipt\t{}\nframe_gap_max_ns\t60000000000\n{ca_text}{final_text}trajectory_track_age_max_ms\t5000\nnormalization\tpositive-address airborne positions\nmodel\t{}\n",
+            "OA_REGIONAL_SETTINGS\t1\ncentre\t{settings_centre}\nconfiguration\t{cfg:?}\ntracks\t{}\nframes\t512\nmax_events_per_receipt\t{}\nframe_gap_max_ns\t60000000000\n{ca_text}{final_text}trajectory_track_age_max_ms\t5000\nnormalization\tpositive-address airborne positions\nmodel\t{}\n",
             profile.surveillance.max_tracks,
             budget.limit(),
             source.evidence_label()
         ),
         RegionalCliProfile::RecordedPeakRendered => format!(
-            "OA_REGIONAL_SETTINGS\t1\ncentre\tZAU1\nprofile\t{}\nconfiguration\t{cfg:?}\ntracks\t{}\nflights\t{}\nframes\t512\nsurveillance_max_frames\t{}\nmax_total_events\t{}\nmax_events_per_receipt\t{}\nmax_drain_rows\t{}\nmax_baro_evidence\t{}\nmax_open_alerts\t{}\nmax_candidate_pairs\t{}\nmax_ca_work_per_frame\t{}\nmax_flight_log_entries\t{}\nmax_presentation_updates\t{}\nrender_scope\t{}\nframe_gap_max_ns\t60000000000\n{ca_text}{final_text}trajectory_track_age_max_ms\t5000\nnormalization\tpositive-address airborne positions\nmodel\t{}\n",
+            "OA_REGIONAL_SETTINGS\t1\ncentre\t{settings_centre}\nprofile\t{}\nconfiguration\t{cfg:?}\ntracks\t{}\nflights\t{}\nframes\t512\nsurveillance_max_frames\t{}\nmax_total_events\t{}\nmax_events_per_receipt\t{}\nmax_drain_rows\t{}\nmax_baro_evidence\t{}\nmax_open_alerts\t{}\nmax_candidate_pairs\t{}\nmax_ca_work_per_frame\t{}\nmax_flight_log_entries\t{}\nmax_presentation_updates\t{}\nrender_scope\t{}\nframe_gap_max_ns\t60000000000\n{ca_text}{final_text}trajectory_track_age_max_ms\t5000\nnormalization\tpositive-address airborne positions\nmodel\t{}\n",
             regional_cli_profile_id(options.profile),
             profile.surveillance.max_tracks,
             profile.max_flights,
@@ -3844,9 +3823,9 @@ mod recorded_hour_tests {
     // Mutation killed: substituting a legacy hard-coded centre for model identity.
     // REQ: OA-REG-013
     #[test]
-    fn recorded_hour_centre_preserves_native_artcc_and_refuses_bad_metadata() {
+    fn a_facility_code_keeps_the_native_artcc_and_refuses_bad_metadata() {
         let artcc = "ZAU";
-        let centre = recorded_hour_centre(artcc).expect("native three-letter ARTCC");
+        let centre = crate::session_rules::facility_code(artcc).expect("native three-letter ARTCC");
         let prefix = centre
             .get(..artcc.len())
             .expect("validated centre prefix width");
@@ -3856,9 +3835,9 @@ mod recorded_hour_tests {
         assert_eq!(prefix, artcc.as_bytes());
         assert!(padding.iter().all(|byte| *byte == 0));
         assert!(crate::input::is_valid_centre_code(&centre));
-        assert!(recorded_hour_centre("").is_err());
-        assert!(recorded_hour_centre("ZA/U").is_err());
-        assert!(recorded_hour_centre("ABCDE").is_err());
+        assert!(crate::session_rules::facility_code("").is_err());
+        assert!(crate::session_rules::facility_code("ZA/U").is_err());
+        assert!(crate::session_rules::facility_code("ABCDE").is_err());
     }
 
     // Mutation killed: hard-coding the one-hour schedule ignores caller-selected preview windows.

@@ -43,6 +43,7 @@ mod hold_entries;
 mod host_power;
 mod key_reclaim;
 mod neighbours;
+mod rules;
 pub(crate) mod state;
 pub use state::regional_checkpoint_clone;
 pub(crate) mod package_approval;
@@ -80,6 +81,9 @@ pub(crate) use neighbours::{
 pub use neighbours::{regional_neighbours, regional_set_peer_links};
 pub use package_approval::{regional_find_package_approval, regional_issued_manifest_sha256};
 pub(crate) use presentation::{state as presentation_state, ScopeIn, StandalonePresentation};
+pub(crate) use rules::{
+    regional_centre_text, regional_rules, regional_set_rules, regional_take_centre,
+};
 use state_part::{KnownFlight, OwnershipFlight, StaleOffer};
 pub(crate) use unwaited::{
     regional_acknowledge_unrecorded, regional_append_unwaited, regional_entries_unacknowledged,
@@ -7441,15 +7445,6 @@ pub fn regional_set_separation(
 /// [`surveillance::surveillance_separation_unstated`] of the runtime.
 pub(crate) fn regional_separation_unstated(runtime: &RegionalRuntime) -> bool {
     surveillance::surveillance_separation_unstated(&runtime.surveillance)
-}
-
-/// The rules the session's log named, and what of them can have mattered.
-pub(crate) fn regional_rules(runtime: &RegionalRuntime) -> crate::session_rules::SessionRules {
-    surveillance::surveillance_rules(&runtime.surveillance)
-}
-
-pub(crate) fn regional_set_rules(runtime: &mut RegionalRuntime, number: u16) {
-    surveillance::surveillance_set_rules(&mut runtime.surveillance, number);
 }
 
 /// The conflict-alert settings of a session on a facility's issued preset; `None` without one.

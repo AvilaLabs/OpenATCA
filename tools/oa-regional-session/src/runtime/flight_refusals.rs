@@ -161,7 +161,8 @@ pub(super) fn cutoff_notice(runtime: &mut RegionalRuntime, now_ns: i64) -> Optio
     let full = runtime.known_flights.len() >= runtime.profile.max_flights
         || flight::flight_driver_len(&runtime.flights)
             >= flight::flight_driver_capacity(&runtime.flights);
-    runtime.flights_not_taken.notice(now_ns, full)
+    let not_taken = runtime.flights_not_taken.notice(now_ns, full);
+    not_taken.or_else(|| super::rules::other_centre_notice(runtime))
 }
 
 /// Whether the plan join or a full block made the frame differ from what the rules before 10 drew

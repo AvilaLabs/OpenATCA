@@ -11720,3 +11720,18 @@ changed = false
 no_action = false
 held = false
 technician = false
+
+[[message]]
+id = "MSG-907"
+text = " - CHECK THE FLIGHT FEED - REPORT TO TECHNICIAN"
+template = "NO FLIGHT PLAN OF CENTER {centre} - CHECK THE FLIGHT FEED - REPORT TO TECHNICIAN"
+condition = "a session of a facility holds flight plans and none is of its own center, which is in the text: the feed of another facility, or another facility's adaptation"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/runtime/rules.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "which feed and adaptation a position is to have is a matter of its installation, and no facility procedure for it is known to us"

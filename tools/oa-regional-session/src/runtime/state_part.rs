@@ -206,7 +206,11 @@ pub(crate) fn flight_state_decode(
     runtime: &mut RegionalRuntime,
     dec: &mut Dec<'_>,
 ) -> Result<(), CodecError> {
-    refuse_unless(dec.arr()? == runtime.centre, "centre")?;
+    let centre = dec.arr()?;
+    refuse_unless(
+        super::rules::take_centre_of_state(runtime, centre),
+        "centre",
+    )?;
     refuse_unless(dec.usize()? == runtime.profile.max_flights, "config")?;
     let banked = dec.bool()?;
     let digest: [u8; 32] = dec.arr()?;

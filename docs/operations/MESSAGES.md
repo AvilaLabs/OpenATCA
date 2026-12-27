@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-832 texts, 756 of them failures or refusals: 257 already named a next action, 439 changed to name one (279 of them say REPORT TO TECHNICIAN), 59 need none, 1 are held (their text is not changed yet, see the why of each row).
+833 texts, 757 of them failures or refusals: 257 already named a next action, 440 changed to name one (280 of them say REPORT TO TECHNICIAN), 59 need none, 1 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -841,3 +841,4 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-891 | `FLIGHT TABLE FULL OVER 1024 FLIGHTS NOT TAKEN - NO FLIGHT DATA FOR THEM - REPORT TO TECHNICIAN` | as MSG-890, with more flights refused than the engine can tell apart | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/runtime/flight_refusals.rs` |
 | MSG-905 | `TWO ENGINES SERVE - REPORT TO TECHNICIAN` | a display that hears two engines is told by both that they serve in one term; it keeps the picture of one and sends entries to neither | REPORT TO TECHNICIAN | `crates/oa-display-stream/src/choose.rs` |
 | MSG-906 | `SERVED BY ORDER {time}Z: CHECK ENTRIES MADE BEFORE IT` | a display hears an engine of a term begun by an order past the rule of two machines: entries confirmed before the order, after the time the log it went on with reached, may be missing | check the entries made before that time, then take the notice away with Escape on an empty line | `crates/oa-display-stream/src/choose.rs` |
+| MSG-907 | `NO FLIGHT PLAN OF CENTER {centre} - CHECK THE FLIGHT FEED - REPORT TO TECHNICIAN` | a session of a facility holds flight plans and none is of its own center, which is in the text: the feed of another facility, or another facility's adaptation | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/runtime/rules.rs` |

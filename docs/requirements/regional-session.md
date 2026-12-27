@@ -3500,9 +3500,27 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     change has a line of its own. A log
     that names no rules is of an earlier number than 3.
   - **A resumed session.** Its new log is judged as it is written, under the present rules, and names them.
+  - **The session's center.** A plan is a session's own only when its center is the session's. That center is the
+    facility its adaptation was compiled for, written as the flight feed writes a center: `ZJX`, and nothing after it. A
+    model compiled from no source, which is the synthetic one, has `ZAU1`. A name that is not one to four letters and
+    digits starts no live session. A log says which center its session had by its rules number with its adaptation: one
+    that names rules 10 or a later number had the adaptation's, and one that names earlier rules, or none, had `ZAU1`, so
+    its replay has `ZAU1` too (the recorded hour had its facility's before, and keeps it). The settings file of a session
+    names it.
+  - **A feed of another center.** While plans are held and none is of the session's center, the strip says `NO FLIGHT
+    PLAN OF CENTER ZJX - CHECK THE FLIGHT FEED - REPORT TO TECHNICIAN`. The synthetic model's session does not.
+  - **Limits of the center.** One plan of the session's own center, a controller's entry too, ends the notice, so a feed
+    that has lost most of its own plans is not told. The flight feed names only en route centers (SFDPS `flight@centre`):
+    a session on a terminal facility's adaptation has its own code and no plan of this feed is its own, which the notice
+    says. Recording import's `--centre` stamps the surveillance rows with what it is given; the flight rows keep the
+    feed's code. The measuring programs for a real adaptation still run under the code with a `1` after it and give it
+    to the plans they keep.
   - **Source.** Ours.
   - **Tests.** `a_replay_says_the_conflict_alert_rule_changed_only_when_it_can_have_mattered` (`operator_log_limit_tests.rs`),
     `a_log_of_rules_1_says_the_probe_rule_changed_and_what_the_evidence_leaves_out` (`operator_probe_rule_tests.rs`),
+    `a_session_of_a_facility_has_the_plans_of_its_own_center`, `a_replay_of_a_log_of_earlier_rules_keeps_the_center_zau1`,
+    `a_feed_of_another_center_alone_is_told_on_the_strip`, `a_state_gives_its_center_to_a_runtime_of_the_same_facility_only`,
+    `an_adaptation_that_names_no_facility_code_starts_no_session` (`session_centre_tests.rs`),
     `a_session_resumed_from_a_log_that_names_no_rules_names_them_in_its_own` (the same file),
     `a_replay_says_the_report_rule_changed_only_for_a_long_report_in_a_log_of_earlier_rules` (`operator_crowded_tests.rs`),
     `a_replay_says_the_sua_line_is_new_only_for_a_log_of_earlier_rules_with_such_an_alert` (`operator_probe_rule_tests.rs`),

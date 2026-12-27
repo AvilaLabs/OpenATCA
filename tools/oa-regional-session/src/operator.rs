@@ -5020,7 +5020,7 @@ fn init_runner_with_holds(
     } else {
         crate::training::SessionMode::Live
     };
-    let mut settings = format!("OA_OPERATED_SETTINGS\t1\nmode\t{}\nclock\trecorded receipt cutoffs; local input wall and monotonic time journaled\ncentre\tZAU1\nconfiguration\t{cfg:?}\ntracks\t32\nframes\t512\nmodel\t{model_label}\nnormalization\tpositive-address positions and explicit normalized state\nsha256_rounds\t{}\n", mode.word(), oa_sha256_ni::path().name());
+    let mut settings = format!("OA_OPERATED_SETTINGS\t1\nmode\t{}\nclock\trecorded receipt cutoffs; local input wall and monotonic time journaled\ncentre\t{}\nconfiguration\t{cfg:?}\ntracks\t32\nframes\t512\nmodel\t{model_label}\nnormalization\tpositive-address positions and explicit normalized state\nsha256_rounds\t{}\n", mode.word(), crate::runtime::regional_centre_text(&runtime), oa_sha256_ni::path().name());
     if loaded.training {
         // A training run says what its traffic is, so nothing that reads its files takes it for
         // a live recording (OA-TRN-010).

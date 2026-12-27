@@ -19,7 +19,7 @@
 //! | 7 | conflict alert: a pair is also lost by the minima of the place it will be at (OA-CA-070), where it was by those of where it is; and an area inhibit hides a pair with a coasting track only when it also holds the loss predicted with less of the coast allowance (OA-CA-035), where that with all of it was enough |
 //! | 8 | the strip tells of a hold with no EFC or altitude entered from 5 minutes before its fix, which it did not (OA-FLT-087) |
 //! | 9 | the strip says that the flight table is full and how many flights it did not take, which it did not (OA-REG-146) |
-//! | 10 | a report without a callsign leaves the one held, where it dropped it (OA-REG-085); a proposed plan that states a track's address and is not named neither clouds the plan flying at it nor keeps the plan with the track's code off, where it did both (OA-FLT-090); a level bust on a late altitude waits for the feed (OA-FLT-091); and a flight under way has its full block at every center, where only the center `ZAU` gave one (OA-DSP-116) |
+//! | 10 | a report without a callsign leaves the one held, where it dropped it (OA-REG-085); a proposed plan that states a track's address and is not named neither clouds the plan flying at it nor keeps the plan with the track's code off, where it did both (OA-FLT-090); a level bust on a late altitude waits for the feed (OA-FLT-091); and a flight under way has its full block at every center, where only the center `ZAU` gave one (OA-DSP-116); and a session's center is its adaptation's, where it was `ZAU1` (OA-REG-136), which a replay of an earlier log keeps |
 //!
 //! The coast rule was in the program before its number: a log that names 4 to 6 can be of a run that had
 //! it, and its replay then says a change that is none.
@@ -55,8 +55,38 @@ pub(crate) const NOT_TAKEN_TOLD: u16 = HOLD_NEAR_FIX + 1;
 /// The one center whose flights the rules before 10 gave a full block.
 pub(crate) const FULL_BLOCK_CENTRE_BEFORE_10: [u8; 4] = *b"ZAU\0";
 
-/// The first rules that hold a callsign over reports without one and take the plan by address first.
+/// The first rules that hold a callsign over reports without one and take the plan by address first,
+/// and under which a session's center is its adaptation's.
 pub(crate) const NAMES_HELD: u16 = NOT_TAKEN_TOLD + 1;
+
+/// The center a runtime is built with: that of a session on the synthetic model, and of any session
+/// under rules before 10.
+pub(crate) const UNNAMED_CENTRE: [u8; 4] = *b"ZAU1";
+
+/// A facility's name as the flight feed writes a center: its letters, then zeros.
+pub(crate) fn facility_code(name: &str) -> Result<[u8; 4], String> {
+    let refused = || format!("the adaptation names no facility code: {name:?}");
+    if name.len() > 4 {
+        return Err(refused());
+    }
+    let mut code = [0u8; 4];
+    code.iter_mut()
+        .zip(name.bytes())
+        .for_each(|(to, from)| *to = from);
+    if !crate::input::is_valid_centre_code(&code) || name.contains('\0') {
+        return Err(refused());
+    }
+    Ok(code)
+}
+
+/// The center whose plans are a session's own: the facility its adaptation was compiled for. A model
+/// compiled from no source is the synthetic one and keeps [`UNNAMED_CENTRE`].
+pub(crate) fn session_centre(meta: &oa_airspace::model::Meta) -> Result<[u8; 4], String> {
+    if meta.nasr_sha256 == [0; 32] && meta.cifp_sha256 == [0; 32] {
+        return Ok(UNNAMED_CENTRE);
+    }
+    facility_code(&meta.artcc)
+}
 
 /// What a session knows of its rules: the number its log named, and what it has had that earlier rules
 /// judged otherwise.
@@ -103,7 +133,8 @@ pub(crate) fn name_in_log(runtime: &mut RegionalRuntime, log: &mut FileLog) -> R
         .map(|_| ())
 }
 
-/// Sets the 3 NM settings before the first cutoff, through the log when there is one: the host's,
+/// What a live session does before its first cutoff: it takes its adaptation's center, and sets the
+/// 3 NM settings, through the log when there is one: the host's,
 /// or the default under a minimum below 5 NM, so that every log written under such a minimum
 /// states them and a replay can tell a log from before the rule (OA-CA-070).
 pub(crate) fn set_session_separation(
@@ -111,6 +142,7 @@ pub(crate) fn set_session_separation(
     log: Option<&mut FileLog>,
     given: Option<crate::separation_mode::SeparationSettings>,
 ) -> Result<(), String> {
+    crate::runtime::regional_take_centre(runtime)?;
     let Some(settings) = given
         .or_else(|| crate::runtime::regional_separation_unstated(runtime).then(Default::default))
     else {
@@ -291,3 +323,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "session_centre_tests.rs"]
+mod centre_tests;

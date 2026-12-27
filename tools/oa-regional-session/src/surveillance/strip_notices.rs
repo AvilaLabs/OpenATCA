@@ -20,8 +20,8 @@ pub(crate) fn surveillance_has_strip_notices(s: &Surveillance) -> bool {
 }
 
 /// The track-loss notices the engine raises, each as the strip draws it, with the subject that
-/// names it: 1 the inputs set aside, 2 the tracks not shown, 3 the alert tracks lost, 4 the flights
-/// not taken. The count of data blocks a display could not place or shortened is the display's own
+/// names it: 1 the inputs set aside, 2 the tracks not shown, 3 the alert tracks lost, 4 the flight
+/// data (flights not taken, or none of the session's center). The count of data blocks a display could not place or shortened is the display's own
 /// and is not among them.
 pub(crate) fn surveillance_strip_notices(s: &Surveillance) -> Vec<(u8, String)> {
     let mut loss = Vec::with_capacity(4);
