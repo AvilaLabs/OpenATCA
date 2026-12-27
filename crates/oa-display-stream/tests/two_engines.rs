@@ -340,6 +340,8 @@ fn the_highest_term_is_kept_when_both_go_and_the_older_comes_back_first() {
     std::thread::sleep(Duration::from_millis(1_100));
     a.publish(b"a1");
     assert_eq!(display.next(), frame(b"a1"));
+    // The entry made at it has gone: one that finds no engine would be told to the display.
+    assert_eq!(said(&a, 2), answered(b"a1"));
     drop((a, b));
 
     let b = engine(&b_path, 1, true);
