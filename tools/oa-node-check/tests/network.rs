@@ -231,7 +231,7 @@ fn a_node_that_missed_an_input_is_a_data_path_fault_fetches_it_and_replays_to_ag
         // A false copy is refused whole: a swapped input, a missing one, an extra one.
         let try_with = |fetched: &[LogInput]| {
             rebuild_missing(
-                duplicate(&snapshot),
+                *duplicate(&snapshot),
                 &last_agreed_checkpoint,
                 &agreed,
                 fetched,
@@ -284,12 +284,41 @@ fn a_node_that_missed_an_input_is_a_data_path_fault_fetches_it_and_replays_to_ag
     assert_eq!(repaired.unwrap().size(), a.size());
 }
 
-fn duplicate(s: &Snapshot) -> Snapshot {
-    Snapshot {
+// A snapshot holds a whole engine, as a node does: these keep it boxed and out of the test's frame.
+
+#[inline(never)]
+fn duplicate(s: &Snapshot) -> Box<Snapshot> {
+    Box::new(Snapshot {
         claim: s.claim,
         leaves: s.leaves.clone(),
         runtime: oa_regional_session::runtime::regional_checkpoint_clone(&s.runtime).unwrap(),
-    }
+    })
+}
+
+#[inline(never)]
+fn taken(node: &mut Node, window: u64) -> Box<Snapshot> {
+    Box::new(node.take_snapshot(window).unwrap())
+}
+
+#[inline(never)]
+fn started(
+    snapshot: Box<Snapshot>,
+    agreed: &CheckpointBody,
+    name: &str,
+    side_name: &str,
+) -> Result<Box<Node>, CatchUpError> {
+    let config = config(name, false);
+    Node::from_snapshot(*snapshot, agreed, &config, side(side_name)).map(Box::new)
+}
+
+/// The claim and record of `claim` with the engine of `engine`.
+#[inline(never)]
+fn forged(claim: &Snapshot, engine: Box<Snapshot>) -> Box<Snapshot> {
+    Box::new(Snapshot {
+        claim: claim.claim,
+        leaves: claim.leaves.clone(),
+        runtime: engine.runtime,
+    })
 }
 
 // REQ: OA-NOD-011
@@ -298,8 +327,8 @@ fn a_third_node_starts_from_a_snapshot_reaches_the_same_checkpoints_and_is_trust
 {
     let closing = 10;
     let (mut a, mut c) = (node("a", true), node("c", false));
-    let mut rebuilt: Option<Node> = None;
-    let mut liar: Option<Node> = None;
+    let mut rebuilt: Option<Box<Node>> = None;
+    let mut liar: Option<Box<Node>> = None;
     let mut shadow = Shadow::new(SHADOW_MATCHES);
     let mut liar_shadow = Shadow::new(SHADOW_MATCHES);
     let (mut closed, mut matched_windows, mut trusted_at, mut liar_windows) = (0, 0, None, 0);
@@ -345,17 +374,14 @@ fn a_third_node_starts_from_a_snapshot_reaches_the_same_checkpoints_and_is_trust
             panic!("two peers agree");
         };
         let agreed = agreed[at].clone();
-        let snapshot = a.take_snapshot(agreed.window.number).unwrap();
-        let earlier = a.take_snapshot(agreed.window.number - 1).unwrap();
-        let cfg = config("d", false);
+        let snapshot = taken(&mut a, agreed.window.number);
+        let earlier = taken(&mut a, agreed.window.number - 1);
 
         // Refused: a position or a hash that is not the agreed checkpoint's.
         let refuse = |edit: &dyn Fn(&mut Snapshot)| {
             let mut s = duplicate(&snapshot);
             edit(&mut s);
-            Node::from_snapshot(s, &agreed, &cfg, side("refused"))
-                .err()
-                .unwrap()
+            started(s, &agreed, "d", "refused").err().unwrap()
         };
         assert_eq!(
             refuse(&|s| s.claim.picture[0] ^= 1),
@@ -377,7 +403,7 @@ fn a_third_node_starts_from_a_snapshot_reaches_the_same_checkpoints_and_is_trust
         assert_eq!(refuse(&|s| s.leaves[3][0] ^= 1), CatchUpError::Leaves);
 
         // Accepted: the third node starts at the agreed position.
-        let d = Node::from_snapshot(duplicate(&snapshot), &agreed, &cfg, side("d")).unwrap();
+        let d = started(duplicate(&snapshot), &agreed, "d", "d").unwrap();
         assert_eq!(d.size(), agreed.size);
         assert_eq!(d.picture(), agreed.state);
         rebuilt = Some(d);
@@ -392,13 +418,7 @@ fn a_third_node_starts_from_a_snapshot_reaches_the_same_checkpoints_and_is_trust
             .is_none());
         // A donor that sends the right hashes with the engine of an earlier window passes the
         // hash check, because the engine has no hash of its own, and is found by replay.
-        let forged = Snapshot {
-            claim: snapshot.claim,
-            leaves: snapshot.leaves.clone(),
-            runtime: earlier.runtime,
-        };
-        let mut false_node =
-            Node::from_snapshot(forged, &agreed, &config("e", false), side("e")).unwrap();
+        let mut false_node = started(forged(&snapshot, earlier), &agreed, "e", "e").unwrap();
         false_node.consume(input).unwrap();
         liar = Some(false_node);
     }

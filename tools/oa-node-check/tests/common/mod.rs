@@ -99,15 +99,21 @@ pub fn config(name: &str, keep_snapshots: bool) -> NodeConfig {
 }
 
 /// A node on a fresh engine. Each node keeps its own audit directory, as a replay does.
-pub fn node(name: &str, keep_snapshots: bool) -> Node {
+///
+/// A node holds its engine by value, tens of kilobytes of it, and a test holds several: they are
+/// boxed, and each is made in a frame of its own, or a test outgrows its thread's stack.
+#[inline(never)]
+pub fn node(name: &str, keep_snapshots: bool) -> Box<Node> {
     let dir = scratch().join(name);
     std::fs::create_dir_all(&dir).unwrap();
-    Node::new(
-        &config(name, keep_snapshots),
-        runtime(),
-        InputSide::in_dir(&dir),
+    Box::new(
+        Node::new(
+            &config(name, keep_snapshots),
+            runtime(),
+            InputSide::in_dir(&dir),
+        )
+        .unwrap(),
     )
-    .unwrap()
 }
 
 pub fn side(name: &str) -> InputSide {
@@ -117,7 +123,8 @@ pub fn side(name: &str) -> InputSide {
 }
 
 /// A node with the comparison lane, on fresh engines.
-pub fn lane_node(name: &str) -> Node {
+#[inline(never)]
+pub fn lane_node(name: &str) -> Box<Node> {
     let dir = scratch().join(format!("{name}-lane"));
     std::fs::create_dir_all(&dir).unwrap();
     let lane = oa_node_check::Lane::new(
@@ -127,5 +134,5 @@ pub fn lane_node(name: &str) -> Node {
         1 << 20,
     )
     .unwrap();
-    node(name, false).with_lane(lane)
+    Box::new(node(name, false).with_lane(lane))
 }

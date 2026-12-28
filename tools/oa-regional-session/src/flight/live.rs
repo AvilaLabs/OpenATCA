@@ -1,14 +1,20 @@
 //! The facility's live plans as the join reads them. Core: no allocation past the reserved room.
 
-use super::{plan_view_live, FlightDriver, ICAO_ADDRESS_MAX};
+use super::{memory, plan_view_live, FlightDriver, ICAO_ADDRESS_MAX};
 use crate::plan_join::{underway, LivePlan};
 use oa_flight::flights_claiming_address;
 
 /// Fills `out`, emptied first, with the plans the facility (the plan views of `centre`) holds live,
 /// in table order: each one's place, its ICAO address (0 when none or anonymous) and its assigned
-/// beacon code (0 when none). One walk of the table; nothing is counted. `out` is the caller's
+/// beacon code (0 when none), the code before it while that still counts at `now_ms`, and its
+/// callsign. One walk of the table; nothing is counted. `out` is the caller's
 /// reserved buffer (OA-FLT-083).
-pub(crate) fn live_plans_into(driver: &FlightDriver, centre: [u8; 4], out: &mut Vec<LivePlan>) {
+pub(crate) fn live_plans_into(
+    driver: &FlightDriver,
+    centre: [u8; 4],
+    now_ms: i64,
+    out: &mut Vec<LivePlan>,
+) {
     out.clear();
     for (slot, flight) in driver.table.flights.iter().enumerate() {
         if flight.key.kind == oa_flight::KEY_FREE || !plan_view_live(flight, &centre) {
@@ -25,6 +31,8 @@ pub(crate) fn live_plans_into(driver: &FlightDriver, centre: [u8; 4], out: &mut 
                 0
             },
             code: flight.beacon,
+            code_before: memory::code_before(driver, flight.key.gufi, now_ms),
+            callsign: flight.callsign,
             underway: underway(flight, &centre),
             silence: driver.silence(flight, centre),
         });

@@ -99,6 +99,7 @@ fn track(key: u32, code: u16) -> TrackCode {
         key,
         code,
         state: CodeState::Current,
+        callsign: [0; 8],
     }
 }
 
@@ -107,6 +108,7 @@ fn silent(key: u32) -> TrackCode {
         key,
         code: 0,
         state: CodeState::None,
+        callsign: [0; 8],
     }
 }
 
@@ -230,6 +232,7 @@ fn a_track_that_still_holds_the_code_stale_makes_it_ambiguous() {
         key,
         code: CODE,
         state: CodeState::Stale,
+        callsign: [0; 8],
     };
     let mut plans = Plans::new();
     plans.plan(1, None, Some(CODE));
@@ -249,6 +252,7 @@ fn a_track_that_still_holds_the_code_stale_makes_it_ambiguous() {
         key: A,
         code: CODE,
         state: CodeState::Conflict,
+        callsign: [0; 8],
     };
     let f = frame(&mut j, &plans, &[odds, track(B, CODE)], None);
     assert_eq!((f.ambiguous_codes, f.by_code), (0, 1));
@@ -371,6 +375,7 @@ fn a_stale_code_ends_the_join() {
         key: B,
         code: CODE,
         state: CodeState::Stale,
+        callsign: [0; 8],
     };
     let f = frame(&mut j, &plans, &[stale], None);
     assert_eq!((f.by_code, f.ended_stale, f.ended_code_changed), (0, 1, 0));
@@ -385,6 +390,7 @@ fn a_stale_code_ends_the_join() {
         key: B,
         code: CODE,
         state: CodeState::Conflict,
+        callsign: [0; 8],
     };
     let f = frame(&mut j, &plans, &[odds], None);
     assert_eq!((f.by_code, f.ended_code_changed), (0, 1));
@@ -743,4 +749,81 @@ fn quiet_plans_with_none_heard_since_and_plans_of_earlier_rules_all_count() {
     frame(&mut join, &plans, &[silent(A)], None);
     assert_eq!(join.row(A).expect("a row").by_address, NO_SLOT);
     assert_eq!(claimants_of_a(&mut plans), 2);
+}
+
+fn said(key: u32, code: u16, callsign: &[u8; 8]) -> TrackCode {
+    TrackCode {
+        callsign: *callsign,
+        ..track(key, code)
+    }
+}
+
+/// Plan 1: the flight `ABC042` at address A with the code [`CODE`].
+fn named_plan() -> Plans {
+    let mut plans = Plans::new();
+    plans.plan(1, Some(A), Some(CODE));
+    plans.apply(
+        1,
+        0,
+        FlightOperation::SetIdentity {
+            callsign: *b"ABC042\0\0",
+            departure: *b"KORD\0\0\0\0\0\0\0\0",
+            arrival: *b"KMDW\0\0\0\0\0\0\0\0",
+        },
+    );
+    plans
+}
+
+// Derivation: the track at the plan's address says another flight's name and another discrete code,
+// and the track at B reports the plan's code. The address does not join and B joins by code, as for
+// a plan with no address. With either the plan's name (its number with or without leading zeros, or
+// with a priority letter before it), another name of the same number, the plan's code, a code
+// that is not discrete, or no name, the address joins as before.
+// REQ: OA-FLT-095
+#[test]
+fn an_address_whose_track_says_another_name_and_another_code_does_not_join() {
+    let plans = named_plan();
+    let mut j = join();
+    let other = said(A, 0o2222, b"XYZ355\0\0");
+    let f = frame(&mut j, &plans, &[other, track(B, CODE)], None);
+    assert_eq!((f.by_address, f.by_code, f.conflicts), (0, 1, 0));
+    assert_eq!(j.plan_of(B), Some(plans.slot_of(1)));
+    assert!(!j.joined(A));
+    assert!(j.address_refused(A));
+    assert!(j.differs_before_17());
+    let mut claimed = Vec::new();
+    j.claimed_addresses(&plans.d, &mut claimed);
+    assert_eq!(claimed, []);
+    for kept in [
+        said(A, 0o2222, b"ABC042\0\0"),
+        said(A, 0o2222, b"ABC42\0\0\0"),
+        said(A, 0o2222, b"LABC42\0\0"),
+        said(A, 0o2222, b"TABC042\0"),
+        said(A, 0o2222, b"XY42\0\0\0\0"),
+        said(A, CODE, b"XYZ355\0\0"),
+        said(A, 0o1200, b"XYZ355\0\0"),
+        track(A, 0o2222),
+    ] {
+        let mut j = join();
+        frame(&mut j, &plans, &[kept], None);
+        assert_eq!(j.plan_of(A), Some(plans.slot_of(1)), "{kept:?}");
+        assert!(!j.address_refused(A) && !j.differs_before_17());
+    }
+}
+
+// Derivation: the plan's code changes from 4123 to 5201 and the track at A still reports 4123 under
+// another name. For 60 s the old code counts as the plan's; after that the address does not join.
+// REQ: OA-FLT-095
+#[test]
+fn the_code_a_plan_had_counts_for_a_minute_after_it_changes() {
+    let mut plans = named_plan();
+    plans.apply(1, 0, FlightOperation::SetBeacon { code: 0o5201 });
+    let changed_ms = plans.ms;
+    let old = said(A, CODE, b"XYZ355\0\0");
+    for (now_ms, joined) in [(changed_ms + 59_999, true), (changed_ms + 60_000, false)] {
+        let mut j = join();
+        j.tracks_at(now_ms * 1_000_000).push(old);
+        j.compute(&plans.d, CENTRE, None);
+        assert_eq!(j.joined(A), joined, "at {now_ms}");
+    }
 }

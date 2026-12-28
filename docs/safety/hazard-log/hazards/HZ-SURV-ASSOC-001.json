@@ -87,7 +87,9 @@
     "OA-DSP-201",
     "OA-TRK-491",
     "OA-FLT-090",
-    "OA-FLT-092"
+    "OA-FLT-092",
+    "OA-FLT-093",
+    "OA-FLT-095"
   ],
   "source_refs": [
     {
@@ -109,9 +111,33 @@
     {
       "document": "docs/requirements/flight-data.md",
       "locator": "OA-FLT-092"
+    },
+    {
+      "document": "docs/requirements/flight-data.md",
+      "locator": "OA-FLT-093"
     }
   ],
   "verification_refs": [
+    {
+      "requirement_id": "OA-FLT-093",
+      "file": "tools/oa-regional-session/src/code_confirm_session_tests.rs",
+      "test_name": "a_track_that_says_another_callsign_is_not_confirmed_by_its_code"
+    },
+    {
+      "requirement_id": "OA-FLT-093",
+      "file": "tools/oa-regional-session/src/code_confirm_session_tests.rs",
+      "test_name": "a_track_that_has_said_no_callsign_is_confirmed_only_after_30_s_without_one"
+    },
+    {
+      "requirement_id": "OA-FLT-093",
+      "file": "tools/oa-regional-session/src/callsign.rs",
+      "test_name": "another_flight_s_callsign_is_told_from_the_same_flight_in_another_form"
+    },
+    {
+      "requirement_id": "OA-FLT-093",
+      "file": "tools/oa-regional-session/src/callsign.rs",
+      "test_name": "one_flight_number_of_two_digits_or_more_is_not_another_flight"
+    },
     {
       "requirement_id": "OA-FLT-092",
       "file": "tools/oa-regional-session/src/flight/silent_tests.rs",
@@ -986,6 +1012,36 @@
       "requirement_id": "OA-TRK-491",
       "file": "crates/oa-track/src/shell/fusion/time_align_tests.rs",
       "test_name": "with_adsb_each_radar_is_found_against_true_time_and_kept_when_adsb_stops"
+    },
+    {
+      "requirement_id": "OA-FLT-095",
+      "file": "tools/oa-regional-session/src/plan_join_tests.rs",
+      "test_name": "an_address_whose_track_says_another_name_and_another_code_does_not_join"
+    },
+    {
+      "requirement_id": "OA-FLT-095",
+      "file": "tools/oa-regional-session/src/plan_join_tests.rs",
+      "test_name": "the_code_a_plan_had_counts_for_a_minute_after_it_changes"
+    },
+    {
+      "requirement_id": "OA-FLT-095",
+      "file": "tools/oa-regional-session/src/callsign.rs",
+      "test_name": "another_flight_s_callsign_is_told_from_the_same_flight_in_another_form"
+    },
+    {
+      "requirement_id": "OA-FLT-095",
+      "file": "tools/oa-regional-session/src/callsign.rs",
+      "test_name": "one_flight_number_of_two_digits_or_more_is_not_another_flight"
+    },
+    {
+      "requirement_id": "OA-FLT-095",
+      "file": "tools/oa-regional-session/src/callsign.rs",
+      "test_name": "only_a_name_said_shows_a_track_is_the_plans_flight"
+    },
+    {
+      "requirement_id": "OA-FLT-095",
+      "file": "tools/oa-regional-session/src/runtime/transaction_tests/refused_address_tests.rs",
+      "test_name": "a_plan_refused_at_its_address_is_off_the_track_until_the_name_agrees_again"
     }
   ],
   "proof_refs": [

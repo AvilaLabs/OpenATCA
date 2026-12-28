@@ -72,6 +72,7 @@ use strip_notices::strip_notice_parts;
 pub(crate) use strip_notices::{
     set_flight_table_notice, surveillance_has_strip_notices, surveillance_strip_notices,
 };
+mod track_codes;
 pub(crate) mod tracks;
 use crate::session::is_phase_candidate;
 use fused_notes::note_fused_frame;
@@ -87,6 +88,7 @@ use ground_records::{ground_resolution, GroundEvidence};
 pub(crate) use ground_records::{
     phase_candidate_status, phase_stage, record_non_applicable_phase_count, PhaseCandidateStatus,
 };
+pub(crate) use track_codes::surveillance_track_codes;
 use tracks::Tracks;
 #[cfg(feature = "measure")]
 pub mod rate_rows;
@@ -2711,42 +2713,6 @@ impl Surveillance {
     /// The tracker the session's tracks live in: the fusion's with radar fusion, else its own.
     pub(crate) fn trk(&self) -> &Tracker {
         self.tracks.tracker()
-    }
-}
-
-/// Fills `out`, emptied first, with the code each confirmed track holds at the frame at `now_ns`
-/// (OA-FLT-083): the code and whether it was given within [`crate::plan_join::CODE_AGE_NS`] of the
-/// frame, is older, is held as not known (two sources at odds) or is none. In the tracker's order;
-/// nothing is read from a plan.
-pub(crate) fn surveillance_track_codes(
-    s: &Surveillance,
-    now_ns: i64,
-    out: &mut Vec<crate::plan_join::TrackCode>,
-) {
-    use crate::plan_join::{CodeState, TrackCode, CODE_AGE_NS};
-    out.clear();
-    let tracker = s.trk();
-    for (key, _) in tracker_live_iter(tracker) {
-        // An aircraft the controller dropped, or an area file leaves untagged, is joined to no
-        // plan by the automatic joins; it is a track all the same (OA-TRK-455).
-        if s.control.unassociated(key) {
-            continue;
-        }
-        let Some((code, conflict, at)) = oa_track_core::tracker_held_ident(tracker, key) else {
-            continue;
-        };
-        let (code, state) = if code == NO_IDENT || code > oa_flight::CODE_MAX {
-            (0, CodeState::None)
-        } else if conflict != 0 {
-            (code, CodeState::Conflict)
-        } else if at != oa_track_core::NO_IDENT_NS
-            && (0..=CODE_AGE_NS).contains(&now_ns.saturating_sub(at))
-        {
-            (code, CodeState::Current)
-        } else {
-            (code, CodeState::Stale)
-        };
-        out.push(TrackCode { key, code, state });
     }
 }
 

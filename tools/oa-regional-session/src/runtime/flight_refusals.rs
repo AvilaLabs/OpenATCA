@@ -180,6 +180,12 @@ pub(crate) fn regional_join_differs_before_10(runtime: &RegionalRuntime) -> bool
     buffers.is_some_and(|buffers| buffers.join.differs_before_10())
 }
 
+/// Whether a code join was not confirmed for the callsign its track says (OA-FLT-093).
+pub(crate) fn regional_code_name_vetoed(runtime: &RegionalRuntime) -> bool {
+    let buffers = runtime.frame_buffers.as_ref();
+    buffers.is_some_and(|buffers| buffers.join.name_vetoed())
+}
+
 /// Whether the session has shown the notice.
 pub(crate) fn regional_flights_not_taken_told(runtime: &RegionalRuntime) -> bool {
     runtime.flights_not_taken.told

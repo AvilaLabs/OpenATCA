@@ -739,8 +739,10 @@ wording therefore stay ours, and a source found in one of those documents replac
 - **OA-FLT-084** A flight plan joined to a track by its assigned beacon code (OA-FLT-083) is CONFIRMED only where the
   track is where the plan expects it (row w2-75). A confirmed join makes the plan the track's drawn plan and lets the
   route and level conformance and the conflict probe judge it, as an address join does; an unconfirmed join keeps the
-  effect of OA-FLT-083 only (conflict alert eligibility, `plan_joined`). The check is made again at each cutoff from what the
-  flight table, the route store, the adaptation and the track hold then, and holds no state that decides it, so the same
+  effect of OA-FLT-083 only (conflict alert eligibility, `plan_joined`). The callsign the track says can also keep a
+  join from being confirmed (OA-FLT-093). The check is made again at each cutoff from what the
+  flight table, the route store, the adaptation and the track hold then, and holds no state that decides it but how long
+  a track has said no callsign (OA-FLT-093), so the same
   input log gives the same confirmations; a confirmed join that no longer fits is unconfirmed at that cutoff and
   counted. An address join is not touched: a track the flight table names by address is drawn and judged as it was, and the
   check is made on its code join (if any) for the count only.
@@ -773,12 +775,12 @@ wording therefore stay ours, and a source found in one of those documents replac
     track climbing out or descending in is inside it. Both were chosen before the first measurement and are the values the
     measurement below was made with; neither was changed after seeing it. The level tolerance is the repository's own from
     Doc 4444, and `MOVING_FPM` is ours.
-  - **What a confirmed join changes** (`runtime.rs`, `check_code_join`). Where the address names no plan for the track (no
+  - **What a confirmed join changes** (`runtime/code_join.rs`, `check_code_join`). Where the address names no plan for the track (no
     flight claims it, or several do), a confirmed code join gives the plan's view as the track's corroborated flight view,
     which the data block, the level bust and route conformance, the conflict probe and the controller views read, with the
     same freshness an address join needs (the plan's flight data received within the tracker's drop time, and no stamp after
-    the cutoff). It does not need the plan's address to equal the track's or the callsigns to agree: the position is the
-    evidence. The association tally's gates still count addresses only. Where one plan states the track's address, the
+    the cutoff). It does not need the plan's address to equal the track's, or a callsign of the track: the position is the
+    evidence, and a callsign that is another flight's keeps the join unconfirmed (OA-FLT-093). The association tally's gates still count addresses only. Where one plan states the track's address, the
     address path is used whatever the check finds.
   - **A route needs no address** (the store keys a route by the plan, row w2-75). The route store keyed a route by the
     flight's full key, which needed an address in 1 to 0x00ffffff (row w2-51 in regional-session.md), so a plan that stated
@@ -973,6 +975,31 @@ wording therefore stay ours, and a source found in one of those documents replac
     of what was held of it. For 10 minutes
     after, the strip counts it as a flight not taken; it does not name it.
   - **Tests.** `flight/silent_tests.rs`, `plan_join_tests.rs`, `runtime/silent_plans_tests.rs`.
+- **OA-FLT-093** A code join is not confirmed where the track says another flight's callsign (row w5-03). Ours.
+  - **Why.** A beacon code is held by one plan at a time only as far as the plans in the table say: a plan quiet for
+    hours kept a code that two other aircraft then squawked, and their place confirmed it. An aircraft says its
+    flight's callsign itself.
+  - **The rule.** Where the check of OA-FLT-084 would confirm a code join and the callsign the track holds (OA-REG-085)
+    is not the plan's, the join is unconfirmed (`another name`): as for a place that does not fit, no plan is drawn or
+    judged from it, and it keeps the effect of OA-FLT-083 only. The check is made at each cutoff.
+  - **No name yet.** A track that holds no callsign is not confirmed (`no name yet`) until it has held none for 30 s
+    (`NAME_WAIT_NS`); from then on it is an aircraft that says none, and the place decides. The 30 s begin when the
+    tracker first shows the track, and again when a name it held is taken from it (a move not yet confirmed, a restarted
+    filter, two names in turn). They are kept in the session state. The 30 s are ours.
+  - **The same flight.** One rule (`callsign.rs`), read also by OA-FLT-095 and by the name check of a flight's block:
+    blanks, letter case, zeros that pad the flight number and a priority prefix, `L` or `T`, before a callsign of
+    three characters or more on one side only make no other flight. A plan with no callsign contradicts nothing.
+  - **The same number.** A code or an address is refused only where the two names are also not of the same number: all
+    the digits of a name in order, without the zeros in front. Two names whose numbers are equal and have two digits or
+    more are not taken for two flights. An operator may file its three-letter designator and say its two-letter one, or
+    file its own and say the registration, with the flight's number in both, and the right aircraft was refused. Given
+    up: two operators' flights of one number, on one code, in one place, are not told apart. A flight's block still asks
+    for the same name.
+  - **Rules.** Session rules 16 (OA-REG-136). A log of earlier rules is replayed with the rule, and says so where it
+    kept a join from being confirmed.
+  - **Limits.** A wrong aircraft that says no callsign for 30 s, or one set to the plan's, is not told apart. The
+    right one is drawn 30 s later where it has not said its name.
+  - **Tests.** `callsign.rs`, `code_confirm_session_tests.rs`.
 - **OA-FLT-094** The positions of a session with a sector config are the config's, and a position may act on a flight
   when it holds the sector that owns it (`oa-regional-session`, `positions.rs`, `commands/authority.rs`). Without
   `--sector-config` the positions are the two fixed ones and nothing changes.
@@ -999,3 +1026,26 @@ wording therefore stay ours, and a source found in one of those documents replac
     does not draw it. Without a sign-in registry a position is the number typed. The feed's next statement of a controlling unit
     replaces what an entry made of it. The pilots' positions of a training scenario are 1 and 2.
   - **Tests.** `tests/real_positions.rs`, `runtime/plan_state_tests.rs`.
+- **OA-FLT-095** A plan's address does not join a track that the session's own evidence shows to be another flight's
+  aircraft (row w5-03, `plan_join.rs`): the track says a callsign that is not the plan's **and** reports a discrete code
+  that is not the plan's. Both are needed: a pilot may set a wrong name or set a new code late. The plan then joins as a
+  plan that states no address does (OA-FLT-083): by its code, and the track at the address has no plan by it.
+  - **Same flight.** As in OA-FLT-093, the same number too: an operator may say another designator or the registration,
+    and two operators' flights of one number on one code are then not told apart. A track that says no name is no other
+    flight's. A flight's block is drawn only where the track says the plan's name (the first part of that rule, not the
+    number); a name not said shows nothing there.
+  - **Entries.** The track has no flight to select, so an entry on it is refused and changes nothing.
+  - **The plan's code.** A plan with no assigned code is never refused. The code the assignment replaced still counts as
+    the plan's for 60 s. A track's code counts whether given now or longer ago; two sources at odds give none.
+  - **Each frame.** It is judged at every cutoff and holds nothing: the address joins again when either stops.
+  - **Limits.** Only one earlier code is kept. Where two plans state the address and one is refused, the track keeps the other's claim. ERAM's own ADS-B address is
+    not read. Named in the log as session rules 17: a replay of an earlier log joins no such address and says so.
+  - **Tests.** `plan_join_tests.rs`, `runtime/transaction_tests/refused_address_tests.rs`.
+- **OA-FLT-096** A track message of the flight feed (source `TH`) with a known controlling unit and no plan status starts
+  an active flight when the table holds none of its GUFI (row w5-03): the centre works it, and the message that stated
+  its status was not received (`oa-flight-sfdps/src/feed.rs`, `flight/memory.rs`). A flight that ended in the session
+  (completed, cancelled or dropped, held at the time or not) is never started this way. For a flight held, such a message
+  says only that the source still reports it.
+  - **Limits.** The session keeps 65,536 ended flights; with the list full none is started. A message with a status that
+    cannot be read starts none. The flight has no plan identifier until a status states one.
+  - **Tests.** `flight/memory.rs`, `oa-regional-input` `recordings.rs`.

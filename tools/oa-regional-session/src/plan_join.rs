@@ -69,16 +69,18 @@ pub enum CodeState {
     Conflict,
 }
 
-/// One live track and the Mode 3/A code it holds. 8 bytes.
+/// One live track, the Mode 3/A code it holds and the callsign it says. 16 bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TrackCode {
     pub key: u32,
     /// The held code as a number (octal 1200 is 0o1200); 0 with [`CodeState::None`].
     pub code: u16,
     pub state: CodeState,
+    /// All zero for none.
+    pub callsign: [u8; 8],
 }
 
-/// One live plan of the facility. 12 bytes.
+/// One live plan of the facility. 24 bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LivePlan {
     /// The plan's place in the flight table.
@@ -87,6 +89,9 @@ pub struct LivePlan {
     pub address: u32,
     /// The assigned beacon code; 0 when none.
     pub code: u16,
+    /// The code it replaced, while that still counts (OA-FLT-095); else 0.
+    pub code_before: u16,
+    pub callsign: [u8; 8],
     /// Active or departed in the facility; a plan not under way is proposed.
     pub underway: bool,
     /// Whether it was heard within [`PLAN_QUIET_MS`], or counts all the same (OA-FLT-092).
@@ -133,6 +138,18 @@ fn address_plan(plans: &[LivePlan], track: &TrackCode) -> u32 {
         }
         _ => NO_SLOT,
     }
+}
+
+/// Whether the track at the plan's address is another flight's aircraft (OA-FLT-095): it says
+/// another flight's callsign and reports a discrete code the plan has not lately had. One alone is
+/// not enough: a name is set wrong and a code set late.
+fn another_flight(track: &TrackCode, plan: &LivePlan) -> bool {
+    plan.code != 0
+        && matches!(track.state, CodeState::Current | CodeState::Stale)
+        && oa_flight::code_is_discrete(track.code)
+        && track.code != plan.code
+        && track.code != plan.code_before
+        && crate::callsign::other_flight(&plan.callsign, &track.callsign)
 }
 
 /// Whether the facility holds the flight under way: its plan view is active or departed.
@@ -297,6 +314,8 @@ pub struct PlanJoin {
     /// A held code, the track's key and whether the report is current; sorted.
     track_codes: Vec<(u16, u32, bool)>,
     rows: Vec<TrackJoin>,
+    /// The addresses of the frame at which a plan's address did not join (OA-FLT-095), ascending.
+    refused: Vec<u32>,
     joins: Vec<CodeJoin>,
     /// The picks the plan's own address refused (the code named another track than the address),
     /// kept only when the run asks for a tally, for the measurement of the position check.
@@ -308,6 +327,11 @@ pub struct PlanJoin {
     /// The rules before 10 drew something else at least once: a proposed plan was passed over for
     /// a code or stood beside the plan drawn, or a full block was made at a center that had none.
     differs_before_10: AtomicBool,
+    /// A code join where the plan expects the track was not confirmed for the track's callsign,
+    /// which the rules before 16 confirmed.
+    name_vetoed: AtomicBool,
+    /// An address did not join that the rules before 17 joined.
+    differs_before_17: AtomicBool,
 }
 
 impl PlanJoin {
@@ -319,12 +343,15 @@ impl PlanJoin {
             plan_codes: Vec::with_capacity(max_flights),
             track_codes: Vec::with_capacity(max_tracks),
             rows: Vec::with_capacity(max_tracks),
+            refused: Vec::with_capacity(max_flights),
             joins: Vec::with_capacity(max_tracks),
             picks: Vec::with_capacity(max_tracks),
             previous: Vec::with_capacity(max_tracks),
             last: JoinFrame::default(),
             now_ns: 0,
             differs_before_10: AtomicBool::new(false),
+            name_vetoed: AtomicBool::new(false),
+            differs_before_17: AtomicBool::new(false),
         }
     }
 
@@ -338,6 +365,7 @@ impl PlanJoin {
             + bytes(&self.plan_codes)
             + bytes(&self.track_codes)
             + bytes(&self.rows)
+            + bytes(&self.refused)
             + bytes(&self.joins)
             + bytes(&self.picks)
             + bytes(&self.previous)
@@ -414,6 +442,63 @@ impl PlanJoin {
         self.differs_before_10.fetch_or(beside, Relaxed);
     }
 
+    pub(crate) fn differs_before_17(&self) -> bool {
+        self.differs_before_17.load(Relaxed)
+    }
+
+    /// Whether every plan that states the address was refused it at this frame (OA-FLT-095): the
+    /// track is then one with no plan by its address.
+    pub(crate) fn address_refused(&self, address: u32) -> bool {
+        self.refused.binary_search(&address).is_ok()
+            && self.row(address).is_none_or(|row| row.address_claims == 0)
+    }
+
+    /// [`claimed_addresses`](crate::flight::claimed_addresses), less those refused.
+    pub(crate) fn claimed_addresses(&self, driver: &FlightDriver, out: &mut Vec<u32>) {
+        crate::flight::claimed_addresses(driver, out);
+        out.retain(|&address| !self.address_refused(address));
+    }
+
+    /// Takes its address from each plan whose address is another flight's aircraft at this frame,
+    /// so that it joins as a plan that states none. The tracks are sorted by key.
+    fn refuse_addresses(&mut self) {
+        self.refused.clear();
+        for plan in &mut self.plans {
+            let held = self
+                .tracks
+                .binary_search_by_key(&plan.address, |t| t.key)
+                .ok()
+                .and_then(|at| self.tracks.get(at));
+            if plan.address != 0 && held.is_some_and(|track| another_flight(track, plan)) {
+                self.refused.push(plan.address);
+                plan.address = 0;
+            }
+        }
+        self.refused.sort_unstable();
+        if !self.refused.is_empty() {
+            self.differs_before_17.store(true, Relaxed);
+        }
+    }
+
+    /// Notes a flight's block drawn on a track that says its callsign in another form, which the
+    /// rules before 17 did not take for it.
+    pub(crate) fn note_matched_name(&self, said: Option<[u8; 8]>, plan: Option<[u8; 8]>) {
+        if let (Some(said), Some(plan)) = (said, plan) {
+            if !crate::callsign::written_alike(&said, &plan) {
+                self.differs_before_17.store(true, Relaxed);
+            }
+        }
+    }
+
+    /// Notes a code join not confirmed for the callsign the track says (OA-FLT-093).
+    pub(crate) fn note_name_veto(&self) {
+        self.name_vetoed.store(true, Relaxed);
+    }
+
+    pub(crate) fn name_vetoed(&self) -> bool {
+        self.name_vetoed.load(Relaxed)
+    }
+
     pub(crate) fn differs_before_10(&self) -> bool {
         self.differs_before_10.load(Relaxed)
     }
@@ -446,8 +531,10 @@ impl PlanJoin {
         mut tally: Option<&mut JoinTally>,
     ) -> JoinFrame {
         let mut f = JoinFrame::default();
-        live_plans_into(driver, centre, &mut self.plans);
+        let now_ms = self.now_ns / 1_000_000;
+        live_plans_into(driver, centre, now_ms, &mut self.plans);
         self.tracks.sort_unstable_by_key(|t| t.key);
+        self.refuse_addresses();
         f.plans_live = count(self.plans.len());
         f.tracks = count(self.tracks.len());
 

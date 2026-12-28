@@ -4,7 +4,7 @@
 use oa_display::core::traffic::TrafficBlockDetail;
 use oa_display_interface as dif;
 
-use super::super::{callsigns_equal, flight_message_is_fresh, known_flight_receipt};
+use super::super::{flight_message_is_fresh, known_flight_receipt};
 use super::{frame_links, RegionalRuntime, RuntimeFrameBuffers};
 use crate::flight::{plan_gufi, SharedFlightView};
 use crate::plan_join::NO_SLOT;
@@ -38,7 +38,8 @@ pub(crate) fn join_of(rt: &RegionalRuntime, view: &SharedFlightView) -> (u8, u32
             view.plan_state,
             oa_flight::ST_PROPOSED | oa_flight::ST_ACTIVE | oa_flight::ST_DEPARTED
         );
-        if !drawn && live {
+        // A refused address (OA-FLT-095) leaves no plan claiming the track.
+        if !drawn && live && row.address_claims > 0 {
             return (dif::JOIN_ADDRESS_UNCONFIRMED, view.address);
         }
     }
@@ -78,7 +79,7 @@ fn stated_as(rt: &RegionalRuntime, view: &SharedFlightView, now_ns: i64) -> Opti
     let drop_after_ns = surveillance::tracker_drop_after_ns(&rt.surveillance);
     Some(match held {
         Some(name) if name == [0; 8] => 1,
-        Some(name) if !callsigns_equal(&name, &view.callsign) => 2,
+        Some(name) if !crate::callsign::says_flight(&name, &view.callsign) => 2,
         _ if !flight_message_is_fresh(received, now_ns, drop_after_ns) => 3,
         _ if flight::flight_plan_key_shared(&rt.flights, view.gufi) => 4,
         _ if row.open() => 5,

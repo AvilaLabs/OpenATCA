@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-096",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "A flight the center works and the session does not hold has no plan to show, and one started again after it ended would show a plan no longer flown."
+}

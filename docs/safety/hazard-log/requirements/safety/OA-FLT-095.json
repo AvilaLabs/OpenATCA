@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-095",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "A filed Mode S address that is another aircraft's would give that aircraft a plan it does not fly. The address does not join a track that says another flight's callsign and reports a discrete code the plan does not hold and has not held within a minute."
+}

@@ -146,6 +146,8 @@ struct Scene {
     amend: Option<(i64, &'static str)>,
     /// A second at which the assigned level changes: (second, feet).
     reassign: Option<(i64, i32)>,
+    /// The callsign the aircraft says.
+    said: Option<&'static str>,
 }
 
 const BASE: Scene = Scene {
@@ -158,6 +160,7 @@ const BASE: Scene = Scene {
     code: true,
     amend: None,
     reassign: None,
+    said: Some("ABC101"),
 };
 
 /// Numbers the rows of one run, so every row's sequence is its own.
@@ -187,11 +190,9 @@ fn cutoff(rows: &mut Rows, scene: &Scene, second: i64) -> ReceiptBatch {
     let t = START + second * SECOND;
     let mut events = Vec::new();
     let call = |address| {
-        if scene.plan_address == Some(address) {
-            "\tCALLSIGN\tABC101"
-        } else {
-            ""
-        }
+        let own = (scene.plan_address == Some(address)).then_some("ABC101");
+        let said = scene.said.filter(|_| address == AIRCRAFT).or(own);
+        said.map_or(String::new(), |name| format!("\tCALLSIGN\t{name}"))
     };
     for source_ns in [t - SECOND / 2, t] {
         events.push(rows.row(
@@ -601,6 +602,59 @@ fn a_pick_the_address_refused_is_measured_and_never_drawn() {
     assert_eq!(tally.by_code.len(), 0, "no join was made");
     let end = regional_confirm_last(&runtime).unwrap();
     assert_eq!(end.code_joins, 0);
+}
+
+// Derivation: the aircraft is on the route with the plan's code and says another flight's callsign:
+// the place alone would confirm the join, the name vetoes it, so no plan is drawn and no route
+// judged, while the code join still answers the conflict alert. Saying the plan's callsign with the
+// priority prefix or a padded number is the same flight.
+// REQ: OA-FLT-093
+#[test]
+fn a_track_that_says_another_callsign_is_not_confirmed_by_its_code() {
+    let other = run(
+        &Scene {
+            said: Some("XYZ9"),
+            ..BASE
+        },
+        8,
+        true,
+    );
+    let end = last(&other);
+    assert_eq!(end.drawn, None);
+    assert!(!end.rte);
+    assert_eq!((end.confirm.code_joins, end.confirm.confirmed), (1, 0));
+    assert_eq!(
+        end.confirm.by_outcome[Outcome::OtherName.index()],
+        1,
+        "{:?}",
+        end.confirm
+    );
+    for said in ["ABC101", "LABC101", "ABC0101", "XY101"] {
+        let scene = Scene {
+            said: Some(said),
+            ..BASE
+        };
+        assert_eq!(last(&run(&scene, 8, true)).drawn, Some(GUFI), "{said}");
+    }
+}
+
+// Derivation: the aircraft says no callsign. It has not been tracked long enough to be taken for
+// one that says none, so its place confirms nothing for 30 s; from then on the place decides.
+// REQ: OA-FLT-093
+#[test]
+fn a_track_that_has_said_no_callsign_is_confirmed_only_after_30_s_without_one() {
+    let scene = Scene { said: None, ..BASE };
+    let shown = run(&scene, 40, true);
+    let end = last(&shown);
+    assert_eq!(end.drawn, Some(GUFI));
+    let first = shown.iter().position(|s| s.drawn.is_some()).unwrap();
+    assert!((30..=33).contains(&first), "drawn from cutoff {first}");
+    assert_eq!(
+        shown[first - 1].confirm.by_outcome[Outcome::NoNameYet.index()],
+        1,
+        "{:?}",
+        shown[first - 1].confirm
+    );
 }
 
 fn logged(scene: &Scene, seconds: i64) -> (Vec<u8>, Vec<String>) {

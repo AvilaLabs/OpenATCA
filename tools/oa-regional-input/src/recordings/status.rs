@@ -4,7 +4,7 @@
 use core::fmt::Write;
 
 use oa_flight::{
-    OP_CANCEL, OP_COMPLETE, OP_DROP, OP_SET_PLAN, ST_CANCELLED, ST_COMPLETED, ST_DROPPED,
+    OP_CANCEL, OP_COMPLETE, OP_DROP, OP_SET_PLAN, ST_CANCELLED, ST_COMPLETED, ST_DROPPED, ST_NONE,
 };
 
 use super::{ascii_trimmed, valid_padded_code, AdapterError};
@@ -12,6 +12,9 @@ use crate::input::FlightOperation;
 
 /// The operation of the row's `op` when it is a status the feed publishes.
 pub(super) fn published(op: &oa_flight::Op) -> Option<(FlightOperation, u32)> {
+    if op.feed && op.kind == OP_SET_PLAN && op.state == ST_NONE {
+        return Some((FlightOperation::TrackedFromFeed, 0));
+    }
     op.feed
         .then(|| operation(op.kind, op.state, op.plan_id, true))
         .flatten()
@@ -68,16 +71,77 @@ pub(super) fn plan_text(
     ))
 }
 
-/// Writes the words of the row of a status of the feed: `STATUS_FEED <status> <plan or ->`.
+/// Writes the words of the row of what the feed states of a plan: `STATUS_FEED <status> <plan or
+/// ->`, or `TRACKED_FEED` for no status.
 pub(super) fn feed_text(
     out: &mut String,
-    status: u8,
-    plan_id: [u8; 12],
+    operation: FlightOperation,
 ) -> Result<core::fmt::Result, AdapterError> {
+    let FlightOperation::StatusFromFeed { status, plan_id } = operation else {
+        return Ok(write!(out, "\tTRACKED_FEED"));
+    };
     let plan = if plan_id == [0; 12] {
         "-".to_owned()
     } else {
         ascii_trimmed(&plan_id)?
     };
     Ok(write!(out, "\tSTATUS_FEED\t{status}\t{plan}"))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::super::*;
+    use crate::input::{EventKind, FlightOperation, NormalizedEvent};
+
+    // Derivation: a track message (source `TH`) with a controlling unit and no plan status is the
+    // start of a flight the record may not hold, before its other operations; a message that states
+    // its status is not, nor is one of another source.
+    // REQ: OA-FLT-096
+    #[test]
+    fn a_track_message_with_no_plan_status_is_the_tracked_operation_and_its_row() {
+        let tracked = |source: &str, status: &str| {
+            let xml = format!(
+                r#"<ns5:MessageCollection xmlns:ns5="http://www.faa.aero/nas/3.0"><message xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="ns5:FlightMessageType"><flight xsi:type="ns5:NasFlightType" centre="ZXX" source="{source}" system="SLC" timestamp="2030-01-02T03:04:06.000Z"><gufi codeSpace="urn:uuid">11111111-2222-3333-4444-555555555555</gufi>{status}<controllingUnit unitIdentifier="ZXX" sectorIdentifier="03"/></flight></message></ns5:MessageCollection>"#
+            );
+            let receipt_ms = oa_fixm::parse_iso_ms(b"2030-01-02T03:04:07.250Z").unwrap();
+            let frame = RecordedFrame {
+                source: RecordingSource::Sfdps,
+                stream_index: 0,
+                receipt_ns: receipt_ms * 1_000_000,
+                sequence: 1,
+                jms_timestamp_ms: receipt_ms,
+                mono_ns: None,
+                oaf_flags: 0,
+                byte_offset: 0,
+                skipped_before: 0,
+                kind: oa_feed::Kind::Message,
+                payload: xml.into_bytes(),
+            };
+            let bytes = u64::try_from(frame.payload.len()).unwrap();
+            let counts = RecordingCounts {
+                total_frames: 1,
+                total_bytes: bytes,
+                total_decoded_bytes: bytes,
+                ..RecordingCounts::default()
+            };
+            let adapted = adapt_recorded_frames(&[frame], counts, 16, *b"ZAU1").unwrap();
+            let rows = serialize_recorded_events(&adapted.events).unwrap();
+            let read: Vec<NormalizedEvent> = rows
+                .split_terminator('\n')
+                .skip(1)
+                .map(|row| crate::input::parse_event_line(row).unwrap())
+                .collect();
+            assert_eq!(read, adapted.events);
+            let first = adapted.events.first().map(|event| event.kind);
+            first == Some(EventKind::Flight(FlightOperation::TrackedFromFeed))
+        };
+        assert!(tracked("TH", ""));
+        assert!(!tracked("HZ", ""));
+        assert!(!tracked(
+            "TH",
+            r#"<flightStatus fdpsFlightStatus="ACTIVE"/>"#
+        ));
+    }
 }

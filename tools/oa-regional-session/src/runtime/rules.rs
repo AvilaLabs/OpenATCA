@@ -26,6 +26,12 @@ pub(crate) fn regional_set_rules(runtime: &mut RegionalRuntime, number: u16) {
     }
 }
 
+/// Whether this session refused a plan's address, which the rules before 17 joined.
+pub(crate) fn regional_join_differs_before_17(runtime: &RegionalRuntime) -> bool {
+    let buffers = runtime.frame_buffers.as_ref();
+    buffers.is_some_and(|buffers| buffers.join.differs_before_17())
+}
+
 /// Whether the rules before 12 can have made other tracks of this session.
 pub(crate) fn regional_tracks_differ_before_12(runtime: &RegionalRuntime) -> bool {
     surveillance::ground_records::tracks_differ_before_12(&runtime.surveillance)

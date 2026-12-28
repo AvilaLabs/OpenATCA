@@ -25,6 +25,8 @@
 //! | 13 | with a sector config, a position is the config's and acts by the sectors it holds, where the actor's fixed name had to be the flight's owner; and a feed unit is named as the config writes it (OA-FLT-094) |
 //! | 14 | after a take-over or a restart, a sound the displays may not have had is stated again, diverging or not (OA-REG-139) |
 //! | 15 | the velocity published of a coasting track is carried on no further than a report is due, where the forecast carried it on (OA-TRK-493); alerts and evidence are the same |
+//! | 16 | a code join is not confirmed where the track says another flight's callsign, or has said none for under 30 s (OA-FLT-093), where its place alone confirmed it |
+//! | 17 | a plan's address does not join a track that says another flight's callsign and reports a code the plan has not lately had (OA-FLT-095); and a track message with no plan status starts a flight not held (OA-FLT-096), which no earlier log holds |
 //!
 //! The coast rule was in the program before its number: a log that names 4 to 6 can be of a run that had
 //! it, and its replay then says a change that is none.
@@ -40,7 +42,7 @@ use oa_ca::probe_minima::ProbeMinima;
 pub(crate) const KIND: u8 = 57;
 
 /// The rules of this build.
-pub const PRESENT: u16 = TURN_HELD;
+pub const PRESENT: u16 = OWN_EVIDENCE;
 
 /// The first rules with the minima of the place ahead and the coast rule of an area inhibit.
 pub(crate) const MEETING: u16 = 7;
@@ -83,6 +85,13 @@ pub(crate) const SAID_AGAIN: u16 = FACILITY_POSITIONS + 1;
 /// The first rules under which the velocity published of a coasting track stops where a report is
 /// due (OA-TRK-493).
 pub(crate) const TURN_HELD: u16 = SAID_AGAIN + 1;
+
+/// The first rules under which the callsign a track says vetoes a code join (OA-FLT-093).
+pub(crate) const CODE_NAMES: u16 = TURN_HELD + 1;
+
+/// The first rules under which an address that the session's own evidence shows to be another
+/// flight's aircraft does not join (OA-FLT-095).
+pub(crate) const OWN_EVIDENCE: u16 = CODE_NAMES + 1;
 
 /// The center a runtime is built with: that of a session on the synthetic model, and of any session
 /// under rules before 10.
@@ -187,7 +196,7 @@ pub(crate) fn set_session_separation(
 
 /// What a replay says first when its log was run under earlier rules that can have judged this
 /// session otherwise, one text for each change; none when they are the present ones or cannot have.
-pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>; 15] {
+pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>; 17] {
     let rules = crate::runtime::regional_rules(runtime);
     let gap = (rules.named < 3 && rules.long_gap).then_some(GAP_RULE_CHANGED);
     let long = runtime.display_report_counts().long > 0;
@@ -212,10 +221,14 @@ pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>;
     let sectors = (rules.named < FACILITY_POSITIONS && sectors).then_some(POSITIONS_CHANGED);
     let stepped = runtime.frame_numbers_stepped();
     let again = (rules.named < SAID_AGAIN && stepped).then_some(SAID_AGAIN_ADDED);
+    let other = crate::runtime::regional_join_differs_before_17(runtime);
+    let other = (rules.named < OWN_EVIDENCE && other).then_some(ADDRESS_RULE_CHANGED);
+    let vetoed = crate::runtime::regional_code_name_vetoed(runtime);
+    let code = (!unsaid && rules.named < CODE_NAMES && vetoed).then_some(CODE_NAMES_CHANGED);
     let Some(config) = crate::runtime::regional_ca_config_in_use(runtime) else {
         return [
             None, None, gap, report, sua, own, None, None, hold, full, name, tracks, sectors,
-            again, turn,
+            again, turn, code, other,
         ];
     };
     let (horizontal, vertical) = oa_ca::minima_differ(config);
@@ -237,8 +250,15 @@ pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>;
         sectors,
         again,
         turn,
+        code,
+        other,
     ]
 }
+
+const CODE_NAMES_CHANGED: &str = "CODE JOIN NAME RULE CHANGED: the log is of rules before 16, whose \
+run confirmed a flight plan's join by beacon code from the place of the track alone. It is replayed \
+under rules 16: a track that says another flight's callsign, or none yet, is not confirmed (OA-FLT-093). The \
+replay may lack plans the run drew.";
 
 const GAP_RULE_CHANGED: &str = "GAP RULE CHANGED: the log is of rules before 3 and holds two \
 cutoffs over 60 s apart. Its run refused the later one and every cutoff after it, unless every feed \
@@ -318,6 +338,12 @@ not.";
 pub(crate) const SAID_AGAIN_ADDED: &str = "SOUND RULE CHANGED: the log is of rules before 14 and \
 holds a take-over or a restart. Its run did not say again a sound the displays may not have had. The \
 replay states such a sound again (OA-REG-139), so its frames may differ from the run's there.";
+
+pub(crate) const ADDRESS_RULE_CHANGED: &str = "FLIGHT JOIN RULE CHANGED: the log is of rules before \
+17 and its session had a plan's address on a track that says another flight's callsign and reports \
+another code, or a track that said a plan's callsign in another form. Its run joined the plan in the \
+first and did not take the second for the plan's flight. The replay does otherwise (OA-FLT-095), so \
+its blocks, flight data and alerts may differ from the run's.";
 
 pub(crate) const POSITIONS_CHANGED: &str = "POSITION RULE CHANGED: the log is of rules before 13 and \
 its session had a sector config. Its run took an entry only from a position of the flight's owner's own \

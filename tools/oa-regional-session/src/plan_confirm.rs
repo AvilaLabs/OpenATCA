@@ -68,10 +68,15 @@ pub enum Outcome {
     Far,
     /// Where the plan expects the track, but not at a level the plan states.
     Altitude,
+    /// Where the plan expects the track, but the track says another flight's name (OA-FLT-093).
+    OtherName,
+    /// Where the plan expects the track, which has said no name for too short a time to be taken
+    /// for one that says none (OA-FLT-093).
+    NoNameYet,
 }
 
 /// The number of [`Outcome`] values.
-pub const OUTCOMES: usize = 9;
+pub const OUTCOMES: usize = 11;
 
 impl Outcome {
     pub const ALL: [Outcome; OUTCOMES] = [
@@ -84,6 +89,8 @@ impl Outcome {
         Outcome::Outside,
         Outcome::Far,
         Outcome::Altitude,
+        Outcome::OtherName,
+        Outcome::NoNameYet,
     ];
 
     /// Whether the code join is confirmed.
@@ -106,6 +113,8 @@ impl Outcome {
             Outcome::Outside => "outside the corridor",
             Outcome::Far => "far from the airports",
             Outcome::Altitude => "level not the plan's",
+            Outcome::OtherName => "another name",
+            Outcome::NoNameYet => "no name yet",
         }
     }
 }
@@ -228,6 +237,9 @@ fn level_fits(altitude_ft: i32, rate_fpm: i32, levels: (Option<i32>, Option<i32>
     }
     !stated
 }
+
+/// How long a track says no callsign before it is taken for one that says none (OA-FLT-093).
+pub const NAME_WAIT_NS: i64 = 30_000_000_000;
 
 fn metres(distance_m: f64) -> u32 {
     if distance_m.is_finite() && distance_m >= 0.0 {

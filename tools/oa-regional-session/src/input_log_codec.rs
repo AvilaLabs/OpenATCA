@@ -171,6 +171,7 @@ fn encode_flight_op(enc: &mut Enc, op: &FlightOperation) {
         }
         FlightOperation::SetAddress => enc.u8(13),
         FlightOperation::Live => enc.u8(19),
+        FlightOperation::TrackedFromFeed => enc.u8(27),
         FlightOperation::SetDoubt { mask } => {
             enc.u8(14);
             enc.u8(mask);
@@ -269,6 +270,7 @@ fn decode_flight_op(dec: &mut Dec<'_>) -> Result<FlightOperation, CodecError> {
         },
         13 => FlightOperation::SetAddress,
         19 => FlightOperation::Live,
+        27 => FlightOperation::TrackedFromFeed,
         14 => FlightOperation::SetDoubt { mask: dec.u8()? },
         24 => FlightOperation::DoubtByKey {
             key: decode_key(dec)?,

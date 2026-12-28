@@ -36,6 +36,7 @@ use std::path::Path;
 
 use crate::stage_clock::{self, Stage};
 
+mod code_join;
 mod conformance;
 mod flight_refusals;
 use conformance::{conformance_levels, level_came_late};
@@ -63,8 +64,9 @@ mod presentation;
 mod silent_plans;
 pub(crate) mod state_part;
 mod unwaited;
+use code_join::{check_code_join, CodePlans, Nameless};
 pub(crate) use flight_refusals::{
-    regional_flights_not_taken_told, regional_join_differs_before_10,
+    regional_code_name_vetoed, regional_flights_not_taken_told, regional_join_differs_before_10,
 };
 pub(crate) use held::{run_held, HeldPass};
 use hold_entries::hold_flight_lookup;
@@ -84,8 +86,8 @@ pub use neighbours::{regional_neighbours, regional_set_peer_links};
 pub use package_approval::{regional_find_package_approval, regional_issued_manifest_sha256};
 pub(crate) use presentation::{state as presentation_state, ScopeIn, StandalonePresentation};
 pub(crate) use rules::{
-    regional_assume_old_rules, regional_centre_text, regional_rules, regional_set_rules,
-    regional_take_centre, regional_tracks_differ_before_12,
+    regional_assume_old_rules, regional_centre_text, regional_join_differs_before_17,
+    regional_rules, regional_set_rules, regional_take_centre, regional_tracks_differ_before_12,
 };
 use silent_plans::{drop_quiet_plan, refuse_joins_over_tags};
 use state_part::{KnownFlight, OwnershipFlight, StaleOffer};
@@ -245,113 +247,6 @@ impl RuntimeFrameBuffers {
     }
 }
 
-/// What the position check of a code join reads of the session at one cutoff (OA-FLT-084).
-struct CodePlans<'a> {
-    driver: &'a flight::FlightDriver,
-    routes: &'a RouteStore,
-    airports: &'a crate::plan_confirm::AirportIndex,
-    centre: [u8; 4],
-    cutoff_ms: i64,
-    known: &'a [KnownFlight],
-    now_ns: i64,
-    drop_after_ns: i64,
-    /// A run that tallies: note where an agreeing join outside the corridor stood.
-    diagnose: bool,
-}
-
-/// The position check of the code join (or refused pick) of the track, if it has one: the plan's
-/// view and the route it is checked against are the ones an address join would draw and judge, and
-/// the plan is as fresh as an address join's must be. Records what it found; gives the plan's view
-/// only for a confirmed join (never for a refused pick, which is measured and nothing else).
-fn check_code_join(
-    confirm: &mut crate::plan_confirm::CodeConfirm,
-    src: &CodePlans<'_>,
-    observed: &crate::surveillance::ObservedTrack,
-) -> Option<SharedFlightView> {
-    use crate::plan_confirm::{judge, Expect, Judged, Outcome, Seen};
-    let (at, row) = confirm.find(observed.address)?;
-    let said = |outcome| Judged {
-        outcome,
-        route_m: None,
-    };
-    let Some(view) =
-        flight::view_at_slot(src.driver, row.slot, row.gufi, src.centre, src.cutoff_ms)
-    else {
-        confirm.record(at, said(Outcome::NotFlying));
-        return None;
-    };
-    let fresh = known_flight_receipt(src.known, &view)
-        .ok()
-        .flatten()
-        .is_some_and(|last| flight_message_is_fresh(Some(last), src.now_ns, src.drop_after_ns))
-        && flight::flight_view_as_of(&view, src.cutoff_ms).is_ok();
-    if !fresh {
-        confirm.record(at, said(Outcome::NotFresh));
-        return None;
-    }
-    let mut scratch = confirm.take_scratch();
-    let version =
-        match crate::route_conform::lookup_route(src.routes, &view, src.cutoff_ms, &mut scratch) {
-            crate::route_conform::RouteAssoc::Route { version } => Some(version),
-            _ => None,
-        };
-    let resolved = version.is_some();
-    let judged = judge(
-        Seen {
-            lat_e7: observed.lat_e7,
-            lon_e7: observed.lon_e7,
-            altitude_ft: observed.altitude_ft,
-            rate_fpm: observed.vertical_rate_fpm,
-        },
-        &Expect {
-            route: resolved.then_some(scratch.as_slice()),
-            departure: src.airports.find(&view.departure),
-            arrival: src.airports.find(&view.arrival),
-            state: view.plan_state,
-            levels: conformance_levels(&view),
-        },
-    );
-    if let (true, true, Some(version), Outcome::Outside) =
-        (src.diagnose, row.agrees, version, judged.outcome)
-    {
-        let e7 = |p: &oa_route_conform::LatLon| {
-            (
-                (p.lat() * 1e7).round() as i32,
-                (p.lon() * 1e7).round() as i32,
-            )
-        };
-        let near = oa_geo::LatLon::new(
-            f64::from(observed.lat_e7) / 1e7,
-            f64::from(observed.lon_e7) / 1e7,
-        )
-        .ok()
-        .and_then(|at| oa_route_conform::nearest_on_route(&oa_geo::wgs84(), &scratch, at));
-        if let (Some(near), Some(first), Some(last)) = (near, scratch.first(), scratch.last()) {
-            confirm.record_far(
-                at,
-                crate::plan_confirm::FarNote {
-                    points: u16::try_from(scratch.len()).unwrap_or(u16::MAX),
-                    version,
-                    first: e7(first),
-                    last: e7(last),
-                    track: (observed.lat_e7, observed.lon_e7),
-                    altitude_ft: observed.altitude_ft,
-                    place: match near.place {
-                        oa_route_conform::Place::BeforeStart => 0,
-                        oa_route_conform::Place::Along => 1,
-                        oa_route_conform::Place::PastEnd => 2,
-                    },
-                    candidate: u16::try_from(near.candidate).unwrap_or(u16::MAX),
-                    distance_m: judged.route_m.unwrap_or(0),
-                },
-            );
-        }
-    }
-    confirm.put_scratch(scratch);
-    confirm.record(at, judged);
-    (judged.outcome.confirmed() && !row.pick).then_some(view)
-}
-
 /// The route conformance's view of the cutoff: which flight each track belongs to (the
 /// corroborated flight view of the cutoff) and the route store.
 struct RuntimeRoutes<'a> {
@@ -499,7 +394,7 @@ fn flight_identity_matches(
     // separate freshness witness; identity change stamps do not refresh when a message is
     // successfully consumed without changing the identity fields.
     observation.source_ns == track.newest_source_ns
-        && callsigns_equal(&observation.callsign, &view.callsign)
+        && crate::callsign::says_flight(&observation.callsign, &view.callsign)
         && view.gufi != 0
         && view.address == track.address
         && view.centre == runtime_centre
@@ -538,30 +433,6 @@ fn known_flight_receipt(
         .get(index)
         .map(|known| known.last_consumed_receipt_ns)
         .ok_or_else(|| "flight liveness ledger index invariant".into())
-}
-
-fn callsigns_equal(left: &[u8; 8], right: &[u8; 8]) -> bool {
-    fn body(value: &[u8; 8]) -> Option<&[u8]> {
-        if !value.is_ascii() {
-            return None;
-        }
-        let end = value
-            .iter()
-            .position(|byte| *byte == 0 || *byte == b' ')
-            .unwrap_or(value.len());
-        let prefix = value.get(..end)?;
-        if prefix.is_empty()
-            || !prefix.iter().all(u8::is_ascii_alphanumeric)
-            || value
-                .get(end..)?
-                .iter()
-                .any(|byte| *byte != 0 && *byte != b' ')
-        {
-            return None;
-        }
-        Some(prefix)
-    }
-    body(left).zip(body(right)).is_some_and(|(a, b)| a == b)
 }
 
 /// The most grid work one track's search spent in the last conflict-alert cycle.
@@ -677,6 +548,7 @@ pub struct RegionalRuntime {
     known_flights: Vec<KnownFlight>,
     /// The flights not taken for want of room, for the standing notice.
     flights_not_taken: flight_refusals::FlightsNotTaken,
+    nameless: Nameless,
     /// Special-use volumes the conflict probe tests each active flight against: those of the
     /// airspace model at start, or the set supplied by `regional_set_sua_volumes`.
     sua_volumes: Vec<SuaVolume>,
@@ -960,6 +832,9 @@ impl RegionalRuntime {
         rows.vec(RUNTIME, "runtime.known_flights", &self.known_flights);
         let listed = &self.flights_not_taken.listed;
         rows.vec(RUNTIME, "runtime.flights_not_taken", listed);
+        for (name, list) in self.nameless.lists() {
+            rows.vec(RUNTIME, name, list);
+        }
         rows.string(RUNTIME, "runtime.console_text", &self.console_text);
         if let Some(p) = self.presentation.as_deref() {
             p.memory_rows(rows);
@@ -1049,6 +924,7 @@ impl RegionalRuntime {
                 self.known_flights.capacity(),
             )?,
             flights_not_taken: self.flights_not_taken.checkpoint_clone()?,
+            nameless: self.nameless.clone(),
             sua_volumes: crate::checkpoint::clone_vec(
                 &self.sua_volumes,
                 self.sua_volumes.capacity(),
@@ -5631,6 +5507,7 @@ fn regional_new_with_source_identity_and_checkpoint(
         },
         known_flights: Vec::with_capacity(profile.max_flights),
         flights_not_taken: flight_refusals::FlightsNotTaken::new(),
+        nameless: Nameless::new(profile.surveillance.max_tracks),
         sua_volumes: sua.volumes,
         sua_not_loaded: sua.not_loaded,
         probe_workspace: std::sync::Arc::new(std::sync::Mutex::new(ProbeWorkspace::new(
@@ -6289,12 +6166,13 @@ fn execute(
         // (OA-CA-078): any plan that claims its address, flying or not, of any centre, or a live
         // plan joined to it by its assigned beacon code (OA-FLT-083).
         let mut claimed = std::mem::take(&mut buffers.claimed);
-        flight::claimed_addresses(&runtime.flights, &mut claimed);
         let join = &buffers.join;
+        join.claimed_addresses(&runtime.flights, &mut claimed);
         let confirm = &mut buffers.confirm;
         let airports = &buffers.airports;
         let plan_joined = |address: u32| track_has_plan(&claimed, join, &control, address);
         let flight_driver = &mut runtime.flights;
+        let nameless = &mut runtime.nameless;
         let routes = &runtime.routes;
         let known_flights = &runtime.known_flights;
         let flight_liveness_now_ns = batch.receipt_ns;
@@ -6320,7 +6198,7 @@ fn execute(
             // changes only what the scope shows (OA-TRK-458), a suspend only the data block
             // (OA-TRK-457): the flight stays what the session reads.
             let unassociated = control.unassociated(observed.address);
-            let result = if unassociated {
+            let result = if unassociated || join.address_refused(observed.address) {
                 FlightViewResult {
                     status: FlightViewStatus::UnknownFlight,
                     claimants: 0,
@@ -6334,6 +6212,7 @@ fn execute(
             // The controller's tag is the association whatever the joins say; an automatic join
             // for the target is not read (OA-TRK-455).
             let tagged = control.tag_of(observed.address);
+            let quiet = nameless.see(observed.address, observation.is_some(), batch.receipt_ns);
             let code_view = if let Some(gufi) = tagged {
                 flight::flight_view_for_gufi_quiet(&*flight_driver, gufi, runtime_centre)
                     .filter(|_| !unassociated)
@@ -6350,8 +6229,11 @@ fn execute(
                         now_ns: flight_liveness_now_ns,
                         drop_after_ns: track_drop_after_ns,
                         diagnose: tally_on,
+                        join,
                     },
                     observed,
+                    observation.map(|held| held.callsign),
+                    quiet,
                 )
                 .filter(|_| !unassociated && !join.address_holds(observed.address, &result, &views))
             };
@@ -6393,6 +6275,12 @@ fn execute(
                             freshness,
                         )
                     }));
+            if identity_matched && !by_code {
+                join.note_matched_name(
+                    observation.map(|o| o.callsign),
+                    candidate.map(|v| v.callsign),
+                );
+            }
             // The counting run asks the same question with the lease taken as fresh, to say how
             // many flights the lease alone holds back.
             let gates = if tally_on && !by_code && plan_found_alone(result) {
@@ -6518,6 +6406,7 @@ fn execute(
             surveillance::surveillance_defer_raster_to_controls(&mut runtime.surveillance, false);
         }
         stage_clock::leave(finish_mark);
+        nameless.finish();
         buffers.claimed = claimed;
         let surveillance = surveillance?;
         (
@@ -8766,6 +8655,7 @@ mod transaction_tests {
     mod overflow_pixels;
     mod pointout_tag_tests;
     mod position_places_tests;
+    mod refused_address_tests;
     mod relief_facts_tests;
     mod step_refusal_tests;
     mod track_loss_tests;

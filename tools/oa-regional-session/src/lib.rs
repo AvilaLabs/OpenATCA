@@ -16,6 +16,7 @@ pub(crate) mod archive_writer;
 pub mod aural_events;
 mod block_marks;
 pub(crate) mod bounded_call;
+mod callsign;
 pub(crate) use oa_reference_display::block_grid;
 pub mod bundle;
 pub mod bundle_program;

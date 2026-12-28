@@ -1243,8 +1243,8 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   holds less than one that ran on. `all_centres.py` beside the tool runs the centers' sessions, `--at-once` at a time,
   each followed by its comparison, at most two at a time. It prints first, for each center and the country, the plans on
   a wrong aircraft (matched without the address, which only checks), the completed handoffs lost, the differences with
-  no cause, apart those neither side can be judged on, and apart those whose cause is ours; a center that did not end is
-  named and never counted as 0. Started again it runs no center that is done and no
+  no cause, apart those neither side can be judged on, and apart those whose cause is ours; a center that did not end
+  is named and never counted as 0. Started again it runs no center that is done and no
   session whose record is whole, and it stops itself at 60 GB written in all or under 60 GB free. It starts nothing while
   under `--min-free-gb-memory` (8 GB) of memory is available; under half of that for 30 s it stops the session started
   last, never the only process, and runs it again from its beginning. A process killed by something else, as the kernel

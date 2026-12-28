@@ -75,7 +75,8 @@
     "OA-FLT-085",
     "OA-FLT-087",
     "OA-FLT-088",
-    "OA-FLT-089"
+    "OA-FLT-089",
+    "OA-FLT-096"
   ],
   "source_refs": [
     {
@@ -903,6 +904,16 @@
       "requirement_id": "OA-FLT-085",
       "file": "tools/oa-regional-session/src/active_leg.rs",
       "test_name": "a_flight_on_a_leg_that_follows_vectors_has_no_leg"
+    },
+    {
+      "requirement_id": "OA-FLT-096",
+      "file": "tools/oa-regional-session/src/flight/memory.rs",
+      "test_name": "a_track_message_starts_a_flight_not_held_and_never_one_that_ended"
+    },
+    {
+      "requirement_id": "OA-FLT-096",
+      "file": "tools/oa-regional-input/src/recordings/status.rs",
+      "test_name": "a_track_message_with_no_plan_status_is_the_tracked_operation_and_its_row"
     }
   ],
   "proof_refs": []

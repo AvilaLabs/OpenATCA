@@ -205,9 +205,8 @@ pub enum FlightOperation {
         unit_code: [u8; 4],
         sector_code: [u8; 4],
     },
-    /// The controlling unit of the session's own centre's copy of a flight in the recorded SFDPS
-    /// feed, as the unit code and sector code of the feed. The feed stands for what controllers did,
-    /// so it sets the owner without a take (row w5-03); the console's changes keep the take rule.
+    /// The controlling unit (unit and sector code) of the session's own centre's copy of a flight
+    /// in the SFDPS feed. It sets the owner without a take (row w5-03); the console's takes.
     SetOwnerFromFeed {
         unit_code: [u8; 4],
         sector_code: [u8; 4],
@@ -219,12 +218,13 @@ pub enum FlightOperation {
         from: [u8; 8],
         to: [u8; 8],
     },
-    /// A plan status of the recorded SFDPS feed (OA-FLT-089), as `oa_flight::ST_*`, with the plan
-    /// identifier of a live plan, else zeros.
+    /// A plan status of the SFDPS feed (OA-FLT-089): `oa_flight::ST_*`, a live plan's identifier.
     StatusFromFeed {
         status: u8,
         plan_id: [u8; 12],
     },
+    /// A track message of the feed with a controlling unit and no plan status (OA-FLT-096).
+    TrackedFromFeed,
     SetOwnerByKey {
         key: FlightKey,
         unit: [u8; 8],
@@ -810,7 +810,7 @@ fn parse_flight(parts: &[&str]) -> Result<EventKind, InputError> {
         "OWNER" if parts.len() == 11 => FlightOperation::SetOwner {
             unit: field::<8>(part(parts, 10)?)?,
         },
-        "OWNER_PARTS" | "OWNER_FEED" | "STATUS_FEED" => feed::parse(parts)?,
+        "OWNER_PARTS" | "OWNER_FEED" | "STATUS_FEED" | "TRACKED_FEED" => feed::parse(parts)?,
         "ADDRESS" if parts.len() == 10 => FlightOperation::SetAddress,
         "LIVE" if parts.len() == 10 => FlightOperation::Live,
         "TYPE" if parts.len() == 11 => FlightOperation::SetAircraftType {

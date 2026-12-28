@@ -16,6 +16,7 @@ use crate::input::{EventKind, FlightOperation, HandoffOperation, NormalizedEvent
 
 mod feed_handoff;
 mod live;
+mod memory;
 mod plan;
 mod refusal;
 mod retire;
@@ -28,7 +29,7 @@ pub(crate) use live::live_plans_into;
 pub use live::{address_flight_active, address_has_flying_flight};
 pub(crate) use plan::flight_new_live_plan;
 pub use plan::flight_table_capacity_refusal;
-use refusal::record_adapter_refusal;
+use refusal::{record_adapter_refusal, record_input_refusal};
 #[cfg(test)]
 pub(crate) use retire::flight_driver_walk_force;
 pub(crate) use retire::{
@@ -174,6 +175,7 @@ pub struct FlightDriver {
     quiet_ms: i64,
     /// When the flight feed was heard, which silence is counted in.
     feed: silent::FeedHeard,
+    memory: memory::Memory,
 }
 
 /// Offers every table of the flight table to the start-time memory check.
@@ -291,6 +293,7 @@ pub fn flight_stage_adapter_refusal(
     };
     let existing = flight_get(&driver.table, &key);
     let operation = feed_handoff::as_entry(existing, operation);
+    let operation = memory::tracked(driver, existing.as_ref(), &key, operation);
     match operation {
         FlightOperation::SetOwner { unit }
             if existing.is_some_and(|flight| owner_change_refused(flight, unit)) =>
@@ -610,6 +613,7 @@ pub fn flight_driver_new_bounded(
         silent_removals: 0,
         quiet_ms: crate::plan_join::PLAN_QUIET_MS,
         feed: silent::FeedHeard::NEVER,
+        memory: memory::Memory::default(),
     })
 }
 
@@ -781,25 +785,6 @@ fn validate_flight_event(
     Ok(())
 }
 
-fn record_input_refusal(stats: &mut FlightDriverStats, error: FlightDriverError) {
-    match error {
-        FlightDriverError::InvalidTimestamp | FlightDriverError::SealedTimestamp => {
-            stats.invalid_timestamps = stats.invalid_timestamps.saturating_add(1);
-        }
-        FlightDriverError::WrongSourceKind => {
-            stats.source_mismatch_refusals = stats.source_mismatch_refusals.saturating_add(1);
-        }
-        FlightDriverError::NonMillisecondAdapterTimestamp => {
-            stats.timestamp_precision_refusals =
-                stats.timestamp_precision_refusals.saturating_add(1);
-        }
-        FlightDriverError::InvalidBatchOrder => {
-            stats.event_order_refusals = stats.event_order_refusals.saturating_add(1);
-        }
-        FlightDriverError::InvalidConfig | FlightDriverError::ReceiptBatchTooLarge => {}
-    }
-}
-
 fn flight_apply_validated_event(
     driver: &mut FlightDriver,
     event: &NormalizedEvent,
@@ -828,10 +813,12 @@ fn flight_apply_validated_event(
     };
     let existing = flight_get(&driver.table, &key);
     let operation = feed_handoff::as_entry(existing, operation);
+    let operation = memory::tracked(driver, existing.as_ref(), &key, operation);
     let (kind, state, plan_id, alt, unit_a, unit_b, address, identity) = match operation {
         FlightOperation::SetPlan { .. }
         | FlightOperation::SetPlanByKey { .. }
         | FlightOperation::StatusFromFeed { .. }
+        | FlightOperation::TrackedFromFeed
         | FlightOperation::CancelPlanByKey { .. }
         | FlightOperation::Depart
         | FlightOperation::Complete
@@ -1151,6 +1138,7 @@ fn flight_apply_validated_event(
     }
     assign_beacon_code(driver, &op.key);
     retire::note_applied(driver, &op.key, result);
+    memory::note(driver, existing.as_ref(), &op, result);
     FlightApplyOutcome {
         operation: Some(result),
         adapter_refusal: None,

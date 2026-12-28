@@ -11,7 +11,7 @@ use super::*;
 use oa_display::interaction::Intent;
 
 /// A new directory for the chain of the test `name`.
-fn scratch(name: &str) -> std::path::PathBuf {
+pub(super) fn scratch(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("oa-unrecorded-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir(&dir).expect("create synthetic output directory");
@@ -19,7 +19,7 @@ fn scratch(name: &str) -> std::path::PathBuf {
 }
 
 /// The runtime of the point-out tests (flight 1 of SECTOR1, two scans), with its chain in `dir`.
-fn audited(dir: &std::path::Path) -> RegionalRuntime {
+pub(super) fn audited(dir: &std::path::Path) -> RegionalRuntime {
     let mut runtime = runtime_with_flight(None);
     regional_set_entry_audit(
         &mut runtime,
@@ -33,7 +33,12 @@ fn audited(dir: &std::path::Path) -> RegionalRuntime {
 }
 
 /// The scan at `second` with an entry of unit 1 on the flight, issued `age_ns` before it.
-fn entry_at(runtime: &RegionalRuntime, second: i64, age_ns: i64, intent: Intent) -> ReceiptBatch {
+pub(super) fn entry_at(
+    runtime: &RegionalRuntime,
+    second: i64,
+    age_ns: i64,
+    intent: Intent,
+) -> ReceiptBatch {
     let mut batch = scan(second);
     let mut event = flight_rows(second, 1, TRACK_ADDRESS, "SECTOR1")[0];
     event.source_ns = event.receipt_ns - age_ns;

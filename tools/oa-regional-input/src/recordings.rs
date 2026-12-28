@@ -3584,8 +3584,8 @@ fn append_recorded_event_payload(
                 FlightOperation::SetPlan { plan_id, status } => {
                     status::plan_text(out, plan_id, status)?
                 }
-                FlightOperation::StatusFromFeed { status, plan_id } => {
-                    status::feed_text(out, status, plan_id)?
+                FlightOperation::StatusFromFeed { .. } | FlightOperation::TrackedFromFeed => {
+                    status::feed_text(out, op)?
                 }
                 FlightOperation::Depart => write!(out, "\tDEPART"),
                 FlightOperation::Complete => write!(out, "\tCOMPLETE"),
@@ -4401,8 +4401,8 @@ mod tests {
     #[test]
     fn fixm_capacity_and_receipt_group_losses_are_separate_and_later_frame_survives() {
         const OPEN: &str = r#"<ns5:MessageCollection xmlns:ns5="http://www.faa.aero/nas/3.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">"#;
-        let repeated_message = r#"<message xsi:type="ns5:FlightMessageType"><flight xsi:type="ns5:NasFlightType" centre="ZXX1" source="TH" system="SLC" timestamp="2030-01-02T03:04:05.000Z"><gufi codeSpace="urn:uuid">11111111-2222-3333-4444-555555555555</gufi><controllingUnit unitIdentifier="ZXX1"/></flight></message>"#;
-        let healthy_message = r#"<message xsi:type="ns5:FlightMessageType"><flight xsi:type="ns5:NasFlightType" centre="ZXX1" source="TH" system="SLC" timestamp="2030-01-02T03:04:06.000Z"><gufi codeSpace="urn:uuid">21111111-2222-3333-4444-555555555555</gufi><controllingUnit unitIdentifier="ZXX1"/></flight></message>"#;
+        let repeated_message = r#"<message xsi:type="ns5:FlightMessageType"><flight xsi:type="ns5:NasFlightType" centre="ZXX1" source="HZ" system="SLC" timestamp="2030-01-02T03:04:05.000Z"><gufi codeSpace="urn:uuid">11111111-2222-3333-4444-555555555555</gufi><controllingUnit unitIdentifier="ZXX1"/></flight></message>"#;
+        let healthy_message = r#"<message xsi:type="ns5:FlightMessageType"><flight xsi:type="ns5:NasFlightType" centre="ZXX1" source="HZ" system="SLC" timestamp="2030-01-02T03:04:06.000Z"><gufi codeSpace="urn:uuid">21111111-2222-3333-4444-555555555555</gufi><controllingUnit unitIdentifier="ZXX1"/></flight></message>"#;
         let mut xml = String::from(OPEN);
         for _ in 0..4_097 {
             xml.push_str(repeated_message);

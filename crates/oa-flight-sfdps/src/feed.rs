@@ -1,12 +1,17 @@
 //! The handoff event (OA-FLT-088) and the plan status (OA-FLT-089) of a row as operations of the
 //! feed, which the record takes as having happened. [`crate::row_ops`] gives those of the entry
 //! rules; these turn them, and an initiation that names no transferring unit, into the feed's.
+//! A track message with a controlling unit and no plan status is a plan of state `ST_NONE`
+//! (OA-FLT-096).
 
-use oa_fixm::{has_field, unit_code, Events, Field, HANDOFF_INITIATION};
+use oa_fixm::{field_error, has_field, unit_code, Events, Field, HANDOFF_INITIATION};
 use oa_flight::{
     op_new, Op, DOUBT_HANDOFF, OP_CANCEL, OP_COMPLETE, OP_DOUBT, OP_DROP, OP_HO_FEED,
-    OP_HO_INITIATE, OP_HO_TAKE, OP_SET_PLAN,
+    OP_HO_INITIATE, OP_HO_TAKE, OP_OWNER, OP_SET_PLAN, ST_NONE,
 };
+
+/// The message source of a track message.
+const TRACK_SOURCE: [u8; 2] = *b"TH";
 
 /// The unit of a column as the message names it: zero when the field is absent or `???`.
 fn named(ev: &Events, row: usize, field: Field, column: &[[u8; 8]]) -> [u8; 8] {
@@ -21,6 +26,32 @@ fn named(ev: &Events, row: usize, field: Field, column: &[[u8; 8]]) -> [u8; 8] {
 pub fn feed_ops(ev: &Events, row: usize, ops: &mut Vec<Op>) {
     feed_status_ops(ops);
     feed_handoff_ops(ev, row, ops);
+    feed_tracked_ops(ev, row, ops);
+}
+
+/// Puts before the row's `ops`, when it is a track message with a known controlling unit and no
+/// plan status, the plan of no stated status, which the record takes as the start of a flight it
+/// does not hold (OA-FLT-096).
+fn feed_tracked_ops(ev: &Events, row: usize, ops: &mut Vec<Op>) {
+    let track = has_field(ev, row, Field::Source) && ev.source.get(row) == Some(&TRACK_SOURCE);
+    let stated = has_field(ev, row, Field::Status) || field_error(ev, row, Field::Status);
+    if !track || stated {
+        return;
+    }
+    let Some(unit) = ops.iter().find(|op| op.kind == OP_OWNER) else {
+        return;
+    };
+    let mut op = op_new(
+        OP_SET_PLAN,
+        unit.key,
+        unit.centre,
+        unit.ts_ms,
+        unit.seen_ms,
+        unit.msg,
+    );
+    op.state = ST_NONE;
+    op.feed = true;
+    ops.insert(0, op);
 }
 
 /// Rewrites the handoff operation of the row's `ops` into `OP_HO_FEED`, with the step in `state`,

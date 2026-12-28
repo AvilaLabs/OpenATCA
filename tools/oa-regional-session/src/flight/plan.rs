@@ -24,6 +24,9 @@ fn new_flight(driver: &FlightDriver, event: &NormalizedEvent) -> Option<(FlightK
             status: ST_PROPOSED | ST_ACTIVE,
             ..
         } => (key_gufi(event.identity.flight_gufi), true),
+        FlightOperation::TrackedFromFeed if driver.memory.may_start(event.identity.flight_gufi) => {
+            (key_gufi(event.identity.flight_gufi), true)
+        }
         FlightOperation::SetPlanByKey { key, .. } => (key, true),
         FlightOperation::StatusFromFeed {
             status: ST_DROPPED, ..

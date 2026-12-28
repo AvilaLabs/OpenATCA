@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-093",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: a flight plan joined to a track by its beacon code is drawn on the wrong aircraft when another aircraft squawks the code where the plan would be, which a plan quiet for hours allows. The aircraft says its flight's callsign itself, so a callsign that is another flight's keeps the join from being confirmed, as it does a join by address. The hazard of the change is the right aircraft refused for a callsign set wrong or filed in another form: it keeps a block with no plan data. A track is waited for 30 s before it is taken for one that says none, which after that is not told apart."
+}

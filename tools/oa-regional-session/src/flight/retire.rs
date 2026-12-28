@@ -3,6 +3,7 @@
 
 use oa_flight::{
     flight_get, flight_is_live, flights_make_room, flights_remove, FlightKey, Outcome, REM_RETIRED,
+    ST_CANCELLED, ST_COMPLETED, ST_DROPPED,
 };
 
 use super::{give_waiting, FlightDriver};
@@ -86,6 +87,9 @@ pub(super) fn consume_removal(
         return Err("core retirement receipt identity or time mismatch");
     }
     driver.table.removals.clear();
+    if matches!(removal.state, ST_COMPLETED | ST_CANCELLED | ST_DROPPED) {
+        driver.memory.end(key.gufi);
+    }
     // What was entered went with the flight, and the list stays within the table's size.
     if let Ok(at) = driver.entered.binary_search(&key.gufi) {
         driver.entered.remove(at);

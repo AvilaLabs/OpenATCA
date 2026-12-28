@@ -105,6 +105,7 @@ pub(crate) fn flight_state_encode(
         profile,
         known_flights,
         flights_not_taken,
+        nameless,
         stale_offer,
         ownership_flight,
         // `other_state`; the probe's legs are what it writes of the workspace.
@@ -175,6 +176,7 @@ pub(crate) fn flight_state_encode(
     nas_counts_encode(nas_routes, enc);
     column_encode(enc, known_flights, |e, k| known_encode(k, e));
     flights_not_taken.encode(enc);
+    nameless.encode(enc);
     enc.u32(*next_generation);
     enc.u64(*frame_sequence);
     enc.bool(stale_offer.is_some());
@@ -235,6 +237,7 @@ pub(crate) fn flight_state_decode(
         .all(|pair| matches!(pair, [a, b] if ledger_order(a) < ledger_order(b)));
     refuse_unless(ordered, "known_flights")?;
     runtime.flights_not_taken.decode(dec)?;
+    runtime.nameless.decode(dec)?;
     runtime.next_generation = dec.u32()?;
     runtime.frame_sequence = dec.u64()?;
     runtime.stale_offer = if dec.bool()? {
