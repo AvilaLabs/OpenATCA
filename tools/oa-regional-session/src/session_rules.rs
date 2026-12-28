@@ -20,6 +20,7 @@
 //! | 8 | the strip tells of a hold with no EFC or altitude entered from 5 minutes before its fix, which it did not (OA-FLT-087) |
 //! | 9 | the strip says that the flight table is full and how many flights it did not take, which it did not (OA-REG-146) |
 //! | 10 | a report without a callsign leaves the one held, where it dropped it (OA-REG-085); a proposed plan that states a track's address and is not named neither clouds the plan flying at it nor keeps the plan with the track's code off, where it did both (OA-FLT-090); a level bust on a late altitude waits for the feed (OA-FLT-091); and a flight under way has its full block at every center, where only the center `ZAU` gave one (OA-DSP-116); and a session's center is its adaptation's, where it was `ZAU1` (OA-REG-136), which a replay of an earlier log keeps |
+//! | 11 | a plan under way quiet for 20 minutes gives way at its address to one heard since, and in a full table one quiet for two hours that nothing holds gives its place to a new plan (OA-FLT-092), which a replay of an earlier log does not do |
 //!
 //! The coast rule was in the program before its number: a log that names 4 to 6 can be of a run that had
 //! it, and its replay then says a change that is none.
@@ -35,7 +36,7 @@ use oa_ca::probe_minima::ProbeMinima;
 pub(crate) const KIND: u8 = 57;
 
 /// The rules of this build.
-pub const PRESENT: u16 = NAMES_HELD;
+pub const PRESENT: u16 = QUIET_PLANS;
 
 /// The first rules with the minima of the place ahead and the coast rule of an area inhibit.
 pub(crate) const MEETING: u16 = 7;
@@ -58,6 +59,10 @@ pub(crate) const FULL_BLOCK_CENTRE_BEFORE_10: [u8; 4] = *b"ZAU\0";
 /// The first rules that hold a callsign over reports without one and take the plan by address first,
 /// and under which a session's center is its adaptation's.
 pub(crate) const NAMES_HELD: u16 = NOT_TAKEN_TOLD + 1;
+
+/// The first rules under which a plan quiet far longer than any in use gives way (OA-FLT-092). A
+/// log of earlier rules is replayed without the limit, so no notice says that it differs.
+pub(crate) const QUIET_PLANS: u16 = NAMES_HELD + 1;
 
 /// The center a runtime is built with: that of a session on the synthetic model, and of any session
 /// under rules before 10.

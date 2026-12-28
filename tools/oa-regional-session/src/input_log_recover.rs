@@ -322,7 +322,7 @@ pub(crate) fn apply_records<R: LogSource>(
     // The old run's inputs follow the rule its log names, or the old one if it names none. A session
     // begun from a state has the rule already.
     if carried.records == 0 {
-        crate::runtime::regional_set_entry_rule(runtime, crate::input_log_audit::EntryRule::Before);
+        crate::runtime::regional_assume_old_rules(runtime);
     }
     loop {
         let input = match reader.next_record() {

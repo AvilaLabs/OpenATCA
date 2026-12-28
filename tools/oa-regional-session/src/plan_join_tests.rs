@@ -6,7 +6,9 @@ use crate::flight::{
     FlightDriverConfig, FlightViewStatus,
 };
 use crate::input::{EventKind, FlightOperation, Identity, NormalizedEvent, SourceKind};
-use crate::plan_join::{CodeState, JoinFrame, JoinTally, PlanJoin, TrackCode, LIST_MAX, NO_SLOT};
+use crate::plan_join::{
+    CodeState, JoinFrame, JoinTally, PlanJoin, TrackCode, LIST_MAX, NO_SLOT, PLAN_QUIET_MS,
+};
 
 const CENTRE: [u8; 4] = *b"ZAU1";
 
@@ -64,6 +66,7 @@ impl Plans {
         self.ms += 1_000;
         flight_apply_event(&mut self.d, &event(gufi, address, self.ms, operation))
             .expect("whole-millisecond stamps");
+        self.d.heard_all_along(self.ms);
     }
 
     /// An active plan of flight `gufi`, with the address and the code it states, if any.
@@ -677,4 +680,67 @@ fn a_proposed_plan_alone_joins_by_address_only_under_its_assigned_code() {
     plans.plan_in(1, 1, Some(A), Some(0o1200));
     frame(&mut j, &plans, &[track(A, 0o1200)], None);
     assert_eq!(j.row(A).unwrap().by_address, NO_SLOT, "not discrete");
+}
+
+/// Two plans under way that state `A`, the second's last message `apart_ms` after the first's.
+fn two_under_way(apart_ms: i64) -> Plans {
+    let mut plans = Plans::new();
+    plans.plan(1, Some(A), None);
+    // The second plan's two operations end `apart_ms` after the first's last.
+    plans.ms += apart_ms - 2_000;
+    plans.plan(2, Some(A), None);
+    plans
+}
+
+fn claimants_of_a(plans: &mut Plans) -> usize {
+    let mut views = Vec::with_capacity(4);
+    flight_views_for_address(&mut plans.d, A, CENTRE, i64::MAX, &mut views).claimants
+}
+
+// Derivation: of two plans under way at one address, the first was last heard one millisecond
+// longer ago than the limit: it does not count beside the second. At the limit exactly it does, so
+// the address is left open.
+// REQ: OA-FLT-092
+#[test]
+fn a_plan_quiet_longer_than_the_limit_does_not_count_beside_one_heard_since() {
+    for (apart, quiet) in [(PLAN_QUIET_MS, false), (PLAN_QUIET_MS + 1, true)] {
+        let mut plans = two_under_way(apart);
+        let mut join = join();
+        frame(&mut join, &plans, &[silent(A)], None);
+        let heard = if quiet { plans.slot_of(2) } else { NO_SLOT };
+        assert_eq!(join.row(A).expect("a row").by_address, heard, "{apart}");
+        assert_eq!(claimants_of_a(&mut plans), if quiet { 1 } else { 2 });
+    }
+}
+
+// Derivation: the quiet plan is owned by a unit of the facility: it
+// counts beside the one heard since, at the join and for the block.
+// REQ: OA-FLT-092
+#[test]
+fn a_quiet_plan_of_ours_counts_beside_one_heard_since() {
+    let mut plans = two_under_way(PLAN_QUIET_MS + 1);
+    plans.apply(1, 0, FlightOperation::SetOwner { unit: *b"ZAU 0001" });
+    plans.ms += PLAN_QUIET_MS;
+    plans.plan(2, Some(A), None);
+    let mut join = join();
+    frame(&mut join, &plans, &[silent(A)], None);
+    assert_eq!(join.row(A).expect("a row").by_address, NO_SLOT);
+    assert_eq!(claimants_of_a(&mut plans), 2);
+}
+
+// Derivation: with both plans quiet, which a third flight's later message makes of them, neither
+// is chosen; and under the rules before 11, which had no limit, a quiet plan counts.
+// REQ: OA-FLT-092
+#[test]
+fn quiet_plans_with_none_heard_since_and_plans_of_earlier_rules_all_count() {
+    let mut plans = two_under_way(PLAN_QUIET_MS + 1);
+    plans.d.set_quiet_ms(i64::MAX);
+    assert_eq!(claimants_of_a(&mut plans), 2);
+    plans.d.set_quiet_ms(PLAN_QUIET_MS);
+    plans.ms += 2 * PLAN_QUIET_MS;
+    plans.plan(3, Some(B), None);
+    let mut join = join();
+    frame(&mut join, &plans, &[silent(A)], None);
+    assert_eq!(join.row(A).expect("a row").by_address, NO_SLOT);
+    assert_eq!(claimants_of_a(&mut plans), 2);
 }

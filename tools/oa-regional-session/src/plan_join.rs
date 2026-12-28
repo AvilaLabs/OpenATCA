@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use oa_flight::{Claimants, Flight};
 
+use crate::flight::Silence;
 use crate::flight::{
     live_plans_into, FlightDriver, FlightViewResult, FlightViewStatus, SharedFlightView,
 };
@@ -25,6 +26,10 @@ use crate::flight::{
 /// aircraft reports now: three scans of 12 s, the age a code may have to count in the radar
 /// fusion's decisions.
 pub const CODE_AGE_NS: i64 = oa_track::fusion_params::ADOPT_CODE_AGE_NS;
+
+/// How much feed time a plan under way may be quiet and still count beside one heard since
+/// (OA-FLT-092). The longest silence measured in a plan a center was controlling is 1,130 s.
+pub const PLAN_QUIET_MS: i64 = 20 * 60 * 1000;
 
 /// The place of no plan.
 pub const NO_SLOT: u32 = u32::MAX;
@@ -84,6 +89,8 @@ pub struct LivePlan {
     pub code: u16,
     /// Active or departed in the facility; a plan not under way is proposed.
     pub underway: bool,
+    /// Whether it was heard within [`PLAN_QUIET_MS`], or counts all the same (OA-FLT-092).
+    pub silence: Silence,
 }
 
 /// What one track is joined to. 12 bytes.
@@ -109,7 +116,12 @@ impl TrackJoin {
 /// whatever is proposed beside it; with none under way the only one, when the track reports now the
 /// discrete code that plan was assigned.
 fn address_plan(plans: &[LivePlan], track: &TrackCode) -> u32 {
-    let mut under = plans.iter().filter(|plan| plan.underway);
+    let heard = plans
+        .iter()
+        .any(|plan| plan.underway && plan.silence == Silence::Heard);
+    let mut under = plans
+        .iter()
+        .filter(|plan| plan.underway && !(heard && plan.silence == Silence::Quiet));
     match (under.next(), under.next(), plans) {
         (Some(plan), None, _) => plan.slot,
         (None, _, [only])
@@ -131,16 +143,22 @@ pub(crate) fn underway(flight: &Flight, centre: &[u8; 4]) -> bool {
 
 /// How many of the claimants of an address decide which plan it names, `claimed` keeping them:
 /// those under way when any is, as a proposed plan beside them does not count (OA-FLT-090), else
-/// as [`Claimants::deciding`] says.
+/// as [`Claimants::deciding`] says. Of those under way, a quiet one does not count beside one heard
+/// since (OA-FLT-092).
 pub(crate) fn deciding_claimants(
     claimed: &mut Vec<Flight>,
     found: Claimants,
     centre: &[u8; 4],
+    driver: &FlightDriver,
 ) -> usize {
     if !claimed.iter().any(|flight| underway(flight, centre)) {
         return found.deciding();
     }
     claimed.retain(|flight| underway(flight, centre));
+    let of = |f: &Flight| driver.silence(f, *centre);
+    if claimed.iter().any(|f| of(f) == Silence::Heard) {
+        claimed.retain(|f| of(f) != Silence::Quiet);
+    }
     claimed.len()
 }
 

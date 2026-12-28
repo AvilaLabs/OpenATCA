@@ -86,7 +86,8 @@
     "OA-FLT-084",
     "OA-DSP-201",
     "OA-TRK-491",
-    "OA-FLT-090"
+    "OA-FLT-090",
+    "OA-FLT-092"
   ],
   "source_refs": [
     {
@@ -104,9 +105,48 @@
     {
       "document": "docs/requirements/flight-data.md",
       "locator": "OA-FLT-090"
+    },
+    {
+      "document": "docs/requirements/flight-data.md",
+      "locator": "OA-FLT-092"
     }
   ],
   "verification_refs": [
+    {
+      "requirement_id": "OA-FLT-092",
+      "file": "tools/oa-regional-session/src/flight/silent_tests.rs",
+      "test_name": "the_plan_quiet_the_longest_beyond_the_limit_gives_its_place_and_comes_back"
+    },
+    {
+      "requirement_id": "OA-FLT-092",
+      "file": "tools/oa-regional-session/src/flight/silent_tests.rs",
+      "test_name": "an_entered_a_held_and_a_proposed_plan_stay"
+    },
+    {
+      "requirement_id": "OA-FLT-092",
+      "file": "tools/oa-regional-session/src/flight/silent_tests.rs",
+      "test_name": "a_silence_of_the_feed_makes_no_plan_quiet"
+    },
+    {
+      "requirement_id": "OA-FLT-092",
+      "file": "tools/oa-regional-session/src/runtime/silent_plans_tests.rs",
+      "test_name": "a_new_plan_takes_the_place_of_a_quiet_one_and_never_of_ours"
+    },
+    {
+      "requirement_id": "OA-FLT-092",
+      "file": "tools/oa-regional-session/src/flight/silent_tests.rs",
+      "test_name": "a_plan_a_unit_of_the_facility_owns_or_is_offered_stays"
+    },
+    {
+      "requirement_id": "OA-FLT-092",
+      "file": "tools/oa-regional-session/src/plan_join_tests.rs",
+      "test_name": "a_plan_quiet_longer_than_the_limit_does_not_count_beside_one_heard_since"
+    },
+    {
+      "requirement_id": "OA-FLT-092",
+      "file": "tools/oa-regional-session/src/plan_join_tests.rs",
+      "test_name": "quiet_plans_with_none_heard_since_and_plans_of_earlier_rules_all_count"
+    },
     {
       "requirement_id": "OA-TRK-001",
       "file": "crates/oa-track/tests/core.rs",

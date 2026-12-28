@@ -12,8 +12,8 @@ pub(crate) fn flight_driver_lines(
 ) -> String {
     let a = &f.adapter;
     let mut out = format!(
-        "flight driver: events seen {}, flight events {}, operations {}, applied {}, unchanged {}, flights held {}\n  refused by the adapter {} (owner change needs a take {}, accepting unit not the offered one {}, taking unit {}, failing unit {}, offer with no owner {}), feed owner changes applied {}, altitude forms not carried {}, invalid timestamps {}, source mismatch {}, event order {}, timestamp precision {}\n",
-        a.events_seen, a.flight_events, f.operations, f.applied, f.unchanged, f.flights,
+        "flight driver: events seen {}, flight events {}, operations {}, applied {}, unchanged {}, flights held {}, quiet plans removed for room {}\n  refused by the adapter {} (owner change needs a take {}, accepting unit not the offered one {}, taking unit {}, failing unit {}, offer with no owner {}), feed owner changes applied {}, altitude forms not carried {}, invalid timestamps {}, source mismatch {}, event order {}, timestamp precision {}\n",
+        a.events_seen, a.flight_events, f.operations, f.applied, f.unchanged, f.flights, f.silent_removals,
         a.adapter_refusals, a.owner_change_requires_take, a.accepting_unit_mismatches,
         a.taking_unit_mismatches, a.failing_unit_mismatches, a.offers_without_owner,
         a.feed_owner_changes,

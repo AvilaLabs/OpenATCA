@@ -1,8 +1,8 @@
 //! The session's full-key ledger: a taken flight's key put into it, and the keys of ended flights freed.
 
 use super::{
-    event_flight_key, flight_key_search, flight_lease_max_age_ns, flight_source_is_current,
-    KnownFlight, RegionalRuntime,
+    drop_quiet_plan, event_flight_key, flight_key_search, flight_lease_max_age_ns,
+    flight_source_is_current, KnownFlight, RegionalRuntime,
 };
 use crate::flight;
 
@@ -29,9 +29,10 @@ pub(super) fn room_for_plan(
     reclaim_retired_flight_keys(runtime, now_ms)?;
     if flight::flight_table_capacity_refusal(&runtime.flights, event)
         && flight::flight_new_live_plan(&runtime.flights, event)
-        && flight::flight_driver_make_room(&mut runtime.flights, now_ms)
+        && (flight::flight_driver_make_room(&mut runtime.flights, now_ms)
             .map_err(|error| format!("dropped flight removal receipt: {error}"))?
             .is_some()
+            || give_a_quiet_plans_place(runtime, event, now_ms)?)
     {
         reclaim_retired_flight_keys(runtime, now_ms)?;
     }
@@ -39,6 +40,20 @@ pub(super) fn room_for_plan(
         &runtime.flights,
         event,
     ))
+}
+
+/// With no dropped flight to give way, removes the plan quiet the longest (OA-FLT-092) and lists
+/// it with the flights not taken, so that the strip counts it as one the session holds nothing of.
+fn give_a_quiet_plans_place(
+    runtime: &mut RegionalRuntime,
+    event: &crate::input::NormalizedEvent,
+    now_ms: i64,
+) -> Result<bool, String> {
+    let Some(key) = drop_quiet_plan(runtime, now_ms)? else {
+        return Ok(false);
+    };
+    runtime.flights_not_taken.refused_key(key, event.receipt_ns);
+    Ok(true)
 }
 
 /// Retires every flight of the ledger that is not live and drops the keys that have no flight.

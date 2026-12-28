@@ -72,7 +72,7 @@ pub(crate) fn flight_driver_make_room(
 }
 
 /// Takes the removal row of `key` from the core and gives back what the flight held.
-fn consume_removal(
+pub(super) fn consume_removal(
     driver: &mut FlightDriver,
     key: &FlightKey,
     at_ms: i64,
@@ -86,6 +86,10 @@ fn consume_removal(
         return Err("core retirement receipt identity or time mismatch");
     }
     driver.table.removals.clear();
+    // What was entered went with the flight, and the list stays within the table's size.
+    if let Ok(at) = driver.entered.binary_search(&key.gufi) {
+        driver.entered.remove(at);
+    }
     driver.stats.retirements_consumed = driver.stats.retirements_consumed.saturating_add(1);
     if let Some(bank) = driver.bank.as_mut() {
         oa_flight::bank_sync(bank, &driver.table);

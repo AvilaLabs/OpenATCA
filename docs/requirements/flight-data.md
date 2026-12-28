@@ -75,15 +75,16 @@
     place of the dropped flight silent longest, whether it was first seen dropped or dropped later, and the removal is
     logged. A first DROPPED takes no flight's place.
   - **Limit.** A held dropped flight does not leave the address of a live plan open (OA-REG-002); with no flying plan
-    at the address it counts as any claimant does. The regional session runs no sweep of silent flights, so there a
-    dropped flight stays until room is wanted.
+    at the address it counts as any claimant does. The regional session removes no dropped flight for its silence
+    (OA-FLT-092 is of plans under way), so there a dropped flight stays until room is wanted.
   - **Limit.** A COMPLETED or CANCELLED status of a flight the table does not hold, and an ended status of a centre that
     holds no view of a flight it does, is refused. The record keeps no count of the statuses taken at one source time.
 - **OA-FLT-011** A change older than the value a field holds is refused as stale and one at the same time with another value is
   refused (the earlier stays); an older restatement of the held value is no error; the rule holds for altitudes, the plan state
   and ownership.
 - **OA-FLT-012** A flight leaves the table only by a removal that is written to the removal log first; a full table refuses a new
-  flight and evicts none, except that a live plan takes a dropped one's place (OA-FLT-089); the sweep retires flights whose plans ended or that went silent, logged each, and removes none when
+  flight and evicts none, except that a live plan takes a dropped one's place (OA-FLT-089) or, in the regional
+  session, a quiet one's (OA-FLT-092); the sweep retires flights whose plans ended or that went silent, logged each, and removes none when
   the log has no room.
 - **OA-FLT-013** After every step of every sequence of up to four operations over a fixed alphabet covering every operation kind,
   and of random sequences of sixty operations, the audit of the table holds: keys, indexes and chains, views, altitude forms,
@@ -946,3 +947,28 @@ wording therefore stay ours, and a source found in one of those documents replac
     alert position counts it only when the aircraft has no other plan, and then as it does an address join.
   - **Limits.** A proposed plan, with a code or without, is drawn on no aircraft until the feed calls it active.
   - **Tests.** `plan_join_tests.rs`, `runtime/transaction_tests/beacon_join_tests.rs`, `alert_position.rs`.
+- **OA-FLT-092** A plan nobody ends gives way, and gives its place in a full table (row w5-03). Ours.
+  - **Why.** The feed does not say of every flight that it is over: one that left a center is last stated active, or
+    only goes quiet. Its plan states the aircraft's address beside the plan the aircraft flies next.
+  - **Silence** is counted in time the flight feed was heard: from the later of the plan's own last message and the
+    feed's last return after a minute without one, to the feed's newest message. Controller entries, the neighbor link
+    and NAM messages move neither.
+  - **Gives way.** Of the plans under way that state one address, those quiet for more than 20 minutes do not count
+    beside one heard within them. Two heard stay open, however far apart. With none heard all count. A plan a unit of
+    the facility owns or is offered, or that a controller entered flight data on, always counts. It applies where
+    OA-FLT-090 does.
+  - **On a beacon code** a quiet plan still counts: passing over it there put two more plans on the wrong aircraft at
+    ZDC in the measured hour.
+  - **Its place.** No plan is removed for its silence alone. Where a new live plan meets a full table and no dropped
+    flight gives way (OA-FLT-089), the plan under way quiet the longest, and for more than two hours, is removed. It
+    stays when a unit of the facility owns it or is offered it, when a controller entered flight data on it, when a
+    track is joined to it, tagged with it or coasts for it, when a tag waits for its target, when it is on hold or in an
+    open point-out, and while another center's copy of it is only proposed. With no such plan the new one is refused and
+    told. The removal is logged and counted, and the flight is listed with the flights not taken.
+  - **Measured.** The longest silence in a plan a center was controlling was 1,130 s, over one day of two centers.
+  - **Rules.** Session rules 11 (OA-REG-136). A log of earlier rules is replayed with neither; entries are remembered
+    under any rules.
+  - **Limits.** A removed flight comes back only with a message that states its plan proposed or active, and with none
+    of what was held of it. For 10 minutes
+    after, the strip counts it as a flight not taken; it does not name it.
+  - **Tests.** `flight/silent_tests.rs`, `plan_join_tests.rs`, `runtime/silent_plans_tests.rs`.

@@ -59,6 +59,7 @@ use read_frame::mark_links;
 // The presentation frame the runtime publishes with each update (row w2-73).
 #[path = "presentation.rs"]
 mod presentation;
+mod silent_plans;
 pub(crate) mod state_part;
 mod unwaited;
 pub(crate) use flight_refusals::{
@@ -82,8 +83,10 @@ pub use neighbours::{regional_neighbours, regional_set_peer_links};
 pub use package_approval::{regional_find_package_approval, regional_issued_manifest_sha256};
 pub(crate) use presentation::{state as presentation_state, ScopeIn, StandalonePresentation};
 pub(crate) use rules::{
-    regional_centre_text, regional_rules, regional_set_rules, regional_take_centre,
+    regional_assume_old_rules, regional_centre_text, regional_rules, regional_set_rules,
+    regional_take_centre,
 };
+use silent_plans::{drop_quiet_plan, refuse_joins_over_tags};
 use state_part::{KnownFlight, OwnershipFlight, StaleOffer};
 pub(crate) use unwaited::{
     regional_acknowledge_unrecorded, regional_append_unwaited, regional_entries_unacknowledged,
@@ -4699,27 +4702,6 @@ fn retain_dropped_selection(
     kept
 }
 
-/// Counts, for each manually tagged target, the frame in which an automatic join names another
-/// flight than the controller's: the tag stands (OA-TRK-455).
-fn refuse_joins_over_tags(runtime: &mut RegionalRuntime, join: &crate::plan_join::PlanJoin) {
-    let control = surveillance::surveillance_control(&runtime.surveillance);
-    if control.idle() {
-        return;
-    }
-    let mut refused = 0u32;
-    for (key, gufi) in control.tags() {
-        let Some(row) = join.row(key) else { continue };
-        let names_other = [row.by_address, row.by_code]
-            .into_iter()
-            .filter(|slot| *slot != crate::plan_join::NO_SLOT)
-            .any(|slot| flight::plan_gufi(&runtime.flights, slot).is_some_and(|g| g != gufi));
-        refused += u32::from(names_other || row.open());
-    }
-    for _ in 0..refused {
-        surveillance::surveillance_control_mut(&mut runtime.surveillance).note_join_refused();
-    }
-}
-
 /// Carries the coast tracks to the frame's time: ends those whose aircraft is tracked or whose
 /// flight is no longer active, and places the rest along their routes.
 fn advance_coasts(runtime: &mut RegionalRuntime, now_ns: i64) {
@@ -6010,7 +5992,7 @@ fn execute(
                 });
             } else {
                 flight_operations.push(
-                    flight::flight_apply_event(&mut runtime.flights, event)
+                    flight::flight_apply_feed(&mut runtime.flights, event)
                         .map_err(|error| format!("flight adapter: {error:?}"))?,
                 );
             }
@@ -6125,7 +6107,7 @@ fn execute(
         }
 
         accept_runtime_item(runtime, event, item_index, batch_ordinal)?;
-        let flight_outcome = flight::flight_apply_event(&mut runtime.flights, event)
+        let flight_outcome = flight::flight_apply_feed(&mut runtime.flights, event)
             .map_err(|error| format!("accepted flight commit invariant: {error:?}"))?;
         commit_flight_key(runtime, pending_flight_key, event, flight_outcome)?;
         record_live_end(runtime, event, Some(flight_outcome), 0);

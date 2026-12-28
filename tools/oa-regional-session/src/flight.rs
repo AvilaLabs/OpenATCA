@@ -19,9 +19,13 @@ mod live;
 mod plan;
 mod refusal;
 mod retire;
+mod silent;
+pub(crate) use silent::{flight_apply_entry, flight_apply_feed, flight_driver_drop_quiet};
+pub use silent::{Silence, PLAN_GONE_MS};
 pub(crate) mod state;
 pub use feed_handoff::FEED_HANDOFF_BREAKS;
 pub(crate) use live::live_plans_into;
+pub use live::{address_flight_active, address_has_flying_flight};
 pub(crate) use plan::flight_new_live_plan;
 pub use plan::flight_table_capacity_refusal;
 use refusal::record_adapter_refusal;
@@ -131,6 +135,8 @@ pub struct FlightDriverReport {
     pub conflicts_logged: usize,
     pub conflicts_unlisted: u64,
     pub retirements_consumed: u64,
+    /// Of those, the plans removed for their silence (OA-FLT-092).
+    pub silent_removals: u64,
     /// Feed handoff events applied that the entry rules would have refused, by the kinds of
     /// [`FEED_HANDOFF_BREAKS`].
     pub feed_handoff_breaks: [u64; 7],
@@ -158,6 +164,16 @@ pub struct FlightDriver {
     /// operation leaves its flight not live and when a flight leaves the table, cleared by the
     /// walk. With it unset a walk changes nothing.
     walk_due: bool,
+    /// The flights a controller entered data on, ascending (OA-FLT-092).
+    entered: Vec<u128>,
+    /// The plans removed for their silence (OA-FLT-092). Not in the counts above, whose text the
+    /// evidence of earlier runs carries.
+    silent_removals: u64,
+    /// How long a plan under way may be quiet and still count beside one heard since (OA-FLT-092);
+    /// [`i64::MAX`] under the session rules before 11, which had no limit.
+    quiet_ms: i64,
+    /// When the flight feed was heard, which silence is counted in.
+    feed: silent::FeedHeard,
 }
 
 /// Offers every table of the flight table to the start-time memory check.
@@ -590,6 +606,10 @@ pub fn flight_driver_new_bounded(
         unplaced: Vec::new(),
         pointouts: oa_flight::po_new(),
         walk_due: false,
+        entered: Vec::with_capacity(config.flight_capacity),
+        silent_removals: 0,
+        quiet_ms: crate::plan_join::PLAN_QUIET_MS,
+        feed: silent::FeedHeard::NEVER,
     })
 }
 
@@ -619,7 +639,7 @@ pub(crate) fn flight_pointout_ground(
             address: view.address,
         },
         if underway(&flight, &subject.centre) {
-            deciding_claimants(&mut claimed, found, &subject.centre)
+            deciding_claimants(&mut claimed, found, &subject.centre, driver)
         } else if oa_flight::flight_is_flying(&flight) {
             found.deciding()
         } else {
@@ -682,6 +702,7 @@ pub fn flight_driver_report(driver: &FlightDriver) -> FlightDriverReport {
         conflicts_logged: driver.table.conflicts.len(),
         conflicts_unlisted: driver.table.stats.conflicts_unlisted,
         retirements_consumed: driver.stats.retirements_consumed,
+        silent_removals: driver.silent_removals,
         feed_handoff_breaks: driver.feed_breaks,
     }
 }
@@ -1357,7 +1378,7 @@ pub fn flight_views_for_address(
     let mut claimed = Vec::new();
     let claimant_info =
         flights_claiming_address(&driver.table, address, &mut claimed, driver.capacity);
-    let claimants = deciding_claimants(&mut claimed, claimant_info, &centre);
+    let claimants = deciding_claimants(&mut claimed, claimant_info, &centre, driver);
     if claimants == 0 {
         driver.stats.unknown_flight_queries = driver.stats.unknown_flight_queries.saturating_add(1);
         return view_result(FlightViewStatus::UnknownFlight, 0, 0);
@@ -1406,37 +1427,6 @@ pub fn flight_views_for_address(
 pub fn flight_plan_key_shared(driver: &FlightDriver, gufi: u128) -> bool {
     flight_get(&driver.table, &key_gufi(gufi))
         .is_some_and(|flight| flights_sharing_tfms(&driver.table, &flight) > 0)
-}
-
-/// Whether a flight plan is held for the address: a flight with it that is proposed, active or
-/// departed (not ended). The session takes it as backing for a report of the address that begins a
-/// track (OA-TRK-450). An address that is zero or anonymous is backed by nothing.
-#[must_use]
-pub fn address_has_flying_flight(driver: &FlightDriver, address: u32) -> bool {
-    if address == 0 || address > ICAO_ADDRESS_MAX {
-        return false;
-    }
-    let mut none = Vec::new();
-    flights_claiming_address(&driver.table, address, &mut none, 0).flying > 0
-}
-
-/// Whether the flight of the address has an active status: `Some(true)` when a flight claiming it
-/// holds a plan that is active or departed, `Some(false)` when flights claim it and none does
-/// (cancelled, completed, dropped or only proposed), `None` when the table holds no flight for the
-/// address at all, as for a VFR aircraft with no plan: it has no status to end (OA-CA-062).
-#[must_use]
-pub fn address_flight_active(driver: &FlightDriver, address: u32) -> Option<bool> {
-    let mut flying = Vec::new();
-    let claimants = flights_claiming_address(&driver.table, address, &mut flying, driver.capacity);
-    (claimants.total > 0).then(|| {
-        flying.iter().any(|flight| {
-            flight
-                .views
-                .iter()
-                .take(usize::from(flight.n_views))
-                .any(|view| matches!(view.state, oa_flight::ST_ACTIVE | oa_flight::ST_DEPARTED))
-        })
-    })
 }
 
 /// Collects into `out`, sorted and without repeats, the address of every flight the table holds

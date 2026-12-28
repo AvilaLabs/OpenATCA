@@ -2,6 +2,7 @@
 
 use super::{plan_view_live, FlightDriver, ICAO_ADDRESS_MAX};
 use crate::plan_join::{underway, LivePlan};
+use oa_flight::flights_claiming_address;
 
 /// Fills `out`, emptied first, with the plans the facility (the plan views of `centre`) holds live,
 /// in table order: each one's place, its ICAO address (0 when none or anonymous) and its assigned
@@ -25,6 +26,38 @@ pub(crate) fn live_plans_into(driver: &FlightDriver, centre: [u8; 4], out: &mut 
             },
             code: flight.beacon,
             underway: underway(flight, &centre),
+            silence: driver.silence(flight, centre),
         });
     }
+}
+
+/// Whether a flight plan is held for the address: a flight with it that is proposed, active or
+/// departed (not ended). The session takes it as backing for a report of the address that begins a
+/// track (OA-TRK-450). An address that is zero or anonymous is backed by nothing.
+#[must_use]
+pub fn address_has_flying_flight(driver: &FlightDriver, address: u32) -> bool {
+    if address == 0 || address > ICAO_ADDRESS_MAX {
+        return false;
+    }
+    let mut none = Vec::new();
+    flights_claiming_address(&driver.table, address, &mut none, 0).flying > 0
+}
+
+/// Whether the flight of the address has an active status: `Some(true)` when a flight claiming it
+/// holds a plan that is active or departed, `Some(false)` when flights claim it and none does
+/// (cancelled, completed, dropped or only proposed), `None` when the table holds no flight for the
+/// address at all, as for a VFR aircraft with no plan: it has no status to end (OA-CA-062).
+#[must_use]
+pub fn address_flight_active(driver: &FlightDriver, address: u32) -> Option<bool> {
+    let mut flying = Vec::new();
+    let claimants = flights_claiming_address(&driver.table, address, &mut flying, driver.capacity);
+    (claimants.total > 0).then(|| {
+        flying.iter().any(|flight| {
+            flight
+                .views
+                .iter()
+                .take(usize::from(flight.n_views))
+                .any(|view| matches!(view.state, oa_flight::ST_ACTIVE | oa_flight::ST_DEPARTED))
+        })
+    })
 }

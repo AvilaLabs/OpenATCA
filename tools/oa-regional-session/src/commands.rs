@@ -1290,7 +1290,7 @@ fn apply(
         Planned::Flight(operation) => {
             let mut authoritative = *event;
             authoritative.kind = EventKind::Flight(operation);
-            flight::flight_apply_event(driver, &authoritative).map_err(|e| {
+            flight::flight_apply_entry(driver, &authoritative).map_err(|e| {
                 terminal_failure(format!("operator flight operation after preflight: {e:?}"))
             })
         }
@@ -1817,7 +1817,7 @@ fn apply_tail(
             authoritative.receipt_ns = entry.cutoff_ms.saturating_mul(1_000_000);
             // As old as it was at its own cutoff: nothing changes for one that did not wait.
             authoritative.source_ns += authoritative.receipt_ns - event.receipt_ns;
-            flight::flight_apply_event(driver, &authoritative).map_err(|e| {
+            flight::flight_apply_entry(driver, &authoritative).map_err(|e| {
                 terminal_failure(format!("operator flight operation after record: {e:?}"))
             })
         }

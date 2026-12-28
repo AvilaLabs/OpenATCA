@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-092",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: the plan of a flight that is over, still stated active, claims the aircraft's address beside the plan it flies now, so the aircraft loses its full data block and a handoff is offered on a limited one. A plan quiet longer than any in use gives way to one heard since, and in a full table gives its place to a new plan when nothing holds it. Silence is counted in time the feed was heard, so an outage quiets none. The hazard of the change is a quiet plan passed over that was the right one, or removed while wanted: a plan a unit of ours owns, a controller entered data on or a track holds is kept, and two plans both heard stay open."
+}

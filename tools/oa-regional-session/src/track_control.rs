@@ -937,6 +937,11 @@ impl TrackControl {
         self.counts.tag_joins_refused = self.counts.tag_joins_refused.saturating_add(1);
     }
 
+    /// The flights whose tag waits for a target to report near a point.
+    pub fn tags_waiting(&self) -> impl Iterator<Item = u128> + '_ {
+        self.tag_points.iter().map(|point| point.gufi)
+    }
+
     /// The tags, by key, with their flights.
     pub fn tags(&self) -> impl Iterator<Item = (u32, u128)> + '_ {
         self.tags.iter().map(|t| (t.key, t.gufi))

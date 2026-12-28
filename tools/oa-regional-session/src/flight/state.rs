@@ -32,6 +32,10 @@ pub(crate) fn checkpoint_clone(driver: &FlightDriver) -> Result<FlightDriver, St
         unplaced: driver.unplaced.clone(),
         pointouts: driver.pointouts.clone(),
         walk_due: driver.walk_due,
+        entered: driver.entered.clone(),
+        silent_removals: driver.silent_removals,
+        quiet_ms: driver.quiet_ms,
+        feed: driver.feed,
     })
 }
 
@@ -124,6 +128,11 @@ pub(crate) fn flight_driver_encode(driver: &FlightDriver, enc: &mut Enc) {
         unplaced,
         pointouts,
         walk_due,
+        entered,
+        silent_removals,
+        // The session's rules give it, and a state is of the present rules.
+        quiet_ms: _,
+        feed,
     } = driver;
     enc.usize(*capacity);
     flights_encode(table, enc);
@@ -140,6 +149,10 @@ pub(crate) fn flight_driver_encode(driver: &FlightDriver, enc: &mut Enc) {
     column_encode(enc, unplaced, |e, key| flight_key_encode(&key, e));
     po_encode(pointouts, enc);
     enc.bool(*walk_due);
+    column_encode(enc, entered, |e, gufi| e.u128(gufi));
+    enc.u64(*silent_removals);
+    enc.i64(feed.last_ms);
+    enc.i64(feed.back_ms);
 }
 
 /// Reads into `driver`, new for this configuration, what [`flight_driver_encode`] wrote. After a
@@ -172,6 +185,11 @@ pub(crate) fn flight_driver_decode(
     )?;
     driver.pointouts = po_decode(dec)?;
     driver.walk_due = dec.bool()?;
+    let entered = 0..=driver.capacity;
+    column_decode(dec, &mut driver.entered, entered, "entered", Dec::u128)?;
+    driver.silent_removals = dec.u64()?;
+    driver.feed.last_ms = dec.i64()?;
+    driver.feed.back_ms = dec.i64()?;
     Ok(())
 }
 

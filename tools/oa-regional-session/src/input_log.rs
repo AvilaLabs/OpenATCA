@@ -2999,7 +2999,7 @@ pub fn replay_stream<R: crate::input_log_set::LogSource>(
     mut visit: impl FnMut(u64, Evidence),
 ) -> Option<LogFault> {
     // The log says which rule its entry records follow; one that does not ran under the old one.
-    crate::runtime::regional_set_entry_rule(runtime, crate::input_log_audit::EntryRule::Before);
+    crate::runtime::regional_assume_old_rules(runtime);
     let adaptation = regional_adaptation_sha256(runtime);
     let mut reader = match StreamReader::new(source, &adaptation) {
         Ok(reader) => reader,

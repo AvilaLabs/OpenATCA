@@ -1,7 +1,7 @@
 //! The rules a session judges its traffic under and the center whose plans are its own (OA-REG-136).
 
 use super::{flight, surveillance, RegionalRuntime};
-use crate::session_rules::{session_centre, SessionRules, NAMES_HELD, UNNAMED_CENTRE};
+use crate::session_rules::{session_centre, SessionRules, NAMES_HELD, QUIET_PLANS, UNNAMED_CENTRE};
 
 /// The strip's words after the center of a session that holds no plan of it.
 const NO_OWN_PLAN: &str = " - CHECK THE FLIGHT FEED - REPORT TO TECHNICIAN";
@@ -13,10 +13,24 @@ pub(crate) fn regional_rules(runtime: &RegionalRuntime) -> SessionRules {
 
 pub(crate) fn regional_set_rules(runtime: &mut RegionalRuntime, number: u16) {
     surveillance::surveillance_set_rules(&mut runtime.surveillance, number);
+    // The log of earlier rules was run with no limit on a quiet plan, so its replay has none.
+    let quiet_ms = if number < QUIET_PLANS {
+        i64::MAX
+    } else {
+        crate::plan_join::PLAN_QUIET_MS
+    };
+    runtime.flights.set_quiet_ms(quiet_ms);
     if number >= NAMES_HELD {
         // A name that is no center's was refused when the session began.
         let _ = regional_take_centre(runtime);
     }
+}
+
+/// What a replay assumes until its log says otherwise: a log that names no rule ran under the old
+/// one for its entry records, and with no limit on a quiet plan.
+pub(crate) fn regional_assume_old_rules(runtime: &mut RegionalRuntime) {
+    super::regional_set_entry_rule(runtime, crate::input_log_audit::EntryRule::Before);
+    regional_set_rules(runtime, 0);
 }
 
 /// Gives a runtime that was built with no center of its own that of its adaptation.

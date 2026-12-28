@@ -123,6 +123,7 @@ impl std::fmt::Debug for FlightDriverReport {
             conflicts_logged,
             conflicts_unlisted,
             retirements_consumed,
+            silent_removals,
             feed_handoff_breaks,
         } = self;
         // The feed's operation has the last code, so its refusals are the end of the array.
@@ -146,6 +147,9 @@ impl std::fmt::Debug for FlightDriverReport {
             .field("conflicts_logged", conflicts_logged)
             .field("conflicts_unlisted", conflicts_unlisted)
             .field("retirements_consumed", retirements_consumed);
+        if *silent_removals != 0 {
+            out.field("silent_removals", silent_removals);
+        }
         if *feed_handoff_breaks != [0; 7] {
             out.field("feed_handoff_breaks", feed_handoff_breaks);
         }

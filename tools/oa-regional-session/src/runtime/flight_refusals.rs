@@ -100,10 +100,18 @@ impl FlightsNotTaken {
 
     /// `event` was refused for want of room.
     pub(super) fn refused(&mut self, event: &NormalizedEvent) {
-        let Some(key) = event_flight_key(event) else {
-            return;
-        };
-        let at_ns = event.receipt_ns;
+        if let Some(key) = event_flight_key(event) {
+            self.refused_key(key, event.receipt_ns);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn holds(&self, gufi: u128) -> bool {
+        self.listed.iter().any(|refused| refused.key.gufi == gufi)
+    }
+
+    /// The flight of `key` is not held for want of room, from `at_ns`.
+    pub(super) fn refused_key(&mut self, key: FlightKey, at_ns: i64) {
         let mut place = match self.find(&key) {
             Ok(index) => {
                 if let Some(refused) = self.listed.get_mut(index) {
