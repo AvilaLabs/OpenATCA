@@ -37,6 +37,14 @@ const TURN_BEFORE_MS: i64 = 15_000;
 const CARRIED_DEG: f64 = 5.0;
 /// A gap in the reports that ended this long before the record or less may still bend ours.
 const GAP_BACK_MS: i64 = 30_000;
+/// Over this with no velocity report is a gap after which a step of ours is our own.
+const GAP_MS: i64 = 3_000;
+/// Our row that took a report is the first this long after it or less.
+const TAKEN_MS: i64 = 1_200;
+/// A position this near the aircraft's reported one is its own.
+const REPORTED_NM: f64 = 0.25;
+/// A report this far from our track carried to its time is far off (250 m).
+const FAR_NM: f64 = 0.135;
 
 /// A pair to be judged by the paths.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -72,6 +80,10 @@ pub enum Judged {
     Earlier,
     /// Ours is off by a known fault of ours, whose class this is.
     Ours(Class),
+    /// Ours is what the aircraft reported before and after the record and the reference's is not.
+    Followed,
+    /// Ours is where the aircraft reported to be and the reference's is not.
+    Placed,
     /// The reference's positions contradict the pair's class, and nothing else is settled.
     Unsettled,
     /// Nothing is settled, for a reason that can be stated.
@@ -129,6 +141,8 @@ impl Said {
             Judged::Another => return Class::AnotherAircraft,
             Judged::Earlier => return Class::ReferenceVelocityEarlier,
             Judged::Ours(class) => return class,
+            Judged::Followed => return Class::ReportsFollowed,
+            Judged::Placed => return Class::ReportsPlaced,
             Judged::OursOff => {
                 if let Some(n) = self.ours_off.get_mut(usize::from(!independent)) {
                     *n += 1;
@@ -339,10 +353,13 @@ fn why(c: &PathCheck, their_path: Option<&Path>, adsb: &AdsbTimes) -> Option<Why
     }
 }
 
-/// The class of a difference in velocity that our forecast makes: the aircraft was turning, and
-/// ours is off what it reported next, or else last. Either no report has come for [`COAST_MS`], or
-/// the first after such a gap is one ours has turned past. Only of a pair shown to be one aircraft.
-fn carried(c: &PathCheck, their_path: Option<&Path>, adsb: &AdsbTimes) -> Option<Class> {
+/// The reference's velocity and ours, of a pair within the position limit that is shown to be one
+/// aircraft and whose two velocities differ.
+fn differing(
+    c: &PathCheck,
+    their_path: Option<&Path>,
+    adsb: &AdsbTimes,
+) -> Option<(Motion, Motion)> {
     let t_ms = c.record.time_ms;
     let near = distance_nm(
         (c.record.lat_e7, c.record.lon_e7),
@@ -351,9 +368,29 @@ fn carried(c: &PathCheck, their_path: Option<&Path>, adsb: &AdsbTimes) -> Option
     let same = of_ours(c, squawked(adsb, c.addr, t_ms))?;
     let (theirs, ours) = (stated(&c.record)?, ours_stated(&c.own)?);
     let shown = same || beside(their_path, adsb.places.get(&c.addr), t_ms);
-    if !near || !shown || agree(theirs, ours) {
-        return None;
-    }
+    (near && shown && !agree(theirs, ours)).then_some((theirs, ours))
+}
+
+/// Our velocity on the row that took a report of time `t_ms`.
+fn taken(rows: &[Own], t_ms: i64) -> Option<(&Own, Motion)> {
+    let at = rows.partition_point(|o| o.time_ns < t_ms.saturating_mul(1_000_000));
+    let row = rows.get(at)?;
+    let near = row.time_ns / 1_000_000 - t_ms <= TAKEN_MS;
+    near.then(|| ours_stated(row)).flatten().map(|v| (row, v))
+}
+
+/// The class of a difference in velocity that our forecast makes, ours being off what the aircraft
+/// reported next, or else last. No report has come for [`GAP_MS`] and ours, which was on the last
+/// one when it took it, has turned since; or none for [`COAST_MS`] and the aircraft was turning;
+/// or the first report after a gap is one ours has turned past.
+fn carried(
+    c: &PathCheck,
+    their_path: Option<&Path>,
+    adsb: &AdsbTimes,
+    rows: &[Own],
+) -> Option<Class> {
+    let t_ms = c.record.time_ms;
+    let (_, ours) = differing(c, their_path, adsb)?;
     let said: Vec<(i64, Motion)> = reported(
         adsb,
         c.addr,
@@ -364,6 +401,14 @@ fn carried(c: &PathCheck, their_path: Option<&Path>, adsb: &AdsbTimes) -> Option
     let last = *past.last()?;
     if agree(ours, next.first().unwrap_or(&last).1) {
         return None;
+    }
+    let turned_since = t_ms - last.0 > GAP_MS
+        && ours.0 > TRACK_MIN_KT
+        && taken(rows, last.0).is_some_and(|(_, then)| {
+            agree(then, last.1) && angle_between(then.1, ours.1) > CARRIED_DEG
+        });
+    if turned_since {
+        return Some(Class::OursCoastedTurn);
     }
     if t_ms - last.0 > COAST_MS {
         let turned = past.iter().any(|r| {
@@ -382,6 +427,102 @@ fn carried(c: &PathCheck, their_path: Option<&Path>, adsb: &AdsbTimes) -> Option
     let beyond = right(last.1 .1, ours.1);
     let past_it = turn.abs() > CARRIED_DEG && beyond.abs() > TRACK_DEG && turn * beyond > 0.0;
     past_it.then_some(Class::OursTurnAcrossGap)
+}
+
+/// [`Class::OursSpeedFromMiss`]: in the 30 s before, the first report after a gap was far off our
+/// track, our speed after it was not the report's, and at the record ours is still not the speed
+/// the aircraft reported next, or else last.
+fn missed(
+    c: &PathCheck,
+    their_path: Option<&Path>,
+    adsb: &AdsbTimes,
+    rows: &[Own],
+) -> Option<Class> {
+    let t_ms = c.record.time_ms;
+    let (_, ours) = differing(c, their_path, adsb)?;
+    let said: Vec<(i64, Motion)> = reported(
+        adsb,
+        c.addr,
+        (t_ms - BESIDE_MS, t_ms + ARBITER_NEAR_S * 1000),
+    )
+    .collect();
+    let past = said.partition_point(|r| r.0 <= t_ms);
+    let now = said.get(past).or_else(|| said.get(past.checked_sub(1)?))?;
+    if (ours.0 - now.1 .0).abs() <= SPEED_KT {
+        return None;
+    }
+    let places = adsb.places.get(&c.addr)?;
+    let after_gap = said.get(..past)?.windows(2).filter_map(|w| {
+        let (before, report) = (w.first()?, w.get(1)?);
+        (report.0 - before.0 > GAP_MS && report.0 >= t_ms - GAP_BACK_MS).then_some(report)
+    });
+    let moved = after_gap.into_iter().any(|report| {
+        let at = rows.partition_point(|o| o.time_ns < report.0.saturating_mul(1_000_000));
+        let previous = at.checked_sub(1).and_then(|i| rows.get(i));
+        let place = places.iter().find(|p| p.0 == report.0);
+        let (Some(previous), Some(place), Some((_, took))) =
+            (previous, place, taken(rows, report.0))
+        else {
+            return false;
+        };
+        let Some((kt, deg)) = ours_stated(previous) else {
+            return false;
+        };
+        let hours = (report.0 - previous.time_ns / 1_000_000) as f64 / 3_600_000.0;
+        let (east, north) = deg.to_radians().sin_cos();
+        let degrees = |e7: i32| f64::from(e7) * 1e-7;
+        let lat = degrees(previous.lat_e7) + north * kt * hours / 60.0;
+        let shrink = lat.to_radians().cos();
+        let lon = degrees(previous.lon_e7) + east * kt * hours / 60.0 / shrink.max(0.1);
+        let carried = ((lat * 1e7) as i32, (lon * 1e7) as i32);
+        distance_nm((place.1, place.2), carried) > FAR_NM && (took.0 - report.1 .0).abs() > SPEED_KT
+    });
+    moved.then_some(Class::OursSpeedFromMiss)
+}
+
+/// [`Judged::Followed`]: velocity reports of the aircraft within 5 s on both sides of the record
+/// each agree with ours and not with the reference's. It says our filter follows the reports, not
+/// that they are right: the reference's own positions take it back where their motion agrees with
+/// its velocity and not with ours.
+fn followed(c: &PathCheck, their_path: Option<&Path>, adsb: &AdsbTimes) -> Option<Judged> {
+    let t_ms = c.record.time_ms;
+    let (theirs, ours) = differing(c, their_path, adsb)?;
+    let near_ms = ARBITER_NEAR_S * 1000;
+    let said: Vec<(i64, Motion)> =
+        reported(adsb, c.addr, (t_ms - near_ms, t_ms + near_ms)).collect();
+    let (past, next) = said.split_at(said.partition_point(|r| r.0 <= t_ms));
+    let ours_alone = |r: &(i64, Motion)| agree(ours, r.1) && !agree(theirs, r.1);
+    let both = ours_alone(past.last()?) && ours_alone(next.first()?);
+    let taken_back =
+        motion(their_path, t_ms).is_some_and(|path| agree(theirs, path) && !agree(ours, path));
+    (both && !taken_back).then_some(Judged::Followed)
+}
+
+/// [`Judged::Placed`]: the record, over the position limit from ours and shown by address or code to
+/// be our aircraft's, is that far too from where the aircraft's reports within 5 s before and after
+/// it put the aircraft at its time, and ours is within [`REPORTED_NM`] of there. As
+/// [`followed`], it says we are on the source we track from.
+fn placed(c: &PathCheck, adsb: &AdsbTimes) -> Option<Judged> {
+    let t_ms = c.record.time_ms;
+    let apart = |a: (i32, i32), b: (i32, i32)| distance_nm(a, b) > POSITION_NM;
+    let record = (c.record.lat_e7, c.record.lon_e7);
+    let ours = (c.own.lat_e7, c.own.lon_e7);
+    let coded = codes(c, squawked(adsb, c.addr, t_ms)).is_some_and(|(a, b)| a == b);
+    if !apart(record, ours) || !(c.record.addr == Some(c.addr) || coded) {
+        return None;
+    }
+    let places = adsb.places.get(&c.addr)?;
+    let next = places.partition_point(|p| p.0 <= t_ms);
+    let before = places.get(next.checked_sub(1)?)?;
+    let after = places.get(next)?;
+    let near_ms = ARBITER_NEAR_S * 1000;
+    if t_ms - before.0 > near_ms || after.0 - t_ms > near_ms {
+        return None;
+    }
+    let part = (t_ms - before.0) as f64 / (after.0 - before.0) as f64;
+    let at = |a: i32, b: i32| (f64::from(a) + part * (f64::from(b) - f64::from(a))) as i32;
+    let there = (at(before.1, after.1), at(before.2, after.2));
+    (apart(record, there) && distance_nm(ours, there) <= REPORTED_NM).then_some(Judged::Placed)
 }
 
 /// Whether the reference's own positions contradict a class given on the aircraft's report alone:
@@ -512,13 +653,9 @@ fn ours_stated(own: &Own) -> Option<Motion> {
     })
 }
 
-/// The reference's paths by producing facility and track number, ours by address, and the
-/// reference's positions that carry our address, of the tracks the checks name.
-fn paths(
-    checks: &[PathCheck],
-    records: &[Track],
-    frames: &[(i64, Vec<(u32, Own)>)],
-) -> (TheirPaths, HashMap<u32, Path>, HashMap<u32, Path>) {
+/// The reference's paths by producing facility and track number, ours by address, the
+/// reference's positions that carry our address, and our rows, of the tracks the checks name.
+fn paths(checks: &[PathCheck], records: &[Track], frames: &[Update]) -> Paths {
     let key = |r: &Track| r.track_num.map(|n| (r.src, n));
     let mut theirs: TheirPaths = checks
         .iter()
@@ -536,22 +673,40 @@ fn paths(
             path.push((r.time_ms, r.lat_e7, r.lon_e7));
         }
     }
-    let mut ours: HashMap<u32, Path> = checks.iter().map(|c| (c.addr, Path::new())).collect();
+    let mut rows: HashMap<u32, Vec<Own>> = checks.iter().map(|c| (c.addr, Vec::new())).collect();
     for (_, frame) in frames {
         for (addr, own) in frame {
-            if let Some(path) = ours.get_mut(addr) {
-                path.push((own.time_ns / 1_000_000, own.lat_e7, own.lon_e7));
+            if let Some(of) = rows.get_mut(addr) {
+                of.push(*own);
             }
         }
     }
-    (theirs, ours, named)
+    let place = |o: &Own| (o.time_ns / 1_000_000, o.lat_e7, o.lon_e7);
+    let ours = rows
+        .iter()
+        .map(|(addr, of)| (*addr, of.iter().map(place).collect()))
+        .collect();
+    Paths {
+        theirs,
+        ours,
+        named,
+        rows,
+    }
+}
+
+/// What the checks are judged against.
+struct Paths {
+    theirs: TheirPaths,
+    ours: HashMap<u32, Path>,
+    named: HashMap<u32, Path>,
+    rows: HashMap<u32, Vec<Own>>,
 }
 
 /// The columns of [`pair_row`].
-pub const PAIR_COLUMNS: &str = "output\tkind\ttime_ms\tsrc\ttrack\tlat\tlon\talt\tvx_e2\tvy_e2\taddr\tbeacon\tadsb\tour_addr\tour_lat\tour_lon\tour_alt\tour_east_mmps\tour_north_mmps\tverdict\tstate";
+pub const PAIR_COLUMNS: &str = "output\tkind\ttime_ms\tsrc\ttrack\tlat\tlon\talt\tvx_e2\tvy_e2\taddr\tbeacon\tadsb\tour_addr\tour_lat\tour_lon\tour_alt\tour_east_mmps\tour_north_mmps\tverdict\tstate\tsettled";
 
 /// A pair as one row of `pairs.tsv`; `-` for what the record does not state.
-fn pair_row(c: &PathCheck, said: &str, state: &str) -> String {
+fn pair_row(c: &PathCheck, said: &str, state: &str, settled: &str) -> String {
     fn or<T: ToString>(v: Option<T>) -> String {
         v.map_or("-".to_string(), |v| v.to_string())
     }
@@ -585,6 +740,7 @@ fn pair_row(c: &PathCheck, said: &str, state: &str) -> String {
         own.north_mmps.to_string(),
         said.to_string(),
         state.to_string(),
+        settled.to_string(),
     ]
     .join("\t")
 }
@@ -605,7 +761,12 @@ pub fn check_paths(
     (adsb, begun): (&AdsbTimes, &HashMap<u32, i64>),
     (counts, report): (&mut PathCounts, &mut Report),
 ) -> Vec<(PathCheck, Judged)> {
-    let (theirs, ours, named) = paths(checks, records, frames);
+    let Paths {
+        theirs,
+        ours,
+        named,
+        rows,
+    } = paths(checks, records, frames);
     let mut judged = Vec::new();
     for c in checks {
         let t_ms = c.record.time_ms;
@@ -623,22 +784,29 @@ pub fn check_paths(
         if taken_back == Some(false) {
             continue;
         }
+        let mut settled_as = None;
         if c.listed.is_some() {
+            let rows = rows.get(&c.addr).map_or(&[][..], Vec::as_slice);
             let elsewhere = stands_elsewhere(named.get(&c.addr), our_path, c);
             let settled = settle(c, their_path, elsewhere, adsb);
             // What the reference is at fault for comes first; a cause of ours names our own.
             let settled = settled
                 .filter(|said| *said != Judged::OursOff)
-                .or_else(|| carried(c, their_path, adsb).map(Judged::Ours))
+                .or_else(|| missed(c, their_path, adsb, rows).map(Judged::Ours))
+                .or_else(|| carried(c, their_path, adsb, rows).map(Judged::Ours))
+                .or_else(|| followed(c, their_path, adsb))
+                .or_else(|| placed(c, adsb))
                 .or(settled)
                 .or_else(|| why(c, their_path, adsb).map(Judged::Noted))
                 .or(taken_back.map(|_| Judged::Unsettled));
+            settled_as = settled;
             judged.extend(settled.map(|said| (*c, said)));
         }
         let first = begun.get(&c.addr).copied();
         let finding = said.starts_with("FINDING");
         let state = flight_state(adsb, c.addr, t_ms, first);
-        report.pairs.push(pair_row(c, said, &state));
+        let settled_as = settled_as.map_or("-".to_string(), |s| format!("{s:?}"));
+        report.pairs.push(pair_row(c, said, &state, &settled_as));
         if !c.counted {
             continue;
         }

@@ -206,3 +206,19 @@ fn a_flight_named_by_its_gufi_is_published_later_by_its_own_first_message() {
     assert!(!published.first_after(None, "TST1", 90_000));
     assert!(!published.first_after(Some(1), "TST1", 120_000));
 }
+
+// Derivation: the centre's one message of the flight completes the plan, 100 s before the record;
+// with a message that does not end it, or one received after the record only, there is a plan.
+// REQ: OA-MEAS-007
+#[test]
+fn a_flight_whose_every_message_ends_the_plan_is_ended_on_first_sight() {
+    let said = |rows: &[Eram]| {
+        let published = Published::new(rows, ZJX_CODE);
+        published.absent((Some(1), "TST1"), 200_000, Class::Unexplained)
+    };
+    let mut done = message(100, None, 0);
+    done.status = oa_fixm::STATUS_COMPLETED;
+    assert_eq!(said(std::slice::from_ref(&done)), Class::EndedOnFirstSight);
+    assert_eq!(said(&[done, message(150, None, 0)]), Class::Unexplained);
+    assert_eq!(said(&[message(300, None, 0)]), Class::PublishedLater);
+}

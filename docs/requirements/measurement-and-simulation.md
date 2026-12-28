@@ -1146,7 +1146,7 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   another centre (the session keeps only its own), a callsign not in the SFDPS capture, a feed message older than one already received of the session's own centre's copy (the only copy it keeps), a field the decoder refused, an handoff event
   for which no offer naming the unit was published, an offer naming the unit that is in another centre's copy of the flight, a plan that carries no Mode S address in the feed, and an altitude form that is not
   compared. Of the session's own rules, with the driver's count of refusals as evidence in the report: a plan
-  completed, cancelled or dropped on first sight. Of the run itself: every message of the plan until then ended it and the
+  completed, cancelled or dropped on first sight, which a STARS plan's join takes too. Of the run itself: every message of the plan until then ended it and the
   session held it only later, and a message received after the last update of the run, which the session was never fed.
   Of the reading: an offer replaced within 1.5 s by another offer or update which the record shows, the record being read
   once a second. Also of the reading: an offer retracted or taken within a second of it, and an offer completed or a unit
@@ -1188,13 +1188,19 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   aircraft's report alone is taken back where the reference's own positions contradict it: their motion agrees with the
   reference's speed, or angle, and not with ours, within the same limits. The pair then takes what the classes above say of
   it, or is unexplained. A cause that is a fault of ours is named, in words that begin with `ours:`, is counted as ours and
-  never with the reference's, and is not left out of the agreement. Two are named, of a pair of one aircraft within 1 NM
-  whose velocity differs, where ours is off the aircraft's next velocity report within 5 s, or with none its last: no
-  report has come for over 5 s and it was turning (its track angle changed by over 5 degrees) in the 15 s before the
-  last; or a gap of over 5 s ended in the last 30 s, the aircraft turned across it, and ours stands more than 15 degrees
-  past the last report the same way. The record holds no time of our last applied report, so the aircraft's reports
-  stand for it: a report we refused counts as heard, and the class is given no more often for that. Each names our
-  forecast, which carries the turn rate on. The reference's faults are judged first. Of the unexplained pairs within 1 NM the report counts, apart from the causes, those neither side
+  never with the reference's, and is not left out of the agreement. Three are named, of a pair of one aircraft within 1 NM
+  whose velocity differs. A turn rate carried on after a gap: ours is off the aircraft's next velocity report within 5 s,
+  or with none its last, and either no report has come for over 3 s while ours, which agreed with the last one when it
+  took it, has since turned over 5 degrees; or none for over 5 s and it was turning (its track angle changed by over 5
+  degrees) in the 15 s before the last. A turn read across a gap: ours is off the same report, a gap of over 5 s ended in
+  the last 30 s, the aircraft turned across it, and ours stands more than 15 degrees past the last report the same way. A
+  report far off after a gap moved the speed: ours is over 20 kt off that report's speed; in the 30 s before, the first
+  report after a gap of over 3 s was more than 250 m from our track carried to its time, and our speed after it was over
+  20 kt off that report's. The record holds no time of our last applied report, so the aircraft's reports stand for it: a
+  report we refused counts as heard, and a class is given no more often for that. One class says that our filter follows
+  the reports, and not that they are right: the aircraft's velocity reports within 5 s before and within 5 s after the
+  record each agree with ours and not with the reference's; it is taken back where the reference's own positions agree
+  with its velocity and not with ours. Another says the same of position: the record, over 1 NM from ours and of our address or code, is over 1 NM too from where the aircraft's reports within 5 s before and after it put the aircraft at its time, and ours is within 0.25 NM of there. The reference's faults are judged first. Of the unexplained pairs within 1 NM the report counts, apart from the causes, those neither side
   can be judged on, by the first of: the record is not shown to be our aircraft's (as above); fewer than two velocity
   reports within 5 s, ours still the last one reported in the 60 s before; each velocity agrees with one of the two
   nearest reports, ours with the nearest. Where fewer than two are near and ours has left the last report, that is
@@ -1206,6 +1212,11 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   `what_cannot_be_judged_says_why_and_what_points_at_us_does_not`,
   `a_turn_carried_on_without_reports_is_named_as_ours`,
   `a_turn_carried_past_the_report_after_a_gap_is_named_as_ours`,
+  `a_turn_made_since_the_last_report_with_none_after_is_named_as_ours`,
+  `a_speed_moved_by_a_far_report_after_a_gap_is_named_as_ours`,
+  `a_velocity_borne_out_by_the_reports_on_both_sides_only_is_said_to_follow_them`,
+  `a_flight_whose_every_message_ends_the_plan_is_ended_on_first_sight` (`causes_tests.rs`),
+  `a_position_the_reports_put_the_aircraft_at_is_told_from_one_over_the_limit_away`,
   `the_reasons_are_counted_apart_from_what_points_at_us` (`own_path_tests.rs`),
   `what_the_paths_settle_leaves_the_unexplained`, `a_fault_of_ours_is_named_and_still_counts_against_us`
   (`shadow_tests.rs`).

@@ -395,3 +395,88 @@ fn a_turn_carried_past_the_report_after_a_gap_is_named_as_ours() {
     let unbroken = [(18_000, 900), (22_000, 1_200)];
     assert_eq!(turning(140.0, &unbroken).judged(), None);
 }
+
+// Derivation: the reference's path goes east at 360 kt. It says 300 and ours 400, which the
+// aircraft reported 1 s before the record and 2 s after: ours follows the reports. With one side
+// only that is not said; and where the reference is on its own path and ours is not, the path takes
+// it back.
+// REQ: OA-MEAS-007
+#[test]
+fn a_velocity_borne_out_by_the_reports_on_both_sides_only_is_said_to_follow_them() {
+    let said = |theirs: f64, times: &[i64]| {
+        let mut pair = Pair::new(theirs, Some(ADDR), None);
+        pair.check.own.east_mmps = (400.0 * MMPS_PER_KT) as i32;
+        let speeds = times.iter().map(|t| (*t, 4_000)).collect();
+        let tracks = times.iter().map(|t| (*t, 900)).collect();
+        pair.adsb.gs.insert(ADDR, speeds);
+        pair.adsb.trk.insert(ADDR, tracks);
+        pair.judged()
+    };
+    assert_eq!(said(300.0, &[24_000, 27_000]), Some(Judged::Followed));
+    assert_eq!(said(300.0, &[24_000]), None);
+    assert_eq!(said(300.0, &[27_000]), None);
+    assert_eq!(said(300.0, &[19_000, 27_000]), None);
+    assert_eq!(said(360.0, &[24_000, 27_000]), None);
+}
+
+// Derivation: ours is at the reported place of 25 s, between those of 23 and 27 s; the record is
+// 2 NM north of both. With a report on one side only, ours away from the reports, the record beside
+// them, or no address or code, that is not said.
+// REQ: OA-MEAS-007
+#[test]
+fn a_position_the_reports_put_the_aircraft_at_is_told_from_one_over_the_limit_away() {
+    let said = |record_nm: i32, ours_nm: i32, times: &[i64], addr| {
+        let mut pair = Pair::new(360.0, addr, None);
+        let here = eastbound()[5].2;
+        pair.check.record.lat_e7 = NM_E7 * record_nm;
+        pair.check.own.lat_e7 = NM_E7 * ours_nm;
+        let places = times.iter().map(|t| (*t, 0, here)).collect();
+        pair.adsb.places.insert(ADDR, places);
+        pair.judged()
+    };
+    let both = [23_000, 27_000];
+    assert_eq!(said(2, 0, &both, Some(ADDR)), Some(Judged::Placed));
+    assert_ne!(said(2, 0, &both[..1], Some(ADDR)), Some(Judged::Placed));
+    assert_ne!(
+        said(2, 0, &[18_000, 27_000], Some(ADDR)),
+        Some(Judged::Placed)
+    );
+    assert_ne!(said(2, 1, &both, Some(ADDR)), Some(Judged::Placed));
+    assert_ne!(said(-2, -2, &both, Some(ADDR)), Some(Judged::Placed));
+    assert_ne!(said(2, 0, &both, None), Some(Judged::Placed));
+}
+
+// Derivation: one report at 20 s, on 090, which ours was on when it took it; 5 s later with none
+// since ours says 120. Ours off that report already when it took it is not a turn carried on.
+// REQ: OA-MEAS-007
+#[test]
+fn a_turn_made_since_the_last_report_with_none_after_is_named_as_ours() {
+    let ours = Some(Judged::Ours(Class::OursCoastedTurn));
+    assert_eq!(turning(120.0, &[(20_000, 900)]).judged(), ours);
+    assert_ne!(turning(120.0, &[(20_000, 700)]).judged(), ours);
+    assert_ne!(turning(120.0, &[(23_000, 900)]).judged(), ours);
+}
+
+// Derivation: a report at 5 s and the next at 20 s. Carried from our row of 15 s ours would be on
+// the path at 20 s; the report is 1 NM north of it and our row that took it says 500 kt for 360.
+// Each other case takes away one thing the class rests on.
+// REQ: OA-MEAS-007
+#[test]
+fn a_speed_moved_by_a_far_report_after_a_gap_is_named_as_ours() {
+    let pair = |first: i64, north: i32, took: f64| {
+        let mut pair = turning(90.0, &[(first, 900), (20_000, 900)]);
+        let fast = (500.0 * MMPS_PER_KT) as i32;
+        pair.check.own.east_mmps = fast;
+        pair.frames[4].1[0].1.east_mmps = (took * MMPS_PER_KT) as i32;
+        let place = eastbound()[4];
+        pair.adsb
+            .places
+            .insert(ADDR, vec![(20_000, north, place.2)]);
+        pair.judged()
+    };
+    let ours = Some(Judged::Ours(Class::OursSpeedFromMiss));
+    assert_eq!(pair(5_000, NM_E7, 500.0), ours);
+    assert_ne!(pair(5_000, 0, 500.0), ours);
+    assert_ne!(pair(5_000, NM_E7, 360.0), ours);
+    assert_ne!(pair(18_000, NM_E7, 500.0), ours);
+}

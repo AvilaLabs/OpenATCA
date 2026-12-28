@@ -7,7 +7,7 @@ use oa_adsb::NON_ICAO;
 
 use crate::feeds::{AdsbTimes, Eram, Named};
 use crate::grade::{speed_track, Own, MMPS_PER_KT, POSITION_NM, SPEED_KT, TRACK_DEG};
-use crate::shadow::{callsign, our_form, Class, Ours, ADSB_NEAR_S, LAG_S};
+use crate::shadow::{callsign, ended, our_form, Class, Ours, ADSB_NEAR_S, LAG_S};
 use crate::stdds_extract::Track;
 
 /// The flight names each address broadcast.
@@ -113,6 +113,29 @@ impl<'a> Published<'a> {
             None => self.first_of_call.get(name).copied(),
         };
         first.is_some_and(|first| first > t_ms - LAG_S * 1000)
+    }
+
+    /// The class of finding no flight of ours for a plan: `missing`, unless that names nothing and
+    /// the centre had published nothing of the flight by then, or only messages that end a plan.
+    pub fn absent(&self, plan: (Option<u128>, &str), t_ms: i64, missing: Class) -> Class {
+        if missing != Class::Unexplained {
+            return missing;
+        }
+        if self.first_after(plan.0, plan.1, t_ms) {
+            return Class::PublishedLater;
+        }
+        let heard = plan.0.and_then(|g| self.by_gufi.get(&g));
+        let mut until = heard
+            .into_iter()
+            .flatten()
+            .filter(|r| r.recv_ms <= t_ms)
+            .peekable();
+        let ends = until.peek().is_some() && until.all(|r| ended(r.status));
+        if ends {
+            Class::EndedOnFirstSight
+        } else {
+            missing
+        }
     }
 
     /// [`Class::FeedAddressOther`] when every address we hold is the one ERAM last published for

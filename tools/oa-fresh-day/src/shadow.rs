@@ -1612,17 +1612,6 @@ struct Found<'a> {
     gufi: Option<u128>,
 }
 
-impl Found<'_> {
-    /// The class of finding no flight of ours for the plan.
-    fn absent(&self, published: &causes::Published, name: &str, t_ms: i64) -> Class {
-        if self.missing == Class::Unexplained && published.first_after(self.gufi, name, t_ms) {
-            Class::PublishedLater
-        } else {
-            self.missing
-        }
-    }
-}
-
 impl<'a> StarsFlights<'a> {
     fn new(sfdps: &[Eram], own: [u8; 4], ours: &'a Table, gufi_of: &'a HashMap<u64, u128>) -> Self {
         let mut by_call: HashMap<String, Vec<&Ours>> = HashMap::new();
@@ -1853,7 +1842,7 @@ fn stars_join(
     join.compared += 1;
     let (class, detail) = if found.flights.is_empty() {
         (
-            found.absent(published, name, s.track.time_ms),
+            published.absent((found.gufi, name), s.track.time_ms, found.missing),
             "STARS holds a plan with an address, the session holds no flight for it".to_string(),
         )
     } else if found.flights.iter().any(|f| f.addr == Some(theirs)) {
@@ -1903,7 +1892,7 @@ fn stars_altitude(
         if theirs == 0 {
             Class::NoneAssigned
         } else {
-            found.absent(published, name, s.track.time_ms)
+            published.absent((found.gufi, name), s.track.time_ms, found.missing)
         }
     } else {
         match altitude_class(&found.flights, theirs) {

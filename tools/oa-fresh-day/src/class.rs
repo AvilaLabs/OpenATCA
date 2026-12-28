@@ -54,13 +54,19 @@ pub enum Class {
     UnitJustNamed,
     OursCoastedTurn,
     OursTurnAcrossGap,
+    OursSpeedFromMiss,
+    ReportsFollowed,
+    ReportsPlaced,
     Unexplained,
 }
 
 impl Class {
     /// Whether the cause is a fault of ours: named, and still counted against us.
     pub fn ours(self) -> bool {
-        matches!(self, Class::OursCoastedTurn | Class::OursTurnAcrossGap)
+        matches!(
+            self,
+            Class::OursCoastedTurn | Class::OursTurnAcrossGap | Class::OursSpeedFromMiss
+        )
     }
 
     pub fn name(self) -> &'static str {
@@ -170,10 +176,17 @@ impl Class {
                 "ERAM first named a controlling unit less than 5 s before the sample; we had none"
             }
             Class::OursCoastedTurn => {
-                "ours: a turn carried on with no velocity report for over 5 s"
+                "ours: a turn rate carried on after a gap"
             }
             Class::OursTurnAcrossGap => {
                 "ours: a turn read across a gap in the reports, carried past the report after it"
+            }
+            Class::OursSpeedFromMiss => "ours: a report far off after a gap moved the speed",
+            Class::ReportsFollowed => {
+                "our velocity is the aircraft's own before and after the record, STARS's is not: our filter follows the reports"
+            }
+            Class::ReportsPlaced => {
+                "our position is the aircraft's own around the record, STARS's is over 1 NM from it"
             }
             Class::Unexplained => "unexplained",
         }
