@@ -507,6 +507,7 @@ fn operator_input_is_bounded_by_the_display_view_limit_not_the_flight_table() {
                 views: &vec![view; views],
                 observed: &vec![track; observed],
                 view_sequence: 1,
+                positions: Default::default(),
                 stamp: Stamp::default(),
                 unaudited_ok: true,
             },

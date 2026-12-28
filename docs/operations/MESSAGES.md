@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-833 texts, 757 of them failures or refusals: 257 already named a next action, 440 changed to name one (280 of them say REPORT TO TECHNICIAN), 59 need none, 1 are held (their text is not changed yet, see the why of each row).
+836 texts, 760 of them failures or refusals: 260 already named a next action, 439 changed to name one (280 of them say REPORT TO TECHNICIAN), 59 need none, 2 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -181,7 +181,7 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-169 | `a journal row has no place for its digest; REPORT TO TECHNICIAN` | an internal journal row has no digest field | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
 | MSG-170 | `a list is not an entry; REPORT TO TECHNICIAN` | a list command is queued as an entry (an internal mix-up) | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
 | MSG-171 | `action must be at most {limit} printable ASCII bytes` | an entry line is longer than the limit | the text gives the limit | `tools/oa-regional-session/src/operator.rs` |
-| MSG-172 | `actor must be local development unit 1 or 2` | the actor option is not unit 1 or 2 | the text gives the values | `tools/oa-regional-session/src/operator.rs` |
+| MSG-172 | `actor must be a unit of this session` | the actor option names no position | give a position of the session | `tools/oa-regional-session/src/operator.rs` |
 | MSG-173 | `advance one recorded receipt before selecting or issuing actions` | an action other than NEXT or QUIT comes before the first receipt | the text says to advance one receipt | `tools/oa-regional-session/src/operator.rs` |
 | MSG-174 | `argument index overflow; REPORT TO TECHNICIAN` | an internal counter overflows | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
 | MSG-175 | `choose one model source only` | two model sources are given | the text says to give one | `tools/oa-regional-session/src/operator.rs` |
@@ -277,10 +277,9 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-264 | `command line exceeds {limit} ASCII bytes; shorten the line` | a typed line is longer than the limit | shorten the line | `tools/oa-regional-session/src/operator.rs` |
 | MSG-265 | `queued command refused: receipt batch full; enter the command again` | a receipt batch has no room for the waiting entries | enter the command again | `tools/oa-regional-session/src/operator.rs` |
 | MSG-266 | `script line {} is not UTF-8; correct the script and start again` | a script line is not UTF-8 text | correct the script and start again | `tools/oa-regional-session/src/operator.rs` |
-| MSG-267 | ` \| NOT A SECTOR POSITION: {} is not a position in the sector config; use a position the config names` | a MOVE names a position the sector config lacks | use a position the config names | `tools/oa-regional-session/src/operator.rs` |
 | MSG-268 | `controller view capacity exceeded; REPORT TO TECHNICIAN` | the controller view has more flights than its capacity | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/commands.rs` |
 | MSG-269 | `NO FRESH FLIGHT VIEW ({status:?}); REPORT TO TECHNICIAN` | the flight view the entry needs is missing or old when the entry is built | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/commands.rs` |
-| MSG-270 | `owner in doubt; REPORT TO TECHNICIAN` | the owner of the flight cannot be settled for a handoff entry | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/commands.rs` |
+| MSG-270 | `owner in doubt; REPORT TO TECHNICIAN` | the owner of the flight cannot be settled for a handoff entry | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/commands/authority.rs` |
 | MSG-271 | `operator authoritative view missing after Found; REPORT TO TECHNICIAN` | the flight view is missing after it was found (an internal fault) | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/commands.rs` |
 | MSG-272 | `operator bridge requires a Flight sourced typed command; REPORT TO TECHNICIAN` | the bridge is given a command of another source (an internal fault) | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/commands.rs` |
 | MSG-273 | `operator flight is not active/departed; REPORT TO TECHNICIAN` | the flight is not active or departed when the entry is built | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/commands.rs` |
@@ -418,7 +417,7 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-405 | `command time is in a sealed window; REPORT TO TECHNICIAN` | a SUA entry is dated in a sealed hold-out window | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/sua.rs` |
 | MSG-406 | `command time overflows; REPORT TO TECHNICIAN` | a SUA entry's time is out of range | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/sua.rs` |
 | MSG-407 | `the command is dated before the session clock; REPORT TO TECHNICIAN` | a SUA entry is dated before the session clock | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/sua.rs` |
-| MSG-408 | `the position must be unit 1 or 2` | the position of a SUA entry is not 1 or 2 | the text gives the units | `tools/oa-regional-session/src/sua.rs` |
+| MSG-408 | `the position must be a unit of this session` | the entry names a position the session does not have | enter as one of the session's positions | `tools/oa-regional-session/src/sua.rs` |
 | MSG-409 | `{reason}; the refusal could not be audited: {error:?}; REPORT TO TECHNICIAN` | a SUA refusal could not be recorded on the audit chain | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/sua.rs` |
 | MSG-410 | ` NO OUTLINE {} PROBED {}` | the end of a SUA result line | none: not a failure | `tools/oa-regional-session/src/sua.rs` |
 | MSG-411 | `SUA UNIT {unit} {} {} (WAS {}) {audit}` | the result of a SUA entry | none: not a failure | `tools/oa-regional-session/src/sua.rs` |
@@ -432,7 +431,7 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-419 | `command time overflows; REPORT TO TECHNICIAN` | a view entry's time is out of range | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/liveview.rs` |
 | MSG-420 | `range {nm} NM is outside {MIN_RANGE_NM} to {MAX_RANGE_NM} NM` | a range entry is outside the limits | the text gives the limits | `tools/oa-regional-session/src/liveview.rs` |
 | MSG-421 | `the command is dated before the session clock; REPORT TO TECHNICIAN` | a view entry is dated before the session clock | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/liveview.rs` |
-| MSG-422 | `the position must be unit 1 or 2` | the position of a view entry is not 1 or 2 | the text gives the units | `tools/oa-regional-session/src/liveview.rs` |
+| MSG-422 | `the position must be a unit of this session` | the entry names a position the session does not have | enter as one of the session's positions | `tools/oa-regional-session/src/liveview.rs` |
 | MSG-423 | `view audit append: {error:?}; REPORT TO TECHNICIAN` | the audit chain cannot take the view record | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/liveview.rs` |
 | MSG-424 | `view principal refused: {error:?}; REPORT TO TECHNICIAN` | the principal of a view entry is refused | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/liveview.rs` |
 | MSG-425 | `{reason}; the refusal could not be audited: {error:?}; REPORT TO TECHNICIAN` | a view refusal could not be recorded on the audit chain | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/liveview.rs` |
@@ -595,7 +594,7 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-601 | `command time is in a sealed window; REPORT TO TECHNICIAN` | the audit record of a track entry cannot be made or its stamp is not usable | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/track_control.rs` |
 | MSG-602 | `command time overflows; REPORT TO TECHNICIAN` | the audit record of a track entry cannot be made or its stamp is not usable | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/track_control.rs` |
 | MSG-603 | `the command is dated before the session clock; REPORT TO TECHNICIAN` | the audit record of a track entry cannot be made or its stamp is not usable | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/track_control.rs` |
-| MSG-604 | `the position must be unit 1 or 2` | the entry names a position that is neither unit 1 nor unit 2 | the text says what to enter | `tools/oa-regional-session/src/track_control.rs` |
+| MSG-604 | `the position must be a unit of this session` | the entry names a position the session does not have | enter as one of the session's positions | `tools/oa-regional-session/src/track_control.rs` |
 | MSG-605 | `{reason}; the refusal could not be audited: {error:?}; REPORT TO TECHNICIAN` | the audit record of a track entry cannot be made or its stamp is not usable | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/track_control.rs` |
 | MSG-606 | `audit principal and timestamp must be positive; REPORT TO TECHNICIAN` | the audit record of a track entry cannot be made or its stamp is not usable | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/track_control.rs` |
 | MSG-657 | `LLNK?` | a target is reported with the unmanned aircraft lost link code, 7400, and another code at the same time | none: a facility procedure applies, not a product failure | `crates/oa-display/src/core/traffic.rs` |
@@ -842,3 +841,7 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-905 | `TWO ENGINES SERVE - REPORT TO TECHNICIAN` | a display that hears two engines is told by both that they serve in one term; it keeps the picture of one and sends entries to neither | REPORT TO TECHNICIAN | `crates/oa-display-stream/src/choose.rs` |
 | MSG-906 | `SERVED BY ORDER {time}Z: CHECK ENTRIES MADE BEFORE IT` | a display hears an engine of a term begun by an order past the rule of two machines: entries confirmed before the order, after the time the log it went on with reached, may be missing | check the entries made before that time, then take the notice away with Escape on an empty line | `crates/oa-display-stream/src/choose.rs` |
 | MSG-907 | `NO FLIGHT PLAN OF CENTER {centre} - CHECK THE FLIGHT FEED - REPORT TO TECHNICIAN` | a session of a facility holds flight plans and none is of its own center, which is in the text: the feed of another facility, or another facility's adaptation | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/runtime/rules.rs` |
+| MSG-908 | `operator unit has no authority for this request` | an entry of a position that does not hold the sector that owns, or is offered, the flight | coordinate with the position that holds the sector (held: the text is the one a session without a sector config has given so far, kept byte for byte) | `tools/oa-regional-session/src/commands/authority.rs` |
+| MSG-909 | `the flight's sector is none of this session's; coordinate by voice` | an entry of a session with a sector config on a flight whose sector is in no config row, as of another center | coordinate by voice | `tools/oa-regional-session/src/commands/authority.rs` |
+| MSG-910 | `ACTOR must be 1 to {positions}` | ACTOR is given another value with a sector config | the text gives the values | `crates/oa-display/src/core/console.rs` |
+| MSG-911 | `handoff unit must be 1 to {sectors}` | a handoff names another unit with a sector config | the text gives the values | `crates/oa-display/src/core/console.rs` |

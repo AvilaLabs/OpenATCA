@@ -10,10 +10,10 @@
 
 use super::{flight_id_of, IfcError, Interfacility, Phase, MAX_BOUND, MAX_OPEN, NO_SECTOR};
 use crate::alert_control::AlertControlAudit;
-use crate::commands::UNITS;
 use crate::flight::{flight_record, FlightDriver};
 use crate::holds::clean;
 use crate::input_log_codec::{CodecError, Dec, Enc};
+use crate::positions::Positions;
 use oa_audit_core::{authorize_principal, Action, Event, Role};
 use oa_flight::{flight_is_live, key_gufi, Flight, HO_ACCEPTED, HO_NONE};
 use oa_ifc::message::{place_valid, sector_valid, unit_valid};
@@ -261,6 +261,7 @@ impl Interfacility {
         &self,
         flights: &FlightDriver,
         command: &NeighbourCommand,
+        positions: Positions<'_>,
     ) -> Result<(), String> {
         let peer = String::from_utf8_lossy(&command.peer);
         let neighbour = self
@@ -277,7 +278,7 @@ impl Interfacility {
             return Err("the flight has no callsign, departure and arrival the link can name; coordinate by voice".into());
         }
         if command.op.is_the_owners() {
-            self.check_owner(&flight, command.principal)?;
+            self.check_owner(&flight, command.principal, positions)?;
         }
         let open = |wanted: &dyn Fn(&super::Open) -> bool| {
             self.position(neighbour, |o| o.key == key && wanted(o))
@@ -335,14 +336,18 @@ impl Interfacility {
 
     /// Only the position that has the flight offers it or takes that back; a flight the feed gives
     /// to our facility and to no position is any position's.
-    fn check_owner(&self, flight: &Flight, principal: u64) -> Result<(), String> {
+    pub(crate) fn check_owner(
+        &self,
+        flight: &Flight,
+        principal: u64,
+        positions: Positions<'_>,
+    ) -> Result<(), String> {
         if !self.is_of(flight.owner, self.local) {
             return Err("our facility does not have the flight; check the owner".into());
         }
-        let position = UNITS.iter().position(|unit| *unit == flight.owner);
-        match position {
-            Some(at) if at as u64 + 1 != principal => {
-                Err(format!("position {} has the flight; ask it", at + 1))
+        match positions.holder(flight.owner) {
+            Some(at) if u64::from(at) != principal => {
+                Err(format!("position {at} has the flight; ask it"))
             }
             _ => Ok(()),
         }

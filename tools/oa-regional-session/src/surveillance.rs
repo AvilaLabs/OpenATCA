@@ -107,7 +107,7 @@ pub(crate) use oa_reference_display::setup::{
 };
 pub(crate) use publish::{
     ownership_piece, position_doubtful, publish_overlays, ring_eligible, set_scope_sectors,
-    surveillance_scope_sectors, OverlayOut,
+    set_speakers, surveillance_scope_sectors, OverlayOut,
 };
 
 /// The ownership line of the followed flight, as the last redraw is to draw it.
@@ -7906,7 +7906,7 @@ pub(crate) fn entry_not_audited_text(unrecorded: u64) -> String {
 /// the console holds when it holds any, else the profile's scope unit; with neither, none.
 fn pointouts_unrecorded_here(s: &Surveillance) -> u64 {
     let ours = |unit: [u8; 8]| match s.scope_sectors.as_deref() {
-        Some(held) => held.contains(&unit),
+        Some(held) => held.contains(&crate::positions::written(unit)),
         None => s.profile.scope_unit == Some(unit),
     };
     let count = s

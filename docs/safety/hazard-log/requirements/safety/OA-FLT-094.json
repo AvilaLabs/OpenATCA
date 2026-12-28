@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-094",
+  "function": "controller_entry_binding",
+  "hazard_id": "HZ-ENTRY-001",
+  "rationale": "An entry taken from a position that does not hold the flight's sector, or refused to the one that does, puts a wrong value on a flight or withholds a needed one."
+}

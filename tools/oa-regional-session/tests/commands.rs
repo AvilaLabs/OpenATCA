@@ -649,6 +649,7 @@ fn every_entry_outcome_is_on_the_chain_and_an_append_failure_refuses_the_entry()
             plan_id: *PLAN.as_bytes().first_chunk::<12>().unwrap(),
         },
         intent: Intent::TakeHandoff(2),
+        acted: None,
         prior: None,
         new_value: None,
         result: EntryResult::Expired,

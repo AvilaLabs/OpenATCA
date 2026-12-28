@@ -99,7 +99,7 @@ pub(crate) fn decode(
             ended_decode(&mut ended, dec)?;
             s.ended_controls = ended;
         }
-        4 => s.emergency_marks = emergency_table_decode(dec)?,
+        4 => s.emergency_marks.restore(emergency_table_decode(dec)?),
         5 => {
             let (mut conform, mut raised) = (BTreeMap::new(), BTreeMap::new());
             let max = s.profile.max_tracks;

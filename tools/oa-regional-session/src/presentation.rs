@@ -1720,10 +1720,8 @@ fn emergency_statuses(p: &mut Presentation, rt: &RegionalRuntime) {
     }
     for pass in marks.due() {
         let subject = u8::try_from(pass.mark).unwrap_or(u8::MAX);
-        let controller = crate::commands::UNITS
-            .iter()
-            .position(|u| *u == pass.sender)
-            .and_then(|at| u32::try_from(at + 1).ok())
+        let controller = crate::runtime::regional_positions(rt)
+            .position_number(pass.sender)
             .and_then(|unit| regional_signin_holder(rt, unit));
         let holder = controller.unwrap_or([0; 8]);
         let (space, holder) = match name_text(&holder) {

@@ -324,8 +324,8 @@ pub(crate) fn run_with(
             "audit principal and timestamp must be positive; REPORT TO TECHNICIAN",
         ));
     }
-    if !(1..=2).contains(&cmd.principal) {
-        return Err(refuse("the position must be unit 1 or 2"));
+    if audit.registry.lookup(cmd.principal).is_none() {
+        return Err(refuse("the position must be a unit of this session"));
     }
     let role =
         oa_audit_core::authorize_principal(&audit.registry, cmd.principal, Action::ControllerEntry)

@@ -1857,8 +1857,18 @@ pub fn flight_ownership(
     driver: &FlightDriver,
     key: oa_flight::FlightKey,
 ) -> Option<FlightOwnership> {
+    ownership_as(driver, key, false)
+}
+
+/// [`flight_ownership`], naming a feed unit as the config writes it where `joined`.
+pub(crate) fn ownership_as(
+    driver: &FlightDriver,
+    key: oa_flight::FlightKey,
+    joined: bool,
+) -> Option<FlightOwnership> {
     use oa_display::core::ownership::{HandoffField, OwnerField, OwnershipLine, OwnershipPhase};
-    let flight = flight_get(&driver.table, &key)?;
+    let held = flight_get(&driver.table, &key)?;
+    let flight = crate::positions::named_flight(held, joined);
     let ident = flight_ident(&flight);
     // An owner the display cannot draw reads as an owner in doubt with no value: `OWNER ?`.
     let owner_drawn = drawable_unit(&flight.owner);
@@ -1897,52 +1907,8 @@ pub fn flight_ownership(
     })
 }
 
-/// What the sectors need of every flight in the table, in slot order: the key, the name the data
-/// block shows, the owner and the handoff, read as the ownership line reads them. A freed slot is
-/// left out. One pass over the table; nothing is counted.
-pub fn flight_sector_facts(driver: &FlightDriver) -> Vec<crate::sectors::FlightFact> {
-    use crate::sectors::{FlightFact, HandoffFact, OwnerFact};
-    let table = &driver.table;
-    let mut free = vec![false; table.flights.len()];
-    for slot in &table.free {
-        if let Some(mark) = usize::try_from(*slot).ok().and_then(|at| free.get_mut(at)) {
-            *mark = true;
-        }
-    }
-    table
-        .flights
-        .iter()
-        .zip(free)
-        .filter(|(_, freed)| !freed)
-        .map(|(flight, _)| {
-            let owner_drawn = drawable_unit(&flight.owner);
-            let owner = if flight.owner == [0; 8] && flight.doubt & DOUBT_OWNER == 0 {
-                OwnerFact::Unstated
-            } else if flight.doubt & DOUBT_OWNER != 0 || !owner_drawn {
-                OwnerFact::Doubtful
-            } else {
-                OwnerFact::Stated(flight.owner)
-            };
-            let pending = match flight.ho_state {
-                HO_OFFERED => Some(flight.ho_to),
-                HO_ACCEPTED => Some(flight.ho_to),
-                _ => None,
-            };
-            let handoff = match pending {
-                _ if flight.doubt & DOUBT_HANDOFF != 0 => HandoffFact::Doubtful,
-                Some(to) if !drawable_unit(&to) || to == [0; 8] => HandoffFact::Doubtful,
-                Some(to) => HandoffFact::Open { to },
-                None => HandoffFact::None,
-            };
-            FlightFact {
-                key: flight.key,
-                ident: flight_ident(flight),
-                owner,
-                handoff,
-            }
-        })
-        .collect()
-}
+mod sector_facts;
+pub use sector_facts::flight_sector_facts;
 
 /// The identity a data block shows for the flight of a point-out, or `None` when the flight is
 /// not in the table. A read: no query is counted.

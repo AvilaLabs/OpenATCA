@@ -22,6 +22,7 @@ pub(crate) fn sector_session_encode(session: &SectorSession, enc: &mut Enc) {
     let SectorSession {
         state,
         positions,
+        declared: _,
         scope,
         sha256,
     } = session;

@@ -2178,15 +2178,15 @@ fn an_aircraft_terrain_inhibit_is_what_acknowledges_its_terrain_warning() {
 }
 
 /// The controlled aircraft of the intruder tests, which holds a flight owned by `SECTOR1`.
-const CONTROLLED: u32 = 0x00ac_0010;
+pub(super) const CONTROLLED: u32 = 0x00ac_0010;
 /// The aircraft with no flight, 10 km east of it: outside the conflict alert's 5 NM, which is what
 /// two aircraft that are not eligible for the preset's 3 NM are held to (OA-CA-070), inside the
 /// intruder config's 12 km.
-const INTRUDER: u32 = 0x00ac_0011;
+pub(super) const INTRUDER: u32 = 0x00ac_0011;
 
 /// A runtime with the intruder alert on and the two aircraft reported from 1 s to `until`; the
 /// flight of the controlled one is entered with the first report.
-fn intruder_fixture(until: i64) -> Fixture {
+pub(super) fn intruder_fixture(until: i64) -> Fixture {
     let mut f = fixture();
     let config = crate::mci_session::parse_config(
         b"look_ahead_s 60\nbase_ft 0\nhorizontal_m 12000\nvertical_ft 1000\n",
@@ -2199,7 +2199,7 @@ fn intruder_fixture(until: i64) -> Fixture {
     f
 }
 
-fn intruder_step(runtime: &mut RegionalRuntime, second: i64) -> RegionalFrame {
+pub(super) fn intruder_step(runtime: &mut RegionalRuntime, second: i64) -> RegionalFrame {
     let t = second * S;
     let mut events = Vec::new();
     for (k, (address, lon)) in [(CONTROLLED, -870_000_000), (INTRUDER, -868_810_000)]
@@ -2411,9 +2411,9 @@ fn an_intruder_suppression_ends_when_the_pair_parts() {
 // REQ: OA-CA-085
 #[test]
 fn the_position_that_owns_either_flight_may_suppress_and_no_other() {
-    let mut f = intruder_fixture(5);
-    let frame = intruder_step(&mut f.runtime, 6);
-    let held = |unit, a, b| crate::operator::position_holds_a_flight(&frame, unit, [a, b]);
+    use crate::operator::position_holds_a_flight as holds;
+    let frame = intruder_step(&mut intruder_fixture(5).runtime, 6);
+    let held = |unit, a, b| holds(&frame, Default::default(), unit, [a, b]);
     assert!(held(1, CONTROLLED, INTRUDER));
     assert!(held(1, INTRUDER, CONTROLLED));
     assert!(!held(2, CONTROLLED, INTRUDER));

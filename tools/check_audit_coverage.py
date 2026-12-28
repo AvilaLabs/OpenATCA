@@ -48,7 +48,7 @@ FIELDS = ("name", "class", "what", "file", "function", "record", "when", "named"
 SOURCE_ROOTS = ("crates", "tools")
 
 # The console grammars: the name rows use, the file, and the functions that read the words. The
-# call `parse_action` makes of each is checked, so a new grammar cannot be added unseen.
+# call `parse_action_for` makes of each is checked, so a new grammar cannot be added unseen.
 GRAMMARS = {
     "ca_console.rs": (f"{SESSION}/ca_console.rs", ("parse_control",)),
     "emergency_console.rs": (f"{SESSION}/emergency_console.rs", ("parse_emergency",)),
@@ -63,8 +63,8 @@ GRAMMARS = {
     ),
     "neighbour_entry.rs": (f"{SESSION}/interfacility/neighbour_entry.rs", ("parse_neighbour",)),
     "training.rs": (f"{SESSION}/training.rs", ("read_pilot",)),
-    "operator.rs": (f"{SESSION}/operator.rs", ("parse_action",)),
-    "console.rs": ("crates/oa-display/src/core/console.rs", ("parse_console",)),
+    "operator.rs": (f"{SESSION}/operator.rs", ("parse_action_for",)),
+    "console.rs": ("crates/oa-display/src/core/console.rs", ("parse_console_within",)),
 }
 # The words a line has before those that these functions read.
 HEADS = {
@@ -73,20 +73,20 @@ HEADS = {
     "parse_track_word": "TRACK",
     "parse_departure_word": "DEPARTURE",
 }
-# What `parse_action` may call to read a line, besides itself.
+# What `parse_action_for` may call to read a line, besides itself.
 READERS = {
     "parse_control",
     "parse_emergency",
     "parse_hold",
     "parse_sectors",
-    "parse_signin",
+    "parse_signin_for",
     "parse_view",
     "parse_sua",
     "parse_track",
     "parse_neighbour",
     "read_pilot",
-    "parse_console",
-    "parse_action",
+    "parse_console_within",
+    "parse_action_for",
 }
 KINDS_FILE = "crates/oa-display-interface/src/entry.rs"
 INPUTS_FILE = f"{SESSION}/input_log.rs"
@@ -329,11 +329,11 @@ def console_words(root: Path, errors: list[str], phrases: dict[str, list[tuple[s
                 errors.append(f"{name}: fn {function} reads no words now; update GRAMMARS to the function that does")
             found.setdefault(grammar, set()).update(words)
             phrases.setdefault(grammar, []).extend(phrases_of(body, HEADS.get(function, "")))
-            if function == "parse_action":
+            if function == "parse_action_for":
                 for reader in re.findall(r"\b((?:parse|read)_[a-z_]+)\s*\(", body):
                     if reader not in READERS:
                         errors.append(
-                            f"{name}: parse_action reads a line with {reader}, which this check does not know; "
+                            f"{name}: parse_action_for reads a line with {reader}, which this check does not know; "
                             "add it to READERS and GRAMMARS and give its words rows"
                         )
     return found

@@ -388,6 +388,8 @@ struct SectorState {
 pub struct SectorSession {
     state: SectorState,
     positions: Vec<PositionId>,
+    /// The sectors in the order the config declares them, which numbers them.
+    declared: Vec<SectorId>,
     scope: Option<PositionId>,
     sha256: [u8; 32],
 }
@@ -397,11 +399,6 @@ pub struct SectorSession {
 pub type HandoffLookup<'a> = &'a dyn Fn(&FlightKey) -> Option<SectorId>;
 
 impl SectorSession {
-    /// Whether `unit` is a sector of this facility's plan; a unit that is not is another facility's.
-    pub(crate) fn is_sector(&self, unit: &SectorId) -> bool {
-        self.state.plan.holder_of(unit).is_some()
-    }
-
     /// A plan on the caller's config, or the first fault in it.
     pub fn new(config: &SectorConfig) -> Result<Box<Self>, String> {
         let mut plan = SectorPlan::new(FIRST_VERSION);
@@ -419,9 +416,25 @@ impl SectorSession {
                 watch: Vec::with_capacity(MAX_FLIGHTS),
             },
             positions: config.positions.clone(),
+            declared: config.sectors.clone(),
             scope: None,
             sha256: config.sha256,
         }))
+    }
+
+    /// The positions in the order the config declares them.
+    pub(crate) fn positions(&self) -> &[PositionId] {
+        &self.positions
+    }
+
+    /// The sectors in the order the config declares them.
+    pub(crate) fn sector_names(&self) -> &[SectorId] {
+        &self.declared
+    }
+
+    /// The position that holds `sector` now.
+    pub(crate) fn holder_of(&self, sector: &SectorId) -> Option<PositionId> {
+        self.state.plan.holder_of(sector)
     }
 
     /// The version the console believes current.

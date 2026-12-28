@@ -132,7 +132,7 @@
     {
       "requirement_id": "OA-DSP-128",
       "file": "tools/oa-regional-session/tests/operator_sectors.rs",
-      "test_name": "an_actor_that_is_no_position_clears_the_marks_and_a_replay_does_the_same"
+      "test_name": "a_console_scope_is_the_configs_position_of_the_actor_whatever_its_name"
     },
     {
       "requirement_id": "OA-DSP-128",

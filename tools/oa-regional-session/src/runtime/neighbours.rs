@@ -150,10 +150,13 @@ fn make_entry(
     let possible = if !sink.skips_clock() && HeldCommand::Neighbour(*command).dated_before(clock) {
         Err(crate::alert_control::BEFORE_CLOCK.to_owned())
     } else {
-        with_neighbours(runtime, |held, flights, _| {
-            held.bridge.check_entry(flights, command)
-        })
-        .unwrap_or_else(|| Err(NOT_STARTED.to_owned()))
+        let sectors = runtime.sectors.take();
+        let positions = crate::positions::Positions::new(&sectors, &None);
+        let checked = with_neighbours(runtime, |held, flights, _| {
+            held.bridge.check_entry(flights, command, positions)
+        });
+        runtime.sectors = sectors;
+        checked.unwrap_or_else(|| Err(NOT_STARTED.to_owned()))
     };
     let refusal = |reason: &str| event(command, role, Some(reason)).ok();
     if let Err(reason) = possible {

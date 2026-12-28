@@ -249,6 +249,11 @@ pub(crate) fn publish_overlays(s: &Surveillance, out: &mut OverlayOut<'_>) {
     }
 }
 
+/// The config's positions by number, which name who states an emergency command.
+pub(crate) fn set_speakers(s: &mut Surveillance, positions: &[[u8; 8]]) {
+    s.emergency_marks.set_speakers(positions);
+}
+
 /// Sets the sectors the position of this scope holds, or none (OA-FLT-063).
 pub(crate) fn set_scope_sectors(s: &mut Surveillance, held: Option<Vec<[u8; 8]>>) {
     s.scope_sectors = held;

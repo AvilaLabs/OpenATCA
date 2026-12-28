@@ -144,7 +144,7 @@ const TAG_TABLE_FULL: &str =
     "TRACK TAG refused: 128 targets already carry a manual tag; drop or free one first";
 const TAG_POINTS_FULL: &str =
     "TRACK TAG refused: 8 tag points are waiting; wait for one to be taken or to expire";
-const NO_ACTOR: &str = "the position must be unit 1 or 2";
+const NO_ACTOR: &str = "the position must be a unit of this session";
 
 /// The refusals of the grammar and the value rules.
 pub const TAG_USAGE: &str =
@@ -1736,7 +1736,7 @@ pub(crate) fn run_with(
             "audit principal and timestamp must be positive; REPORT TO TECHNICIAN",
         ));
     }
-    if !(1..=2).contains(&command.principal) {
+    if audit.registry.lookup(command.principal).is_none() {
         return Err(refuse(NO_ACTOR));
     }
     let role = oa_audit_core::authorize_principal(

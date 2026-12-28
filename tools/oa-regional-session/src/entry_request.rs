@@ -14,15 +14,17 @@ use crate::hold_console::{parse_fix, ConsoleFields, HhMm, HoldAction};
 use crate::interfacility::neighbour_entry::{parse_neighbour, NeighbourAction};
 use crate::liveview::{ViewAction, ViewRequest};
 use crate::operator::Action;
+use crate::positions::Positions;
 use crate::sector_console::{SectorAction, SectorNames};
 use crate::sua::{SuaAction, SuaRequest, SuaStatus, MAX_ID};
 use crate::track_control::{TrackAction, TrackOp};
+use oa_display::console::Numbers;
 use oa_display::core::ctl_tools::{Anchor, CtlCommand, CtlKind, MAX_HALO_TENTHS};
 use oa_display::interaction::Intent;
 use oa_display_interface::request_kind as k;
 use oa_display_interface::{Arg, EntryRequest, Text, FLAG_PREVIEW};
 use oa_hold::{Leg, Turn};
-use oa_relief::signin::{SignInAction, POSITIONS};
+use oa_relief::signin::SignInAction;
 use oa_safety::inhibit::{TrackCase, GROUP_TRACK_CAP};
 
 /// The refusal for a position that is not the one the console acts for.
@@ -115,7 +117,22 @@ pub fn parse_request(
     position: u32,
     principal: [u8; 8],
 ) -> Result<EntryRequest, String> {
-    let action = crate::operator::parse_action(line)?;
+    parse_request_for(
+        line,
+        display_seq,
+        (position, principal),
+        Positions::default(),
+    )
+}
+
+/// [`parse_request`] in a session of `positions`, claiming the position and principal of `claim`.
+pub(crate) fn parse_request_for(
+    line: &str,
+    display_seq: u64,
+    (position, principal): (u32, [u8; 8]),
+    positions: Positions<'_>,
+) -> Result<EntryRequest, String> {
+    let action = crate::operator::parse_action_for(line, positions)?;
     Ok(request_for(&action, display_seq, position, principal))
 }
 
@@ -698,15 +715,22 @@ fn anchor(a: &Arg) -> Result<Anchor, String> {
 /// The session's action the request is. The kind and arguments have been checked against the
 /// schema by the decoder; the values are checked here by the grammar's rules.
 pub fn action_for(request: &EntryRequest) -> Result<Action, String> {
+    action_within(request, Numbers::LOCAL)
+}
+
+/// [`action_for`] in a session of `numbers` positions and sectors.
+pub fn action_within(request: &EntryRequest, numbers: Numbers) -> Result<Action, String> {
+    let sector = |unit| oa_display::console::check_unit_within(unit, numbers.sectors);
     let mut a = Args {
         rest: &request.args,
     };
     let kind = request.kind;
     if request.flags & FLAG_PREVIEW != 0 {
-        return match action_for(&EntryRequest {
+        let plain = EntryRequest {
             flags: 0,
             ..request.clone()
-        })? {
+        };
+        return match action_within(&plain, numbers)? {
             Action::Intent(intent) => Ok(Action::Preview(intent)),
             _ => Err("PREVIEW requires an entry to preview".into()),
         };
@@ -717,41 +741,22 @@ pub fn action_for(request: &EntryRequest) -> Result<Action, String> {
             address(a.u32()?, "SELECT")
                 .map_err(|_| "SELECT requires a positive full address".to_owned())?,
         ),
-        k::ACTOR => {
-            let unit = a.u32()?;
-            if !(1..=2).contains(&unit) {
-                return Err("ACTOR must be 1 or 2".into());
-            }
-            Action::Actor(unit)
-        }
+        k::ACTOR => Action::Actor(oa_display::console::check_actor(
+            a.u32()?,
+            numbers.positions,
+        )?),
         k::SET_ASSIGNED => Action::Intent(Intent::SetAssignedAltitude(a.i32()?)),
         k::CLEAR_ASSIGNED => Action::Intent(Intent::ClearAssignedAltitude),
         k::SET_INTERIM => Action::Intent(Intent::SetInterimAltitude(a.i32()?)),
         k::CLEAR_INTERIM => Action::Intent(Intent::ClearInterimAltitude),
-        k::OFFER_HANDOFF => Action::Intent(Intent::OfferHandoff(oa_display::console::check_unit(
-            a.u32()?,
-        )?)),
-        k::ACCEPT_HANDOFF => Action::Intent(Intent::AcceptHandoff(
-            oa_display::console::check_unit(a.u32()?)?,
-        )),
-        k::TAKE_HANDOFF => Action::Intent(Intent::TakeHandoff(oa_display::console::check_unit(
-            a.u32()?,
-        )?)),
-        k::CANCEL_HANDOFF => Action::Intent(Intent::CancelHandoff(
-            oa_display::console::check_unit(a.u32()?)?,
-        )),
-        k::REQUEST_POINT_OUT => Action::Intent(Intent::RequestPointOut(
-            oa_display::console::check_unit(a.u32()?)?,
-        )),
-        k::APPROVE_POINT_OUT => Action::Intent(Intent::ApprovePointOut(
-            oa_display::console::check_unit(a.u32()?)?,
-        )),
-        k::REFUSE_POINT_OUT => Action::Intent(Intent::RefusePointOut(
-            oa_display::console::check_unit(a.u32()?)?,
-        )),
-        k::CANCEL_POINT_OUT => Action::Intent(Intent::CancelPointOut(
-            oa_display::console::check_unit(a.u32()?)?,
-        )),
+        k::OFFER_HANDOFF => Action::Intent(Intent::OfferHandoff(sector(a.u32()?)?)),
+        k::ACCEPT_HANDOFF => Action::Intent(Intent::AcceptHandoff(sector(a.u32()?)?)),
+        k::TAKE_HANDOFF => Action::Intent(Intent::TakeHandoff(sector(a.u32()?)?)),
+        k::CANCEL_HANDOFF => Action::Intent(Intent::CancelHandoff(sector(a.u32()?)?)),
+        k::REQUEST_POINT_OUT => Action::Intent(Intent::RequestPointOut(sector(a.u32()?)?)),
+        k::APPROVE_POINT_OUT => Action::Intent(Intent::ApprovePointOut(sector(a.u32()?)?)),
+        k::REFUSE_POINT_OUT => Action::Intent(Intent::RefusePointOut(sector(a.u32()?)?)),
+        k::CANCEL_POINT_OUT => Action::Intent(Intent::CancelPointOut(sector(a.u32()?)?)),
         k::UNDO_LAST => Action::Intent(Intent::UndoLast),
         k::UNDO => Action::Undo,
         k::ENTER => Action::Enter,
@@ -803,12 +808,14 @@ pub fn action_for(request: &EntryRequest) -> Result<Action, String> {
         k::EMERGENCY_MARK..=k::EMERGENCY_FLIGHT => {
             Action::Emergency(emergency_entry(kind, &mut a)?)
         }
-        _ => return console_action(kind, &mut a),
+        _ => return console_action(kind, &mut a, numbers.positions),
     })
 }
 
 /// The sectors, hold, sign-in, view and special use area entries of [`action_for`].
-fn console_action(kind: u16, a: &mut Args<'_>) -> Result<Action, String> {
+fn console_action(kind: u16, a: &mut Args<'_>, positions: u32) -> Result<Action, String> {
+    let sign_unit =
+        |unit, verb: &str| oa_relief::signin::check_unit(unit, verb, positions as usize);
     Ok(match kind {
         k::SECTORS_LIST => Action::Sectors(SectorAction::List),
         k::SECTORS_UNDO => Action::Sectors(SectorAction::Undo),
@@ -1024,10 +1031,6 @@ fn track_op(kind: u16, a: &mut Args<'_>) -> Result<TrackOp, String> {
 
 fn view(kind: &'static str, request: ViewRequest) -> Action {
     Action::View(ViewAction { request, kind })
-}
-
-fn sign_unit(unit: u32, verb: &str) -> Result<u32, String> {
-    oa_relief::signin::check_unit(unit, verb, POSITIONS)
 }
 
 fn hhmm(hour: u8, minute: u8) -> Result<HhMm, String> {

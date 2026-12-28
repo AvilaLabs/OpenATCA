@@ -8,6 +8,7 @@ use crate::flight::{
     MAX_DRIVER_LOG_ENTRIES,
 };
 use crate::nam_flight::{self, NamFlightContext, NamFlightResult, NamFlightRuntime};
+use crate::positions::Positions;
 use crate::probe_cycle::{
     self, ProbeCycle, ProbeState, ProbeWorkspace, SuaNotLoaded, SuaVolume,
     MAX_PROBE_SOLVES_PER_CYCLE, MAX_PROBE_SUA_VOLUMES,
@@ -2431,7 +2432,8 @@ pub(crate) fn regional_text_rows_for_test(runtime: &RegionalRuntime) -> Vec<Stri
 fn selected_ownership(runtime: &mut RegionalRuntime) -> Option<OwnershipLine> {
     let mut followed = runtime.ownership_flight?;
     let key = oa_flight::key_gufi(followed.gufi);
-    let Some(record) = flight::flight_ownership(&runtime.flights, key) else {
+    let joined = runtime.sectors.is_some();
+    let Some(record) = flight::ownership_as(&runtime.flights, key, joined) else {
         match followed.gone_in_frame {
             Some(frame) if runtime.frame_sequence > frame => {
                 runtime.ownership_flight = None;
@@ -2834,10 +2836,8 @@ fn follow_emergencies(runtime: &mut RegionalRuntime, now_ns: i64) {
     }
     let links = mark_links(runtime, None);
     let (flights, centre) = (&runtime.flights, runtime.centre);
-    let sectors = runtime.sectors.as_deref();
-    let local = |unit: [u8; 8]| {
-        commands::UNITS.contains(&unit) || sectors.is_some_and(|s| s.is_sector(&unit))
-    };
+    let positions = Positions::new(&runtime.sectors, &runtime.signin);
+    let local = |unit: [u8; 8]| positions.is_ours(unit);
     let closed = |gufi: u128| {
         !flight::flight_control_facts(flights, gufi, centre)
             .is_some_and(|f| matches!(f.plan_state, oa_flight::ST_ACTIVE | oa_flight::ST_DEPARTED))
@@ -2854,8 +2854,10 @@ fn follow_emergencies(runtime: &mut RegionalRuntime, now_ns: i64) {
             && !local(view.handoff_to);
         if !offered {
             return match view.owner_unit {
-                owner if local(owner) => Handoff::Kept(owner),
-                owner if owner != [0; 8] => Handoff::Outside { to: owner },
+                owner if local(owner) => Handoff::Kept(positions.speaker(owner)),
+                owner if owner != [0; 8] => Handoff::Outside {
+                    to: positions.written(owner),
+                },
                 _ => Handoff::Unknown,
             };
         }
@@ -2864,9 +2866,9 @@ fn follow_emergencies(runtime: &mut RegionalRuntime, now_ns: i64) {
         let sender = [view.handoff_from, view.owner_unit]
             .into_iter()
             .find(|u| *u != [0; 8] && local(*u))
-            .unwrap_or(marked_by);
+            .map_or(marked_by, |unit| positions.speaker(unit));
         Handoff::Away {
-            to: view.handoff_to,
+            to: positions.written(view.handoff_to),
             sender,
         }
     };
@@ -3041,7 +3043,7 @@ fn regional_sector_with(
     };
     with_chain(runtime, |runtime, audit, pending| {
         let clock = surveillance::surveillance_clock_ns(&runtime.surveillance);
-        let facts = flight::flight_sector_facts(&runtime.flights);
+        let facts = flight::flight_sector_facts(&runtime.flights, true);
         let mut sink = crate::entry_held::Sink::new(pending, mode);
         let result = crate::sectors::run_with(
             &mut runtime.sectors,
@@ -3695,20 +3697,10 @@ pub fn regional_enable_sectors(
     if runtime.sectors.is_some() {
         return Err("sector config is already set".into());
     }
-    runtime.sectors = Some(crate::sectors::SectorSession::new(config)?);
+    let sectors = crate::sectors::SectorSession::new(config)?;
+    surveillance::set_speakers(&mut runtime.surveillance, sectors.positions());
+    runtime.sectors = Some(sectors);
     Ok(())
-}
-
-/// Whether the session has sectors and `position` is one the config registers; `None` without
-/// sectors.
-pub fn regional_sector_position_known(
-    runtime: &RegionalRuntime,
-    position: &[u8; 8],
-) -> Option<bool> {
-    runtime
-        .sectors
-        .as_deref()
-        .map(|sectors| sectors.has_position(position))
 }
 
 /// Gives the session its controllers from the caller's registry (OA-FLT-066). Without this every
@@ -3720,7 +3712,8 @@ pub fn regional_enable_signin(
     if runtime.signin.is_some() {
         return Err("controller registry is already set".into());
     }
-    let mut session = crate::signin::SignInSession::new(registry);
+    let count = regional_positions(runtime).numbers().positions as usize;
+    let mut session = crate::signin::SignInSession::with_positions(registry, count);
     // The position's own settings are those the scope starts with, noted before any command.
     session.set_own(
         regional_current_preferences(runtime),
@@ -3932,30 +3925,19 @@ pub fn regional_relief_facts(
         raw.counts().active,
         frame_raw,
     )?;
-    let at = usize::try_from(unit)
-        .ok()
-        .and_then(|n| n.checked_sub(1))
-        .ok_or("the position must be unit 1 or 2")?;
-    let position = *crate::commands::UNITS
-        .get(at)
-        .ok_or("the position must be unit 1 or 2")?;
+    let positions = Positions::new(&runtime.sectors, &runtime.signin);
+    let position = positions
+        .name(unit)
+        .ok_or("the position must be a unit of this session")?;
     let outgoing = regional_signin_holder(runtime, unit).ok_or_else(|| {
         format!("no controller is signed in at unit {unit} to relieve; use SIGNIN")
     })?;
-    let sectors_held = runtime
-        .sectors
-        .as_deref()
-        .map(|sectors| sectors.held_by(&position));
-    let mine = |name: &[u8; 8]| {
-        *name == position
-            || sectors_held
-                .as_ref()
-                .is_some_and(|held| held.contains(name))
-    };
+    let sectors_held = runtime.sectors.as_deref().map(|s| s.held_by(&position));
+    let mine = |name: &[u8; 8]| positions.holds(unit, *name);
     let mut owned = Vec::new();
     let mut incoming_handoffs = Vec::new();
     let mut owner_in_doubt = 0usize;
-    for fact in flight::flight_sector_facts(&runtime.flights) {
+    for fact in flight::flight_sector_facts(&runtime.flights, runtime.sectors.is_some()) {
         let (owns, owner_doubt) = match fact.owner {
             OwnerFact::Stated(owner) => (mine(&owner), false),
             OwnerFact::Doubtful => (false, true),
@@ -4018,10 +4000,9 @@ pub fn regional_relief_facts(
         unit,
         outgoing,
         incoming,
-        staffing: vec![
-            regional_signin_holder(runtime, 1),
-            regional_signin_holder(runtime, 2),
-        ],
+        staffing: (1..=positions.numbers().positions)
+            .map(|number| regional_signin_holder(runtime, number))
+            .collect(),
         labels: Vec::new(),
         sectors_held,
         owned,
@@ -4496,18 +4477,17 @@ struct TrackPrepared {
     outcome: Result<(), &'static str>,
 }
 
+/// Who may act on what, as the session has it now.
+pub(crate) fn regional_positions(runtime: &RegionalRuntime) -> Positions<'_> {
+    Positions::new(&runtime.sectors, &runtime.signin)
+}
+
 /// Resolves the entry's flight and address and asks the table, as it is now.
 fn track_prepare(
     runtime: &mut RegionalRuntime,
     command: &crate::track_control::TrackCommand,
 ) -> TrackPrepared {
     use crate::track_control::{Facts, TrackOp};
-    let actor = usize::try_from(command.principal)
-        .ok()
-        .and_then(|unit| unit.checked_sub(1))
-        .and_then(|ix| crate::commands::UNITS.get(ix))
-        .copied()
-        .unwrap_or([0; 8]);
     // A coast entry names its flight by callsign; the flight, and so the address, is the table's.
     let mut command = *command;
     let mut callsign_matches = 0;
@@ -4546,6 +4526,9 @@ fn track_prepare(
         }
         _ => None,
     };
+    let owner = flight_facts.map_or([0; 8], |flight| flight.owner);
+    let actor =
+        Positions::new(&runtime.sectors, &runtime.signin).as_actor(command.principal, owner);
     let facts = Facts {
         live,
         flight: flight_facts,
@@ -5143,7 +5126,7 @@ pub fn regional_sector(
         return Err(refusal("no audit chain for this session"));
     };
     let clock = surveillance::surveillance_clock_ns(&runtime.surveillance);
-    let facts = flight::flight_sector_facts(&runtime.flights);
+    let facts = flight::flight_sector_facts(&runtime.flights, true);
     let result = crate::sectors::run(
         &mut runtime.sectors,
         clock,
@@ -5180,7 +5163,10 @@ pub fn regional_sector_plan(
 ) -> Result<crate::sectors::ChangeSummary, String> {
     match runtime.sectors.as_deref() {
         None => Err(crate::sectors::NOT_CONFIGURED.to_owned()),
-        Some(sectors) => sectors.plan_of(request, &flight::flight_sector_facts(&runtime.flights)),
+        Some(sectors) => sectors.plan_of(
+            request,
+            &flight::flight_sector_facts(&runtime.flights, true),
+        ),
     }
 }
 
@@ -5846,6 +5832,7 @@ fn execute(
         runtime.pending_entries.as_mut(),
         batch.receipt_ns,
         runtime.entry_stamp,
+        Positions::new(&runtime.sectors, &runtime.signin),
     );
     let mut frame_started = false;
     let mut order_cursor = flight::flight_order_cursor(&runtime.flights);
@@ -5962,6 +5949,7 @@ fn execute(
                         observed: &runtime.observed,
                         view_sequence: u32::try_from(runtime.frame_sequence)
                             .map_err(|_| "view sequence exhausted")?,
+                        positions: Positions::new(&runtime.sectors, &runtime.signin),
                         stamp: runtime.entry_stamp,
                         unaudited_ok: runtime.unaudited_entries_ok
                             || runtime.entry_rule == crate::input_log_audit::EntryRule::Before,
@@ -5972,7 +5960,8 @@ fn execute(
                 runtime.entries_unrecorded = runtime
                     .entries_unrecorded
                     .saturating_add(u64::from(dispatch.unrecorded));
-                if let Some(to) = commands::stale_offer(&runtime.interaction, request) {
+                let positions = Positions::new(&runtime.sectors, &runtime.signin);
+                if let Some(to) = commands::stale_offer(&runtime.interaction, request, positions) {
                     runtime.stale_offer = Some(StaleOffer {
                         gufi: event.identity.flight_gufi,
                         to,
@@ -6176,6 +6165,7 @@ fn execute(
         runtime.pending_entries.as_mut(),
         batch.receipt_ns,
         runtime.entry_stamp,
+        Positions::new(&runtime.sectors, &runtime.signin),
     );
     // Those that stay open only because their end could not be recorded are told on the strip.
     surveillance::set_pointout_unrecorded(
@@ -6309,6 +6299,7 @@ fn execute(
         let known_flights = &runtime.known_flights;
         let flight_liveness_now_ns = batch.receipt_ns;
         let track_drop_after_ns = surveillance::tracker_drop_after_ns(&runtime.surveillance);
+        let joined = runtime.sectors.is_some();
         let mut select_traffic_detail = |observed: &surveillance::ObservedTrack,
                                          observation: Option<
             surveillance::TrackCallsignEvidence,
@@ -6484,7 +6475,8 @@ fn execute(
                 interim_ft: conformance_levels.1.filter(|_| !flightless),
                 owner_unit: view
                     .and_then(|row| stated_owner(&row))
-                    .filter(|_| !flightless),
+                    .filter(|_| !flightless)
+                    .map(|unit| crate::positions::written_if(joined, unit)),
             })
         };
         // The route conformance asks the same corroborated flight views the level bust alert
@@ -7725,6 +7717,7 @@ pub fn regional_apply_entry(
         pending,
         entry.state,
         body,
+        Positions::new(&runtime.sectors, &runtime.signin),
     ))
 }
 
@@ -8224,6 +8217,7 @@ pub fn regional_entry_preview(
         runtime.centre,
         cutoff_ms,
         intent,
+        Positions::new(&runtime.sectors, &runtime.signin),
     )
 }
 
@@ -8771,6 +8765,7 @@ mod transaction_tests {
     mod measurement_age_tests;
     mod overflow_pixels;
     mod pointout_tag_tests;
+    mod position_places_tests;
     mod relief_facts_tests;
     mod step_refusal_tests;
     mod track_loss_tests;

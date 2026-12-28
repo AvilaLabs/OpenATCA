@@ -74,9 +74,9 @@ fn runtime_with(preset: bool) -> RegionalRuntime {
     runtime
 }
 
-/// The sectors of these tests: the flight's owner holds one, at the first of two positions.
-const SECTOR_CONFIG: &str = "sector SECTOR1\nposition POSA\nposition POSB\nassign SECTOR1 POSA\n";
-
+/// The sectors of these tests: the flight's owner holds the first, at the first of two positions.
+const SECTOR_CONFIG: &str =
+    "sector SECTOR1\nsector SECTOR2\nposition POSA\nposition POSB\nassign SECTOR1 POSA\nassign SECTOR2 POSB\n";
 /// The limits the hold table is given in these tests (the console's own are the run's).
 const HOLD_LIMITS: oa_hold::Config = oa_hold::Config {
     efc_warn_ns: 600 * SECOND,
@@ -3701,7 +3701,7 @@ fn a_mark_and_its_details_reach_the_relief_and_the_handoff_and_replay_exactly() 
         "EMERGENCY E1 N123AB",
         "NATURE SMOKE IN COCKPIT",
         "DESIRES LAND ORD",
-        "FUEL 30 MIN (SECTOR1",
+        "FUEL 30 MIN (POSA",
         "PERSONS 3",
     ] {
         assert!(line.contains(part), "{part}: {line}");

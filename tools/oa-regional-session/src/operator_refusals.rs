@@ -8,6 +8,7 @@
 
 use super::*;
 use crate::entry_audit::{clean, hex};
+use crate::positions::MAX_NUMBER;
 use crate::session_change::{reason_field, timed_field, Change, SessionChange};
 use oa_display_interface::{request_kind as k, Arg, EntryRequest};
 
@@ -257,7 +258,7 @@ impl SessionRunner {
                 .map_err(|e| format!("refusal record path: {e}"))?;
             self.refusal_writer = Some(crate::refusal_writer::RefusalWriter::new(
                 path,
-                crate::entry_audit::local_unit_registry()?,
+                crate::entry_audit::unit_registry(MAX_NUMBER)?,
             ));
         }
         let clocks = clock_stamp(self.wall_start)?;
@@ -283,6 +284,7 @@ impl SessionRunner {
         clocks: ClockStamp,
     ) -> crate::entry_audit::EntryRecord<'a> {
         crate::entry_audit::EntryRecord {
+            acted: None,
             actor_unit: unit,
             identity: FlightIdentity {
                 gufi: [0; 16],

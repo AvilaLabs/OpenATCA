@@ -121,7 +121,7 @@ pub fn signin_decode(session: &mut SignInSession, dec: &mut Dec<'_>) -> Result<(
     refuse_unless(dec.arr()? == session.sha256, "signin.config")?;
     refuse_unless(dec.usize()? == session.positions, "signin.positions")?;
     let names = &session.names;
-    let mut held = session.held;
+    let mut held = session.held.clone();
     for (at, holder) in held.iter_mut().enumerate() {
         *holder = option_decode(dec, |d| d.arr::<8>())?;
         let known = holder.is_none_or(|name| at < session.positions && names.contains(&name));
@@ -131,7 +131,7 @@ pub fn signin_decode(session: &mut SignInSession, dec: &mut Dec<'_>) -> Result<(
         let twice = held.iter().skip(at.saturating_add(1)).any(|b| b == holder);
         refuse_unless(holder.is_none() || !twice, "signin.held")?;
     }
-    let mut pending = session.pending;
+    let mut pending = session.pending.clone();
     for (at, relief) in pending.iter_mut().enumerate() {
         *relief = option_decode(dec, relief_decode)?;
         let known = relief.is_none_or(|r| at < session.positions && names.contains(&r.incoming));

@@ -17,7 +17,7 @@ use other_state::{other_state_bytes, other_state_decode};
 use plan_state::{plan_state_bytes, plan_state_decode};
 
 #[path = "entry_state.rs"]
-mod entry_state;
+pub(in crate::runtime) mod entry_state;
 #[path = "other_state.rs"]
 mod other_state;
 #[path = "plan_state.rs"]

@@ -44,8 +44,8 @@ GRAMMAR = {
     "parse_departure_word": 'match rest { ["HOLD"] => 1 }',
     "parse_neighbour": 'match fields { ["NBR", unit, "HANDOFF"] => 1 }',
     "read_pilot": 'match fields { ["HEADING", d] => 1 }',
-    "parse_action": 'if let ["PREVIEW", ..] = fields { return parse_action(rest); } parse_control(&f); parse_console(&f)',
-    "parse_console": 'match fields { ["NEXT"] => 1, ["ASSIGNED", feet] => 2 }',
+    "parse_action_for": 'if let ["PREVIEW", ..] = fields { return parse_action_for(rest); } parse_control(&f); parse_console_within(&f)',
+    "parse_console_within": 'match fields { ["NEXT"] => 1, ["ASSIGNED", feet] => 2 }',
 }
 
 

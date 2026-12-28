@@ -3499,7 +3499,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   bust waited on a late feed (OA-FLT-091), or a flight had its full block at a center other than
     `ZAU` (OA-DSP-116). For the tracks of number 12
     (OA-TRK-453, OA-TRK-454): when the session took a ground report or the filter dropped a velocity; a ground report of an
-    aircraft that had no confirmed track gets the line needlessly. Each
+    aircraft that had no confirmed track gets the line needlessly. For the positions of number 13 (OA-FLT-094): when the
+    session had a sector config, whether or not an entry was made. Each
     change has a line of its own. A log
     that names no rules is of an earlier number than 3.
   - **A resumed session.** Its new log is judged as it is written, under the present rules, and names them.

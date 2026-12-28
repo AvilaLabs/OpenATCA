@@ -976,9 +976,7 @@ fn plan(cmd: &AlertControlCommand, open: &[oa_ca::Alert], now_ns: i64) -> Planne
         | AlertControlRequest::EmergencyClear { .. }
         | AlertControlRequest::EmergencyMove { .. }
         | AlertControlRequest::EmergencyChecked { .. }
-        | AlertControlRequest::EmergencyPassed { .. } => {
-            planned_emergency(&cmd.request, cmd.principal, now_ns)
-        }
+        | AlertControlRequest::EmergencyPassed { .. } => planned_emergency(&cmd.request, now_ns),
         AlertControlRequest::TerrainAll => Planned {
             kind: AlertControlKind::TerrainAll,
             op: "create",
@@ -1479,7 +1477,7 @@ fn removal_mismatch(
 
 /// The record's words of a command on the marked emergencies. What the table says of the aircraft
 /// is added by [`EmergencyTable::record_words`].
-fn planned_emergency(request: &AlertControlRequest, principal: u64, now_ns: i64) -> Planned {
+fn planned_emergency(request: &AlertControlRequest, now_ns: i64) -> Planned {
     let at = |id: u32| format!("emergency\t{id}\nat_ns\t{now_ns}");
     let (op, target, detail) = match request {
         AlertControlRequest::EmergencyMark { key } => (
@@ -1532,16 +1530,9 @@ fn planned_emergency(request: &AlertControlRequest, principal: u64, now_ns: i64)
             };
             ("state", target, format!("at_ns\t{now_ns}"))
         }
-        AlertControlRequest::EmergencyPassed { id, .. } => (
-            "state",
-            format!("EMERGENCY-PASSED {id}"),
-            // The position that says it, by name.
-            format!(
-                "{}\nby\t{}",
-                at(*id),
-                crate::emergency_marks::name_text(&position_name(principal))
-            ),
-        ),
+        AlertControlRequest::EmergencyPassed { id, .. } => {
+            ("state", format!("EMERGENCY-PASSED {id}"), at(*id))
+        }
         _ => ("state", String::new(), String::new()),
     };
     Planned {
@@ -1560,7 +1551,7 @@ fn apply_mark(
     cmd: &AlertControlCommand,
     now_ns: i64,
 ) -> Result<Applied, String> {
-    let by = position_name(cmd.principal);
+    let by = trial.speaker(cmd.principal);
     let done = |id: u32, removed: bool| Applied {
         id,
         removed,
@@ -1910,7 +1901,7 @@ pub(crate) fn run(
     }
     let author = format!("P{}", cmd.principal);
     let mut planned = plan(cmd, listed.open, now_ns);
-    let by = position_name(cmd.principal);
+    let by = marks.0.speaker(cmd.principal);
     planned.detail += &marks.0.record_words(&cmd.request, by, marks.1);
     let outcome = if let Some(claimed) = cmd.role.filter(|claimed| *claimed != role) {
         Err(format!(

@@ -73,7 +73,7 @@
       "name": "point_out_entry",
       "class": "RECORDED",
       "what": "A point-out requested, approved, refused or cancelled.",
-      "file": "tools/oa-regional-session/src/commands.rs",
+      "file": "tools/oa-regional-session/src/commands/authority.rs",
       "function": "plan_pointout",
       "words": {
         "console.rs": [

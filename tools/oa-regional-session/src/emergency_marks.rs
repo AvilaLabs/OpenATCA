@@ -653,9 +653,29 @@ pub struct EmergencyTable {
     passes: Vec<VoicePass>,
     /// A pass the full table did not take, told as long as it is so.
     unheld: Option<VoicePass>,
+    /// The sector config's positions by number; no state, the config gives them.
+    speakers: Vec<[u8; 8]>,
 }
 
 impl EmergencyTable {
+    pub(crate) fn set_speakers(&mut self, positions: &[[u8; 8]]) {
+        self.speakers = positions.to_vec();
+    }
+
+    /// The name of the position of `principal`: the sector config's, else the unit's.
+    pub(crate) fn speaker(&self, principal: u64) -> [u8; 8] {
+        let at = usize::try_from(principal.wrapping_sub(1)).ok();
+        at.and_then(|at| self.speakers.get(at).copied())
+            .unwrap_or_else(|| crate::alert_control::position_name(principal))
+    }
+
+    /// Puts the marks of a state read back into this table.
+    pub(crate) fn restore(&mut self, read: Self) {
+        let speakers = core::mem::take(&mut self.speakers);
+        *self = read;
+        self.speakers = speakers;
+    }
+
     pub fn rows(&self) -> &[MarkedEmergency] {
         &self.rows
     }
@@ -876,6 +896,10 @@ impl EmergencyTable {
     ) -> String {
         use core::fmt::Write as _;
         let mut out = String::new();
+        if matches!(request, AlertControlRequest::EmergencyPassed { .. }) {
+            // The position that says it, by name.
+            let _ = write!(out, "\nby\t{}", name_text(&by));
+        }
         match request {
             AlertControlRequest::EmergencyChecked { ids } => {
                 out.push_str("\nemergencies\t");

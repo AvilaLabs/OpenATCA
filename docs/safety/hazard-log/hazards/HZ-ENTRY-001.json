@@ -58,7 +58,8 @@
     "OA-AUDIT-022",
     "OA-AUDIT-023",
     "OA-AUDIT-024",
-    "OA-AUDIT-025"
+    "OA-AUDIT-025",
+    "OA-FLT-094"
   ],
   "source_refs": [
     {
@@ -68,6 +69,10 @@
     {
       "document": "docs/requirements/operations.md",
       "locator": "OA-AUDIT-015 and OA-AUDIT-017 through OA-AUDIT-025"
+    },
+    {
+      "document": "docs/requirements/flight-data.md",
+      "locator": "OA-FLT-094"
     }
   ],
   "verification_refs": [
@@ -980,6 +985,41 @@
       "requirement_id": "OA-AUDIT-025",
       "file": "tools/oa-regional-session/src/operator_package_approval_tests.rs",
       "test_name": "a_live_start_needs_the_approval_of_its_package_and_a_restart_asks_nobody"
+    },
+    {
+      "requirement_id": "OA-FLT-094",
+      "file": "tools/oa-regional-session/tests/real_positions.rs",
+      "test_name": "the_position_that_holds_a_feed_flights_sector_enters_and_the_record_names_both"
+    },
+    {
+      "requirement_id": "OA-FLT-094",
+      "file": "tools/oa-regional-session/tests/real_positions.rs",
+      "test_name": "a_sector_moved_between_offer_and_acceptance_takes_the_authority_with_it"
+    },
+    {
+      "requirement_id": "OA-FLT-094",
+      "file": "tools/oa-regional-session/tests/real_positions.rs",
+      "test_name": "a_point_out_goes_from_sector_to_sector_and_is_answered_by_its_holder"
+    },
+    {
+      "requirement_id": "OA-FLT-094",
+      "file": "tools/oa-regional-session/tests/real_positions.rs",
+      "test_name": "a_sector_of_another_center_gives_no_position_authority"
+    },
+    {
+      "requirement_id": "OA-FLT-094",
+      "file": "tools/oa-regional-session/tests/real_positions.rs",
+      "test_name": "a_session_with_no_config_is_as_before"
+    },
+    {
+      "requirement_id": "OA-FLT-094",
+      "file": "tools/oa-regional-session/tests/real_positions.rs",
+      "test_name": "a_replay_of_entries_by_real_sectors_ends_the_same_chain"
+    },
+    {
+      "requirement_id": "OA-FLT-094",
+      "file": "tools/oa-regional-session/src/runtime/plan_state_tests.rs",
+      "test_name": "a_session_read_back_keeps_the_authority_of_the_position_that_holds_the_sector"
     }
   ],
   "proof_refs": []

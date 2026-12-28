@@ -164,15 +164,12 @@ fn without_a_config_every_sector_command_is_refused_and_a_move_needs_an_actor_wi
         Some(&config),
     );
     assert!(journal2.contains("SECTORS requires an ACTOR; enter ACTOR 1 or ACTOR 2"));
-    // An actor that is no position in the config is said so on its row, and nothing is logged
-    // beyond the refused setting.
+    // A config with one position of any name: the position is typed by that name, and the row has
+    // its number.
     let other = temp_path("other");
     fs::write(&other, "sector A\nposition P\nassign A P\n").unwrap();
-    let (journal4, output4, log4) = session("NEXT\nNEXT\nACTOR 1\nQUIT\n", Some(&other));
-    assert!(console_rows(&journal4)
-        .iter()
-        .any(|r| r
-            == "ACTOR 1 | NOT A SECTOR POSITION: SECTOR1 is not a position in the sector config; use a position the config names"));
+    let (journal4, output4, log4) = session("NEXT\nNEXT\nACTOR P\nQUIT\n", Some(&other));
+    assert!(console_rows(&journal4).iter().any(|r| r == "ACTOR 1"));
     for (l, o) in [(&log, &output), (&log2, &output2), (&log4, &output4)] {
         let evidence = PathBuf::from(format!("{}.evidence", l.display()));
         cleanup(&[l, &evidence], o);
@@ -180,51 +177,76 @@ fn without_a_config_every_sector_command_is_refused_and_a_move_needs_an_actor_wi
     cleanup(&[&config, &other], &output);
 }
 
-/// Unit 1 is a position here and unit 2 is not.
-const CONFIG_ONE: &str = "sector SECTOR1\nsector SECTOR2\nposition SECTOR1\nposition POS9\n\
-    assign SECTOR1 SECTOR1\nassign SECTOR2 POS9\n";
+/// The sectors of [`CONFIG`] held by positions that carry other names.
+const CONFIG_NAMED: &str = "sector SECTOR1\nsector SECTOR2\nposition POSA\nposition POS9\n\
+    assign SECTOR1 POSA\nassign SECTOR2 POS9\n";
 
-// Derivation: the ACTOR is unit 1 for frames 2 and 3, unit 2 (no position) for frames 4 and 5 and
-// unit 1 again for frame 6, a setting at each ACTOR taking effect at the next cutoff. Frames 2 and 3
-// are those of a run that stays unit 1; frames 4 and 5 are those of a run with no config (today's
-// marks), and differ from the unit 1 run's; frame 6 is unit 1's again. The refused setting is
-// logged as a scope of none, so the replay with the same file agrees, and the row says why.
+// Derivation: the console's position is the config's position of the actor's number, so a run
+// under other position names draws every frame as the run whose positions are named as the two
+// units, typed by number or by name, and neither draws the marks of a run with no config.
 // REQ: OA-DSP-128
 #[test]
-fn an_actor_that_is_no_position_clears_the_marks_and_a_replay_does_the_same() {
-    let config = temp_path("one");
-    fs::write(&config, CONFIG_ONE).unwrap();
-    let swing = "NEXT\nNEXT\nACTOR 1\nNEXT\nNEXT\nACTOR 2\nNEXT\nNEXT\nACTOR 1\nNEXT\nQUIT\n";
-    let steady = "NEXT\nNEXT\nACTOR 1\nNEXT\nNEXT\nNEXT\nNEXT\nNEXT\nQUIT\n";
-    let plain = "NEXT\nNEXT\nNEXT\nNEXT\nNEXT\nNEXT\nNEXT\nQUIT\n";
-    let (journal, swung, swing_log) = session(swing, Some(&config));
-    let (_, kept, kept_log) = session(steady, Some(&config));
+fn a_console_scope_is_the_configs_position_of_the_actor_whatever_its_name() {
+    let named = temp_path("named");
+    fs::write(&named, CONFIG_NAMED).unwrap();
+    let config = config_file();
+    let by_number = "NEXT\nNEXT\nACTOR 1\nNEXT\nNEXT\nACTOR 2\nNEXT\nNEXT\nQUIT\n";
+    let by_name = "NEXT\nNEXT\nACTOR POSA\nNEXT\nNEXT\nACTOR POS9\nNEXT\nNEXT\nQUIT\n";
+    let plain = "NEXT\nNEXT\nNEXT\nNEXT\nNEXT\nNEXT\nQUIT\n";
+    let (journal, renamed, renamed_log) = session(by_name, Some(&named));
+    let (_, units, units_log) = session(by_number, Some(&config));
     let (_, base, base_log) = session(plain, None);
-    let (s, k, b) = (frames(&swung), frames(&kept), frames(&base));
-    assert_eq!((s.len(), k.len(), b.len()), (7, 7, 7));
-    assert_eq!(s[..4], k[..4]);
-    assert_eq!(s[4..6], b[4..6], "no scope draws today's marks");
-    assert_ne!(s[4], k[4], "and not the sectors of unit 1");
-    assert_eq!(s[6], k[6], "unit 1 again draws its sectors");
-    assert!(console_rows(&journal)
-        .iter()
-        .any(|r| r
-            == "ACTOR 2 | NOT A SECTOR POSITION: SECTOR2 is not a position in the sector config; use a position the config names"));
-    let evidence = PathBuf::from(format!("{}.evidence", swing_log.display()));
+    let (r, u, b) = (frames(&renamed), frames(&units), frames(&base));
+    assert_eq!((r.len(), u.len(), b.len()), (6, 6, 6));
+    assert_eq!(r, u, "the names of the positions do not change the marks");
+    assert_ne!(
+        r[2..4],
+        b[2..4],
+        "and the scope of unit 1 draws its sectors"
+    );
+    let rows = console_rows(&journal);
+    assert!(rows.iter().any(|row| row == "ACTOR 2"), "{rows:#?}");
+    let evidence = PathBuf::from(format!("{}.evidence", renamed_log.display()));
     let report = replay_input_log_with_sectors(
-        &swing_log,
+        &renamed_log,
         &ModelSource::Synthetic,
         Some(&evidence),
         None,
-        Some(&config),
+        Some(&named),
     )
     .expect("the replay matches");
     assert!(report.contains("replay matches live evidence"), "{report}");
-    for (o, l) in [(&swung, &swing_log), (&kept, &kept_log), (&base, &base_log)] {
+    for (o, l) in [
+        (&renamed, &renamed_log),
+        (&units, &units_log),
+        (&base, &base_log),
+    ] {
         let evidence = PathBuf::from(format!("{}.evidence", l.display()));
         cleanup(&[l, &evidence], o);
     }
-    cleanup(&[&config], &base);
+    cleanup(&[&config, &named], &base);
+}
+
+// Derivation: POS3 is the third position of a config of three, typed by its name; the move it
+// enters is an audited entry, so the session's registry has principal 3, and moves ZAU27 to it.
+// REQ: OA-FLT-094
+#[test]
+fn the_third_position_of_a_config_is_an_actor_of_the_session() {
+    let three = temp_path("three");
+    let text = "sector ZAU25\nsector ZAU26\nsector ZAU27\nposition POS1\nposition POS2\n\
+        position POS3\nassign ZAU25 POS1\nassign ZAU26 POS1\nassign ZAU27 POS2\n";
+    fs::write(&three, text).unwrap();
+    let script = "NEXT\nNEXT\nACTOR POS3\nSECTORS MOVE ZAU27 TO POS3\nQUIT\n";
+    let (journal, output, log) = session(script, Some(&three));
+    let rows = console_rows(&journal);
+    assert!(rows.iter().any(|row| row == "ACTOR 3"), "{rows:#?}");
+    assert!(
+        rows.iter()
+            .any(|row| row.starts_with("SECTORS MOVE ACCEPTED V2 AUDIT ")),
+        "{rows:#?}"
+    );
+    let evidence = PathBuf::from(format!("{}.evidence", log.display()));
+    cleanup(&[&log, &evidence, &three], &output);
 }
 
 // Derivation: a replay given a config file with one more comment line has another digest; the

@@ -22,6 +22,7 @@
 //! | 10 | a report without a callsign leaves the one held, where it dropped it (OA-REG-085); a proposed plan that states a track's address and is not named neither clouds the plan flying at it nor keeps the plan with the track's code off, where it did both (OA-FLT-090); a level bust on a late altitude waits for the feed (OA-FLT-091); and a flight under way has its full block at every center, where only the center `ZAU` gave one (OA-DSP-116); and a session's center is its adaptation's, where it was `ZAU1` (OA-REG-136), which a replay of an earlier log keeps |
 //! | 11 | a plan under way quiet for 20 minutes gives way at its address to one heard since, and in a full table one quiet for two hours that nothing holds gives its place to a new plan (OA-FLT-092), which a replay of an earlier log does not do |
 //! | 12 | a hold ends with the first airborne report, which its zero speed could refuse, and ends an unconfirmed move only past the move's window; and a velocity the filter's gate dropped makes no speed known (OA-TRK-453, OA-TRK-454) |
+//! | 13 | with a sector config, a position is the config's and acts by the sectors it holds, where the actor's fixed name had to be the flight's owner; and a feed unit is named as the config writes it (OA-FLT-094) |
 //!
 //! The coast rule was in the program before its number: a log that names 4 to 6 can be of a run that had
 //! it, and its replay then says a change that is none.
@@ -37,7 +38,7 @@ use oa_ca::probe_minima::ProbeMinima;
 pub(crate) const KIND: u8 = 57;
 
 /// The rules of this build.
-pub const PRESENT: u16 = HOLD_ENDS;
+pub const PRESENT: u16 = FACILITY_POSITIONS;
 
 /// The first rules with the minima of the place ahead and the coast rule of an area inhibit.
 pub(crate) const MEETING: u16 = 7;
@@ -68,6 +69,10 @@ pub(crate) const QUIET_PLANS: u16 = NAMES_HELD + 1;
 /// The first rules under which a track takes up its place and speed again after a ground hold
 /// (OA-TRK-454).
 pub(crate) const HOLD_ENDS: u16 = QUIET_PLANS + 1;
+
+/// The first rules under which the positions of a session with a sector config are the config's
+/// (OA-FLT-094).
+pub(crate) const FACILITY_POSITIONS: u16 = HOLD_ENDS + 1;
 
 /// The center a runtime is built with: that of a session on the synthetic model, and of any session
 /// under rules before 10.
@@ -169,7 +174,7 @@ pub(crate) fn set_session_separation(
 
 /// What a replay says first when its log was run under earlier rules that can have judged this
 /// session otherwise, one text for each change; none when they are the present ones or cannot have.
-pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>; 12] {
+pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>; 13] {
     let rules = crate::runtime::regional_rules(runtime);
     let gap = (rules.named < 3 && rules.long_gap).then_some(GAP_RULE_CHANGED);
     let long = runtime.display_report_counts().long > 0;
@@ -185,9 +190,11 @@ pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>;
     let name = (rules.named < NAMES_HELD && named).then_some(NAMES_HELD_CHANGED);
     let tracks = crate::runtime::regional_tracks_differ_before_12(runtime);
     let tracks = (rules.named < HOLD_ENDS && tracks).then_some(HOLD_ENDS_CHANGED);
+    let sectors = crate::runtime::regional_has_sectors(runtime);
+    let sectors = (rules.named < FACILITY_POSITIONS && sectors).then_some(POSITIONS_CHANGED);
     let Some(config) = crate::runtime::regional_ca_config_in_use(runtime) else {
         return [
-            None, None, gap, report, sua, own, None, None, hold, full, name, tracks,
+            None, None, gap, report, sua, own, None, None, hold, full, name, tracks, sectors,
         ];
     };
     let (horizontal, vertical) = oa_ca::minima_differ(config);
@@ -206,6 +213,7 @@ pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>;
         full,
         name,
         tracks,
+        sectors,
     ]
 }
 
@@ -279,6 +287,11 @@ reported speed with the first report after a ground hold, ends an unconfirmed mo
 the move's window, and calls no speed known from a dropped velocity (OA-TRK-453, OA-TRK-454). Its \
 tracks and alerts may differ from the run's.";
 
+pub(crate) const POSITIONS_CHANGED: &str = "POSITION RULE CHANGED: the log is of rules before 13 and \
+its session had a sector config. Its run took an entry only from a position of the flight's owner's own \
+name. The replay takes it from the position that holds the owner's sector, and names a feed unit as the \
+config writes it (OA-FLT-094). Its entries, records and marks may differ from the run's.";
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -327,6 +340,25 @@ mod tests {
             let text = crate::cli::replay_runtime_log(new(), &path, &msaw, None).unwrap();
             assert_eq!(text.starts_with(GAP_RULE_CHANGED), said, "{number:?} {gap}");
             let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    // Derivation: before 13 an entry with a sector config was taken only from a position of the
+    // owner's own name; a session without one was judged as now.
+    // REQ: OA-REG-136, OA-FLT-094
+    #[test]
+    fn a_replay_says_the_position_rule_changed_only_before_13_with_a_sector_config() {
+        for (number, config, said) in [(12, true, true), (13, true, false), (12, false, false)] {
+            let mut runtime =
+                new_runtime(centre_for(LoadVariant::Conus), profile_for(false), false).unwrap();
+            if config {
+                let text = b"sector A\nposition P\nassign A P\n";
+                let sectors = crate::sectors::parse_config(text).unwrap();
+                crate::runtime::regional_enable_sectors(&mut runtime, &sectors).unwrap();
+            }
+            apply(&mut runtime, number);
+            let told = changes_since(&runtime).contains(&Some(POSITIONS_CHANGED));
+            assert_eq!(told, said, "{number} {config}");
         }
     }
 

@@ -1354,6 +1354,7 @@ fn an_expiry_of_a_deferred_session_is_counted_when_the_outbox_or_the_flush_loses
             plan_id: *b"PLAN00000001",
         },
         intent: Intent::TakeHandoff(1),
+        acted: None,
         prior: None,
         new_value: None,
         result: EntryResult::Expired,

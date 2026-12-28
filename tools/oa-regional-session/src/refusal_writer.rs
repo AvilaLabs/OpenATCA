@@ -164,7 +164,7 @@ fn write_one(shared: &Shared, event: Event) {
                 return;
             }
         }
-        let registry = match crate::entry_audit::local_unit_registry() {
+        let registry = match crate::entry_audit::unit_registry(crate::positions::MAX_NUMBER) {
             Ok(registry) => registry,
             Err(_) => {
                 shared.failed.fetch_add(1, Ordering::AcqRel);

@@ -155,6 +155,38 @@ fn a_session_with_a_hold_and_a_sector_move_read_back_says_the_same_until_both_ar
     assert_eq!(written(&back), written(&live));
 }
 
+/// The altitude entry of position `unit` on the holding flight, and what it came to.
+fn assign(runtime: &mut RegionalRuntime, second: i64, unit: u32) -> Vec<String> {
+    // A runtime just read has a track only from its second report on.
+    step(runtime, second, true, &[]);
+    let frame = step(runtime, second + 1, true, &[]);
+    let target = frame.controller_views.first().unwrap();
+    let command = format!(
+        "COMMAND\tPLAN00000001\t{}\t{}\t{unit}\tASSIGNED\t31000",
+        target.generation, frame.sequence
+    );
+    step(runtime, second + 2, true, &[command]);
+    settle(runtime)
+}
+
+// The state carries who holds each sector: read back, as a restart and a standby read it, the
+// position the sector was moved to still has the authority and the one it left has none.
+// REQ: OA-FLT-094, OA-REG-152
+#[test]
+fn a_session_read_back_keeps_the_authority_of_the_position_that_holds_the_sector() {
+    let mut live = original();
+    let bytes = written(&live);
+    let mut back = planned();
+    read(&mut back, &bytes).unwrap();
+    back.entry_audit.as_mut().unwrap().checkpoint = live.entry_audit.as_ref().unwrap().checkpoint;
+    for runtime in [&mut live, &mut back] {
+        let refused = assign(runtime, 3, 1);
+        assert!(!refused.iter().any(|r| r == "ACCEPTED"), "{refused:?}");
+        let taken = assign(runtime, 6, 2);
+        assert!(taken.iter().any(|r| r == "ACCEPTED"), "{taken:?}");
+    }
+}
+
 // REQ: OA-REG-152
 #[test]
 fn bytes_of_plans_that_do_not_fit_the_session_are_refused_by_field() {

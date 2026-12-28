@@ -113,6 +113,27 @@ pub const SPEED_MAX_KT: u16 = 500;
 /// Reads the words of a line that the console grammar holds and needs no console state for.
 /// `fields` are the white-space separated words of one line.
 pub fn parse_console(fields: &[&str]) -> Result<ConsoleAction, String> {
+    parse_console_within(fields, Numbers::LOCAL)
+}
+
+/// How many positions and sectors a session has: the numbers an entry may name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Numbers {
+    pub positions: u32,
+    pub sectors: u32,
+}
+
+impl Numbers {
+    /// The two fixed positions of a session with no sector config, each its own sector.
+    pub const LOCAL: Self = Self {
+        positions: 2,
+        sectors: 2,
+    };
+}
+
+/// [`parse_console`] in a session of `numbers` positions and sectors.
+pub fn parse_console_within(fields: &[&str], numbers: Numbers) -> Result<ConsoleAction, String> {
+    let parse_unit = |text: &str| check_unit_within(text.parse().unwrap_or(0), numbers.sectors);
     match fields {
         ["NEXT"] => Ok(ConsoleAction::Next),
         ["QUIT"] => Ok(ConsoleAction::Quit),
@@ -141,11 +162,7 @@ pub fn parse_console(fields: &[&str]) -> Result<ConsoleAction, String> {
                 .map_err(|_| "CA_RESTORE requires a suppression number")?,
         )),
         ["ACTOR", unit] => {
-            let parsed = unit.parse::<u32>().map_err(|_| "ACTOR must be 1 or 2")?;
-            if !(1..=2).contains(&parsed) {
-                return Err("ACTOR must be 1 or 2".into());
-            }
-            Ok(ConsoleAction::Actor(parsed))
+            check_actor(unit.parse().unwrap_or(0), numbers.positions).map(ConsoleAction::Actor)
         }
         ["RBL", a, b] => Ok(ConsoleAction::Ctl(CtlCommand::Line(
             parse_anchor(a)?,
@@ -728,16 +745,30 @@ fn parse_unit_name(text: &str) -> Result<[u8; 8], String> {
     Ok(name)
 }
 
-fn parse_unit(text: &str) -> Result<u32, String> {
-    check_unit(text.parse::<u32>().unwrap_or(0))
-}
-
 /// The rule for a handoff unit, whether read from typed text or carried in a request.
 pub fn check_unit(unit: u32) -> Result<u32, String> {
-    if (1..=2).contains(&unit) {
+    check_unit_within(unit, Numbers::LOCAL.sectors)
+}
+
+/// [`check_unit`] in a session of `sectors` sectors.
+pub fn check_unit_within(unit: u32, sectors: u32) -> Result<u32, String> {
+    if (1..=sectors).contains(&unit) {
         Ok(unit)
-    } else {
+    } else if sectors == 2 {
         Err("handoff unit must be 1 or 2".into())
+    } else {
+        Err(format!("handoff unit must be 1 to {sectors}"))
+    }
+}
+
+/// The rule for the position `ACTOR` names, in a session of `positions` positions.
+pub fn check_actor(unit: u32, positions: u32) -> Result<u32, String> {
+    if (1..=positions).contains(&unit) {
+        Ok(unit)
+    } else if positions == 2 {
+        Err("ACTOR must be 1 or 2".into())
+    } else {
+        Err(format!("ACTOR must be 1 to {positions}"))
     }
 }
 
@@ -1413,6 +1444,23 @@ mod tests {
                 MAX_HALO_TENTHS / 10
             ))
         );
+    }
+
+    // REQ: OA-FLT-094
+    #[test]
+    fn a_session_of_more_positions_and_sectors_takes_their_numbers_and_no_more() {
+        let three = Numbers {
+            positions: 3,
+            sectors: 4,
+        };
+        let within = |line: &str| {
+            let fields: Vec<&str> = line.split_ascii_whitespace().collect();
+            parse_console_within(&fields, three)
+        };
+        assert_eq!(within("ACTOR 3"), Ok(ConsoleAction::Actor(3)));
+        assert!(within("ACTOR 4").is_err_and(|why| why.ends_with("1 to 3")));
+        assert!(within("HO_OFFER 4").is_ok());
+        assert!(within("PO_REQUEST 5").is_err_and(|why| why.ends_with("1 to 4")));
     }
 
     // Derivation: the words the two readers name are found in their source, between the head of

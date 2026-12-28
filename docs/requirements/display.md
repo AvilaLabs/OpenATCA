@@ -1267,9 +1267,8 @@ frame of their feed has been fed (as the ADS-B table is).
   - **Open.** Only the stamp line stays at today's size; the alert lists, the pair label and the coast list follow the profile (OA-DSP-129).
 - **OA-DSP-128** On a scope with a sector config (OA-FLT-063) and a position named by `ACTOR`, a flight whose owner
   sector the position holds is drawn owned and one with another owner not owned, read at each frame cutoff, so a
-  move shows from the next frame. The position is the actor unit's name (`SECTOR1`, `SECTOR2`).
-  - **No position.** An `ACTOR` that is no position in the config clears the position, so the marks are those of
-    no scope and not the previous actor's. A position that holds no sector owns nothing: every flight with an owner
+  move shows from the next frame. The position is the config's of the actor's number, whatever its name (OA-FLT-094).
+  - **No sector.** A position that holds no sector owns nothing: every flight with an owner
     is drawn not owned, which is not the same as no scope.
   - **Unchanged.** Without a sector config, or before `ACTOR`, the ownership marks are the ones the profile gave
     (none on the console), byte for byte; no frame, row or byte reservation is added.
@@ -2198,7 +2197,7 @@ frame of their feed has been fed (as the ADS-B table is).
 - **OA-UI-026** Every accepted, refused, expired and undone controller entry is appended to the `oa_audit_log` chain before it takes effect, with the actor unit, the flight's full identity, the intent, the prior value, the new value, the result, the recorded time and the wall and monotonic clock readings; each record says `PRINCIPAL UNAUTHENTICATED` because the unit, not a named person, stands in for the principal. An entry whose record cannot be appended is refused and the flight is unchanged; a flight-data refusal after the record was written is appended as a second record, and one that cannot be appended is counted on the strip (OA-AUDIT-018). A session with no chain refuses the entry (OA-AUDIT-017). The console journal keeps its own rows, including `PREVIEW`, `UNDO`, `TAKE_PENDING`, `TAKE_EXPIRED` and `RESULT`.
 - **OA-UI-027** The queue stores, with each entry, the value it replaces; the bridge captures it from the flight view just before applying the entry. The last accepted entry, with the actor and a fingerprint of the field it changed, is kept in the interaction state for undo. Replaying a script that includes undo gives identical state.
 - **OA-UI-028** The operated console takes four point-out entries, in the grammar of the handoff entries (a verb and one
-  unit, 1 or 2, the same refusals for anything else): `PO_REQUEST unit` asks that unit, `PO_APPROVE unit` and
+  unit, 1 or 2 or a sector of the config by OA-FLT-094, the same refusals for anything else): `PO_REQUEST unit` asks that unit, `PO_APPROVE unit` and
   `PO_REFUSE unit` answer with the actor's own unit, and `PO_CANCEL unit` cancels the actor's request to that unit.
   They are typed intents (`RequestPointOut`, `ApprovePointOut`, `RefusePointOut`, `CancelPointOut`) that go through
   the selection, freshness and identity checks of every entry, and the same recorded COMMAND row. Only the owner of

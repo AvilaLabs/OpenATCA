@@ -300,7 +300,10 @@ impl<'a> Served<'a> {
             }
         };
         let steps = matches!(
-            crate::entry_request::action_for(&request),
+            crate::entry_request::action_within(
+                &request,
+                crate::runtime::regional_positions(&self.runner.runtime).numbers()
+            ),
             Ok(Action::Next | Action::Quit)
         );
         let another = self

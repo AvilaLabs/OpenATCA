@@ -104,7 +104,7 @@ impl Feed {
 
     fn fact(&self, gufi: u128) -> FlightFact {
         let key = oa_flight::key_gufi(gufi);
-        let facts = flight_sector_facts(&self.driver);
+        let facts = flight_sector_facts(&self.driver, false);
         *facts
             .iter()
             .find(|fact| fact.key == key)
@@ -145,7 +145,7 @@ fn the_owner_fact_is_stated_unstated_or_in_doubt_as_the_ownership_line_reads_it(
     // Every fact names the flight and its callsign.
     let fact = feed.fact(1);
     assert_eq!((fact.key, fact.ident), (key(1), *b"ABC101\0\0"));
-    assert_eq!(flight_sector_facts(&feed.driver).len(), 7);
+    assert_eq!(flight_sector_facts(&feed.driver, false).len(), 7);
 }
 
 // REQ: OA-FLT-063

@@ -7,6 +7,7 @@
 //! each record says `PRINCIPAL UNAUTHENTICATED` and the local unit stands in for the principal.
 
 use crate::alert_control::AlertControlAudit;
+use crate::positions::Acted;
 use oa_audit_core::{Action, Event, PrincipalRegistry, Role};
 use oa_display::interaction::{FlightIdentity, Intent, Prior, ENTRY_MESSAGES};
 use std::fmt::Write as _;
@@ -17,6 +18,22 @@ const LOCAL_UNIT_REGISTRY: &[u8] = b"OACERT-LOCAL-PRINCIPALS-V1\n1\toperate\n2\t
 /// The text form of [`local_unit_registry`], which the input log carries.
 pub fn local_unit_registry_text() -> &'static [u8] {
     LOCAL_UNIT_REGISTRY
+}
+
+/// [`local_unit_registry_text`] with a principal for each of `positions` positions, the two units
+/// at the least.
+pub fn unit_registry_text(positions: u32) -> Vec<u8> {
+    let mut text = LOCAL_UNIT_REGISTRY.to_vec();
+    for unit in 3..=positions {
+        text.extend_from_slice(format!("{unit}\toperate\n").as_bytes());
+    }
+    text
+}
+
+/// The registry of [`unit_registry_text`].
+pub fn unit_registry(positions: u32) -> Result<PrincipalRegistry, String> {
+    oa_audit_core::parse_principal_registry(&unit_registry_text(positions))
+        .map_err(|error| format!("local unit registry: {error:?}"))
 }
 
 /// The registry for the two local development units.
@@ -1019,6 +1036,8 @@ pub struct EntryRecord<'a> {
     pub actor_unit: u32,
     pub identity: FlightIdentity,
     pub intent: Intent,
+    /// The position, sector and controller, in a session with a sector config.
+    pub acted: Option<Acted>,
     pub prior: Option<Prior>,
     pub new_value: Option<Prior>,
     pub result: EntryResult<'a>,
@@ -1103,6 +1122,16 @@ fn event_for(record: &EntryRecord<'_>) -> Result<Event, String> {
         record.wall_ms,
         record.monotonic_ns,
     );
+    if let Some(acted) = record.acted {
+        let text = |name: [u8; 8]| clean(crate::sectors::name_text(&name).as_str(), 8);
+        let controller = acted.controller.map_or_else(|| "none".to_owned(), text);
+        let _ = write!(
+            details,
+            "position\t{}\nsector\t{}\ncontroller\t{controller}\n",
+            text(acted.position),
+            text(acted.sector),
+        );
+    }
     let target_text = format!(
         "ENTRY unit={} addr={:06X}",
         record.actor_unit, identity.aircraft_address

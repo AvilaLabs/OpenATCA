@@ -42,8 +42,8 @@ pub const MAX_CONTROLLERS: usize = 256;
 /// The local positions: units 1 and 2.
 pub const POSITIONS: usize = 2;
 
-/// The most positions a session can name; the web demo has four.
-pub const MAX_POSITIONS: usize = 4;
+/// The most positions a session can name: as many as a sector plan and a principal registry hold.
+pub const MAX_POSITIONS: usize = 128;
 
 /// A controller's name: one to eight capital letters or digits, zero filled.
 pub type ControllerName = [u8; 8];
@@ -173,8 +173,9 @@ pub struct SignInSession {
     names: Vec<ControllerName>,
     /// How many positions the session has, 1 to [`MAX_POSITIONS`].
     positions: usize,
-    held: [Option<ControllerName>; MAX_POSITIONS],
-    pending: [Option<PendingRelief>; MAX_POSITIONS],
+    /// One slot a position, four at the least, as every state written has them.
+    held: Vec<Option<ControllerName>>,
+    pending: Vec<Option<PendingRelief>>,
     /// The scope's settings when the session was set up: the position's own.
     own: Option<Preferences>,
     /// The view the scope started with, range exact: what a controller with no saved range or
@@ -199,12 +200,14 @@ impl SignInSession {
 
     /// A session of `positions` positions, held to 1 to [`MAX_POSITIONS`].
     pub fn with_positions(registry: &ControllerRegistry, positions: usize) -> Self {
+        let positions = positions.clamp(1, MAX_POSITIONS);
+        let slots = positions.max(4);
         Self {
             sha256: registry.sha256,
             names: registry.names.clone(),
-            positions: positions.clamp(1, MAX_POSITIONS),
-            held: [None; MAX_POSITIONS],
-            pending: [None; MAX_POSITIONS],
+            positions,
+            held: vec![None; slots],
+            pending: vec![None; slots],
             own: None,
             own_view: None,
         }
@@ -260,8 +263,8 @@ impl SignInSession {
     /// Takes a plan made by [`plan`] on this session: the holders, the open offers and the
     /// position's own settings. The caller has put the record of it where its records go first.
     pub fn take(&mut self, plan: &Plan) {
-        self.held = plan.held;
-        self.pending = plan.pending;
+        self.held.clone_from(&plan.held);
+        self.pending.clone_from(&plan.pending);
         self.own = Some(plan.own);
     }
 }
@@ -294,8 +297,8 @@ impl Plan {
 // A7.2: cold struct, size guard waived; one per command.
 #[derive(Clone, Debug)]
 pub struct Plan {
-    pub held: [Option<ControllerName>; MAX_POSITIONS],
-    pub pending: [Option<PendingRelief>; MAX_POSITIONS],
+    pub held: Vec<Option<ControllerName>>,
+    pub pending: Vec<Option<PendingRelief>>,
     pub own: Preferences,
     pub outgoing: Option<ControllerName>,
     pub incoming: Option<ControllerName>,
@@ -382,8 +385,8 @@ fn plan_offer_step(
     cmd: &SignInCommand,
     slot: usize,
 ) -> Result<Plan, String> {
-    let mut pending = session.pending;
-    let held = session.held;
+    let mut pending = session.pending.clone();
+    let held = session.held.clone();
     let outgoing = held.get(slot).copied().flatten();
     let incoming = match &cmd.request {
         SignInRequest::ReliefOffer {
@@ -466,10 +469,10 @@ pub fn plan(
 ) -> Result<Plan, String> {
     let slot = unit_slot(cmd.principal, session.positions)?;
     let own = session.own.unwrap_or(*current);
-    let mut held = session.held;
+    let mut held = session.held.clone();
     let outgoing = held.get(slot).copied().flatten();
     let check_incoming = |name: &ControllerName| check_incoming(session, slot, name);
-    let mut pending = session.pending;
+    let mut pending = session.pending.clone();
     let (incoming, restore, saved) = match &cmd.request {
         SignInRequest::Config { .. } => return Err("not a sign-in; REPORT TO TECHNICIAN".into()),
         SignInRequest::ReliefOffer { .. } | SignInRequest::ReliefCancel => {
@@ -910,19 +913,19 @@ mod tests {
         );
         // The most a session holds is MAX_POSITIONS, whatever it is asked for.
         assert_eq!(
-            unit_slot(5, 9),
-            Err("the position must be unit 1 to 9".to_owned())
+            unit_slot(129, 200),
+            Err("the position must be unit 1 to 200".to_owned())
         );
-        assert_eq!(unit_slot(4, 9), Ok(3));
+        assert_eq!(unit_slot(128, 200), Ok(127));
         assert_eq!(
             [
                 session(0).positions(),
                 session(1).positions(),
                 session(4).positions(),
-                session(5).positions(),
+                session(200).positions(),
                 SignInSession::new(&registry()).positions()
             ],
-            [1, 1, 4, 4, POSITIONS]
+            [1, 1, 4, MAX_POSITIONS, POSITIONS]
         );
     }
 

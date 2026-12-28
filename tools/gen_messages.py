@@ -106,6 +106,7 @@ SOURCES = {
     S + "memory_guard.rs": ("const",),
     "crates/oa-audit-log/src/shell/mod.rs": ("const",),
     S + "commands.rs": ("err", "bare"),
+    S + "commands/authority.rs": ("err", "bare", "const"),
     S + "holds.rs": ("refusal", "err", "arm", "const"),
     S + "sectors.rs": ("refusal", "err", "arm", "const", "bare"),
     S + "signin.rs": ("refusal", "err", "const", "bare"),

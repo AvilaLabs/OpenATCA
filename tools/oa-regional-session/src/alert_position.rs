@@ -4,6 +4,7 @@
 //! Class: shell.
 
 use crate::commands::PendingPointOut;
+use crate::positions::written;
 use crate::surveillance as surv;
 use oa_display_interface as dif;
 
@@ -25,7 +26,9 @@ fn holding(flight: &dif::FlightRecord, held: &[[u8; 8]]) -> Holding {
     let offered = flight.handoff_state != oa_flight::HO_NONE;
     if flight.doubt & oa_flight::DOUBT_OWNER != 0 || flight.join == dif::JOIN_CODE_UNCONFIRMED {
         Holding::Unsure
-    } else if held.contains(&flight.owner) || (offered && held.contains(&flight.handoff_to)) {
+    } else if held.contains(&written(flight.owner))
+        || (offered && held.contains(&written(flight.handoff_to)))
+    {
         Holding::Ours
     } else if flight.doubt & oa_flight::DOUBT_HANDOFF != 0 {
         Holding::Unsure
@@ -92,7 +95,7 @@ impl AlertPositions {
             same
         });
         for open in pointouts {
-            let party = held.contains(&open.from) || held.contains(&open.to);
+            let party = held.contains(&written(open.from)) || held.contains(&written(open.to));
             let at = self.aircraft.binary_search_by_key(&open.address, |a| a.0);
             if let Some(entry) = at.ok().and_then(|at| self.aircraft.get_mut(at)) {
                 if party {
@@ -368,6 +371,33 @@ mod tests {
         assert!(ours(&[others], &[open(3, MINE)]));
         assert!(!ours(&[others], &[open(3, ALSO_MINE)]));
         assert!(!ours(&[others], &[open(4, MINE)]));
+    }
+
+    // Derivation: P3, the third position, holds ZAU25 and P1 holds ZAU26. The feed states units
+    // apart from their sectors, so the flight of ZAU25 is P3's by the joined name, and a point-out
+    // to it is P3's too.
+    // REQ: OA-DSP-203, OA-FLT-094
+    #[test]
+    fn a_third_positions_lists_take_a_feed_unit_of_its_sector() {
+        let text = b"sector ZAU25\nsector ZAU26\nposition P1\nposition P2\nposition P3\n\
+            assign ZAU25 P3\nassign ZAU26 P1\n";
+        let config = crate::sectors::parse_config(text).unwrap();
+        let sectors = crate::sectors::SectorSession::new(&config).unwrap();
+        let held = sectors.held_by(b"P3\0\0\0\0\0\0");
+        let (mine, other) = (*b"ZAU\x0025\0\0", *b"ZAU\x0026\0\0");
+        let flights = [flight(1, mine), flight(2, other)];
+        let pair = |a, b| alert(dif::NET_CONFLICT_ALERT, a, b);
+        let alerts = [pair(1, 2), pair(2, 2)];
+        assert_eq!(marked(&flights, &alerts, Some(&held), &[]), [true, false]);
+        let open = PendingPointOut {
+            address: 2,
+            from: other,
+            to: mine,
+        };
+        assert_eq!(
+            marked(&flights, &alerts, Some(&held), &[open]),
+            [true, true]
+        );
     }
 
     // A plan that only states an aircraft's address is no doubt about the one that is its own, and

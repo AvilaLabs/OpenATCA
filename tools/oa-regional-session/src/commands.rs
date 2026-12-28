@@ -4,21 +4,24 @@
 use crate::alert_control::AlertControlAudit;
 use crate::entry_audit::{append_entry, EntryRecord, EntryResult, Stamp};
 use crate::flight::{self, FlightApplyOutcome, FlightDriver, FlightViewStatus, SharedFlightView};
-use crate::input::{
-    EventKind, FlightOperation, HandoffOperation, NormalizedEvent, OperatorCommand,
-};
+use crate::input::{EventKind, NormalizedEvent, OperatorCommand};
+use crate::positions::{written, Acted, Positions};
 use crate::runtime::FlightEvidence;
 use crate::surveillance::ObservedTrack;
 use oa_display::interaction::{
     self as ui, FlightIdentity, Intent, InteractionResult, Prior, TargetView, UndoRecord,
     ENTRY_MESSAGES,
 };
-use oa_flight::{PoSubject, PoTransition, PointOutBook};
+use oa_flight::{PoTransition, PointOutBook};
+
+mod authority;
+use authority::{open_from, planned_for, subject_of, Planned};
 use std::sync::OnceLock;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-/// Development local actor registry, stable across replay. This is explicit local actor input,
-/// not network authentication; no UI request can bootstrap an authoritative owner.
+/// Development local actor registry, stable across replay: the positions of a session with no
+/// sector config ([`crate::positions`]). This is explicit local actor input, not network
+/// authentication; no UI request can bootstrap an authoritative owner.
 pub const UNITS: [[u8; 8]; 2] = [*b"SECTOR1\0", *b"SECTOR2\0"];
 
 // A7.2: cold offline outcome; at most 256 requests per receipt batch.
@@ -87,12 +90,16 @@ fn terminal_failure(reason: impl Into<String>) -> DispatchError {
     }
 }
 
-fn unit(id: u32) -> Result<[u8; 8], String> {
-    let ix = id.checked_sub(1).ok_or("unknown local controller unit")?;
-    UNITS
-        .get(usize::try_from(ix).map_err(|_| "unit index width")?)
-        .copied()
-        .ok_or_else(|| "unknown local controller unit".into())
+const UNKNOWN_UNIT: &str = "unknown local controller unit";
+
+/// The name of position `id`.
+fn unit(positions: Positions<'_>, id: u32) -> Result<[u8; 8], String> {
+    positions.name(id).ok_or_else(|| UNKNOWN_UNIT.into())
+}
+
+/// The sector an entry names by `id`.
+fn named(positions: Positions<'_>, id: u32) -> Result<[u8; 8], String> {
+    positions.sector(id).ok_or_else(|| UNKNOWN_UNIT.into())
 }
 
 fn identity(view: &crate::flight::SharedFlightView) -> FlightIdentity {
@@ -328,6 +335,8 @@ pub struct ControllerFrame<'a> {
     pub views: &'a [TargetView],
     pub observed: &'a [ObservedTrack],
     pub view_sequence: u32,
+    /// The session's positions and sectors, which say who may act on the flight.
+    pub positions: Positions<'a>,
     /// The clock readings the entry's audit record carries, read by the caller.
     pub stamp: Stamp,
     /// Test fixtures only: take an entry with no chain. Otherwise a session with no chain refuses
@@ -343,6 +352,8 @@ struct Trace {
     new_value: Option<Prior>,
     audit_sequence: Option<u64>,
     stamp: Stamp,
+    /// The position, sector and controller of an entry of a session with a sector config.
+    acted: Option<Acted>,
     pending_ticket: Option<u64>,
     unrecorded: u32,
 }
@@ -373,23 +384,16 @@ pub fn read_stamp() -> Stamp {
 pub(crate) fn stale_offer(
     interaction: &ui::InteractionState,
     request: OperatorCommand,
+    positions: Positions<'_>,
 ) -> Option<[u8; 8]> {
     match request.intent {
         Intent::OfferHandoff(to)
             if ui::command_outcome(interaction) == ui::CommandOutcome::Stale =>
         {
-            unit(to).ok()
+            positions.sector(to)
         }
         _ => None,
     }
-}
-
-fn unit_number(name: [u8; 8]) -> u32 {
-    UNITS
-        .iter()
-        .position(|unit| *unit == name)
-        .and_then(|ix| u32::try_from(ix + 1).ok())
-        .unwrap_or(0)
 }
 
 fn name_text(name: &[u8; 8]) -> String {
@@ -409,7 +413,8 @@ fn altitude_prior(altitude: &flight::SharedAltitude) -> Prior {
 }
 
 /// The value `intent` would replace, read from the flight view.
-fn prior_for(view: &SharedFlightView, intent: Intent) -> Prior {
+fn prior_for(view: &SharedFlightView, intent: Intent, positions: Positions<'_>) -> Prior {
+    let number = |unit| Prior::Unit(positions.sector_number(unit));
     match intent {
         Intent::SetAssignedAltitude(_) | Intent::ClearAssignedAltitude => {
             altitude_prior(&view.assigned)
@@ -417,14 +422,10 @@ fn prior_for(view: &SharedFlightView, intent: Intent) -> Prior {
         Intent::SetInterimAltitude(_) | Intent::ClearInterimAltitude => {
             altitude_prior(&view.interim)
         }
-        Intent::AcceptHandoff(_) | Intent::TakeHandoff(_) => {
-            Prior::Unit(unit_number(view.owner_unit))
-        }
-        Intent::CancelHandoff(_) => Prior::Unit(unit_number(view.handoff_to)),
+        Intent::AcceptHandoff(_) | Intent::TakeHandoff(_) => number(view.owner_unit),
+        Intent::CancelHandoff(_) => number(view.handoff_to),
         // A point-out answer replaces the request of the owner, who made it.
-        Intent::ApprovePointOut(_) | Intent::RefusePointOut(_) => {
-            Prior::Unit(unit_number(view.owner_unit))
-        }
+        Intent::ApprovePointOut(_) | Intent::RefusePointOut(_) => number(view.owner_unit),
         Intent::CancelPointOut(unit) => Prior::Unit(unit),
         Intent::OfferHandoff(_) | Intent::RequestPointOut(_) | Intent::UndoLast => Prior::None,
     }
@@ -479,25 +480,29 @@ fn evidence_for(view: &SharedFlightView, intent: Intent) -> u64 {
 }
 
 /// What `intent` will do to the flight, from the current view: `AAL123 ALT 240 -> 310`.
-pub fn entry_preview_for_view(view: &SharedFlightView, intent: Intent) -> Result<String, String> {
+pub fn entry_preview_for_view(
+    view: &SharedFlightView,
+    intent: Intent,
+    positions: Positions<'_>,
+) -> Result<String, String> {
     let callsign = match name_text(&view.callsign) {
         text if text.is_empty() => format!("{:06X}", view.address),
         text => text,
     };
     let unit_name = match intent {
         Intent::OfferHandoff(to) | Intent::RequestPointOut(to) | Intent::CancelPointOut(to) => {
-            name_text(&unit(to)?)
+            name_text(&named(positions, to)?)
         }
         Intent::AcceptHandoff(_)
         | Intent::TakeHandoff(_)
         | Intent::ApprovePointOut(_)
-        | Intent::RefusePointOut(_) => name_text(&view.owner_unit),
+        | Intent::RefusePointOut(_) => name_text(&written(view.owner_unit)),
         _ => String::new(),
     };
     let line = ui::entry_preview(
         &ui::PreviewInput {
             callsign: &callsign,
-            prior: prior_for(view, intent),
+            prior: prior_for(view, intent, positions),
             unit_name: &unit_name,
         },
         intent,
@@ -513,11 +518,12 @@ pub fn entry_preview_text(
     centre: [u8; 4],
     cutoff_ms: i64,
     intent: Intent,
+    positions: Positions<'_>,
 ) -> Result<String, String> {
     let mut current = Vec::with_capacity(flight::flight_driver_capacity(driver));
     let result = flight::flight_views_for_address(driver, address, centre, cutoff_ms, &mut current);
     match (result.status, current.as_slice()) {
-        (FlightViewStatus::Found, [view]) => entry_preview_for_view(view, intent),
+        (FlightViewStatus::Found, [view]) => entry_preview_for_view(view, intent, positions),
         (status, _) => {
             Err(format!("NO FRESH FLIGHT VIEW ({status:?}); REPORT TO TECHNICIAN").to_uppercase())
         }
@@ -528,6 +534,7 @@ fn reverse_intent(
     record: &UndoRecord,
     view: &SharedFlightView,
     book: &PointOutBook,
+    positions: Positions<'_>,
 ) -> Result<Intent, &'static str> {
     let messages = &ENTRY_MESSAGES;
     if matches!(
@@ -540,7 +547,7 @@ fn reverse_intent(
         return Err(messages.undo_nothing);
     }
     if is_pointout(record.intent) {
-        return reverse_pointout(record, view, book);
+        return reverse_pointout(record, view, book, positions);
     }
     if evidence_for(view, record.intent) != record.evidence {
         return Err(messages.undo_changed);
@@ -573,25 +580,19 @@ fn reverse_pointout(
     record: &UndoRecord,
     view: &SharedFlightView,
     book: &PointOutBook,
+    positions: Positions<'_>,
 ) -> Result<Intent, &'static str> {
     let messages = &ENTRY_MESSAGES;
-    let subject = PoSubject {
-        gufi: view.gufi,
-        address: view.address,
-        centre: view.centre,
-        plan_id: view.plan_id,
+    let subject = subject_of(view);
+    let to = match record.intent {
+        Intent::RequestPointOut(to) | Intent::CancelPointOut(to) => positions.sector(to),
+        _ => None,
     };
-    let (Ok(from), Some(to)) = (
-        unit(record.actor_unit),
-        match record.intent {
-            Intent::RequestPointOut(to) | Intent::CancelPointOut(to) => unit(to).ok(),
-            _ => None,
-        },
-    ) else {
+    let actor = positions.name(record.actor_unit);
+    let (Some(_), Some(to)) = (actor, to) else {
         return Err(messages.undo_cannot_restore);
     };
-    let open = oa_flight::po_open(book)
-        .any(|open| open.subject == subject && open.from == from && open.to == to);
+    let open = open_from(book, &subject, record.actor_unit, to, positions).is_some();
     match (record.intent, open) {
         (Intent::RequestPointOut(to), true) => Ok(Intent::CancelPointOut(to)),
         (Intent::CancelPointOut(to), false) => Ok(Intent::RequestPointOut(to)),
@@ -609,6 +610,7 @@ fn undo_intent(
     key: &FlightIdentity,
     actor_unit: u32,
     now_micros: u64,
+    positions: Positions<'_>,
 ) -> Result<Intent, &'static str> {
     let messages = &ENTRY_MESSAGES;
     let Some(record) = ui::undo_record(interaction) else {
@@ -626,10 +628,8 @@ fn undo_intent(
     {
         return Err(messages.undo_too_late);
     }
-    reverse_intent(&record, view, book)
+    reverse_intent(&record, view, book, positions)
 }
-
-const NO_AUTHORITY: &str = "operator unit has no authority for this request";
 
 fn is_pointout(intent: Intent) -> bool {
     matches!(
@@ -641,93 +641,18 @@ fn is_pointout(intent: Intent) -> bool {
     )
 }
 
-/// A point-out entry that the book took, held until its audit record is on the chain: the book it
-/// leaves. The book in the driver is unchanged until then, so no record means no entry.
-struct PointOutPlan {
-    book: PointOutBook,
-}
-
-/// What an entry that passed the checks will do.
-enum Planned {
-    Flight(FlightOperation),
-    PointOut(Box<PointOutPlan>),
-}
-
-/// The point-out entry `intent` of `actor` on the flight of `view`, tried on a copy of `book`.
-/// The owner asks, the position asked answers, the owner cancels; the core refuses the rest in
-/// its own words.
-fn plan_pointout(
-    book: &PointOutBook,
-    intent: Intent,
-    actor_unit: u32,
-    actor: [u8; 8],
-    view: &SharedFlightView,
-    now_ms: i64,
-) -> Result<PointOutPlan, String> {
-    let subject = PoSubject {
-        gufi: view.gufi,
-        address: view.address,
-        centre: view.centre,
-        plan_id: view.plan_id,
-    };
-    let mut next = book.clone();
-    let done: Result<PoTransition, oa_flight::PoRefusal> = match intent {
-        Intent::RequestPointOut(to) => {
-            // The owner is what authorises a request; a last-known owner is no answer.
-            if view.in_doubt(oa_flight::DOUBT_OWNER) {
-                return Err("owner in doubt; REPORT TO TECHNICIAN".into());
-            }
-            if actor != view.owner_unit {
-                return Err(NO_AUTHORITY.into());
-            }
-            let to = unit(to)?;
-            oa_flight::po_request_during(&mut next, subject, actor, to, view.handoff_state, now_ms)
-        }
-        Intent::ApprovePointOut(by) if by == actor_unit => {
-            answer_guard(book, &subject, &actor, view)?;
-            oa_flight::po_approve(&mut next, &subject, &actor, now_ms)
-        }
-        Intent::RefusePointOut(by) if by == actor_unit => {
-            answer_guard(book, &subject, &actor, view)?;
-            oa_flight::po_refuse(&mut next, &subject, &actor, now_ms)
-        }
-        Intent::CancelPointOut(to) => {
-            let to = unit(to)?;
-            oa_flight::po_cancel(&mut next, &subject, &actor, &to, now_ms)
-        }
-        _ => return Err(NO_AUTHORITY.into()),
-    };
-    done.map_err(|why| why.message().to_owned())?;
-    Ok(PointOutPlan { book: next })
-}
-
-/// An answer is taken only on what the flight is now: the owner is known, and is the position that
-/// asked, and the handoff state is the one it was asked in. A point-out for which that is not so
-/// has ended for the sweep that follows, and is answered as one that is not open.
-fn answer_guard(
-    book: &PointOutBook,
-    subject: &PoSubject,
-    actor: &[u8; 8],
-    view: &SharedFlightView,
-) -> Result<(), String> {
-    let Some(open) = oa_flight::po_open(book).find(|o| o.subject == *subject && o.to == *actor)
-    else {
-        return Ok(()); // the core says there is none
-    };
-    if view.in_doubt(oa_flight::DOUBT_OWNER) {
-        return Err("owner in doubt; REPORT TO TECHNICIAN".into());
-    }
-    if open.from != view.owner_unit || open.handoff != view.handoff_state {
-        return Err(oa_flight::PoRefusal::NoneOpen.message().to_owned());
-    }
-    Ok(())
-}
-
 /// The audit record of a point-out that ran out its time: the requesting unit's request, ended.
-fn expiry_record(done: &PoTransition, now_ns: i64, stamp: Stamp) -> EntryRecord<'static> {
-    let to = unit_number(done.to);
+fn expiry_record(
+    done: &PoTransition,
+    now_ns: i64,
+    stamp: Stamp,
+    positions: Positions<'_>,
+) -> EntryRecord<'static> {
+    let to = positions.sector_number(done.to);
+    let actor_unit = positions.holder(done.from).unwrap_or(0);
     EntryRecord {
-        actor_unit: unit_number(done.from),
+        actor_unit,
+        acted: positions.acted(actor_unit, done.from),
         identity: FlightIdentity {
             gufi: done.subject.gufi.to_be_bytes(),
             aircraft_address: done.subject.address,
@@ -756,6 +681,7 @@ pub(crate) fn expire_pointouts(
     mut pending: Option<&mut PendingEntries>,
     now_ns: i64,
     stamp: Stamp,
+    positions: Positions<'_>,
 ) {
     let now_ms = millis_of(now_ns);
     let mut kept: Vec<oa_flight::PointOut> = Vec::new();
@@ -770,7 +696,7 @@ pub(crate) fn expire_pointouts(
                 audit,
                 pending.as_deref_mut(),
                 &done,
-                &expiry_record(&done, now_ns, stamp),
+                &expiry_record(&done, now_ns, stamp, positions),
             ) {
                 kept.extend(left_open(book, &next));
                 continue;
@@ -829,6 +755,7 @@ pub(crate) fn end_stale_pointouts(
     mut pending: Option<&mut PendingEntries>,
     now_ns: i64,
     stamp: Stamp,
+    positions: Positions<'_>,
 ) -> Unrecorded {
     let now_ms = millis_of(now_ns);
     let mut kept: Vec<oa_flight::PointOut> = Vec::new();
@@ -855,7 +782,7 @@ pub(crate) fn end_stale_pointouts(
             break;
         };
         if let Some(audit) = audit.as_deref_mut() {
-            let mut record = expiry_record(&done, now_ns, stamp);
+            let mut record = expiry_record(&done, now_ns, stamp, positions);
             record.result = EntryResult::Ended(why.text());
             if !end_recorded(audit, pending.as_deref_mut(), &done, &record) {
                 kept.extend(left_open(book, &next));
@@ -915,56 +842,6 @@ pub(crate) fn pending_pointouts(driver: &FlightDriver) -> Vec<PendingPointOut> {
         .collect()
 }
 
-/// The flight operation for `intent` if `actor` holds the authority it needs.
-fn operation_for(
-    intent: Intent,
-    actor_unit: u32,
-    actor: [u8; 8],
-    view: &SharedFlightView,
-) -> Result<FlightOperation, String> {
-    Ok(match intent {
-        Intent::SetAssignedAltitude(altitude_ft) if actor == view.owner_unit => {
-            FlightOperation::AssignAltitude { altitude_ft }
-        }
-        Intent::ClearAssignedAltitude if actor == view.owner_unit => {
-            FlightOperation::ClearAssignedAltitude
-        }
-        Intent::SetInterimAltitude(altitude_ft) if actor == view.owner_unit => {
-            FlightOperation::SetInterimAltitude {
-                altitude_ft: Some(altitude_ft),
-            }
-        }
-        Intent::ClearInterimAltitude if actor == view.owner_unit => {
-            FlightOperation::SetInterimAltitude { altitude_ft: None }
-        }
-        Intent::OfferHandoff(to) if actor == view.owner_unit && to != actor_unit => {
-            FlightOperation::Handoff {
-                operation: HandoffOperation::Offer,
-                unit: unit(to)?,
-            }
-        }
-        Intent::AcceptHandoff(by) if by == actor_unit && actor == view.handoff_to => {
-            FlightOperation::Handoff {
-                operation: HandoffOperation::Accept,
-                unit: actor,
-            }
-        }
-        Intent::TakeHandoff(by) if by == actor_unit && actor == view.handoff_to => {
-            FlightOperation::Handoff {
-                operation: HandoffOperation::Take,
-                unit: actor,
-            }
-        }
-        Intent::CancelHandoff(by) if by == actor_unit && actor == view.owner_unit => {
-            FlightOperation::Handoff {
-                operation: HandoffOperation::Fail,
-                unit: actor,
-            }
-        }
-        _ => return Err(NO_AUTHORITY.into()),
-    })
-}
-
 fn request_key(event: &NormalizedEvent, request: OperatorCommand) -> FlightIdentity {
     FlightIdentity {
         gufi: event.identity.flight_gufi.to_be_bytes(),
@@ -984,6 +861,7 @@ fn entry_record<'a>(
         actor_unit: request.actor_unit,
         identity: request_key(event, request),
         intent: request.intent,
+        acted: trace.acted,
         prior: trace.prior,
         new_value: trace.new_value,
         result,
@@ -1069,6 +947,7 @@ fn apply(
         views,
         observed,
         view_sequence,
+        positions,
         unaudited_ok,
         ..
     } = frame;
@@ -1153,10 +1032,9 @@ fn apply(
     if !(0..=5_000_000_000).contains(&track_age) {
         return queued_refusal(interaction, "operator track evidence is stale".into(), true);
     }
-    let actor = match unit(request.actor_unit) {
-        Ok(actor) => actor,
-        Err(e) => return queued_refusal(interaction, e, false),
-    };
+    if let Err(e) = unit(positions, request.actor_unit) {
+        return queued_refusal(interaction, e, false);
+    }
     let cutoff_ms = millis_of(event.receipt_ns);
     if is_pointout(request.intent) {
         // A point-out that has run out its time is ended, and recorded, before this entry reads
@@ -1167,6 +1045,7 @@ fn apply(
             pending.as_deref_mut(),
             event.receipt_ns,
             trace.stamp,
+            positions,
         );
     }
     let mut current = Vec::with_capacity(flight::flight_driver_capacity(driver));
@@ -1203,35 +1082,25 @@ fn apply(
             false,
         );
     }
-    trace.preview = entry_preview_for_view(view, request.intent).unwrap_or_default();
+    trace.preview = entry_preview_for_view(view, request.intent, positions).unwrap_or_default();
     // An undo is the reverse typed intent, held to the same authority as any other entry.
     let effective = if request.intent == Intent::UndoLast {
         let book = flight::flight_pointouts(driver);
-        match undo_intent(interaction, view, book, &key, request.actor_unit, time) {
+        let actor = request.actor_unit;
+        match undo_intent(interaction, view, book, &key, actor, time, positions) {
             Ok(reverse) => reverse,
             Err(message) => return queued_refusal(interaction, message.into(), false),
         }
     } else {
         request.intent
     };
-    let planned = if is_pointout(effective) {
-        match plan_pointout(
-            flight::flight_pointouts(driver),
-            effective,
-            request.actor_unit,
-            actor,
-            view,
-            cutoff_ms,
-        ) {
-            Ok(plan) => Planned::PointOut(Box::new(plan)),
-            Err(reason) => return queued_refusal(interaction, reason, false),
-        }
-    } else {
-        match operation_for(effective, request.actor_unit, actor, view) {
-            Ok(operation) => Planned::Flight(operation),
-            Err(reason) => return queued_refusal(interaction, reason, false),
-        }
+    let book = flight::flight_pointouts(driver);
+    let actor = request.actor_unit;
+    let (planned, sector) = match planned_for(book, effective, actor, positions, view, cutoff_ms) {
+        Ok(planned) => planned,
+        Err(reason) => return queued_refusal(interaction, reason, false),
     };
+    trace.acted = positions.acted(actor, sector);
     // Recheck both queue identity and command payload before applying authoritative state.
     if ui::next_intent(interaction).is_none_or(|head| {
         head.input_sequence != seq || head.identity != key || head.intent != request.intent
@@ -1247,7 +1116,7 @@ fn apply(
     }
     // The prior value is read here, from the same view the entry was checked against, just
     // before the flight changes; it is stored with the entry for undo and for the audit record.
-    let prior = prior_for(view, effective);
+    let prior = prior_for(view, effective, positions);
     trace.prior = Some(prior);
     trace.new_value = Some(new_value_for(effective));
     if ui::set_oldest_prior(interaction, seq, prior) != InteractionResult::Applied {
@@ -1687,6 +1556,7 @@ pub(crate) fn refuse_entry(
         new_value: entry.new_value,
         audit_sequence: None,
         stamp: entry.stamp,
+        acted: None,
         pending_ticket: None,
         unrecorded: 0,
     };
@@ -1739,6 +1609,7 @@ pub(crate) fn apply_entry(
     pending: &mut PendingEntries,
     state: EntryState,
     body: DispatchBody,
+    positions: Positions<'_>,
 ) -> Dispatch {
     let entry = DispatchEntry { state, body };
     let sequence = match entry.state {
@@ -1751,21 +1622,29 @@ pub(crate) fn apply_entry(
         new_value: entry.new_value,
         audit_sequence: sequence,
         stamp: entry.stamp,
+        acted: None,
         pending_ticket: None,
         unrecorded: 0,
     };
-    let outcome = apply_tail(driver, interaction, audit, pending, &entry, &mut trace);
+    let chain = EntryChain {
+        audit: Some(audit),
+        pending: Some(pending),
+    };
+    let outcome = apply_tail(driver, interaction, chain, &entry, positions, &mut trace);
     finish_dispatch(Some(audit), Some(pending), &entry, trace, outcome)
 }
 
 fn apply_tail(
     driver: &mut FlightDriver,
     interaction: &mut ui::InteractionState,
-    audit: &mut AlertControlAudit,
-    pending: &mut PendingEntries,
+    chain: EntryChain<'_>,
     entry: &DispatchEntry,
+    positions: Positions<'_>,
     trace: &mut Trace,
 ) -> Result<FlightApplyOutcome, DispatchError> {
+    let (Some(audit), Some(pending)) = (chain.audit, chain.pending) else {
+        return Err(refusal(NO_ENTRY_CHAIN));
+    };
     let (event, request) = (&entry.event, entry.request);
     let key = request_key(event, request);
     let mut current = Vec::with_capacity(flight::flight_driver_capacity(driver));
@@ -1780,27 +1659,16 @@ fn apply_tail(
         (FlightViewStatus::Found, Some(view))
             if current.len() == 1
                 && identity(view) == key
-                && prior_for(view, entry.effective) == entry.head.prior =>
+                && prior_for(view, entry.effective, positions) == entry.head.prior =>
         {
-            let actor = unit(request.actor_unit).map_err(refusal);
-            actor.and_then(|actor| {
-                if is_pointout(entry.effective) {
-                    plan_pointout(
-                        flight::flight_pointouts(driver),
-                        entry.effective,
-                        request.actor_unit,
-                        actor,
-                        view,
-                        entry.cutoff_ms,
-                    )
-                    .map(|plan| Planned::PointOut(Box::new(plan)))
-                    .map_err(refusal)
-                } else {
-                    operation_for(entry.effective, request.actor_unit, actor, view)
-                        .map(Planned::Flight)
-                        .map_err(refusal)
-                }
-            })
+            let book = flight::flight_pointouts(driver);
+            let (actor, cutoff) = (request.actor_unit, entry.cutoff_ms);
+            planned_for(book, entry.effective, actor, positions, view, cutoff)
+                .map(|(planned, sector)| {
+                    trace.acted = positions.acted(actor, sector);
+                    planned
+                })
+                .map_err(refusal)
         }
         _ => Err(refusal("the flight changed while the entry was recording")),
     };
@@ -1913,8 +1781,11 @@ fn finish_dispatch(
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
+    use super::authority::operation_for;
     use super::*;
     use crate::flight::{EffectiveClearance, SharedAltitude};
+    use crate::input::{FlightOperation, HandoffOperation};
+    use oa_flight::PoSubject;
 
     const ADDRESS: u32 = 0x00AB_C101;
 
@@ -2182,10 +2053,11 @@ mod tests {
     // REQ: OA-UI-026
     #[test]
     fn units_are_numbered_from_one_and_unknown_names_are_zero() {
-        assert_eq!(unit_number(UNITS[0]), 1);
-        assert_eq!(unit_number(UNITS[1]), 2);
-        assert_eq!(unit_number(*b"SECTOR3\0"), 0);
-        assert_eq!(unit_number([0; 8]), 0);
+        let number = |name| Positions::default().sector_number(name);
+        assert_eq!(number(UNITS[0]), 1);
+        assert_eq!(number(UNITS[1]), 2);
+        assert_eq!(number(*b"SECTOR3\0"), 0);
+        assert_eq!(number([0; 8]), 0);
     }
 
     // REQ: OA-UI-021
@@ -2399,7 +2271,32 @@ mod tests {
     }
 
     fn operation(intent: Intent, actor_unit: u32) -> Result<FlightOperation, String> {
-        operation_for(intent, actor_unit, unit(actor_unit).unwrap(), &view())
+        operation_for(intent, actor_unit, Positions::default(), &view()).map(|(done, _)| done)
+    }
+
+    // The session with no sector config, as these cases are of.
+    fn reverse_intent(
+        record: &UndoRecord,
+        view: &SharedFlightView,
+        book: &PointOutBook,
+    ) -> Result<Intent, &'static str> {
+        super::reverse_intent(record, view, book, Positions::default())
+    }
+
+    fn entry_preview_for_view(view: &SharedFlightView, intent: Intent) -> Result<String, String> {
+        super::entry_preview_for_view(view, intent, Positions::default())
+    }
+
+    fn plan_pointout(
+        book: &PointOutBook,
+        intent: Intent,
+        actor_unit: u32,
+        view: &SharedFlightView,
+        now_ms: i64,
+    ) -> Result<(), String> {
+        let positions = Positions::default();
+        super::authority::plan_pointout(book, intent, actor_unit, positions, view, now_ms)
+            .map(|_| ())
     }
 
     fn denied() -> Result<FlightOperation, String> {
@@ -2563,15 +2460,15 @@ mod tests {
             ("address", other_address),
         ];
         for intent in [Intent::ApprovePointOut(2), Intent::RefusePointOut(2)] {
-            let taken = plan_pointout(&book, intent, 2, TWO, &asked, 2_000);
+            let taken = plan_pointout(&book, intent, 2, &asked, 2_000);
             assert!(taken.is_ok(), "{intent:?} on the flight as asked");
             for (what, now) in &changed {
-                let refused = plan_pointout(&book, intent, 2, TWO, now, 2_000).err();
+                let refused = plan_pointout(&book, intent, 2, now, 2_000).err();
                 assert_eq!(refused.as_deref(), Some(none_open), "{intent:?} {what}");
             }
             let mut doubt = asked;
             doubt.doubt = oa_flight::DOUBT_OWNER;
-            let refused = plan_pointout(&book, intent, 2, TWO, &doubt, 2_000).err();
+            let refused = plan_pointout(&book, intent, 2, &doubt, 2_000).err();
             assert_eq!(
                 refused.as_deref(),
                 Some("owner in doubt; REPORT TO TECHNICIAN"),

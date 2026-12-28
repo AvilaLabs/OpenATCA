@@ -22,6 +22,7 @@ use crate::input::{
 use crate::input_log::{apply_with, Applied, Evidence, InputSide, LogInput, Outcome};
 use crate::input_log_file::FileLog;
 use crate::input_log_more::{EntryLog, EntryLogResult};
+use crate::positions::{Positions, MAX_NUMBER};
 use crate::runtime::{
     regional_adaptation_sha256, regional_frame_spec, regional_new_from_issued_package,
     regional_new_with_profile, regional_pixels, RegionalFrame, RegionalRuntime,
@@ -667,6 +668,12 @@ pub fn line_has_room(line: &str) -> bool {
 
 /// Parse the ASCII command grammar. Empty lines are ignored; every nonempty row is one action.
 pub fn parse_action(line: &str) -> Result<Action, String> {
+    parse_action_for(line, Positions::default())
+}
+
+/// [`parse_action`] in a session of `positions`, whose names may be typed for their numbers.
+pub(crate) fn parse_action_for(line: &str, positions: Positions<'_>) -> Result<Action, String> {
+    let line = &*positions.numbered(line);
     let limit = action_limit(line);
     if line.len() > limit
         || !line.is_ascii()
@@ -689,7 +696,9 @@ pub fn parse_action(line: &str) -> Result<Action, String> {
     if let Some(parsed) = crate::sector_console::parse_sectors(&fields) {
         return parsed.map(Action::Sectors);
     }
-    if let Some(parsed) = crate::signin::parse_signin(&fields) {
+    let numbers = positions.numbers();
+    let count = numbers.positions as usize;
+    if let Some(parsed) = oa_relief::signin::parse_signin_for(&fields, count) {
         return parsed.map(Action::SignIn);
     }
     if let Some(parsed) = crate::liveview::parse_view(&fields) {
@@ -711,25 +720,27 @@ pub fn parse_action(line: &str) -> Result<Action, String> {
         return Ok(Action::AuditAck);
     }
     if let ["PREVIEW", entry @ ..] = fields.as_slice() {
-        return match parse_action(&entry.join(" "))? {
+        return match parse_action_for(&entry.join(" "), positions)? {
             Action::Intent(intent) => Ok(Action::Preview(intent)),
             _ => Err("PREVIEW requires an entry to preview".into()),
         };
     }
     // The words that need no console state are read by the display core, which the browser demo
     // shares (OA-DEMO-007).
-    Ok(match oa_display::console::parse_console(&fields)? {
-        ConsoleAction::Next => Action::Next,
-        ConsoleAction::Select(address) => Action::Select(address),
-        ConsoleAction::Actor(unit) => Action::Actor(unit),
-        ConsoleAction::Intent(intent) => Action::Intent(intent),
-        ConsoleAction::Undo => Action::Undo,
-        ConsoleAction::Enter => Action::Enter,
-        ConsoleAction::Ctl(command) => Action::Ctl(command),
-        ConsoleAction::CaSuppress(address) => Action::CaSuppress(address),
-        ConsoleAction::CaRestore(id) => Action::CaRestore(id),
-        ConsoleAction::Quit => Action::Quit,
-    })
+    Ok(
+        match oa_display::console::parse_console_within(&fields, numbers)? {
+            ConsoleAction::Next => Action::Next,
+            ConsoleAction::Select(address) => Action::Select(address),
+            ConsoleAction::Actor(unit) => Action::Actor(unit),
+            ConsoleAction::Intent(intent) => Action::Intent(intent),
+            ConsoleAction::Undo => Action::Undo,
+            ConsoleAction::Enter => Action::Enter,
+            ConsoleAction::Ctl(command) => Action::Ctl(command),
+            ConsoleAction::CaSuppress(address) => Action::CaSuppress(address),
+            ConsoleAction::CaRestore(id) => Action::CaRestore(id),
+            ConsoleAction::Quit => Action::Quit,
+        },
+    )
 }
 
 pub(crate) use oa_display::console::{parse_address, parse_degrees_e7};
@@ -771,6 +782,10 @@ pub(crate) fn ctl_row_text(command: CtlCommand, off_scope: bool) -> String {
 
 /// Parse and cap a script before opening any device or output path.
 pub fn parse_actions(bytes: &[u8]) -> Result<Vec<Action>, String> {
+    parse_actions_for(bytes, Positions::default())
+}
+
+fn parse_actions_for(bytes: &[u8], positions: Positions<'_>) -> Result<Vec<Action>, String> {
     if bytes.len() > MAX_SCRIPT_BYTES {
         return Err("script exceeds 64 KiB; shorten the script".into());
     }
@@ -788,7 +803,7 @@ pub fn parse_actions(bytes: &[u8]) -> Result<Vec<Action>, String> {
         if actions.len() >= MAX_SCRIPT_ACTIONS {
             return Err("script exceeds 4096 actions; shorten the script".into());
         }
-        actions.push(parse_action(line)?);
+        actions.push(parse_action_for(line, positions)?);
     }
     if actions.is_empty() {
         return Err("script contains no actions; put at least one action in it".into());
@@ -1087,15 +1102,10 @@ pub use crate::operator_journal::{
 /// for another position without coordination.
 pub(crate) fn position_holds_a_flight(
     frame: &RegionalFrame,
+    positions: crate::positions::Positions<'_>,
     unit: u32,
     addresses: [u32; 2],
 ) -> bool {
-    let Some(owner) = crate::commands::UNITS
-        .get(usize::try_from(unit.wrapping_sub(1)).unwrap_or(usize::MAX))
-        .copied()
-    else {
-        return false;
-    };
     addresses.iter().any(|address| {
         let mut claims = frame
             .flight_data
@@ -1104,7 +1114,7 @@ pub(crate) fn position_holds_a_flight(
         matches!(
             (claims.next(), claims.next()),
             (Some(view), None)
-                if view.owner_unit == owner && !view.in_doubt(oa_flight::DOUBT_OWNER)
+                if positions.holds(unit, view.owner_unit) && !view.in_doubt(oa_flight::DOUBT_OWNER)
         )
     })
 }
@@ -1174,8 +1184,8 @@ pub fn make_command(
     intent: Intent,
     ordinal: u64,
 ) -> Result<PendingCommand, String> {
-    if !(1..=2).contains(&actor_unit) {
-        return Err("actor must be local development unit 1 or 2".into());
+    if !(1..=MAX_NUMBER).contains(&actor_unit) {
+        return Err("actor must be a unit of this session".into());
     }
     let request = OperatorCommand {
         plan_id: selected.identity.plan_id,
@@ -2294,7 +2304,8 @@ impl SessionRunner {
         crate::entry_request::check_claim(request, self.actor, self.signin.is_some(), |unit| {
             crate::runtime::regional_signin_holder(&self.runtime, unit)
         })?;
-        crate::entry_request::action_for(request)
+        let numbers = crate::runtime::regional_positions(&self.runtime).numbers();
+        crate::entry_request::action_within(request, numbers)
     }
 
     fn entry(&mut self, request: &EntryRequest, stamp: ClockStamp) -> Result<bool, String> {
@@ -2870,7 +2881,8 @@ impl SessionRunner {
             // A mode C intruder alert names an aircraft with no flight, so the second address is
             // not one of the bound flights; the pair is then held to the ownership rule below.
             if crate::runtime::regional_pair_is_mci(&self.runtime, first, other) {
-                if !position_holds_a_flight(frame, unit, [first, other]) {
+                let positions = crate::runtime::regional_positions(&self.runtime);
+                if !position_holds_a_flight(frame, positions, unit, [first, other]) {
                     return self.refusal(
                         ordinal,
                         "CA_SUPPRESS: neither aircraft of the intruder alert is a flight this position owns; coordinate with its owner",
@@ -3856,35 +3868,14 @@ impl SessionRunner {
         })
     }
 
-    /// Tells a session that has sectors which position this console is: the position named as the
-    /// actor unit. A unit that is no position in the config, or no local unit, clears the scope
-    /// (a scope of none is what is logged, so a replay does the same), the picture goes back to
-    /// its unchanged marks, and the console row says why. With no sectors nothing is logged and
-    /// nothing changes. Never an error: a failure of the input is a note on the row.
+    /// Makes this console the config's position of the actor's number; nothing without sectors.
+    /// Never an error: a failure of the input is a note on the row.
     fn sector_scope(&mut self, unit: u32) -> String {
-        let local = usize::try_from(unit)
-            .ok()
-            .and_then(|n| n.checked_sub(1))
-            .and_then(|at| crate::commands::UNITS.get(at))
-            .copied();
-        let position = match (
-            local,
-            local.and_then(|p| crate::runtime::regional_sector_position_known(&self.runtime, &p)),
-        ) {
-            (_, None) => return String::new(),
-            (Some(position), Some(true)) => Some(position),
-            (None, Some(_)) => {
-                self.log_scope(unit, None);
-                return " | NOT A SECTOR POSITION: the ACTOR is not a local unit".into();
-            }
-            (Some(position), Some(false)) => {
-                self.log_scope(unit, None);
-                return format!(
-                    " | NOT A SECTOR POSITION: {} is not a position in the sector config; use a position the config names",
-                    crate::sectors::name_text(&position)
-                );
-            }
-        };
+        let positions = crate::runtime::regional_positions(&self.runtime);
+        if positions.sectors.is_none() {
+            return String::new();
+        }
+        let position = positions.name(unit);
         self.log_scope(unit, position)
             .map_or_else(String::new, |reason| format!(" | SCOPE REFUSED: {reason}"))
     }
@@ -4790,8 +4781,11 @@ pub(crate) fn start_entry_audit_at(
     let audit_path = std::path::absolute(file).map_err(|e| format!("audit file path: {e}"))?;
     side.entry_audit_path = Some(audit_path);
     // Every entry is recorded here before it takes effect; the file exists once one is recorded.
+    let positions = crate::runtime::regional_positions(runtime)
+        .numbers()
+        .positions;
     let audit = LogInput::SetAudit {
-        registry: crate::entry_audit::local_unit_registry_text().to_vec(),
+        registry: crate::entry_audit::unit_registry_text(positions),
     };
     match log {
         Some(log) => {
@@ -5971,7 +5965,11 @@ pub fn run_script_session_with_files(
     let input_sha = started.sha256;
     let script_bytes = crate::cli::read_guarded(script, MAX_SCRIPT_BYTES)?;
     let script_sha = oa_sha256::sha256(&script_bytes);
-    let actions = parse_actions(&script_bytes).map_err(|e| format!("{}: {e}", script.display()))?;
+    let roster = sectors.as_ref().map(crate::sectors::SectorSession::new);
+    let roster = roster.transpose()?;
+    let positions = Positions::new(&roster, &None);
+    let actions = parse_actions_for(&script_bytes, positions)
+        .map_err(|e| format!("{}: {e}", script.display()))?;
     let given = session::Given::of(files, &started, None);
     let (mut runner, model_sha, executable_sha) = init_runner_with_holds(
         output,
@@ -6245,7 +6243,9 @@ fn submit_line(
             principal,
         ))
     } else {
-        crate::entry_request::parse_request(&command, display_seq, position, principal)
+        let positions = crate::runtime::regional_positions(&runner.runtime);
+        let claim = (position, principal);
+        crate::entry_request::parse_request_for(&command, display_seq, claim, positions)
     };
     let request = match parsed {
         Ok(request) => request,

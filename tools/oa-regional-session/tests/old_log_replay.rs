@@ -78,13 +78,16 @@ fn a_console_log_main_wrote_replays_here_to_the_evidence_main_recorded() {
         Some(&config),
     );
     // The fixtures are without the files of their session, which the replay names.
-    // It also tells first that the log is of rules under which only ZAU gave a full block.
+    // It also tells first that the log is of rules under which only ZAU gave a full block, and of
+    // rules under which a position acted by its own name (OA-REG-136).
     let report = report.unwrap();
     let (notice, report) = report.split_once('\n').unwrap();
     assert!(
         notice.starts_with("CALLSIGN AND FLIGHT RULE CHANGED: "),
         "{notice}"
     );
+    let (notice, report) = report.split_once('\n').unwrap();
+    assert!(notice.starts_with("POSITION RULE CHANGED: "), "{notice}");
     let (matched, missing) = report.split_once('\n').unwrap();
     assert_eq!(matched, "replay matches live evidence: 48 records");
     assert!(

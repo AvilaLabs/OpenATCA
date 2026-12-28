@@ -96,6 +96,7 @@ fn chain(runtime: &RegionalRuntime) -> Vec<String> {
 
 fn expired_take() -> crate::entry_audit::EntryRecord<'static> {
     crate::entry_audit::EntryRecord {
+        acted: None,
         actor_unit: 1,
         identity: oa_display::interaction::FlightIdentity {
             gufi: [0; 16],

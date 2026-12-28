@@ -22,7 +22,7 @@ const ALPHA: [u8; 8] = *b"ALPHA\0\0\0";
 const BRAVO: [u8; 8] = *b"BRAVO\0\0\0";
 
 /// A session as a run makes it: its controllers, its chain and its deferral.
-pub(in crate::runtime::state_part) fn runtime() -> RegionalRuntime {
+pub(in crate::runtime) fn runtime() -> RegionalRuntime {
     let model = crate::cli::synthetic_model().unwrap();
     let bytes = oa_airspace::core::snapshot::encode(&model).unwrap();
     let view = SurveillanceConfig {
@@ -47,7 +47,7 @@ pub(in crate::runtime::state_part) fn runtime() -> RegionalRuntime {
 }
 
 /// One cutoff at `second` with the flight-data rows `bodies`, and a position when `seen`.
-pub(in crate::runtime::state_part) fn step(
+pub(in crate::runtime) fn step(
     runtime: &mut RegionalRuntime,
     second: i64,
     seen: bool,

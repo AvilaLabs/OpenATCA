@@ -37,6 +37,8 @@ const STEP_MS: i64 = 100;
 // A7.2: cold struct, one per run.
 #[derive(Clone, Debug)]
 pub struct NeighbourOption {
+    /// The flight feed's code for our facility, as the option gives it.
+    code: String,
     own: Facility,
     theirs: Facility,
     /// The directory of the sockets; none for the simulated neighbour.
@@ -77,11 +79,32 @@ pub fn option(key: &str, text: &str) -> Result<NeighbourOption, String> {
     // The flights of our own positions are our facility's: the first four characters of their units.
     let positions = crate::commands::UNITS[0].get(..4).unwrap_or(&[]);
     let positions = std::str::from_utf8(positions).map_err(|_| form)?;
+    let code = ours.split_once('=').map_or("", |(_, code)| code).to_owned();
     Ok(NeighbourOption {
+        code,
         own: one(ours, &[positions])?,
         theirs: one(theirs, &[])?,
         dir,
     })
+}
+
+/// Our facility in a session with a sector config: the feed's `code` for it, and what a unit named
+/// as each of the config's sectors starts with.
+pub(crate) fn own_facility(
+    own: &Facility,
+    code: &str,
+    sectors: &[[u8; 8]],
+) -> Result<Facility, String> {
+    let mut codes = vec![code.to_owned()];
+    for sector in sectors {
+        let name = crate::sectors::name_text(sector);
+        let first = name.get(..4).unwrap_or(&name).to_owned();
+        if !codes.contains(&first) {
+            codes.push(first);
+        }
+    }
+    let codes: Vec<&str> = codes.iter().map(String::as_str).collect();
+    Facility::new(own.name(), &codes).map_err(|error| format!("{FORM} ({error:?})"))
 }
 
 /// Refuses the option where a live picture would show what the simulated neighbour says, where
@@ -160,7 +183,12 @@ impl SessionRunner {
         if self.log.is_none() {
             return Err(NEEDS_LOG.into());
         }
-        let (own, theirs) = (option.own.clone(), option.theirs.clone());
+        let positions = crate::runtime::regional_positions(&self.runtime);
+        let own = match positions.sectors {
+            Some(sectors) => own_facility(&option.own, &option.code, sectors.sector_names())?,
+            None => option.own.clone(),
+        };
+        let theirs = option.theirs.clone();
         // The second of the start: no earlier start of this facility has had the number.
         let second = clock_stamp(self.wall_start)?.wall_ms / 1_000;
         let session = u32::try_from(second).map_err(|_| "the clock is out of range")?;

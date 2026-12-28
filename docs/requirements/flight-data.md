@@ -296,9 +296,9 @@
     judges it again. No time clears it.
   - **Audit.** Every move and undo is a controller entry on the session's entry chain with its principal and time,
     accepted or refused, and is recorded before it takes effect. With no audit chain it is refused, saying so. The
-    list and the plan are queries and are not recorded. Which position this console is (the position named as the
-    actor unit) is set at `ACTOR` and logged; the chain has the position selected (OA-AUDIT-019), not the scope. An actor that is
-    no position in the config, or no local unit, is logged as a scope of none and the console row says why.
+    list and the plan are queries and are not recorded. Which position this console is (the config's position of the
+    actor's number, OA-FLT-094) is set at `ACTOR` and logged; the chain has the position selected (OA-AUDIT-019), not the
+    scope. A number past the config's positions is refused with the range.
   - **Log.** Input record 26 carries the command (a move, an undo, the scope or the config digest), so a replay with
     the same config file gives the same evidence. The first sector record is the SHA-256 of the config file the run
     was given; a replay given another file is refused at that record naming both digests, and a replay given none is
@@ -362,7 +362,8 @@
   - **Registry.** One `controller NAME` line each (one to eight capital letters or digits), blank lines and `#` lines
     skipped, at most 16 KiB and 256 names, read once through the guard. A line of another form, a repeated or bad name,
     a file that is not text and an empty registry stop the start, the reason naming the line.
-  - **Commands.** `SIGNIN unit NAME`, `SIGNOUT unit` and `RELIEF unit NAME` for unit 1 or 2. A controller holds at most
+  - **Commands.** `SIGNIN unit NAME`, `SIGNOUT unit` and `RELIEF unit NAME` for unit 1 or 2, or any position of a sector config
+    (OA-FLT-094). A controller holds at most
     one position; a position has at most one controller. SIGNIN at a held position, SIGNOUT or RELIEF at an empty one,
     a controller held elsewhere, one not in the registry and a relief to the controller already there are refused with
     the reason. With a registry, `ACTOR unit` is refused until a controller holds that unit, and SIGNOUT clears it.
@@ -972,3 +973,29 @@ wording therefore stay ours, and a source found in one of those documents replac
     of what was held of it. For 10 minutes
     after, the strip counts it as a flight not taken; it does not name it.
   - **Tests.** `flight/silent_tests.rs`, `plan_join_tests.rs`, `runtime/silent_plans_tests.rs`.
+- **OA-FLT-094** The positions of a session with a sector config are the config's, and a position may act on a flight
+  when it holds the sector that owns it (`oa-regional-session`, `positions.rs`, `commands/authority.rs`). Without
+  `--sector-config` the positions are the two fixed ones and nothing changes.
+  - **Numbers.** A position is named by its number, from 1, in the order the config declares the positions; the sector
+    of a handoff offer, a point-out request or cancel by the order of the sectors. The console, the entry requests and
+    the local audit registry take every number the config has, at most 128 of each; a config with more is refused at
+    the start. A person may type the name where an entry takes the number (`ACTOR`, the sign-ins, the handoff and
+    point-out entries); a word of digits only is a number, and the request on the wire carries the number.
+  - **Names.** The feed states a unit and a sector apart; a config names the two together (`ZDC32`).
+  - **Authority.** Altitude, handoff, point-out, track and intruder-suppression entries are held to the sector plan as
+    it is now (OA-FLT-063): a sector that moves takes the authority with it, an offered sector's holder accepts or takes
+    the flight, and a point-out is answered by the holder of the sector asked. A sector that is no row of the config,
+    as of another center, gives no position authority, and an owner in doubt none, each with its reason.
+  - **Ownership stays with sectors.** What is written as owner, offered or accepted, and as the ends of a point-out, is
+    the sector's unit, never the position's name.
+  - **Record.** An accepted entry's audit record adds the position, the sector acted for and the controller signed in.
+  - **Restart and replay.** The state holds the sector plan, so a restart and a standby keep every authority.
+  - **Places that name a position or sector.** The console's own sector scope, the alert lists, the emergency passes,
+    the neighbour entries, the ownership line and the owner a display is sent compare and name a feed unit as the
+    config writes it; an emergency pass is said by the position that holds the sector. With a sector config the
+    flight feed's codes of our own facility in a neighbor session are the option's and what each config sector's name
+    starts with (OA-IFC-033).
+  - **Limits.** A display is told the sectors its own position holds, not the list of the config's positions and
+    sectors. Without a sign-in registry a position is the number typed. The feed's next statement of a controlling unit
+    replaces what an entry made of it. The pilots' positions of a training scenario are 1 and 2.
+  - **Tests.** `tests/real_positions.rs`, `runtime/plan_state_tests.rs`.

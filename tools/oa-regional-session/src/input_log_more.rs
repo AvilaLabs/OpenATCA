@@ -624,6 +624,7 @@ pub(crate) fn record_of(entry: &EntryLog) -> crate::entry_audit::EntryRecord<'_>
         EntryLogResult::Undone => crate::entry_audit::EntryResult::Undone,
     };
     crate::entry_audit::EntryRecord {
+        acted: None,
         actor_unit: entry.actor_unit,
         identity: entry.identity,
         intent: entry.intent,

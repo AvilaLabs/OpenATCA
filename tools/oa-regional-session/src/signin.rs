@@ -374,7 +374,10 @@ pub(crate) fn run_with(
             "a registry digest is not a sign-in; REPORT TO TECHNICIAN",
         ));
     }
-    unit_slot(cmd.principal, POSITIONS).map_err(refuse)?;
+    let positions = session
+        .as_deref()
+        .map_or(POSITIONS, SignInSession::positions);
+    unit_slot(cmd.principal, positions).map_err(refuse)?;
     let role =
         oa_audit_core::authorize_principal(&audit.registry, cmd.principal, Action::ControllerEntry)
             .map_err(|error| {

@@ -145,6 +145,7 @@ mod plan_confirm_tests;
 pub mod plan_join;
 #[cfg(test)]
 mod plan_join_tests;
+pub mod positions;
 pub mod power_status;
 pub mod primary_paths;
 pub mod probe_cycle;

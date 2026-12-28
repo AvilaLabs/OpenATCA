@@ -2329,9 +2329,9 @@ technician = false
 
 [[message]]
 id = "MSG-172"
-text = "actor must be local development unit 1 or 2"
-condition = "the actor option is not unit 1 or 2"
-next_action = "the text gives the values"
+text = "actor must be a unit of this session"
+condition = "the actor option names no position"
+next_action = "give a position of the session"
 source = "tools/oa-regional-session/src/operator.rs"
 failure = true
 in_text = true
@@ -3626,19 +3626,6 @@ held = false
 technician = false
 
 [[message]]
-id = "MSG-267"
-text = " | NOT A SECTOR POSITION: {} is not a position in the sector config; use a position the config names"
-condition = "a MOVE names a position the sector config lacks"
-next_action = "use a position the config names"
-source = "tools/oa-regional-session/src/operator.rs"
-failure = true
-in_text = false
-changed = true
-no_action = false
-held = false
-technician = false
-
-[[message]]
 id = "MSG-268"
 text = "controller view capacity exceeded; REPORT TO TECHNICIAN"
 condition = "the controller view has more flights than its capacity"
@@ -3671,7 +3658,7 @@ id = "MSG-270"
 text = "owner in doubt; REPORT TO TECHNICIAN"
 condition = "the owner of the flight cannot be settled for a handoff entry"
 next_action = "REPORT TO TECHNICIAN"
-source = "tools/oa-regional-session/src/commands.rs"
+source = "tools/oa-regional-session/src/commands/authority.rs"
 failure = true
 in_text = false
 changed = true
@@ -5522,9 +5509,9 @@ why = "the cause is an internal, configuration or audit fault, and no facility p
 
 [[message]]
 id = "MSG-408"
-text = "the position must be unit 1 or 2"
-condition = "the position of a SUA entry is not 1 or 2"
-next_action = "the text gives the units"
+text = "the position must be a unit of this session"
+condition = "the entry names a position the session does not have"
+next_action = "enter as one of the session's positions"
 source = "tools/oa-regional-session/src/sua.rs"
 failure = true
 in_text = true
@@ -5709,9 +5696,9 @@ why = "the cause is an internal, configuration or audit fault, and no facility p
 
 [[message]]
 id = "MSG-422"
-text = "the position must be unit 1 or 2"
-condition = "the position of a view entry is not 1 or 2"
-next_action = "the text gives the units"
+text = "the position must be a unit of this session"
+condition = "the entry names a position the session does not have"
+next_action = "enter as one of the session's positions"
 source = "tools/oa-regional-session/src/liveview.rs"
 failure = true
 in_text = true
@@ -7874,9 +7861,9 @@ why = "the cause is an internal, configuration or audit fault, and no facility p
 
 [[message]]
 id = "MSG-604"
-text = "the position must be unit 1 or 2"
-condition = "the entry names a position that is neither unit 1 nor unit 2"
-next_action = "the text says what to enter"
+text = "the position must be a unit of this session"
+condition = "the entry names a position the session does not have"
+next_action = "enter as one of the session's positions"
 source = "tools/oa-regional-session/src/track_control.rs"
 failure = true
 in_text = true
@@ -11735,3 +11722,56 @@ no_action = false
 held = false
 technician = true
 why = "which feed and adaptation a position is to have is a matter of its installation, and no facility procedure for it is known to us"
+
+[[message]]
+id = "MSG-908"
+text = "operator unit has no authority for this request"
+condition = "an entry of a position that does not hold the sector that owns, or is offered, the flight"
+next_action = "coordinate with the position that holds the sector"
+source = "tools/oa-regional-session/src/commands/authority.rs"
+failure = true
+in_text = false
+changed = false
+no_action = false
+held = true
+technician = false
+why = "the text is the one a session without a sector config has given so far, kept byte for byte"
+
+[[message]]
+id = "MSG-909"
+text = "the flight's sector is none of this session's; coordinate by voice"
+condition = "an entry of a session with a sector config on a flight whose sector is in no config row, as of another center"
+next_action = "coordinate by voice"
+source = "tools/oa-regional-session/src/commands/authority.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-910"
+text = "ACTOR must be 1 to {positions}"
+condition = "ACTOR is given another value with a sector config"
+next_action = "the text gives the values"
+source = "crates/oa-display/src/core/console.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-911"
+text = "handoff unit must be 1 to {sectors}"
+condition = "a handoff names another unit with a sector config"
+next_action = "the text gives the values"
+source = "crates/oa-display/src/core/console.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
