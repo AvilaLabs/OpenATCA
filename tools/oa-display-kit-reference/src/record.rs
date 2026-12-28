@@ -27,6 +27,7 @@ use oa_regional_session::scale_run::{centre_for, new_runtime, profile_for};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 mod crowded;
+mod sector_list;
 
 /// The seed and size of the synthetic scene.
 const SEED: u64 = 20_261_216;
@@ -1722,6 +1723,7 @@ pub fn record() -> Result<Files, String> {
         missing_entry_records,
         crowded::crowded,
         switch_answers,
+        sector_list::sector_list,
     ] {
         files.extend(make(&mut builder)?);
     }

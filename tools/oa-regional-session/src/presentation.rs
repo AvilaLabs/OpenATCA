@@ -33,6 +33,8 @@ use std::fmt::Write;
 
 #[path = "presentation_answers.rs"]
 mod answers;
+#[path = "presentation_from_runtime.rs"]
+mod from_runtime;
 #[path = "presentation_neighbours.rs"]
 mod neighbours;
 
@@ -53,9 +55,8 @@ const DISPLAY_SEQ_ROOM: usize = 256;
 const ROUTE_POINT_ROOM: usize = 8192;
 /// Alerts whose start time the engine does not hold, remembered between frames.
 const START_ROOM: usize = 1024;
-/// Overlays a frame is given room for: the wake cues and converging runway ghosts at their most,
-/// the interference areas, and the rings, sectors and strip pieces of a profile.
-const OVERLAY_ROOM: usize = 256;
+/// Overlays a frame is given room for: the marks and areas at their most, and a config's lists.
+const OVERLAY_ROOM: usize = 512;
 
 /// The numbered texts of `messages.toml`. The texts are one string and the rows its spans, two
 /// buffers.
@@ -457,7 +458,7 @@ impl RegionalRuntime {
             p.frame.overlays.clear();
             p.frame.overlay_points.clear();
             scope_overlays(&mut p, &self.surveillance);
-            final_monitor_overlays(&mut p, self);
+            from_runtime::overlays(&mut p, self);
             publish_overlays_done(&mut p, &self.surveillance);
             dif::encode(&p.frame, &mut p.bytes)
                 .map(|digest| p.digest = digest)
@@ -741,7 +742,7 @@ fn assemble(
     p.carried.publish(&mut p.frame);
     scope_facts(p, &rt.surveillance, &input);
     scope_overlays(p, &rt.surveillance);
-    final_monitor_overlays(p, rt);
+    from_runtime::overlays(p, rt);
     publish_overlays_done(p, &rt.surveillance);
     p.digest = dif::encode(&p.frame, &mut p.bytes).map_err(|e| e.reason().to_owned())?;
     dif::decode_into_encoded(&p.bytes, &mut p.frame, &p.digest)
@@ -2452,38 +2453,6 @@ fn scope_overlays(p: &mut Presentation, s: &Surveillance) {
 fn publish_overlays_done(p: &mut Presentation, s: &Surveillance) {
     p.published_ownership = surv::surveillance_ownership(s);
     p.published_sua = surv::surveillance_sua_fingerprint(s);
-}
-
-/// The final monitor's markers and state, when one is configured.
-fn final_monitor_overlays(p: &mut Presentation, rt: &RegionalRuntime) {
-    if !rt.final_monitor.is_configured() || !rt.profile.surveillance.render_scope {
-        return;
-    }
-    let display = &rt.final_monitor_display;
-    let not_monitored = display.not_monitored();
-    p.frame.overlays.push(dif::Overlay {
-        kind: dif::OVERLAY_FINAL_STATE,
-        state: u8::from(matches!(
-            display.status,
-            crate::final_monitor::FinalMonitorStatus::Degraded(_)
-        )),
-        a: i32::from(not_monitored.stale),
-        b: i32::from(not_monitored.uncertain),
-        c: i32::from(not_monitored.capacity),
-        first_point: u32::try_from(p.frame.overlay_points.len()).unwrap_or(u32::MAX),
-        ..dif::Overlay::default()
-    });
-    for marker in display.markers().unwrap_or_default() {
-        p.frame.overlays.push(dif::Overlay {
-            kind: dif::OVERLAY_FINAL_MARKER,
-            state: marker.severity,
-            a: marker.lat_e7,
-            b: marker.lon_e7,
-            e: marker.address,
-            first_point: u32::try_from(p.frame.overlay_points.len()).unwrap_or(u32::MAX),
-            ..dif::Overlay::default()
-        });
-    }
 }
 
 /// The areas of the inhibitions in force, and what the picture needs that no record carries.

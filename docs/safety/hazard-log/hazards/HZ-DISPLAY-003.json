@@ -62,6 +62,7 @@
     "OA-DIF-059",
     "OA-DIF-063",
     "OA-DIF-065",
+    "OA-DIF-066",
     "OA-DSP-202",
     "OA-DSP-203"
   ],
@@ -100,10 +101,20 @@
     },
     {
       "document": "docs/requirements/display.md",
-      "locator": "OA-DIF-055 through OA-DIF-059, OA-DIF-063, OA-DIF-065"
+      "locator": "OA-DIF-055 through OA-DIF-059, OA-DIF-063, OA-DIF-065, OA-DIF-066"
     }
   ],
   "verification_refs": [
+    {
+      "requirement_id": "OA-DIF-066",
+      "file": "tools/oa-regional-session/tests/real_positions.rs",
+      "test_name": "a_display_is_told_the_positions_and_who_holds_each_sector"
+    },
+    {
+      "requirement_id": "OA-DIF-066",
+      "file": "crates/oa-display-interface/tests/codec.rs",
+      "test_name": "an_overlay_of_an_unknown_kind_is_kept_as_sent"
+    },
     {
       "requirement_id": "OA-DIF-065",
       "file": "tools/oa-display-screen/src/desk_tests.rs",

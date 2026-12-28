@@ -995,7 +995,7 @@ wording therefore stay ours, and a source found in one of those documents replac
     config writes it; an emergency pass is said by the position that holds the sector. With a sector config the
     flight feed's codes of our own facility in a neighbor session are the option's and what each config sector's name
     starts with (OA-IFC-033).
-  - **Limits.** A display is told the sectors its own position holds, not the list of the config's positions and
-    sectors. Without a sign-in registry a position is the number typed. The feed's next statement of a controlling unit
+  - **Limits.** A display is told the list of the config's positions and sectors (OA-DIF-066); the reference display
+    does not draw it. Without a sign-in registry a position is the number typed. The feed's next statement of a controlling unit
     replaces what an entry made of it. The pilots' positions of a training scenario are 1 and 2.
   - **Tests.** `tests/real_positions.rs`, `runtime/plan_state_tests.rs`.

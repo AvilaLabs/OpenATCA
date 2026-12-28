@@ -3261,3 +3261,14 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   - **Tests.** `tools/oa-regional-session/tests/interfacility_drill.rs`
     (`a_link_cut_in_the_middle_of_a_handoff_is_followed_to_the_status_the_ownership_line_and_the_end`,
     `a_session_with_no_link_lost_has_no_link_status`).
+
+- **OA-DIF-066** With a sector config a frame tells a display the positions and the sectors, each with the number an entry names it by and
+  its name, and each sector with the position that holds it (overlays of kinds 16 and 17, `docs/interface/PRESENTATION_FRAME.md`). A sector
+  moved has its new holder in the next frame the engine makes. Without a config there are none. A display that does not know the kinds reads
+  the frame as before.
+  - **Limits.** The reference display does not draw the list. A profile that draws no scope has no overlays, so no list. A frame made
+    from the backup's adapter has none.
+  - **Source.** Ours.
+  - **Hazard.** HZ-DISPLAY-003.
+  - **Tests.** `tools/oa-regional-session/tests/real_positions.rs` (`a_display_is_told_the_positions_and_who_holds_each_sector`),
+    `crates/oa-display-interface/tests/codec.rs` (`an_overlay_of_an_unknown_kind_is_kept_as_sent`), `docs/interface/vectors/kit/sector_list.scenario`.

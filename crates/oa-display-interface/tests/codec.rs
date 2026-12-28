@@ -735,3 +735,19 @@ fn the_emergency_section_is_there_only_with_an_emergency_and_round_trips() {
     assert_eq!(with(&|r| r.lat_e7 = 900_000_001), Some("lat_e7"));
     assert_eq!(with(&|r| r.lon_e7 = -1_800_000_001), Some("lon_e7"));
 }
+
+// A decoder keeps an overlay of a kind it does not know as it was sent, so one built before the
+// position and sector lists reads a frame that has them.
+// REQ: OA-DIF-066
+#[test]
+fn an_overlay_of_an_unknown_kind_is_kept_as_sent() {
+    let mut frame = one_of_each();
+    let mut unknown = frame.overlays.first().copied().unwrap_or_default();
+    (unknown.kind, unknown.point_count) = (200, 0);
+    (unknown.a, unknown.id, unknown.other) = (7, *b"POS7\0\0\0\0", *b"ZAU25\0\0\0");
+    frame.overlays.push(unknown);
+    let mut bytes = Vec::new();
+    encode(&frame, &mut bytes).expect("encoded");
+    let (back, _) = decode(&bytes).expect("decoded");
+    assert_eq!(back.overlays, frame.overlays);
+}

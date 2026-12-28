@@ -734,6 +734,13 @@ pub const OVERLAY_WX_CELL: u8 = 14;
 /// view shows past it has no coverage, and a display marks it so. Within it, blank is air the product
 /// saw but for the small gaps of OA-WX-018. No vertices, no text.
 pub const OVERLAY_WX_EXTENT: u8 = 15;
+/// One position of the sector config, one record each in the config's order: `a` its number from
+/// 1, as an entry names it, `id` its name. Only with a sector config.
+pub const OVERLAY_POSITION: u8 = 16;
+/// One sector of the sector config, one record each in the config's order: `a` its number from 1,
+/// as an entry names it, `id` its name, `other` the name of the position that holds it now, all
+/// zero when none does. Only with a sector config.
+pub const OVERLAY_SECTOR: u8 = 17;
 /// `OVERLAY_WX_LAYER` low two bits of `state`: none to show. None has been received, or, when the
 /// header has an age, the file held cannot be drawn at this view; no rectangles follow.
 pub const WX_NONE: u8 = 0;

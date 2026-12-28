@@ -745,12 +745,8 @@ fn parse_unit_name(text: &str) -> Result<[u8; 8], String> {
     Ok(name)
 }
 
-/// The rule for a handoff unit, whether read from typed text or carried in a request.
-pub fn check_unit(unit: u32) -> Result<u32, String> {
-    check_unit_within(unit, Numbers::LOCAL.sectors)
-}
-
-/// [`check_unit`] in a session of `sectors` sectors.
+/// The rule for a handoff unit, whether read from typed text or carried in a request, in a session of
+/// `sectors` sectors.
 pub fn check_unit_within(unit: u32, sectors: u32) -> Result<u32, String> {
     if (1..=sectors).contains(&unit) {
         Ok(unit)

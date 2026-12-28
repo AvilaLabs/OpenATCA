@@ -555,3 +555,54 @@ fn a_display_is_told_the_owner_the_line_and_who_passes_as_the_config_writes_them
     let passer = "ZMP11: POS3 CAROL PASS";
     assert!(said.iter().any(|text| text.contains(passer)), "{said:#?}");
 }
+
+/// The positions and the sectors the newest frame tells a display, each in the order it has them.
+type Told = (Vec<(i32, [u8; 8])>, Vec<(i32, [u8; 8], [u8; 8])>);
+
+fn told(s: &Session) -> Told {
+    let shown = s.engine.presentation_frame().expect("a presentation");
+    let of = |kind: u8| shown.overlays.iter().filter(move |o| o.kind == kind);
+    (
+        of(dif::OVERLAY_POSITION).map(|o| (o.a, o.id)).collect(),
+        of(dif::OVERLAY_SECTOR)
+            .map(|o| (o.a, o.id, o.other))
+            .collect(),
+    )
+}
+
+// A display is told the config's positions and sectors by the numbers an entry names them with, and
+// a sector moved has its new holder at the next frame. Without a config it is told neither.
+// REQ: OA-DIF-066
+#[test]
+fn a_display_is_told_the_positions_and_who_holds_each_sector() {
+    let mut s = session("list", Some(THREE), feed_owner(1, b"ZAU", b"25"));
+    let (positions, sectors) = told(&s);
+    assert_eq!(
+        positions,
+        [(1, name("POS1")), (2, name("POS2")), (3, name("POS3"))]
+    );
+    let held = |third: &str| {
+        [
+            (1, name("ZAU25"), name("POS1")),
+            (2, name("ZAU26"), name("POS1")),
+            (3, name("ZAU27"), name(third)),
+        ]
+    };
+    assert_eq!(sectors, held("POS2"));
+    let moved = SectorCommand {
+        principal: 1,
+        time_ns: s.second * SECOND,
+        request: SectorRequest::Move {
+            sectors: vec![name("ZAU27")],
+            to: name("POS3"),
+            version: 1,
+        },
+    };
+    regional_sector(&mut s.engine, &moved).expect("move");
+    s.second += 1;
+    s.run(cutoff(s.second, Vec::new()));
+    assert_eq!(told(&s).1, held("POS3"));
+
+    let plain = session("list-plain", None, row(1, 104, "FLIGHT\tOWNER\tSECTOR1"));
+    assert_eq!(told(&plain), (Vec::new(), Vec::new()));
+}

@@ -1,0 +1,5 @@
+# Recorded by `cargo run -p oa-display-kit-reference --bin oa-display-kit-record`; do not edit.
+name: sector_list
+exercises: the positions of a sector config and the holder of each sector, a sector moved between the two frames: nothing required, so the report names none
+frame: sector_list_1.hex
+frame: sector_list_2.hex
