@@ -106,7 +106,7 @@ pub struct Picture {
     pub flights: Vec<dif::FlightRecord>,
     pub alerts: BTreeSet<(u8, u32, u32, i64)>,
     /// The alerts, by the same names, of the sounds due.
-    pub sounds: BTreeSet<(u8, u32, u32, i64)>,
+    pub sounds: BTreeSet<Sound>,
 }
 
 impl Picture {
@@ -128,6 +128,29 @@ impl Picture {
                 .collect(),
         }
     }
+}
+
+/// An alert's sound, by the names of [`Picture::alerts`].
+pub type Sound = (u8, u32, u32, i64);
+
+/// How many sounds were given twice: a display had one, and was later given it again for a second at
+/// which the run nobody interrupts has it due no more. `shown` is each frame's second and sounds, in
+/// the order taken.
+pub fn given_twice<'a>(
+    shown: impl IntoIterator<Item = (i64, &'a BTreeSet<Sound>)>,
+    reference: &BTreeMap<i64, Picture>,
+) -> usize {
+    let (mut had, mut again) = (BTreeSet::new(), BTreeMap::new());
+    for (second, sounds) in shown {
+        let due = reference.get(&second);
+        for sound in sounds {
+            if due.is_some_and(|due| !due.sounds.contains(sound)) {
+                again.entry(*sound).or_insert_with(|| had.contains(sound));
+            }
+        }
+        had.extend(sounds.iter().copied());
+    }
+    again.values().filter(|twice| **twice).count()
 }
 
 /// What the run nobody interrupts has at each receipt second, for the `count` cutoffs from `from_s` of

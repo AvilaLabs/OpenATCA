@@ -12,7 +12,7 @@
 //! Mbit/s.
 
 use super::*;
-use common::switches::{uninterrupted, NEW_ENGINE};
+use common::switches::{given_twice, uninterrupted, Picture, NEW_ENGINE};
 use oa_regional_session::input_log::{LogInput, StreamReader};
 use std::collections::BTreeMap;
 use std::net::{TcpListener, TcpStream};
@@ -593,6 +593,34 @@ impl Run {
     }
 
     /// What never may be, looked for over the whole run, and the figures.
+    /// Prints how many sounds the display was never given, of those how many had their alert listed
+    /// in the next picture taken, and how many it was given twice, of those due in the seconds it was
+    /// shown.
+    fn sounds_said(&self, reference: &BTreeMap<i64, Picture>) {
+        let seen = self.screen.seen.lock().unwrap();
+        let (shown, listed) = (seen.sounds.clone(), seen.alerts.clone());
+        drop(seen);
+        let seconds = shown.iter().map(|(second, _)| *second);
+        let (first, last) = (seconds.clone().min().unwrap(), seconds.max().unwrap());
+        let had: BTreeSet<_> = shown.iter().flat_map(|(_, sounds)| sounds).collect();
+        let mut never = BTreeMap::new();
+        for (&second, of) in reference.range(first..=last) {
+            for sound in of.sounds.iter().filter(|sound| !had.contains(sound)) {
+                never.insert(*sound, second);
+            }
+        }
+        let standing = never.iter().filter(|(sound, due)| {
+            let next = listed.iter().find(|(second, _)| second > *due);
+            next.is_some_and(|(_, alerts)| alerts.contains(*sound))
+        });
+        let twice = given_twice(shown.iter().map(|(s, sounds)| (*s, sounds)), reference);
+        say(format!(
+            "pair-drill\tFIGURE\tsounds never given {}\tof them the alert still listed {}\tgiven twice {twice}",
+            never.len(),
+            standing.count()
+        ));
+    }
+
     fn judged(mut self, clip: &Path) {
         self.files();
         std::thread::sleep(Duration::from_secs(2));
@@ -644,6 +672,7 @@ impl Run {
                 differed.len()
             ));
         }
+        self.sounds_said(&reference);
         for (kind, gaps) in &mut self.gaps {
             gaps.sort_unstable();
             say(format!(

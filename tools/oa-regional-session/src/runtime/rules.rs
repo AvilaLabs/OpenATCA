@@ -31,6 +31,13 @@ pub(crate) fn regional_tracks_differ_before_12(runtime: &RegionalRuntime) -> boo
     surveillance::ground_records::tracks_differ_before_12(&runtime.surveillance)
 }
 
+impl RegionalRuntime {
+    /// A take-over or a restart has stepped the frame numbers.
+    pub(crate) fn frame_numbers_stepped(&self) -> bool {
+        self.host_faults.number_past() > 0
+    }
+}
+
 /// What a replay assumes until its log says otherwise: a log that names no rule ran under the old
 /// one for its entry records, and with no limit on a quiet plan.
 pub(crate) fn regional_assume_old_rules(runtime: &mut RegionalRuntime) {

@@ -345,7 +345,7 @@ pub(in crate::runtime) fn grow(runtime: &mut RegionalRuntime) {
             ..dif::AlertRecord::default()
         })
         .collect();
-    p.aural.update(S, &alerts, &[], &mut p.frame.aural);
+    p.aural.update((S, 0), &alerts, &[], &mut p.frame.aural);
 }
 
 // Derivation: the frame, the alert starts and the sounds are each grown past the room a new
@@ -396,7 +396,9 @@ fn a_state_that_does_not_fit_is_refused_by_the_name_of_the_field() {
     let good = written(&a.runtime);
     let starts = 10 + count_at(&good, 2);
     let aural = starts + 8 + 21 * count_at(&good, starts);
-    let entries = aural + 8 + 32 * count_at(&good, aural) + 10;
+    let parted = aural + 8 + 40 * count_at(&good, aural);
+    // After the parted sounds: the last frame's time, the step of its number and what is said again.
+    let entries = parted + 8 + 40 * count_at(&good, parted) + (9 + 8 + 17) + 10;
     let text_len = entries + 8 + 13;
     let said = text_len + 1 + usize::from(good[text_len]);
     assert_eq!(count_at(&good, said), 1, "a result of a frame before");
@@ -428,7 +430,8 @@ fn a_state_that_does_not_fit_is_refused_by_the_name_of_the_field() {
         (number(starts, 780_336), bad_value("starts.len")),
         (swapped(starts + 8, 21), bad_value("starts.order")),
         (number(aural, 780_336), bad_value("aural.len")),
-        (swapped(aural + 8, 32), bad_value("aural.order")),
+        (swapped(aural + 8, 40), bad_value("aural.order")),
+        (number(parted, 780_336), bad_value("aural.len")),
         (number(entries, 65), bad_value("console_entries.len")),
         (byte(text_len + 1, 1), bad_value("console_entries.text")),
         (number(said, 65), bad_value("said.len")),

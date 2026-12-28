@@ -291,6 +291,11 @@ impl HostFaults {
         count.wrapping_add(self.number_past)
     }
 
+    /// The sum of the steps of the frame number.
+    pub fn number_past(&self) -> u64 {
+        self.number_past
+    }
+
     /// The statuses of the frame at engine time `now_ns`: the subject and the words of each that
     /// stands. A restart, a clock step, a start without a standby, what a takeover lacks and the frames
     /// too long to send stand
@@ -390,6 +395,12 @@ impl HostFaults {
 pub fn number_step(last_logged: Option<Stamp>, now_ms: i64) -> i64 {
     let absent = last_logged.map_or(0, |last| now_ms.saturating_sub(last.wall_ms));
     NUMBER_STEP.saturating_add(absent.max(0))
+}
+
+/// The time of absence in one step of the frame number ([`number_step`]), nanoseconds.
+pub fn absent_ns(step: u64) -> i64 {
+    let absent_ms = i64::try_from(step).map_or(0, |step| step.saturating_sub(NUMBER_STEP));
+    absent_ms.max(0).saturating_mul(1_000_000)
 }
 
 /// The time the picture was absent across a restart, in milliseconds: from the last cutoff the

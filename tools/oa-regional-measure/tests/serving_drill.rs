@@ -10,8 +10,8 @@
 mod common;
 
 use common::switches::{
-    connect, enter, in_step, scratch, send, spread, switch, uninterrupted, Arrival, Picture,
-    Switch, Watch, GAP_LIMIT, HOW,
+    connect, enter, given_twice, in_step, scratch, send, spread, switch, uninterrupted, Arrival,
+    Picture, Switch, Watch, GAP_LIMIT, HOW,
 };
 use common::Session;
 use oa_display_interface as dif;
@@ -307,6 +307,10 @@ fn judge(shown: &Shown, reference: &BTreeMap<i64, Picture>, seen: &[Seen]) -> Ve
 /// cutoffs it sounded at and the first switch whose new engine showed a cutoff not before the first of
 /// them. Its sound was over before a display could be given it: one still due is wrong in `judge`.
 fn unheard(arrivals: &[Arrival], reference: &BTreeMap<i64, Picture>, seen: &[Seen]) -> Vec<String> {
+    let listed = |sound, after: i64| {
+        let next = arrivals.iter().find(|a| a.second > after);
+        next.map(|a| a.picture.alerts.contains(&sound))
+    };
     let given: BTreeSet<_> = arrivals.iter().flat_map(|a| &a.picture.sounds).collect();
     let mut sounded = BTreeMap::new();
     for (&second, picture) in reference {
@@ -323,8 +327,9 @@ fn unheard(arrivals: &[Arrival], reference: &BTreeMap<i64, Picture>, seen: &[See
                 format!("switch {} ({how}), first shown cutoff {}", n + 1, first.0)
             },
         );
+        let then = listed((net, a, b, start), to);
         format!(
-            "net {net} ({a:#x}, {b:#x}) from {start}: sounded at cutoffs {from} to {to}\t{switch}"
+            "net {net} ({a:#x}, {b:#x}) from {start}: sounded at cutoffs {from} to {to}\t{switch}\talert listed in the next frame shown: {then:?}"
         )
     };
     sounded.into_iter().map(of).collect()
@@ -399,6 +404,8 @@ struct Ran {
     wrong: Vec<String>,
     /// The sounds no display was given, counted apart from what is wrong.
     unheard: Vec<String>,
+    /// The sounds given twice.
+    twice: usize,
     /// The cutoffs the last engine's log leaves out.
     left_out: usize,
     /// The reference's count of seconds with an alert and of handoff states.
@@ -448,6 +455,8 @@ fn session(plan: &Plan<'_>) -> Ran {
     );
     wrong.extend(judge(&shown, &reference, &seen));
     let unheard = unheard(arrivals, &reference, &seen);
+    let sounds = arrivals.iter().map(|a| (a.second, &a.picture.sounds));
+    let twice = given_twice(sounds, &reference);
     let alerts = reference.values().filter(|p| !p.alerts.is_empty()).count();
     let mut states: Vec<u8> = reference
         .values()
@@ -463,6 +472,7 @@ fn session(plan: &Plan<'_>) -> Ran {
         seen,
         wrong,
         unheard,
+        twice,
         left_out: left.len(),
         alerts,
         states: states.len(),
@@ -510,6 +520,7 @@ fn a_clip_served_over_four_switches_shows_what_an_uninterrupted_run_shows() {
     say!("cutoffs left out of the log\t{}", ran.left_out);
     say!("sounds no display was given\t{}", ran.unheard.len());
     ran.unheard.iter().for_each(|what| say!("UNHEARD\t{what}"));
+    say!("sounds given twice\t{}", ran.twice);
     assert!(
         ran.alerts > 0 && ran.states >= 3,
         "{} {}",
@@ -548,7 +559,7 @@ fn a_hundred_switches_on_a_recorded_hour() {
     let (dir, _) = scratch("hundred");
     let (clip, apart) = drill_clip(&dir);
     let (mut all, mut wrong) = (Vec::new(), Vec::new());
-    let (mut unheard, mut lost) = (0, 0);
+    let (mut unheard, mut twice, mut lost) = (0, 0, 0);
     for n in part {
         let begun = Instant::now();
         let mut hows = HOW;
@@ -566,12 +577,14 @@ fn a_hundred_switches_on_a_recorded_hour() {
             seen,
             wrong: found,
             unheard: silent,
+            twice: again,
             left_out,
             ..
         } = session(&plan);
         seen.iter().for_each(print);
         say!("session\t{n}\ttook {} s", begun.elapsed().as_secs());
         unheard += silent.len();
+        twice += again;
         lost += left_out;
         silent
             .iter()
@@ -584,6 +597,7 @@ fn a_hundred_switches_on_a_recorded_hour() {
     }
     say!("cutoffs left out of the log\t{lost}");
     say!("sounds no display was given\t{unheard}");
+    say!("sounds given twice\t{twice}");
     for how in HOW {
         let of = |value: fn(&Seen) -> i64| {
             let kind = all.iter().filter(|seen| seen.switch.how == how);

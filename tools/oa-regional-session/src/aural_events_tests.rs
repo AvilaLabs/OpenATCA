@@ -51,7 +51,7 @@ fn update(
     tracks: &[dif::TrackRecord],
 ) -> Vec<dif::AuralEvent> {
     let mut out = Vec::new();
-    book.update(at, alerts, tracks, &mut out);
+    book.update((at, 0), alerts, tracks, &mut out);
     out
 }
 
@@ -378,4 +378,114 @@ fn an_emergency_alert_listed_acknowledged_is_silent_and_stops_acknowledged() {
         phases(&stop),
         [(dif::AURAL_STOP, dif::AURAL_STOP_ACKNOWLEDGED)]
     );
+}
+
+/// A take-over between the frames before it and after it, `absent_ms` after the last one logged.
+fn after_takeover(
+    book: &mut AuralBook,
+    at: i64,
+    absent_ms: i64,
+    alerts: &[dif::AlertRecord],
+    tracks: &[dif::TrackRecord],
+) -> Vec<dif::AuralEvent> {
+    let number_past = u64::try_from(crate::host_faults::number_step(None, 0) + absent_ms).unwrap();
+    let mut out = Vec::new();
+    book.update((at, number_past), alerts, tracks, &mut out);
+    out
+}
+
+const CLOSING: (i32, i32) = (100_000, -100_000);
+const OPENING: (i32, i32) = (-100_000, 100_000);
+
+fn moving(how: (i32, i32)) -> [dif::TrackRecord; 2] {
+    pair(1, 2, how.0, how.1)
+}
+
+// Derivation: the engine dies after the cutoff at `NOW`. The pair's alert starts at the next one,
+// which the standby steps and shows to nobody, and at the one after it the pair is diverging. The
+// first frame a display has, 3 s after the last one logged, still says the sound, with the start it
+// had; 6 s on, past the 2 s given a display, it stops for the diverging.
+// REQ: OA-REG-139, OA-CA-083
+#[test]
+fn a_sound_that_came_due_in_a_cutoff_no_display_had_is_said_after_a_takeover() {
+    let mut book = AuralBook::new();
+    let ca = [alert(dif::NET_CONFLICT_ALERT, 1, 2, NOW + S, 1)];
+    update(&mut book, NOW, &[], &[]);
+    let first = after_takeover(&mut book, NOW + S, 3_000, &ca, &moving(CLOSING));
+    assert_eq!(phases(&first), [(dif::AURAL_START, 0)]);
+    for second in [2, 3, 5] {
+        let said = after_takeover(&mut book, NOW + second * S, 3_000, &ca, &moving(OPENING));
+        assert_eq!(phases(&said), [(dif::AURAL_CONTINUING, 0)], "{second}");
+        assert_eq!(said[0].start_ns, NOW + S);
+    }
+    let after = after_takeover(&mut book, NOW + 6 * S, 3_000, &ca, &moving(OPENING));
+    assert_eq!(
+        phases(&after),
+        [(dif::AURAL_STOP, dif::AURAL_STOP_DIVERGING)]
+    );
+}
+
+// Derivation: the old engine logged the sound's start and its stop for the diverging, and may have
+// shown neither: it is said again, and a display that did have it knows it by the alert and the
+// start. A sound that came due 2 s or more before the last cutoff logged was shown, and is not.
+// REQ: OA-REG-139
+#[test]
+fn a_sound_the_old_engine_stopped_is_said_again_only_if_it_came_due_lately() {
+    for (ago, said) in [(0, true), (1, true), (2, false)] {
+        let mut book = AuralBook::new();
+        let ca = [alert(dif::NET_CONFLICT_ALERT, 1, 2, NOW, 1)];
+        update(&mut book, NOW, &ca, &moving(CLOSING));
+        for second in 1..=ago.max(1) {
+            update(&mut book, NOW + second * S, &ca, &moving(OPENING));
+        }
+        let at = NOW + (ago.max(1) + 1) * S;
+        let first = after_takeover(&mut book, at, 1_000, &ca, &moving(OPENING));
+        // The last logged cutoff is `ago` or 1 s after the start.
+        let due: &[(u8, u8)] = if said {
+            &[(dif::AURAL_CONTINUING, 0)]
+        } else {
+            &[]
+        };
+        assert_eq!(phases(&first), due, "{ago}");
+        assert!(first.iter().all(|e| e.start_ns == NOW));
+    }
+}
+
+// Derivation: acknowledged, or gone, in the first frame of the engine that goes on: nothing is said.
+// REQ: OA-REG-139
+#[test]
+fn an_acknowledged_alert_and_one_that_ended_in_the_gap_are_not_said_again() {
+    for acknowledged in [true, false] {
+        let mut book = AuralBook::new();
+        let mut ca = alert(dif::NET_CONFLICT_ALERT, 1, 2, NOW, 1);
+        update(&mut book, NOW, &[ca], &moving(CLOSING));
+        update(&mut book, NOW + S, &[ca], &moving(OPENING));
+        ca.ack = dif::ACK_ACKNOWLEDGED;
+        let alerts: &[dif::AlertRecord] = if acknowledged { &[ca] } else { &[] };
+        let first = after_takeover(&mut book, NOW + 2 * S, 1_000, alerts, &moving(OPENING));
+        assert_eq!(phases(&first), [], "{acknowledged}");
+    }
+}
+
+// Derivation: a second take-over comes before any display had the first engine's frames: what was
+// said again counts as due then, so the third engine says it too.
+// REQ: OA-REG-139
+#[test]
+fn two_takeovers_in_a_row_say_the_sound_again() {
+    let mut book = AuralBook::new();
+    let ca = [alert(dif::NET_CONFLICT_ALERT, 1, 2, NOW, 1)];
+    update(&mut book, NOW, &ca, &moving(CLOSING));
+    let step = |book: &mut AuralBook, second: i64, takeovers: i64| {
+        let number_past = (crate::host_faults::number_step(None, 0) + 8_000) * takeovers;
+        let mut out = Vec::new();
+        let at = NOW + second * S;
+        let past = u64::try_from(number_past).unwrap();
+        book.update((at, past), &ca, &moving(OPENING), &mut out);
+        phases(&out)
+    };
+    let said = [(dif::AURAL_CONTINUING, 0)];
+    assert_eq!(step(&mut book, 4, 1), said);
+    assert_eq!(step(&mut book, 9, 1), said);
+    // 12 s after the sound started: only its being said at 9 s makes it due lately.
+    assert_eq!(step(&mut book, 12, 2), said);
 }

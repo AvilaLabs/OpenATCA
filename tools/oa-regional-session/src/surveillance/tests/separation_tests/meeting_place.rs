@@ -180,7 +180,7 @@ fn shown_and_sounding(suppressed: &[i64], by_now_only: bool) -> (Vec<i64>, Vec<i
                 ..dif::AlertRecord::default()
             })
             .collect();
-        book.update(second * SECOND_NS, &records, &[], &mut events);
+        book.update((second * SECOND_NS, 0), &records, &[], &mut events);
         if events.iter().any(|e| e.phase == dif::AURAL_START) {
             starts.push(second);
         }

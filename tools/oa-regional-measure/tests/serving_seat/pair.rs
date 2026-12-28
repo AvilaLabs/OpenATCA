@@ -429,6 +429,8 @@ struct Seen {
     taken: Vec<(u64, i64, u32)>,
     /// The receipt second of each and the alerts open in it, by their names.
     alerts: Vec<(i64, Open)>,
+    /// The receipt second of each and the alerts whose sounds it has due.
+    sounds: Vec<(i64, Open)>,
     /// The entry to send at the next frame, and each result a frame has given.
     entry: Option<Vec<u8>>,
     results: Vec<(u64, u8)>,
@@ -463,7 +465,9 @@ impl DisplayUnderTest for Shown {
         );
         seen.taken.push(taken);
         let second = frame.header.engine_time_ns / 1_000_000_000;
-        seen.alerts.push((second, Picture::of(&frame).alerts));
+        let picture = Picture::of(&frame);
+        seen.alerts.push((second, picture.alerts));
+        seen.sounds.push((second, picture.sounds));
         let results = frame.entries.iter().map(|r| (r.entry_seq, r.state));
         seen.results.extend(results);
         Reply {

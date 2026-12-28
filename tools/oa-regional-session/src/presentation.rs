@@ -718,7 +718,7 @@ fn assemble(
     tracks(p, &rt.surveillance, &input);
     alerts(p, rt, frame, &input);
     p.aural.update(
-        input.time_ns,
+        (input.time_ns, rt.host_faults.number_past()),
         &p.frame.alerts,
         &p.frame.tracks,
         &mut p.frame.aural,

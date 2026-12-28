@@ -268,8 +268,12 @@ impl Writer {
         let mut frame = frame.clone();
         let (alerts, tracks) = (&frame.alerts, &frame.tracks);
         let mut events = Vec::new();
-        self.sounds
-            .update(frame.header.engine_time_ns, alerts, tracks, &mut events);
+        self.sounds.update(
+            (frame.header.engine_time_ns, 0),
+            alerts,
+            tracks,
+            &mut events,
+        );
         frame.aural = events;
         encode(&frame)
     }

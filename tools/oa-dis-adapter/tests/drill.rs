@@ -172,7 +172,7 @@ fn the_kit_runs_against_the_display_on_the_backups_frames_and_nothing_fails() {
     let mut book = oa_regional_session::aural_events::AuralBook::new();
     for f in &mut frames {
         let now = f.header.engine_time_ns;
-        book.update(now, &f.alerts, &f.tracks, &mut f.aural);
+        book.update((now, 0), &f.alerts, &f.tracks, &mut f.aural);
     }
     let steps = frames
         .iter()

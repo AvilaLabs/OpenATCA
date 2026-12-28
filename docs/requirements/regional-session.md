@@ -1062,11 +1062,20 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **What it shows first.** Both engines hear the same feed, so the one before cannot have shown a cutoff newer than the newest the feed has given. The standby steps and logs every
     cutoff it holds, in order, but shows none while it holds a newer one (`Own::shown`): its first frame is of the newest cutoff held, and every later one goes out. So a display is given no
     picture older than one it has had, though the log lacked cutoffs that were shown, as on a slow disk (OA-REG-078). The newest cutoff the lost engine showed can come again, under a
-    higher number; it is the same picture and does no harm. Limit: a sound that began and was no longer due among the
-    cutoffs not shown is not played. Its alert is in the first frame shown if it is still open, and the log holds it in any case. A sound still due at the newest cutoff is in that frame, with its
-    first time. Limit: when 1 s has passed since `taken` and nothing has gone out (`LONGEST_SILENT`), the next frame goes out though a newer
+    higher number; it is the same picture and does no harm. Limit: when 1 s has passed since `taken` and nothing has gone out (`LONGEST_SILENT`), the next frame goes out though a newer
     cutoff is held, as a long silence is worse than a short step back; a display can then be given a picture older than one it has had. That is a standby about 6 cutoffs behind at
     10,000 aircraft. Limit: a feed that reaches the standby later than it reached the lost engine is not covered.
+  - **No sound lost.** A sound given twice is harmless and one never given is not. An engine offers each frame before it logs the next
+    cutoff, so a standby knows that every frame before the last logged one was offered, but not one held for the other copy, up to 1.5 s.
+    It takes a sound that came due (started or rose) in the 1.5 s before the last cutoff that engine logged, or later, as one no display
+    may have had. While its alert is listed
+    unacknowledged, it is stated as due, with the start it had, although its pair is diverging by then, in every frame from the take-over
+    until 2 s after the first new cutoff; after that the diverging stops it. A restart that goes on with the session does the same. All of
+    it follows from the step of the frame number, which is in the log, so a replay states what the run stated.
+    Limit: an alert that is closed or acknowledged by then is not sounded, and no display field says that it sounded. Limit: a display
+    that takes its first frame from the new engine later than those 2 s is not given such a sound. Limit: a display checked by the
+    conformance kit across a switch sees a sound for a diverging pair (OA-DIF-034).
+    Tests: `src/aural_events_tests.rs`; `serving_drill.rs` counts the sounds never given and those given twice.
   - **The program's session.** Conflict alert is on the switch drill's preset, in every engine alike. `--feed-clip FILE S` makes a recorded ADS-B clip the feed from its second S, with a
     flight's plan and handoffs, in place of the synthetic load. Limit: an engine reads the clip up to S before it hears it, so one started close to a cutoff it needs can miss it.
   - **The time it takes.** From the last frame of the old engine to the first of the new one at a display, the limit is 5 s. An engine that aborts is the slowest of those that are gone, 3.4 s when each part is at its slowest:

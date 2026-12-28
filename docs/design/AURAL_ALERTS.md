@@ -190,6 +190,9 @@ continues, or one raised to a higher grade) and the sounds that stop in that fra
 - A stop is stated once. The next frame says nothing of the sound, though the alert may still be listed.
 - When the alert comes back (a suppression that expires) it is the same alert with the same start; its sound
   starts again, in that frame, with a new `start_ns`.
+- **Said again.** After a take-over or a restart, a sound that came due in a cutoff the displays may not have had is
+  stated as due again, diverging or not, while its alert is listed unacknowledged (OA-REG-139). It keeps the alert's
+  identity and its `start_ns`, so a display that had it knows it and does not begin it again.
 
 ## The grade
 

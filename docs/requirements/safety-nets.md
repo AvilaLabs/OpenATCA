@@ -1048,7 +1048,8 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     its distance and is not diverging. A velocity not stated on either track says nothing of the motion: not
     diverging. The tracks are the frame's, so a turn that brings the pair together ends the diverging in the frame that
     shows it. No sound is made for a pair that is diverging, and one that was sounding stops, diverging, in the first
-    frame it is; the alert, its grade and the lists are not changed by it.
+    frame it is; the alert, its grade and the lists are not changed by it. The one exception is a sound said again
+    after a take-over or a restart (OA-REG-139, No sound lost).
   - **Why.** The sound is withheld for the pair the controller need not act on, as the nuisance criterion of FAA
     TC-07/22 and HFES 2008 and NTSB AIR-26-02 (section 1.7.8.4, alerts for diverging aircraft) say; it stays until the
     controller acts, as BFU 10/2004 recommends (`docs/M5_DESIGN.md`). Neither says how a diverging pair is told; the
