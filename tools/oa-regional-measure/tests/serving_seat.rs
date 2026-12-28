@@ -18,6 +18,7 @@ use oa_regional_session::input_log::InputSide;
 use oa_regional_session::input_log_file::{evidence_path, open_evidence, open_log, replay_check};
 use oa_regional_session::operator::served::{Console, FromDisplay};
 use oa_regional_session::scale_load::LoadVariant;
+use oa_serve_witness::wire::{Answer, Request, ANSWERS, ASKS};
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
@@ -58,6 +59,60 @@ fn until(what: &str, mut there: impl FnMut() -> bool) {
     }
 }
 
+/// What was seen to happen and when.
+type Seen = Vec<(Instant, String)>;
+
+/// Where it is written down, once someone asks for it.
+type Tap = Arc<Mutex<Option<Seen>>>;
+
+fn note(tap: &Tap, what: impl FnOnce() -> String) {
+    let mut seen = tap.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(seen) = seen.as_mut() {
+        seen.push((Instant::now(), what()));
+    }
+}
+
+/// A piece on a link in words: a ticket, a question, an answer, or else its length.
+fn words(bytes: &[u8]) -> String {
+    if let Ok(asks) = <&[u8; ASKS]>::try_from(bytes) {
+        return match Request::decode(asks) {
+            Some((Request::Question(q), _)) => format!(
+                "question {} of engine {}, term {}, alone {}",
+                q.number, q.engine, q.term, q.alone
+            ),
+            _ => "the word that a run has ended".into(),
+        };
+    }
+    let answer = <&[u8; ANSWERS]>::try_from(bytes).ok();
+    if let Some(a) = answer.and_then(Answer::decode) {
+        return format!("answer {}, no: {:?}", a.number, a.no);
+    }
+    format!("{} bytes", bytes.len())
+}
+
+/// Writes down each change of the record in `folder`, with how long before the change was seen the
+/// record was written: what the disk took to hold it.
+fn watch_record(tap: Tap, folder: PathBuf) {
+    std::thread::spawn(move || {
+        let path = folder.join("record");
+        let mut held = String::new();
+        while folder.exists() {
+            let now = std::fs::read_to_string(&path).unwrap_or_default();
+            if now != held {
+                let written = std::fs::metadata(&path).and_then(|m| m.modified());
+                let took = written.ok().and_then(|at| at.elapsed().ok());
+                let alone = now.contains("\nalone 1\n");
+                note(&tap, || {
+                    let name = folder.file_name().unwrap_or_default();
+                    format!("record of {name:?}: alone {alone}, written {took:?} before")
+                });
+                held = now;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
+}
+
 /// A link: what connects through it is carried, each piece after the delay, until the link is cut. With a
 /// rate in the third place, in bytes a second, it takes no more than that from each side. With the fourth set
 /// it drops the word that a run has ended.
@@ -67,6 +122,7 @@ struct Link(
     Arc<AtomicU64>,
     Arc<AtomicU64>,
     Arc<AtomicBool>,
+    Tap,
 );
 
 impl Link {
@@ -77,19 +133,24 @@ impl Link {
     fn relay(&self, from: &Path, to: PathBuf) {
         let listener = UnixListener::bind(from).unwrap();
         let link = self.clone();
+        let name = from.file_name().map(|n| n.to_string_lossy().into_owned());
+        let name = name.unwrap_or_default();
         std::thread::spawn(move || {
             for near in listener.incoming().map_while(Result::ok) {
                 let cut = link.0.load(Ordering::SeqCst);
                 let Some(far) = (!cut).then(|| UnixStream::connect(&to).ok()).flatten() else {
                     continue;
                 };
-                link.copy(near.try_clone().unwrap(), far.try_clone().unwrap());
-                link.copy(far, near);
+                note(&link.4, || format!("{name}: connected"));
+                let asks = near.try_clone().unwrap();
+                link.copy(asks, far.try_clone().unwrap(), format!("{name} out"));
+                link.copy(far, near, format!("{name} back"));
             }
         });
     }
 
-    fn copy(&self, mut from: UnixStream, mut to: UnixStream) {
+    fn copy(&self, mut from: UnixStream, mut to: UnixStream, way: String) {
+        let tap = Arc::clone(&self.4);
         let (cut, late, rate) = (
             Arc::clone(&self.0),
             Arc::clone(&self.1),
@@ -122,6 +183,7 @@ impl Link {
                     // A word is written in one piece.
                     Ok(_) if dropped.load(Ordering::SeqCst) && bytes.starts_with(b"OAWE") => {}
                     Ok(read) => {
+                        note(&tap, || format!("{way}: {}", words(&bytes[..read])));
                         let due =
                             Instant::now() + Duration::from_millis(late.load(Ordering::SeqCst));
                         if on_the_way.send((due, bytes[..read].to_vec())).is_err() {
@@ -136,6 +198,7 @@ impl Link {
                     _ => break,
                 }
             }
+            note(&tap, || format!("{way}: closed"));
             let _ = from.shutdown(Shutdown::Both);
         });
     }
@@ -288,6 +351,31 @@ impl Site {
         std::fs::create_dir(self.dir.join(folder)).unwrap();
         let log = self.path(&format!("{folder}/log.oalog"));
         self.start(&["--serve", &log, "--resume", &self.path("live.oalog")], 1)
+    }
+
+    /// From here on what the link to the witness, the link of the logs and the two records do is
+    /// written down.
+    fn write_down(&self) {
+        for link in [&self.one].into_iter().chain(self.log.as_ref()) {
+            *link.4.lock().unwrap() = Some(Vec::new());
+        }
+        for folder in ["1", "w"] {
+            watch_record(Arc::clone(&self.one.4), self.dir.join(folder));
+        }
+    }
+
+    /// Says what was written down, in order, in milliseconds after `from`.
+    fn tell(&self, from: Instant) {
+        let links = [&self.one].into_iter().chain(self.log.as_ref());
+        let mut seen: Seen = links
+            .flat_map(|link| link.4.lock().unwrap().take().unwrap_or_default())
+            .collect();
+        seen.sort_by_key(|(at, _)| *at);
+        for (at, what) in seen {
+            let after = i128::try_from(at.saturating_duration_since(from).as_millis()).unwrap();
+            let before = i128::try_from(from.saturating_duration_since(at).as_millis()).unwrap();
+            say(format!("late\t{} ms\t{what}", after - before));
+        }
     }
 
     /// The record on the disk of `of` says `line`.
@@ -821,6 +909,8 @@ fn seat_two_folders_with_the_link_of_the_logs_cut_the_same_engine_goes_on_alone(
     with_displays(&mut site);
     let (mut one, mut two, _) = site.pair();
     let log = site.log.clone().unwrap();
+    site.write_down();
+    std::thread::sleep(Duration::from_millis(1_500));
     let cut = Instant::now();
     log.cut(true);
     until("ALONE", || site.says("1", "alone 1"));
@@ -829,6 +919,9 @@ fn seat_two_folders_with_the_link_of_the_logs_cut_the_same_engine_goes_on_alone(
         "two folders: ALONE {} ms after the link was cut",
         took.as_millis()
     ));
+    if took >= Duration::from_millis(1_500) {
+        site.tell(cut);
+    }
     assert!(took < Duration::from_millis(1_500), "{took:?}");
     let mut display = connect(&site.dir.join("1.sock"));
     let taken = enter(&mut display, 1, "SIGNIN 1 C000", (0, [0; 8]));
