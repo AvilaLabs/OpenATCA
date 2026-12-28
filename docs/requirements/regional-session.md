@@ -3497,7 +3497,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     number 10 (OA-REG-085, OA-FLT-090): when a report without a callsign left a held one standing, or a proposed plan that
     states an aircraft's address was passed over for its code or stood beside the active plan drawn on it, or a level
   bust waited on a late feed (OA-FLT-091), or a flight had its full block at a center other than
-    `ZAU` (OA-DSP-116). Each
+    `ZAU` (OA-DSP-116). For the tracks of number 12
+    (OA-TRK-453, OA-TRK-454): when the session took a ground report or the filter dropped a velocity; a ground report of an
+    aircraft that had no confirmed track gets the line needlessly. Each
     change has a line of its own. A log
     that names no rules is of an earlier number than 3.
   - **A resumed session.** Its new log is judged as it is written, under the present rules, and names them.
@@ -3526,6 +3528,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     `a_replay_says_the_report_rule_changed_only_for_a_long_report_in_a_log_of_earlier_rules` (`operator_crowded_tests.rs`),
     `a_replay_says_the_sua_line_is_new_only_for_a_log_of_earlier_rules_with_such_an_alert` (`operator_probe_rule_tests.rs`),
     `a_replay_says_the_lists_changed_only_for_a_log_of_earlier_rules_with_a_position` (`operator_crowded_tests.rs`),
+    `a_replay_says_the_track_rule_changed_only_for_an_earlier_log_with_a_ground_report` (`ground_records_tests.rs`),
     `a_replay_says_the_gap_rule_changed_only_for_a_log_of_earlier_rules_with_a_long_gap` and
     `a_record_of_other_rules_than_a_build_has_had_is_refused` (`session_rules.rs`),
     `a_replay_says_the_strip_changed_only_for_a_log_of_earlier_rules_with_a_full_table`

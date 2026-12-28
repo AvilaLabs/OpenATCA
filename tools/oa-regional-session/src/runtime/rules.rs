@@ -26,6 +26,11 @@ pub(crate) fn regional_set_rules(runtime: &mut RegionalRuntime, number: u16) {
     }
 }
 
+/// Whether the rules before 12 can have made other tracks of this session.
+pub(crate) fn regional_tracks_differ_before_12(runtime: &RegionalRuntime) -> bool {
+    surveillance::ground_records::tracks_differ_before_12(&runtime.surveillance)
+}
+
 /// What a replay assumes until its log says otherwise: a log that names no rule ran under the old
 /// one for its entry records, and with no limit on a quiet plan.
 pub(crate) fn regional_assume_old_rules(runtime: &mut RegionalRuntime) {

@@ -84,7 +84,7 @@ pub use package_approval::{regional_find_package_approval, regional_issued_manif
 pub(crate) use presentation::{state as presentation_state, ScopeIn, StandalonePresentation};
 pub(crate) use rules::{
     regional_assume_old_rules, regional_centre_text, regional_rules, regional_set_rules,
-    regional_take_centre,
+    regional_take_centre, regional_tracks_differ_before_12,
 };
 use silent_plans::{drop_quiet_plan, refuse_joins_over_tags};
 use state_part::{KnownFlight, OwnershipFlight, StaleOffer};

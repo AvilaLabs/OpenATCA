@@ -272,6 +272,12 @@ pub(super) fn update_position_causality(s: &mut Surveillance, address: u32, orde
     }
 }
 
+/// Whether a ground report was taken or a velocity dropped, after either of which the rules before 12
+/// can have made other tracks (OA-REG-136).
+pub(crate) fn tracks_differ_before_12(s: &Surveillance) -> bool {
+    s.ground_transitions_applied > 0 || oa_track::tracker_stats(s.trk()).velocity_gated > 0
+}
+
 pub(super) fn apply_ground_event(s: &mut Surveillance, event: &NormalizedEvent) {
     let address = event.identity.aircraft_address;
     if !is_live(s, address) {

@@ -44,3 +44,52 @@ fn a_track_whose_record_was_dropped_takes_a_ground_report_later_than_its_last_re
         assert_eq!(s.ground_transitions_unmatched, 0);
     }
 }
+
+// A log of rules 11 that holds a ground report is replayed under rules 12 and says so; one of rules
+// 12, and one with no ground report, say nothing.
+// REQ: OA-REG-136, OA-TRK-454
+#[test]
+fn a_replay_says_the_track_rule_changed_only_for_an_earlier_log_with_a_ground_report() {
+    use crate::input_log::LogInput;
+    use crate::scale_load::LoadVariant;
+    use crate::scale_run::{centre_for, new_runtime, profile_for};
+    use crate::session_rules::{HOLD_ENDS_CHANGED, PRESENT};
+    let new = || new_runtime(centre_for(LoadVariant::Conus), profile_for(false), false).unwrap();
+    for (number, grounded, said) in [(11, true, true), (11, false, false), (PRESENT, true, false)] {
+        let name = format!("oa-hold-rule-{}-{number}-{grounded}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("run.oalog");
+        let mut runtime = new();
+        let model = crate::runtime::regional_adaptation_sha256(&runtime);
+        let mut log = crate::input_log_file::FileLog::create(&path, model).unwrap();
+        log.apply_strict(&mut runtime, &LogInput::SessionRules { number })
+            .unwrap();
+        for second in 1..=3 {
+            let receipt_ns = second * SECOND_NS;
+            let mut events = vec![position(receipt_ns, receipt_ns, A, second as u64)];
+            if grounded && second == 3 {
+                events = vec![ground(receipt_ns, receipt_ns, A, 3)];
+            }
+            let batch = crate::ReceiptBatch {
+                receipt_ns,
+                source_clock_regressions: 0,
+                events,
+                route_text: Default::default(),
+            };
+            let stamp = crate::entry_audit::Stamp::default();
+            log.apply_strict(&mut runtime, &LogInput::Step { batch, stamp })
+                .unwrap();
+        }
+        assert_eq!(log.finish().stop, None);
+        let msaw = crate::cli::MsawSource::Disabled;
+        let text = crate::cli::replay_runtime_log(new(), &path, &msaw, None).unwrap();
+        assert_eq!(
+            text.contains(HOLD_ENDS_CHANGED),
+            said,
+            "{number} {grounded}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -101,6 +101,8 @@ pub const M_CORROBORATED: u8 = 16;
 /// Anonymous and keyed as any radar plot is; the bit says only how the plot was detected and is
 /// not hashed into any row (OA-TRK-469).
 pub const M_PRIMARY_ONLY: u8 = 32;
+/// Set by the tracker on a report it keeps whose velocity its filter did not use.
+pub const M_VEL_UNUSED: u8 = 64;
 
 /// One sensor measurement: the interface radar plugs into later. `toa_ns` is the time of
 /// applicability (Unix ns), never the arrival time.

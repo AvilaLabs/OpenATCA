@@ -66,13 +66,13 @@ use crate::filter::{
     filter_altitude_forecast, filter_apply, filter_association_output_checked,
     filter_begin_altitude, filter_hold, filter_init, filter_miss_m, filter_out_of_reach,
     filter_output, filter_output_checked, filter_plausible_after_last, filter_replay,
-    filter_restart, filter_row_distance_m, take_vertical, Applied, Filter, StoredFilter,
+    filter_restart, filter_row_distance_m, is_held, take_vertical, Applied, Filter, StoredFilter,
 };
 use crate::flood::{FloodState, POOL_DIVISOR, POOL_FLOOR, RESERVE, RESERVE_FROM, TOY_TABLE};
 use crate::hfilter::{h_combine, HFilter};
 use crate::params::{
     CHI2_2_95, FAIL_CLOSED_R95_M, NS_PER_S, PLAUSIBLE_SLACK_M, RESYNC_AFTER, RING_DEPTH,
-    SHADOW_RADIUS_M, VELOCITY_KNOWN_REPORTS, VELOCITY_KNOWN_SPAN_NS,
+    SHADOW_RADIUS_M,
 };
 use crate::time_gate::{
     gate_decide, gate_new, gate_note_applied, gate_run_restarted, GateCfg, GateState, Verdict,
@@ -91,7 +91,9 @@ use crate::types::{
 use crate::vfilter::{VFilter, VModel};
 
 pub(crate) mod state;
+mod velocity;
 pub use state::{tracker_checkpoint, tracker_decode, tracker_encode};
+use velocity::{as_kept, velocity_known};
 
 const FREE: u8 = 0;
 const TENTATIVE: u8 = 1;
@@ -1355,37 +1357,12 @@ fn emit_kind(
     output_push_meas(out, &row, meas_ns);
 }
 
-/// Whether the track's speed and heading are published as known (OA-TRK-453): one of its reports
-/// since it began, or began again, or last came back after a gap longer than the coast rule,
-/// carried a velocity, or there are [`VELOCITY_KNOWN_REPORTS`] of those reports and they span
-/// [`VELOCITY_KNOWN_SPAN_NS`] (as far back as the ring holds). Read from the ring of the newest reports, which a restart empties;
-/// the filter's own velocity is not touched by it.
-fn velocity_known(t: &Tracker, slot: usize) -> bool {
-    let n = ring_len(t, slot);
-    let at = |k: usize| col(&t.ring_m, ring_ix(t, slot, k), blank_measurement());
-    let own = col(&t.expected_ns, slot, 0);
-    let limit = t.cfg.coast_after_intervals.saturating_mul(if own > 0 {
-        own
-    } else {
-        t.cfg.expected_interval_ns
-    });
-    // The reports of the run since the last gap past the coast rule.
-    let from = (1..n)
-        .rev()
-        .find(|&k| at(k).toa_ns.saturating_sub(at(k - 1).toa_ns) > limit)
-        .unwrap_or(0);
-    if (from..n).any(|k| at(k).flags & M_HAS_VEL != 0) {
-        return true;
-    }
-    n - from >= VELOCITY_KNOWN_REPORTS
-        && at(n - 1).toa_ns.saturating_sub(at(from).toa_ns) >= VELOCITY_KNOWN_SPAN_NS
-}
-
 /// Holds the track of `key` on the ground at `at_ns` (OA-TRK-454): its filter is predicted to that
 /// time and left still, so its rows no longer carry on at the speed it landed at, and a track
 /// whose address keeps reporting on the ground stays where it was. Nothing else changes: the
 /// track's updates, ring and drop are as they were, so it ends by the drop rule when the reports
-/// stop. Returns whether there is such a confirmed track and its filter could be held.
+/// stop. An unconfirmed move whose window is over ends with it, so its old path no longer widens the
+/// row; inside the window the move stays, and a later report can still roll it back. Returns whether there is such a confirmed track and its filter could be held.
 pub fn tracker_hold_on_ground(t: &mut Tracker, key: u32, at_ns: i64) -> bool {
     let Some(slot) = lookup(t, key) else {
         return false;
@@ -1398,6 +1375,10 @@ pub fn tracker_hold_on_ground(t: &mut Tracker, key: u32, at_ns: i64) -> bool {
         return false;
     }
     store(&mut t.cur, slot, &f);
+    let window = confirm_window_ns(&t.cfg, col(&t.expected_ns, slot, 0));
+    if at_ns.saturating_sub(col(&t.mv_start_ns, slot, 0)) > window {
+        end_move(t, slot, MoveEnd::Undecided);
+    }
     true
 }
 
@@ -2095,6 +2076,8 @@ enum Step {
 /// `applied`, which the callers count as their path requires. The measurement is at or after the
 /// track's newest update.
 fn decide(t: &mut Tracker, slot: usize, m: &Measurement) -> Step {
+    // A replayed report is judged afresh: its mark from before is taken off.
+    let m = &as_kept(m, true);
     if col(&t.state, slot, FREE) == TENTATIVE {
         let elapsed = m.toa_ns - col(&t.first_ns, slot, 0);
         if elapsed > init_window_ns(t) {
@@ -2143,7 +2126,7 @@ fn decide(t: &mut Tracker, slot: usize, m: &Measurement) -> Step {
         };
         &local
     };
-    let before = f;
+    let (before, gated) = (f, t.stats.velocity_gated);
     let mut verdict = filter_apply(&mut f, m, &mut t.stats, cfg);
     let moved = verdict == Applied::Large;
     if moved {
@@ -2179,7 +2162,12 @@ fn decide(t: &mut Tracker, slot: usize, m: &Measurement) -> Step {
         Applied::Yes => {
             store(&mut t.cur, slot, &f);
             note_category(t, slot, m);
-            if !ring_push(t, slot, m) {
+            // The reports from before a hold say nothing of the speed after it, and the ring's
+            // replay knows no hold: the ring starts again at any later report applied to a held track.
+            if m.toa_ns > before.t_ns && is_held(&before) {
+                ring_clear(t, slot);
+            }
+            if !ring_push(t, slot, &as_kept(m, t.stats.velocity_gated == gated)) {
                 return Step::NumericalRefused;
             }
             set_last(t, slot, m.toa_ns);
@@ -2873,14 +2861,18 @@ fn update_late_marked(t: &mut Tracker, slot: usize, m: &Measurement, out: &mut T
             // The history changed: the rollback point is derived again, as the track was
             // before the report that made the move, from the ring now.
             let first = (col(&t.mv_first_ns, slot, 0), col(&t.mv_first_sens, slot, 0));
+            // A ring with nothing before that report (restarted at the end of a hold, or full)
+            // holds only later history: the snapshot held is still right.
+            let oldest = col(&t.ring_m, ring_ix(t, slot, 0), blank_measurement()).toa_ns;
             match snap_before_entry(t, slot, first) {
                 Some(s) => {
                     if let Some(e) = t.snaps.get_mut(ix) {
                         *e = s;
                     }
                 }
+                None if oldest >= first.0 => {}
                 None => {
-                    // The report has left the ring (or nothing before it is held).
+                    // The report was refused in time order.
                     release_snap(t, slot);
                     // No old path left to vote for.
                     put(&mut t.mv_old_vote_ns, slot, NO_VOTE_NS);

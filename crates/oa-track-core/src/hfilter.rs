@@ -765,6 +765,19 @@ pub(crate) fn h_hold(h: &HFilter, vel_std: f64) -> HFilter {
     }
 }
 
+/// `h` with its position kept and everything else as a new track that has no velocity, its velocity
+/// spread `vel_std` m/s an axis.
+pub(crate) fn h_release(h: &HFilter, mode: u8, vel_std: f64) -> HFilter {
+    let ([e, n], [ee, en, nn]) = h_pos_moments(h);
+    let v = vel_std * vel_std;
+    let mut out = h_init(&[ee, en, nn], Some(([0.0, 0.0], [v, 0.0, v])), mode);
+    for m in &mut out.m {
+        m.x[0] = e;
+        m.x[1] = n;
+    }
+    out
+}
+
 /// The predicted position and its covariance `[ee, en, nn]` of the combined estimate.
 pub(crate) fn h_pos_moments(h: &HFilter) -> ([f64; 2], [f64; 3]) {
     let (x, p) = h_combine(h);

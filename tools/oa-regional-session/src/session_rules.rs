@@ -21,6 +21,7 @@
 //! | 9 | the strip says that the flight table is full and how many flights it did not take, which it did not (OA-REG-146) |
 //! | 10 | a report without a callsign leaves the one held, where it dropped it (OA-REG-085); a proposed plan that states a track's address and is not named neither clouds the plan flying at it nor keeps the plan with the track's code off, where it did both (OA-FLT-090); a level bust on a late altitude waits for the feed (OA-FLT-091); and a flight under way has its full block at every center, where only the center `ZAU` gave one (OA-DSP-116); and a session's center is its adaptation's, where it was `ZAU1` (OA-REG-136), which a replay of an earlier log keeps |
 //! | 11 | a plan under way quiet for 20 minutes gives way at its address to one heard since, and in a full table one quiet for two hours that nothing holds gives its place to a new plan (OA-FLT-092), which a replay of an earlier log does not do |
+//! | 12 | a hold ends with the first airborne report, which its zero speed could refuse, and ends an unconfirmed move only past the move's window; and a velocity the filter's gate dropped makes no speed known (OA-TRK-453, OA-TRK-454) |
 //!
 //! The coast rule was in the program before its number: a log that names 4 to 6 can be of a run that had
 //! it, and its replay then says a change that is none.
@@ -36,7 +37,7 @@ use oa_ca::probe_minima::ProbeMinima;
 pub(crate) const KIND: u8 = 57;
 
 /// The rules of this build.
-pub const PRESENT: u16 = QUIET_PLANS;
+pub const PRESENT: u16 = HOLD_ENDS;
 
 /// The first rules with the minima of the place ahead and the coast rule of an area inhibit.
 pub(crate) const MEETING: u16 = 7;
@@ -63,6 +64,10 @@ pub(crate) const NAMES_HELD: u16 = NOT_TAKEN_TOLD + 1;
 /// The first rules under which a plan quiet far longer than any in use gives way (OA-FLT-092). A
 /// log of earlier rules is replayed without the limit, so no notice says that it differs.
 pub(crate) const QUIET_PLANS: u16 = NAMES_HELD + 1;
+
+/// The first rules under which a track takes up its place and speed again after a ground hold
+/// (OA-TRK-454).
+pub(crate) const HOLD_ENDS: u16 = QUIET_PLANS + 1;
 
 /// The center a runtime is built with: that of a session on the synthetic model, and of any session
 /// under rules before 10.
@@ -164,7 +169,7 @@ pub(crate) fn set_session_separation(
 
 /// What a replay says first when its log was run under earlier rules that can have judged this
 /// session otherwise, one text for each change; none when they are the present ones or cannot have.
-pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>; 11] {
+pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>; 12] {
     let rules = crate::runtime::regional_rules(runtime);
     let gap = (rules.named < 3 && rules.long_gap).then_some(GAP_RULE_CHANGED);
     let long = runtime.display_report_counts().long > 0;
@@ -178,9 +183,11 @@ pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>;
     let full = (rules.named < NOT_TAKEN_TOLD && full).then_some(NOT_TAKEN_ADDED);
     let named = rules.rules_10_differ || crate::runtime::regional_join_differs_before_10(runtime);
     let name = (rules.named < NAMES_HELD && named).then_some(NAMES_HELD_CHANGED);
+    let tracks = crate::runtime::regional_tracks_differ_before_12(runtime);
+    let tracks = (rules.named < HOLD_ENDS && tracks).then_some(HOLD_ENDS_CHANGED);
     let Some(config) = crate::runtime::regional_ca_config_in_use(runtime) else {
         return [
-            None, None, gap, report, sua, own, None, None, hold, full, name,
+            None, None, gap, report, sua, own, None, None, hold, full, name, tracks,
         ];
     };
     let (horizontal, vertical) = oa_ca::minima_differ(config);
@@ -198,6 +205,7 @@ pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>;
         hold,
         full,
         name,
+        tracks,
     ]
 }
 
@@ -264,6 +272,12 @@ address clouded the plan flying beside it and kept the plan with the track's cod
 not wait for a late feed, and only the center ZAU gave a flight a full block. The replay holds the callsign \
 (OA-REG-085), lets a proposed plan that is not named do neither (OA-FLT-090), waits (OA-FLT-091) and gives \
 the full block at every center (OA-DSP-116). Its blocks, flight data and alerts may differ from the run's.";
+
+pub(crate) const HOLD_ENDS_CHANGED: &str = "TRACK RULE CHANGED: the log is of rules before 12, and its \
+session had a ground report or a velocity the filter dropped. The replay takes up a track's place and \
+reported speed with the first report after a ground hold, ends an unconfirmed move at a hold only past \
+the move's window, and calls no speed known from a dropped velocity (OA-TRK-453, OA-TRK-454). Its \
+tracks and alerts may differ from the run's.";
 
 #[cfg(test)]
 mod tests {

@@ -587,7 +587,8 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
       widening fails gets the fail-closed covariance.
     - Integration tests cover `update_in_order_held`, tick rows, forecasts, late-replay rows and
       the widened radius.
-- **OA-TRK-348** The track's next applied report decides an unconfirmed move.
+- **OA-TRK-348** The track's next applied report decides an unconfirmed move. A ground hold ends one whose
+  window is over (OA-TRK-454), counted as undecided.
   - **Which reports decide.** Only a report that is applied, in a step that commits.
     - A report the gate or the update refuses decides nothing; `moves_decision_rejected` counts
       it.
@@ -633,7 +634,9 @@ radar biases, split geometry and earth-radius factor have no sourced value and a
   - **Kept:** the fusion columns (`disagree_until_ns`, `expected_ns`), the tracker's counters and
     its newest-update bound.
   - **Late re-filter during a move.** The rollback point is derived again from the ring: the track
-    as it was before the move's report. If that report is no longer in the ring, the snapshot is
+    as it was before the move's report. Where the ring holds nothing from before that report (it
+    began again at the end of a hold, OA-TRK-454, or the report is its oldest or has left it), the
+    snapshot already held stays. If the report was refused in time order, the snapshot is
     released and `moves_rollback_lost_late` counts it. The mark stays, but the move can no longer
     be rolled back.
   - **Endings.** A replay that demotes, resynchronises or restarts the track ends the move

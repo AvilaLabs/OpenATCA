@@ -1770,7 +1770,9 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
   standard deviation of 7 kt for a 110 kt aircraft, and the row now says that speed is not measured). Before then its rows carry `O_VELOCITY_UNKNOWN`, and every
   consumer that records or shows a speed shows it as not provided: the presentation frame's track record carries
   `NOT_PROVIDED_I32` (`i32::MIN`) for both velocity components, and the recorded tracks file of a replay writes
-  `i32::MIN`; the grader of OA-REG-097 compares no speed or track angle for such a row. The filter's own velocity, its
+  `i32::MIN`; the grader of OA-REG-097 compares no speed or track angle for such a row. Only a velocity the filter used
+  counts: one its velocity gate dropped makes nothing known. A track held on the ground (OA-TRK-454) has no velocity of
+  any report, so its rows carry the flag too. The filter's own velocity, its
   covariance and the output digest are untouched (the flag is above the low byte), so conflict alert and every
   other net still read the filter's state.
   - **Ours (four reports, ten seconds).** Chosen on the recorded 24 November hour: of 1,708,829 tick rows with the
@@ -1779,7 +1781,7 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
     and twenty seconds 28 %). With the reacquire rule the same hour holds back 8,124 rows (0.48 %), 418 of them 60 kt or more wrong
     (5 %), and the rows 60 kt or more wrong that remain published fall from 336 to 135. A report with a velocity sets it at once: an unknown start is only for position-only
     feeds, where the first reports leave the speed at the filter's prior.
-  - **Tests.** `oa-track` `velocity_publication.rs` (a birth, a gap with a large miss, a gap with a velocity report); `oa-fresh-day` `grade.rs`.
+  - **Tests.** `oa-track` `velocity_publication.rs` (a birth, a gap with a large miss, a gap with a velocity report) and `hold_velocity.rs` (a dropped velocity); `oa-fresh-day` `grade.rs`.
 - **OA-TRK-454** A confirmed track whose address reports on the ground is held where the report finds it:
   `tracker_hold_on_ground` predicts its filter to the report's time and leaves it still (velocity zero to one m/s, no
   turn), so its rows do not go on at the speed it had in the air. It changes nothing else of the track (its updates,
@@ -1792,7 +1794,45 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
     (`fusion_advance_with_ground`): after the reports and plots of the frame are applied and before the rows are made, so
     a plot, or a late report that has the track filtered again, corrects its place and does not set it going. A
     position later than the ground report ends the hold.
-  - **Tests.** `oa-track` `ground_hold.rs`; `oa-regional-session` `surveillance.rs`
+  - **The report that ends a hold.** The first report after the ground report that is not a radar plot is set against a
+    fresh velocity: with `dt` the time since the last ground report, the position is spread, an axis and one standard
+    deviation, by max(25 m/s x dt, min(150 m/s x dt, 400 m)), 150 m/s being a new track's velocity spread, and the
+    velocity is a new track's at the report's own time, so the report's velocity is taken as it is. One case differs: a
+    reported velocity so far from the held zero that the filter asks for more process noise for it (over about 450 m/s
+    within 3 s) is set against the held state, and is then refused or dropped. The ring of past reports starts again at
+    any later report applied to a held track, a radar plot among them, so the speed is known only from reports used
+    since. The hold's zero is the tracker's choice and refuses nothing. Limits: under 2.7 s the spread is 150 m/s x dt
+    and not 400 m, so an aircraft that rolled far while its ground reports went on has its first report or two refused,
+    its speed still not provided; so does one that went farther than the spread allows after they stopped. A real
+    lift-off reported 926 m or more from the held place is taken as a move and marked unconfirmed for one report
+    (OA-TRK-347). A radar plot applied between the last ground report and the first airborne one ends the held state
+    without the fresh velocity, so the next report's velocity is judged against the little the plot says (its speed not
+    provided until a velocity is used, or four plots span ten seconds); with the radar fusion the next frame's advance
+    holds the track again while the ground report stands. For that one report the position gate is wider than for a
+    track in flight.
+    - **Ground and airborne reports in turn.** Each airborne report after a ground report ends a hold, so an aircraft
+      that alternates gets the wide gate and no smoothing at each airborne report, for as long as it goes on: the track
+      takes the report's place and velocity as they are, a place some hundreds of metres wrong included, and its speed
+      is shown after an airborne report and not provided after a ground one.
+    - **Why the spread.** A ground report carries no position, so the held position is as old as the hold's beginning
+      while `dt` counts from its latest ground report: the 400 m stand for the roll made meanwhile when `dt` is 2.7 s or
+      more, and 25 m/s x dt for the time after once that is the larger. On 227 recorded hold ends (17 December 2026, two
+      centers) the gate takes what a new track's spread took under 3 s and what 25 m/s took from there. A forged
+      airborne report after a forged ground report moves a 100 m/s track by up to 0.7, 1.5, 2.0, 2.2 and 5.5 km at 1,
+      2, 5, 10 and 20 s, against none, 0.1, 0.4, 1.6 and 6.1 km with no ground report. What bounds the harm: a move over
+      926 m is marked unconfirmed (OA-TRK-347), and a forged ground report alone already leaves the held track behind by
+      the aircraft's whole flight.
+    A tracker set to one straight filter (a
+    comparison setting) cannot tell a held track from one that has not moved, and has neither rule.
+  - **A move left open.** A hold ends the track's unconfirmed move (OA-TRK-348) only once the move's window is over at
+    the hold's time, when the next report would have left it undecided too: a held track takes no report, and the old
+    path, going on at its old speed, would widen the row without limit. The move counts as undecided. Inside the window
+    the move, its mark and its rollback stay, so one wrong ground report does not take away the way back from a forged
+    position. A genuine report near enough to the held place to pass the wider gate puts the track back on the old path
+    by itself, and the report after it then decides the move. The mark that follows a move's resynchronisation keeps its own time. If the ground reports stop inside the
+    window and nothing follows, the move stays marked and its radius grows with the old path until the track is dropped,
+    as it does with no ground report.
+  - **Tests.** `oa-track` `hold_velocity.rs`, `ground_hold.rs`; `oa-regional-session` `surveillance.rs`
     (`a_ground_report_holds_the_airborne_track_of_its_address_still`) and `ground_tests.rs`.
 - **OA-TRK-455** A controller's track entry, or an auto-acquisition area file, never stops an aircraft's reports from
   being tracked, drawn or read by the nets that cover aircraft with no flight (row w4-34;

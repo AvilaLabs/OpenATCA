@@ -30,9 +30,9 @@ use oa_geo::aeqd::{
 
 use crate::confirm::move_is_large;
 use crate::hfilter::{
-    dwell_decay, h_change_frame, h_combine, h_gate_d2, h_hold, h_init, h_pos_moments, h_pos_nis,
-    h_predict, h_predict_pos_moments, h_predict_with, h_reach_m, h_update, h_vel_gate_d2, HFilter,
-    HModel, VelMeas,
+    dwell_decay, h_change_frame, h_combine, h_gate_d2, h_init, h_pos_moments, h_pos_nis, h_predict,
+    h_predict_pos_moments, h_predict_with, h_reach_m, h_update, h_vel_gate_d2, HFilter, HModel,
+    VelMeas,
 };
 use crate::linalg::{sym_pack, sym_unpack, Sym5, V5};
 use crate::params::{
@@ -45,7 +45,9 @@ use crate::types::{
 };
 use crate::vfilter::{v_alt_innovation, v_combine, v_init, v_predict, v_update, VFilter};
 
+mod hold;
 pub(crate) mod state;
+pub(crate) use hold::{filter_hold, is_held};
 
 /// One track's filter state. Hot (A7): stored per track and per stored update.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -123,6 +125,13 @@ pub struct StoredFilter {
 const _: () = assert!(core::mem::size_of::<StoredFilter>() == 504);
 
 impl StoredFilter {
+    /// Whether the state is as a hold leaves it (OA-TRK-454): all the weight on the straight model
+    /// and no velocity at all. An update leaves weight on both models, and a new track starts with
+    /// weight on both.
+    pub(crate) fn is_held(&self) -> bool {
+        self.mu[1] == 0.0 && self.x.iter().all(|x| x[2] == 0.0 && x[3] == 0.0)
+    }
+
     pub(crate) fn new(f: &Filter) -> Self {
         let [a, b] = &f.h.m;
         Self {
@@ -795,7 +804,7 @@ fn apply(
     let t_before = f.t_ns;
     let frame = filter_frame(f);
     let u = dwell_decay(dt);
-    let Some(pred) = h_predict(&f.h, dt, u, f.h_mode) else {
+    let Some(pred) = hold::predicted(f, m, dt, u) else {
         stats.numerical_refused = stats.numerical_refused.saturating_add(1);
         return Applied::NumericalRefused;
     };
@@ -955,23 +964,6 @@ fn apply(
     f.rej_v = rej_v;
     f.has_alt = has_alt;
     Applied::Yes
-}
-
-/// Holds the filter on the ground at `at_ns`: the state predicted to that time, then still, with the
-/// velocity known to [`crate::params::GROUND_HOLD_VEL_STD`]. A time not after the filter's own
-/// holds it where it is. False, nothing changed, if the prediction fails.
-pub(crate) fn filter_hold(f: &mut Filter, at_ns: i64) -> bool {
-    let dt = i64::max(at_ns - f.t_ns, 0) as f64 / NS_PER_S as f64;
-    let u = dwell_decay(dt);
-    let Some(pred) = h_predict(&f.h, dt, u, f.h_mode) else {
-        return false;
-    };
-    f.h = h_hold(&pred, crate::params::GROUND_HOLD_VEL_STD);
-    if f.has_alt != 0 {
-        f.v = v_predict(&f.v, dt, u);
-    }
-    f.t_ns = i64::max(at_ns, f.t_ns);
-    true
 }
 
 /// The track's state at `t_ns >= f.t_ns` as an output row (without address, kind and coast

@@ -191,7 +191,9 @@ fn a_seed_gives_the_same_trace_hash_with_the_real_engine_on_every_run() {
 // those forms and their mark removed the old value comes back (checked).
 // Re-recorded (OA-REG-085): a track's callsign is held over reports without one, and a checkpoint's state holds the names
 // (was 0xfa42_da07_8811_e34d). Cut proof: with such a report dropping the name the old value comes back (checked).
-const PINNED_TRACE: u64 = 0x7fb6_7f55_937b_e889;
+// Re-recorded (OA-TRK-453, OA-TRK-454): tracks take up their place and speed otherwise after a ground hold, and the session's
+// rules number is in its state (was 0x7fb6_7f55_937b_e889). The same on x86-64 and arm64; `excerpt.checkpoints` moved with it.
+const PINNED_TRACE: u64 = 0xdc72_e2e3_d797_dd73;
 
 // REQ: OA-NOD-034
 #[test]

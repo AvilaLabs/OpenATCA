@@ -298,6 +298,14 @@ pub const VELOCITY_KNOWN_REPORTS: usize = 4;
 pub const VELOCITY_KNOWN_SPAN_NS: i64 = 10 * NS_PER_S;
 /// Velocity standard deviation of a track held on the ground, m/s (a held track is still).
 pub const GROUND_HOLD_VEL_STD: f64 = 1.0;
+/// The position of the report that ends a hold (OA-TRK-454) is spread, an axis and one standard
+/// deviation, by `max(HOLD_END_VEL_STD * dt, min(H_PRIOR_VEL_STD * dt, HOLD_END_ROLL_M))`, `dt` s
+/// after the last ground report: 400 m for the roll made while the position was held (from 2.7 s;
+/// under it the spread is 150 m/s x `dt`), 25 m/s for the time after. On 227 recorded hold ends this takes what 150 m/s took under 3 s and what 25 m/s
+/// took from there, and at 20 s a forged report moves a track 5.5 km and not 16.4.
+pub const HOLD_END_ROLL_M: f64 = 400.0;
+/// See [`HOLD_END_ROLL_M`].
+pub const HOLD_END_VEL_STD: f64 = 25.0;
 /// A track with no update for this long is dropped, ns. Set per airspace from the recorded gap
 /// distribution (en route, terminal).
 pub const DROP_AFTER_NS: i64 = 60 * NS_PER_S;

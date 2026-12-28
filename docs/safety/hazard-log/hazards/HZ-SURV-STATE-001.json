@@ -714,6 +714,51 @@
     },
     {
       "requirement_id": "OA-TRK-453",
+      "file": "crates/oa-track/tests/hold_velocity.rs",
+      "test_name": "a_velocity_the_filter_did_not_use_does_not_make_the_speed_known"
+    },
+    {
+      "requirement_id": "OA-TRK-453",
+      "file": "crates/oa-track/tests/hold_velocity.rs",
+      "test_name": "the_speed_from_before_a_hold_does_not_make_the_speed_after_it_known"
+    },
+    {
+      "requirement_id": "OA-TRK-454",
+      "file": "crates/oa-track/tests/hold_velocity.rs",
+      "test_name": "a_ground_report_inside_a_move_s_window_leaves_the_way_back"
+    },
+    {
+      "requirement_id": "OA-TRK-454",
+      "file": "crates/oa-track/tests/hold_velocity.rs",
+      "test_name": "a_ground_hold_past_a_move_s_window_ends_it_and_its_widening"
+    },
+    {
+      "requirement_id": "OA-TRK-454",
+      "file": "crates/oa-track/tests/hold_velocity.rs",
+      "test_name": "a_late_report_after_the_hold_ending_report_keeps_the_way_back"
+    },
+    {
+      "requirement_id": "OA-TRK-454",
+      "file": "crates/oa-track/tests/hold_velocity.rs",
+      "test_name": "ground_and_airborne_reports_in_turn_move_the_track_to_each_airborne_one"
+    },
+    {
+      "requirement_id": "OA-TRK-454",
+      "file": "crates/oa-track/tests/hold_velocity.rs",
+      "test_name": "the_report_that_ends_a_hold_covers_the_roll_and_then_25_m_s"
+    },
+    {
+      "requirement_id": "OA-TRK-454",
+      "file": "crates/oa-track/tests/hold_velocity.rs",
+      "test_name": "a_radar_plot_after_a_short_hold_does_not_publish_the_held_speed_as_known"
+    },
+    {
+      "requirement_id": "OA-TRK-454",
+      "file": "crates/oa-track/tests/hold_velocity.rs",
+      "test_name": "a_track_takes_up_its_reported_speed_with_the_first_report_after_ground_reports"
+    },
+    {
+      "requirement_id": "OA-TRK-453",
       "file": "crates/oa-track/tests/velocity_publication.rs",
       "test_name": "a_track_of_position_only_reports_has_no_speed_until_four_reports_span_ten_seconds"
     },

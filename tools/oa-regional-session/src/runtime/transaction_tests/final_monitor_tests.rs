@@ -1016,6 +1016,8 @@ fn excerpt_output_digest(frames: &[RegionalFrame]) -> String {
 // Re-recorded for session rules 10, a track holding its callsign: run 51974606022 passes with the old rules.
 // The output digest again: without radar a move not yet confirmed drops the held callsign (OA-REG-085).
 // With that drop taken out the value before it passes (run 52021806622).
+// Re-recorded for OA-TRK-453: a track held on the ground carries the unknown-speed flag, which the frames' debug text
+// holds; the 300th frame's hash is the same. With that rule taken out the old digest passes.
 // REQ: OA-REG-061
 #[test]
 fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_were_sized() {
@@ -1027,6 +1029,6 @@ fn the_real_excerpt_frames_and_receipts_are_those_recorded_before_the_tables_wer
     );
     assert_eq!(
         excerpt_output_digest(&frames),
-        "0f30e7bcca0d5da116f5d88e567468971e480ced959816ec825d493778789de3"
+        "6f60927da6c77c4f094614fdaec448d624aff0ed429b3be4ac9943e8928d04ca"
     );
 }
