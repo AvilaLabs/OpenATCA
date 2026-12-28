@@ -1085,6 +1085,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Entries.** One that took effect stands. One that waited for its record when the engine went is refused once, `the session restarted before the entry was recorded`,
     as after a restart (OA-REG-116). The standby writes the entry chain of the session again beside its own log, and takes over the records the old chain holds and the old log does not
     (`Own::old_chain`), so a record is on both chains or on neither.
+  - **The end of a served session** with no console takes into its log what it queued for the entry chain (OA-REG-116), so that a replay of the log gives the
+    chain. It waits 2 s at most. Limit: a record that the chain takes after those 2 s and before the close ends is not in the log, and nothing says so. Limit: with
+    a disk that takes no record for longer the close waits for its writer as any close does, 10 s, and marks the log stopped, so an ordered switch is not made.
   - **The answers.** The new engine answers for the old one, as a restart from the log does (OA-REG-109). While it follows it keeps what each request of the last 20 s of the
     log came to, and every frame of its first 10 s of engine time carries those results, under the numbers the displays gave their requests, behind its own new ones. What
     does not fit a frame goes in the next. One that still waited is sent as recording until its refusal, then as that. They are output only: no evidence line and no replay reads them.

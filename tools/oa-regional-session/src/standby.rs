@@ -215,6 +215,11 @@ pub struct Own<'a> {
     pub seat: Option<&'a dyn Seat>,
 }
 
+/// How long the end of a served session waits for its entries' records to be on the chain and in its
+/// log. The next engine of an ordered switch waits for this end: of the switch's 5 s the next cutoff
+/// takes 1.0, the writes that make the standby serve 0.8, and the first frame and the display 0.36.
+const END_ENTRY_WAIT: Duration = Duration::from_secs(2);
+
 /// Steps the session at each cutoff `next` gives, through its log, with the notices of its host and of
 /// its `cover` (none for a session without a standby by choice), and gives each result to `shown`.
 /// Returns the count of the cutoffs.
@@ -248,6 +253,10 @@ pub fn serve(
         log.frame_out(runtime);
         cutoffs += 1;
     }
+    // What the last inputs queued for the chain is taken into the log before it ends, or a replay of it
+    // gives a shorter chain. What was found waiting is settled first, where no cutoff has done it.
+    log.settle_due(runtime);
+    log.drain_entries_until(runtime, Instant::now() + END_ENTRY_WAIT);
     cutoffs
 }
 
