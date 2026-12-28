@@ -3,9 +3,11 @@
 import contextlib
 import gzip
 import io
+import os
 import struct
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -95,6 +97,30 @@ with open(here / "ran", "a") as ran:
 print("wrong aircraft, code and position check (plans): right 10, wrong 2, no address 0")
 if (here / f"{center}.fails").is_file():
     sys.exit(1)
+if (here / f"{center}.killed").is_file():
+    os.kill(os.getpid(), 9)
+if (here / f"{center}.hogs").is_file():
+    # Both sessions are up, memory is short, and the one left says it is free again once the
+    # other is gone.
+    (here / f"{center}.hogs").unlink()
+    (here / f"{center}.up").write_text(str(os.getpid()))
+    other = here / ("ZTL.up" if center == "ZJX" else "ZJX.up")
+    while not other.is_file() or not other.read_text():
+        time.sleep(0.02)
+    pid = other.read_text()
+    meminfo(1)
+    def gone():
+        try:
+            return Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1][0] == "Z"
+        except OSError:
+            return True
+    while not gone():
+        time.sleep(0.02)
+    meminfo(20)
+if (here / f"{center}.short").is_file():
+    meminfo(1)
+    time.sleep(1)
+    meminfo(20)
 if (here / f"{center}.sleeps").is_file():
     (here / "disk-is-full").write_text("")
     time.sleep(60)
@@ -116,11 +142,20 @@ print("piece 1 of 1: peak 12 MB so far", file=sys.stderr)
 """
 
 
+def meminfo(folder, gb):
+    """A made-up /proc/meminfo with `gb` GB available, about."""
+    (folder / "meminfo.new").write_text(f"MemTotal: 30000000 kB\nMemAvailable: {gb * 10**6} kB\n")
+    (folder / "meminfo.new").replace(folder / "meminfo")
+
+
 def made_up(folder):
     """The two made-up programs and a feed under `folder`, and the arguments of a run on them."""
-    head = f"#!{sys.executable}\nimport sys, time\nfrom pathlib import Path\n"
+    meminfo(folder, 20)
+    head = f"#!{sys.executable}\nimport os, sys, time\nfrom pathlib import Path\n"
     head += f"sys.path.insert(0, {str(Path(all_centres.__file__).parent)!r})\nimport all_centres\n"
     head += "here = Path(__file__).parent\nargs = dict(zip(sys.argv, sys.argv[1:]))\n"
+    head += "def meminfo(gb):\n    (here / f'meminfo.{os.getpid()}').write_text(f'MemAvailable: {gb * 10**6} kB\\n')\n"
+    head += "    (here / f'meminfo.{os.getpid()}').replace(here / 'meminfo')\n"
     for name, body in (("load", LOAD), ("compare", COMPARE)):
         (folder / name).write_text(head + body)
         (folder / name).chmod(0o755)
@@ -144,6 +179,10 @@ class RunTest(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.folder = Path(scratch.name)
         self.argv = made_up(self.folder)
+        for name, value in (("MEMINFO", self.folder / "meminfo"), ("WATCH_S", 0.02), ("EVICT_AFTER_S", 0.2)):
+            patched = mock.patch.object(all_centres, name, value)
+            patched.start()
+            self.addCleanup(patched.stop)
 
     def ran(self):
         said = self.folder / "ran"
@@ -203,6 +242,49 @@ class RunTest(unittest.TestCase):
         self.assertIn("\nZJX\tsession did not end (stopped: 0.0 GB free)\n", text)
         self.assertIn("\nZTL\tsession did not end (stopped: 0.0 GB free)\n", text)
         self.assertEqual(self.ran(), ["session ZJX b.oaf"])
+
+    # REQ: OA-MEAS-007
+    def test_nothing_is_started_while_memory_is_short_and_it_is_said_once(self):
+        meminfo(self.folder, 1)
+        freed = threading.Timer(0.3, meminfo, (self.folder, 20))
+        freed.start()
+        said = io.StringIO()
+        began = time.monotonic()
+        with contextlib.redirect_stdout(said):
+            self.assertEqual(all_centres.main(self.argv), 0)
+        freed.join()
+        self.assertGreaterEqual(time.monotonic() - began, 0.3)
+        self.assertEqual(said.getvalue().count("waiting for memory"), 1)
+
+    # REQ: OA-MEAS-007
+    def test_the_session_started_last_is_stopped_for_memory_and_run_again(self):
+        for center in ("ZJX", "ZTL"):
+            (self.folder / f"{center}.hogs").write_text("")
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            self.assertEqual(all_centres.main([*self.argv, "--at-once", "2"]), 0)
+        self.assertEqual(said.getvalue().count("session stopped:"), 1)
+        sessions = [line for line in self.ran() if line.startswith("session")]
+        self.assertEqual(len(sessions), 3, sessions)
+        text = (self.folder / "out" / "country.txt").read_text()
+        self.assertIn("\ncountry\t4\t6\t14\n", text)
+        self.assertRegex(text, r"\npeak memory, MB\ncenter\tsession\tcomparison\nZJX\t\d+\t\d+\nZTL\t\d+\t\d+\n$")
+
+    # REQ: OA-MEAS-007
+    def test_the_only_session_is_not_stopped_however_short_memory_is(self):
+        (self.folder / "ZJX.short").write_text("")
+        code, _ = run(self.argv)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self.ran()), 4)
+
+    # REQ: OA-MEAS-007
+    def test_a_session_killed_by_another_is_said_to_be_stopped_and_is_not_counted(self):
+        (self.folder / "ZTL.killed").write_text("")
+        code, text = run(self.argv)
+        self.assertEqual(code, 1)
+        self.assertIn("\nZTL\tsession was stopped (killed, as for memory; see its log)\n", text)
+        self.assertRegex(text, r"\nZTL\t\d+\tnot run\n$")
+        self.assertFalse((self.folder / "records" / "ZTL" / "whole").exists())
 
 
 if __name__ == "__main__":

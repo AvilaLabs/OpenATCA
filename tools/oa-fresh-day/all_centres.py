@@ -11,6 +11,10 @@ The three figures of the finish line are printed first, and after them what the 
 whole run stops at --max-written-gb written, or --min-free-gb free on the disk of --records.
 With --no-traffic the sessions are given one report of each second of the ADS-B cut, which steps
 them through the window; no figure of aircraft, time, memory or bytes of a center comes from that.
+Nothing is started under --min-free-gb-memory of MemAvailable. Under half of that for 30 s the
+session started last is stopped, never the only process, and run again from its beginning. Run it
+where its children get no swap:
+    systemd-run --user --scope -p MemorySwapMax=0 -p OOMPolicy=continue python3 all_centres.py ...
 Needs OPENATCA_DATA.
 """
 import argparse
@@ -277,8 +281,27 @@ def whole(a, center):
     return (a.records / center / "whole").is_file()
 
 
+MEMINFO = Path("/proc/meminfo")
+# How often the run looks at its disk and memory, and how long memory is short before it acts.
+WATCH_S = 2.0
+EVICT_AFTER_S = 30.0
+
+
 class Stopped(Exception):
     """The run reached what it may write, or what must stay free."""
+
+
+class Evicted(Exception):
+    """A session the run itself stopped to free memory: it is run again."""
+
+
+class Killed(Exception):
+    """A process something else killed, as the kernel does for memory."""
+
+
+def available_bytes():
+    """The machine's MemAvailable."""
+    return int(re.search(r"^MemAvailable:\s+(\d+) kB$", MEMINFO.read_text(), re.M)[1]) * 1024
 
 
 def written_by(pid):
@@ -298,14 +321,18 @@ class Machine:
     """The processes of the run, what each one used, and the stop. What earlier starts wrote is
     in `--records/written` and counts."""
 
-    def __init__(self, records, max_written, min_free, every_s=2.0):
+    def __init__(self, records, max_written, min_free, min_memory=0):
         self.records, self.max_written, self.min_free = records, max_written, min_free
+        self.min_memory, self.short_since, self.waiting = min_memory, None, False
+        # What runs, in the order it was started; what of it is being stopped for memory; how many
+        # have ended; and the most memory each session and comparison held, MB.
+        self.live, self.evicted, self.over, self.peaks = {}, set(), 0, {}
         self.tally = records / "written"
         self.before = int(self.tally.read_text()) if self.tally.is_file() else 0
         self.own = written_by("self")
-        self.ended, self.live, self.why = 0, set(), None
+        self.ended, self.why = 0, None
         self.lock, self.finished = threading.Lock(), threading.Event()
-        self.watcher = threading.Thread(target=self._watch, args=(every_s,), daemon=True)
+        self.watcher = threading.Thread(target=self._watch, daemon=True)
 
     def __enter__(self):
         self._look()
@@ -334,30 +361,79 @@ class Machine:
             for pid in self.live if self.why else ():
                 os.kill(pid, signal.SIGKILL)
 
-    def _watch(self, every_s):
-        while not self.finished.wait(every_s):
+    def _look_at_memory(self):
+        """Stops the session started last once memory has been under half of what a start asks
+        for [`EVICT_AFTER_S`], unless nothing else runs."""
+        have = available_bytes() if self.min_memory else 0
+        if have >= self.min_memory / 2:
+            self.short_since = None
+            return
+        now = time.monotonic()
+        if self.short_since is None:
+            self.short_since = now
+        if now - self.short_since < EVICT_AFTER_S:
+            return
+        with self.lock:
+            running = [pid for pid in self.live if pid not in self.evicted]
+            sessions = [pid for pid in running if self.live[pid][0] == "session"]
+            if len(running) > 1 and sessions:
+                self.evicted.add(sessions[-1])
+                os.kill(sessions[-1], signal.SIGKILL)
+                self.short_since = None
+                said = f"{have / 1e9:.1f} GB of memory available; it is run again later"
+                print(f"{self.live[sessions[-1]][1]} session stopped: {said}", flush=True)
+
+    def _watch(self):
+        while not self.finished.wait(WATCH_S):
             self._look()
+            self._look_at_memory()
+
+    def _wait_for_memory(self):
+        """Holds a start while less memory is available than it asks, and says so once."""
+        while self.min_memory and (have := available_bytes()) < self.min_memory:
+            self.check()
+            with self.lock:
+                first, self.waiting = not self.waiting, True
+            if first:
+                asked = f"{self.min_memory / 1e9:.1f} GB"
+                print(f"waiting for memory: {have / 1e9:.1f} GB available, {asked} asked", flush=True)
+            time.sleep(WATCH_S)
+        self.waiting = False
+
+    def wait_for_an_end(self):
+        """Waits until another process has ended, or none runs."""
+        over = self.over
+        while self.over == over and self.live:
+            self.check()
+            time.sleep(WATCH_S)
 
     def check(self):
         if self.why:
             raise Stopped(self.why)
 
-    def run(self, command, stdout, stderr):
+    def run(self, command, stdout, stderr, what):
         """Runs one process to its end and gives its CPU and wall seconds, peak resident MB and
-        MB written."""
+        MB written. `what` is the kind, session or comparison, and the center."""
+        self._wait_for_memory()
         began = time.monotonic()
         with self.lock:
             self.check()
             process = subprocess.Popen(command, stdout=stdout, stderr=stderr)
-            self.live.add(process.pid)
+            self.live[process.pid] = what
         # Not reaped until it is out of the set, so that no other process has its number there.
         os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
         with self.lock:
-            self.live.discard(process.pid)
+            del self.live[process.pid]
+            evicted = process.pid in self.evicted
+            self.evicted.discard(process.pid)
             _, status, used = os.wait4(process.pid, 0)
             self.ended += used.ru_oublock * 512
+            self.over += 1
+            self.peaks[what] = max(self.peaks.get(what, 0), used.ru_maxrss // 1024)
         process.returncode = os.waitstatus_to_exitcode(status)
         self.check()
+        if process.returncode == -signal.SIGKILL:
+            raise Evicted() if evicted else Killed()
         if process.returncode:
             raise subprocess.CalledProcessError(process.returncode, command)
         return {
@@ -374,8 +450,12 @@ def run_centres(a, machine, centers, clips):
     ended = {}
 
     def session(center):
-        if not whole(a, center):
-            used = run_session(a, machine, center, clips)
+        while not whole(a, center):
+            try:
+                used = run_session(a, machine, center, clips)
+            except Evicted:
+                machine.wait_for_an_end()
+                continue
             (a.records / center / "whole").write_text(json.dumps(used))
         print(f"{center} run", flush=True)
         return comparisons.submit(compare, a, machine, center, clips)
@@ -383,6 +463,8 @@ def run_centres(a, machine, centers, clips):
     def said(center, what, error):
         if isinstance(error, Stopped):
             ended[center] = f"{what} did not end ({error})"
+        elif isinstance(error, Killed):
+            ended[center] = f"{what} was stopped (killed, as for memory; see its log)"
         elif isinstance(error, (subprocess.CalledProcessError, OSError, ValueError)):
             ended[center] = f"{what} did not end ({type(error).__name__}, see its log)"
         else:
@@ -422,7 +504,7 @@ def run_session(a, machine, center, clips):
     if not a.no_traffic:
         load.append("--cut-to-center")
     with open(a.records / f"{center}.log", "w") as log:
-        return machine.run(load, log, log)
+        return machine.run(load, log, log, ("session", center))
 
 
 def compare(a, machine, center, clips):
@@ -441,12 +523,12 @@ def compare(a, machine, center, clips):
         shutil.rmtree(out)
     log_path = a.records / f"{center}.compare.log"
     with open(log_path, "w") as log:
-        used = machine.run([*command, "--out", out], log, log)
+        used = machine.run([*command, "--out", out], log, log, ("comparison", center))
         gufis = traced(out / "differences.tsv") if a.trace else []
         if gufis:
             with open(a.records / f"{center}.trace", "w") as trace:
                 again = [*command, "--out", a.records / "unused", "--trace", ",".join(gufis)]
-                machine.run(again, trace, log)
+                machine.run(again, trace, log, ("comparison", center))
     used["peaks_mb"] = [int(n) for n in re.findall(r"^piece .*: peak (\d+) MB", log_path.read_text(), re.M)]
     session = json.loads((a.records / center / "whole").read_text())
     for key, folder in (("record_mb", a.records / center), ("feed_mb", a.records / "feed" / center)):
@@ -476,6 +558,21 @@ def machine_table(results, centers, written):
     return "".join(f"{line}\n" for line in out)
 
 
+def peak_table(results, centers, peaks):
+    """The most memory each center's session and comparison held: those that are done, from what
+    was kept of them, and those of this start that are not, from `peaks`."""
+    out = ["", "peak memory, MB", "center\tsession\tcomparison"]
+    for center in centers:
+        kept = results / center / "machine.json"
+        used = json.loads(kept.read_text()) if kept.is_file() else {}
+        cells = [
+            used[who]["peak_mb"] if used else peaks.get((who, center), "not run")
+            for who in ("session", "comparison")
+        ]
+        out.append("\t".join([center, *map(str, cells)]))
+    return "".join(f"{line}\n" for line in out)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--load", required=True, help="the regional-scale-load binary")
@@ -494,12 +591,14 @@ def main(argv=None):
     p.add_argument("--at-once", type=int, default=1, help="sessions run at the same time")
     p.add_argument("--max-written-gb", type=float, default=60)
     p.add_argument("--min-free-gb", type=float, default=60)
+    p.add_argument("--min-free-gb-memory", type=float, default=8)
     a = p.parse_args(argv)
     a.records.mkdir(parents=True, exist_ok=True)
     a.out.mkdir(parents=True, exist_ok=True)
     centers = a.centers.split(",")
     wanted = [c for c in centers if not done(a.out, c)]
-    with Machine(a.records, a.max_written_gb * 1e9, a.min_free_gb * 1e9) as machine:
+    limits = a.max_written_gb * 1e9, a.min_free_gb * 1e9, a.min_free_gb_memory * 1e9
+    with Machine(a.records, *limits) as machine:
         try:
             clips = a.clip
             if a.no_traffic:
@@ -518,7 +617,7 @@ def main(argv=None):
     text = finish_line(a.out, centers, ended) + "\n"
     text += machine_table(a.out, centers, machine.written()) + "\n"
     text += table(a.out, centers, a.no_traffic) + wrong_table(a.out, centers)
-    text += judged_table(a.out, centers)
+    text += judged_table(a.out, centers) + peak_table(a.out, centers, machine.peaks)
     (a.out / "country.txt").write_text(text)
     print(text, end="")
     return 1 if ended else 0

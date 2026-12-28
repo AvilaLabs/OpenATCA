@@ -1211,7 +1211,11 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   each followed by its comparison, at most two at a time. It prints first, for each center and the country, the plans on
   a wrong aircraft (matched without the address, which only checks), the completed handoffs lost and the differences with
   no cause; a center that did not end is named and never counted as 0. Started again it runs no center that is done and no
-  session whose record is whole, and it stops itself at 60 GB written in all or under 60 GB free. A run with the flight
+  session whose record is whole, and it stops itself at 60 GB written in all or under 60 GB free. It starts nothing while
+  under `--min-free-gb-memory` (8 GB) of memory is available; under half of that for 30 s it stops the session started
+  last, never the only process, and runs it again from its beginning. A process killed by something else, as the kernel
+  does for memory, is named as stopped. Its last lines are the peak memory of each session and comparison. Limit: it
+  stops no comparison. A run with the flight
   feed alone (`--no-traffic`) says so in the table's heading. Tests: `test_all_centres.py`; a center by name and its codes, the
   report of another center, the refused package and the refused name.
   The comparison takes several centers at once (`--center ID,ID`, a record and a report in a folder of each), one center
