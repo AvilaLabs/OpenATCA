@@ -29,6 +29,15 @@ const BESIDE_MS: i64 = 60_000;
 /// Fewer reports of the aircraft than this in the ten seconds before the record are sparse.
 const SPARSE_REPORTS: usize = 3;
 
+/// With no velocity report for longer than this our track stands on its forecast.
+const COAST_MS: i64 = 5_000;
+/// The reports this long before the last one say whether the aircraft was turning.
+const TURN_BEFORE_MS: i64 = 15_000;
+/// The aircraft's track angle changing by more than this is a turn a forecast would carry on.
+const CARRIED_DEG: f64 = 5.0;
+/// A gap in the reports that ended this long before the record or less may still bend ours.
+const GAP_BACK_MS: i64 = 30_000;
+
 /// A pair to be judged by the paths.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PathCheck {
@@ -41,8 +50,12 @@ pub struct PathCheck {
     /// The address of the track of ours the record was set against.
     pub addr: u32,
     pub own: Own,
-    /// The place of the pair's difference in the list, when no class has named it yet.
+    /// The place of the pair's difference in the list, when no class has named it yet or the one
+    /// that has may still be taken back.
     pub listed: Option<usize>,
+    /// A class given on the aircraft's report alone, which the reference's positions may
+    /// contradict.
+    pub older: Option<Class>,
 }
 
 /// What the references settle of a pair no class has named.
@@ -57,6 +70,96 @@ pub enum Judged {
     OursOff,
     /// The reference's velocity is one the aircraft had before; what it reports now is ours.
     Earlier,
+    /// Ours is off by a known fault of ours, whose class this is.
+    Ours(Class),
+    /// The reference's positions contradict the pair's class, and nothing else is settled.
+    Unsettled,
+    /// Nothing is settled, for a reason that can be stated.
+    Noted(Why),
+}
+
+/// Why the references settle nothing of a pair within the position limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Why {
+    /// Neither an address, a code nor the reference's positions show the record to be our
+    /// aircraft's.
+    NotShownSame,
+    /// Fewer than two velocity reports within 5 s, and ours is still the last one reported.
+    FewReports,
+    /// Each velocity agrees with one of the two nearest reports, ours with the nearest.
+    EachInTurn,
+    /// Fewer than two velocity reports within 5 s and ours has left the last one: a finding, no
+    /// reason.
+    OursLeft,
+}
+
+/// The lines of [`Why`] in the report; the first three say that neither side can be judged.
+const WHY_LINES: [(Why, &str); 4] = [
+    (
+        Why::NotShownSame,
+        "unexplained, neither side can be judged: not shown to be the same aircraft",
+    ),
+    (
+        Why::FewReports,
+        "unexplained, neither side can be judged: no two velocity reports within 5 s, ours still the last one",
+    ),
+    (
+        Why::EachInTurn,
+        "unexplained, neither side can be judged: the two nearest reports bear out each velocity in turn",
+    ),
+    (
+        Why::OursLeft,
+        "findings: no two velocity reports within 5 s, and ours has left the last one",
+    ),
+];
+
+/// What the paths and reports said of the pairs, counted apart for the two figures of a
+/// reference: the independent one and the other.
+#[derive(Clone, Debug, Default)]
+pub struct Said {
+    ours_off: [u64; 2],
+    why: BTreeMap<(bool, Why), u64>,
+}
+
+impl Said {
+    /// Counts `said` of a pair and gives the class the pair has by it.
+    pub fn note(&mut self, independent: bool, said: Judged) -> Class {
+        match said {
+            Judged::Disproved => return Class::ReferenceVelocityDisproved,
+            Judged::Another => return Class::AnotherAircraft,
+            Judged::Earlier => return Class::ReferenceVelocityEarlier,
+            Judged::Ours(class) => return class,
+            Judged::OursOff => {
+                if let Some(n) = self.ours_off.get_mut(usize::from(!independent)) {
+                    *n += 1;
+                }
+            }
+            Judged::Noted(why) => *self.why.entry((independent, why)).or_default() += 1,
+            Judged::Unsettled => {}
+        }
+        Class::Unexplained
+    }
+
+    /// The count lines of a figure that has `unexplained` differences left.
+    pub fn lines(&self, independent: bool, unexplained: u64) -> Vec<(&'static str, u64)> {
+        let ours_off = self.ours_off.get(usize::from(!independent));
+        let mut out = vec![(
+            "findings: STARS's positions and the report bear its velocity out, not ours",
+            ours_off.copied().unwrap_or(0),
+        )];
+        let mut stated = 0;
+        for (why, line) in WHY_LINES {
+            let n = self.why.get(&(independent, why)).copied().unwrap_or(0);
+            stated += if why == Why::OursLeft { 0 } else { n };
+            out.push((line, n));
+        }
+        out.push(("unexplained, neither side can be judged, in all", stated));
+        out.push((
+            "unexplained with no cause and no reason",
+            unexplained.saturating_sub(stated),
+        ));
+        out
+    }
 }
 
 /// Whether a record that carries our address, of those in `named` near the pair's time, stands
@@ -112,18 +215,23 @@ fn reported(
         })
 }
 
+/// The two velocity reports of the aircraft nearest `t_ms`, of those within 5 s; the nearer first.
+fn nearest_two(adsb: &AdsbTimes, addr: u32, t_ms: i64) -> Vec<Motion> {
+    let near_ms = ARBITER_NEAR_S * 1000;
+    let mut near: Vec<(i64, Motion)> =
+        reported(adsb, addr, (t_ms - near_ms, t_ms + near_ms)).collect();
+    near.sort_by_key(|r| (r.0 - t_ms).abs());
+    near.into_iter().take(2).map(|r| r.1).collect()
+}
+
 /// Whether the reference's velocity is an earlier one of the aircraft's own: the two reports nearest
 /// the record both agree with ours and neither with the reference's, which a report of the time
 /// before does. Two, so that one bad report says nothing; no more, as a turning aircraft's reports
 /// part within seconds.
 fn earlier(adsb: &AdsbTimes, addr: u32, t_ms: i64, (theirs, ours): (Motion, Motion)) -> bool {
-    let near_ms = ARBITER_NEAR_S * 1000;
-    let mut now: Vec<(i64, Motion)> =
-        reported(adsb, addr, (t_ms - near_ms, t_ms + near_ms)).collect();
-    now.sort_by_key(|r| (r.0 - t_ms).abs());
-    now.truncate(2);
+    let now = nearest_two(adsb, addr, t_ms);
     now.len() == 2
-        && now.iter().all(|r| agree(ours, r.1) && !agree(theirs, r.1))
+        && now.iter().all(|r| agree(ours, *r) && !agree(theirs, *r))
         && reported(adsb, addr, (t_ms - EARLIER_MS, t_ms)).any(|r| agree(theirs, r.1))
 }
 
@@ -144,6 +252,34 @@ fn beside(their_path: Option<&Path>, places: Option<&Vec<(i64, i32, i32)>>, t_ms
         })
 }
 
+/// What a record and our track are to each other, when they are within the position limit and the
+/// record is of our address or of none: `Some(true)` when the address or a discrete code shows
+/// them to be one aircraft, `Some(false)` when neither does.
+fn of_ours(c: &PathCheck, squawk: Option<u16>) -> Option<bool> {
+    let near = distance_nm(
+        (c.record.lat_e7, c.record.lon_e7),
+        (c.own.lat_e7, c.own.lon_e7),
+    ) <= POSITION_NM;
+    let our_address = c.record.addr == Some(c.addr);
+    let no_address = c.record.addr.filter(|a| *a != 0).is_none();
+    let codes = codes(c, squawk);
+    let same = our_address || (no_address && codes.is_some_and(|(a, b)| a == b));
+    (near && (our_address || no_address)).then_some(same)
+}
+
+/// The record's beacon code and ours, when both say one that names an aircraft.
+fn codes(c: &PathCheck, squawk: Option<u16>) -> Option<(u16, u16)> {
+    let code = |code: Option<u16>| code.filter(|c| *c != SHARED_CODE);
+    code(c.record.beacon).zip(code(squawk))
+}
+
+/// The code our aircraft squawked by 5 s after `t_ms`.
+fn squawked(adsb: &AdsbTimes, addr: u32, t_ms: i64) -> Option<u16> {
+    let said = adsb.squawk.get(&addr)?;
+    let at = said.partition_point(|s| s.0 <= t_ms + ARBITER_NEAR_S * 1000);
+    at.checked_sub(1).and_then(|i| said.get(i)).map(|s| s.1)
+}
+
 /// Judges a pair by what neither side's velocity says, and then by the references of the
 /// velocity. `their_path` holds the reference's own positions of the track, and `elsewhere` says
 /// whether our address stands away from the record in the reference.
@@ -154,25 +290,12 @@ fn settle(
     adsb: &AdsbTimes,
 ) -> Option<Judged> {
     let t_ms = c.record.time_ms;
-    let squawk = adsb.squawk.get(&c.addr).and_then(|said| {
-        let at = said.partition_point(|s| s.0 <= t_ms + ARBITER_NEAR_S * 1000);
-        at.checked_sub(1).and_then(|i| said.get(i)).map(|s| s.1)
-    });
-    let code = |code: Option<u16>| code.filter(|c| *c != SHARED_CODE);
-    let codes = code(c.record.beacon).zip(code(squawk));
-    let our_address = c.record.addr == Some(c.addr);
-    if !our_address && (elsewhere || codes.is_some_and(|(a, b)| a != b)) {
+    let squawk = squawked(adsb, c.addr, t_ms);
+    let differ = codes(c, squawk).is_some_and(|(a, b)| a != b);
+    if c.record.addr != Some(c.addr) && (elsewhere || differ) {
         return Some(Judged::Another);
     }
-    let no_address = c.record.addr.filter(|a| *a != 0).is_none();
-    let same = our_address || (no_address && codes.is_some_and(|(a, b)| a == b));
-    let near = distance_nm(
-        (c.record.lat_e7, c.record.lon_e7),
-        (c.own.lat_e7, c.own.lon_e7),
-    ) <= POSITION_NM;
-    if !near || !(our_address || no_address) {
-        return None;
-    }
+    let same = of_ours(c, squawk)?;
     let (theirs, ours) = (stated(&c.record)?, ours_stated(&c.own)?);
     let report = arbiter_kt(adsb, c.addr, t_ms).zip(arbiter_deg(adsb, c.addr, t_ms));
     if let (true, Some(path), Some(report)) = (same, motion(their_path, t_ms), report) {
@@ -185,6 +308,103 @@ fn settle(
     }
     let shown = same || beside(their_path, adsb.places.get(&c.addr), t_ms);
     (shown && earlier(adsb, c.addr, t_ms, (theirs, ours))).then_some(Judged::Earlier)
+}
+
+/// Why nothing is settled of a pair within the position limit; `None` when no reason can be stated.
+fn why(c: &PathCheck, their_path: Option<&Path>, adsb: &AdsbTimes) -> Option<Why> {
+    let t_ms = c.record.time_ms;
+    let near = distance_nm(
+        (c.record.lat_e7, c.record.lon_e7),
+        (c.own.lat_e7, c.own.lon_e7),
+    ) <= POSITION_NM;
+    if !near {
+        return None;
+    }
+    let same = of_ours(c, squawked(adsb, c.addr, t_ms));
+    let beside = beside(their_path, adsb.places.get(&c.addr), t_ms);
+    if same != Some(true) && !(same.is_some() && beside) {
+        return Some(Why::NotShownSame);
+    }
+    let (theirs, ours) = (stated(&c.record)?, ours_stated(&c.own)?);
+    match nearest_two(adsb, c.addr, t_ms).as_slice() {
+        [first, second] => {
+            let each = agree(ours, *first) && (agree(theirs, *first) || agree(theirs, *second));
+            each.then_some(Why::EachInTurn)
+        }
+        _ => {
+            let last = reported(adsb, c.addr, (t_ms - BESIDE_MS, t_ms)).last();
+            let left = last.is_some_and(|r| !agree(ours, r.1));
+            Some(if left { Why::OursLeft } else { Why::FewReports })
+        }
+    }
+}
+
+/// The class of a difference in velocity that our forecast makes: the aircraft was turning, and
+/// ours is off what it reported next, or else last. Either no report has come for [`COAST_MS`], or
+/// the first after such a gap is one ours has turned past. Only of a pair shown to be one aircraft.
+fn carried(c: &PathCheck, their_path: Option<&Path>, adsb: &AdsbTimes) -> Option<Class> {
+    let t_ms = c.record.time_ms;
+    let near = distance_nm(
+        (c.record.lat_e7, c.record.lon_e7),
+        (c.own.lat_e7, c.own.lon_e7),
+    ) <= POSITION_NM;
+    let same = of_ours(c, squawked(adsb, c.addr, t_ms))?;
+    let (theirs, ours) = (stated(&c.record)?, ours_stated(&c.own)?);
+    let shown = same || beside(their_path, adsb.places.get(&c.addr), t_ms);
+    if !near || !shown || agree(theirs, ours) {
+        return None;
+    }
+    let said: Vec<(i64, Motion)> = reported(
+        adsb,
+        c.addr,
+        (t_ms - BESIDE_MS, t_ms + ARBITER_NEAR_S * 1000),
+    )
+    .collect();
+    let (past, next) = said.split_at(said.partition_point(|r| r.0 <= t_ms));
+    let last = *past.last()?;
+    if agree(ours, next.first().unwrap_or(&last).1) {
+        return None;
+    }
+    if t_ms - last.0 > COAST_MS {
+        let turned = past.iter().any(|r| {
+            r.0 >= last.0 - TURN_BEFORE_MS && angle_between(r.1 .1, last.1 .1) > CARRIED_DEG
+        });
+        return turned.then_some(Class::OursCoastedTurn);
+    }
+    let gap = past
+        .windows(2)
+        .rev()
+        .filter_map(|w| Some((w.first()?, w.get(1)?)))
+        .find(|(a, b)| b.0 - a.0 > COAST_MS && b.0 >= t_ms - GAP_BACK_MS)?;
+    // Degrees to the right, from -180 to 180.
+    let right = |from: f64, to: f64| (to - from + 540.0).rem_euclid(360.0) - 180.0;
+    let turn = right(gap.0 .1 .1, last.1 .1);
+    let beyond = right(last.1 .1, ours.1);
+    let past_it = turn.abs() > CARRIED_DEG && beyond.abs() > TRACK_DEG && turn * beyond > 0.0;
+    past_it.then_some(Class::OursTurnAcrossGap)
+}
+
+/// Whether the reference's own positions contradict a class given on the aircraft's report alone:
+/// their motion agrees with the reference's velocity and not with ours, in what the class is about.
+fn contradicted(c: &PathCheck, class: Class, their_path: Option<&Path>) -> bool {
+    let (Some(path), Some(theirs), Some(ours)) = (
+        motion(their_path, c.record.time_ms),
+        stated(&c.record),
+        ours_stated(&c.own),
+    ) else {
+        return false;
+    };
+    match class {
+        Class::ReferenceSpeedOff => {
+            (path.0 - theirs.0).abs() <= SPEED_KT && (path.0 - ours.0).abs() > SPEED_KT
+        }
+        Class::ReferenceTrackOff => {
+            path.0 > TRACK_MIN_KT
+                && angle_between(path.1, theirs.1) <= TRACK_DEG
+                && angle_between(path.1, ours.1) > TRACK_DEG
+        }
+        _ => false,
+    }
 }
 
 /// Positions of one track: time (ms), latitude and longitude (1e-7 degree).
@@ -399,9 +619,20 @@ pub fn check_paths(
             motion(their_path, t_ms),
             motion(our_path, t_ms),
         );
+        let taken_back = c.older.map(|class| contradicted(c, class, their_path));
+        if taken_back == Some(false) {
+            continue;
+        }
         if c.listed.is_some() {
             let elsewhere = stands_elsewhere(named.get(&c.addr), our_path, c);
             let settled = settle(c, their_path, elsewhere, adsb);
+            // What the reference is at fault for comes first; a cause of ours names our own.
+            let settled = settled
+                .filter(|said| *said != Judged::OursOff)
+                .or_else(|| carried(c, their_path, adsb).map(Judged::Ours))
+                .or(settled)
+                .or_else(|| why(c, their_path, adsb).map(Judged::Noted))
+                .or(taken_back.map(|_| Judged::Unsettled));
             judged.extend(settled.map(|said| (*c, said)));
         }
         let first = begun.get(&c.addr).copied();

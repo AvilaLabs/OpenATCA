@@ -48,6 +48,7 @@ fn message(recv_ms: i64, gufi: u128) -> Eram {
         centre: ZJX_CODE,
         callsign: [0; 8],
         address: None,
+        adsb_address: None,
         status: 0,
         assigned_form: 0,
         assigned_ft: 0,

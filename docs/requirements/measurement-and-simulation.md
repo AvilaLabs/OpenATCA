@@ -1156,7 +1156,9 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   positions within 1 NM. Of a sample of ours that is in cover and has no STARS record: an address that is not ICAO's, the
   last report 10 to 60 s old (our track coasting), or a report within 10 s and STARS records of the aircraft at other
   times only, or at none; with no report in 60 s it is unexplained. Of what the centre's copy published: nothing of the
-  flight 5 s before the record; an address that the aircraft broadcasting the name does not use, which ours is; a STARS
+  flight 5 s before the record (the flight of the GUFI the STARS plan carries, else of its name); a STARS assigned
+  altitude that a message stamped earlier but received later carries while ours is the later stamp's (the feed's order);
+  a first controlling unit named under 5 s before the sample while we show none; an address that the aircraft broadcasting the name does not use, which ours is; a STARS
   assigned altitude published earlier, later or never while ours is the newest; none published yet; and of ownership, no
   controlling unit named, the holder STARS shows named within 60 s, a centre or a terminal unit named that we show,
   and `???` as the newest unit, the owner then kept and in doubt (OA-FLT-018).
@@ -1182,11 +1184,31 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   address or code as above, or by two or more of the reference's own positions within 60 s, each within 1 NM of a place
   the aircraft reported from 30 s before to 10 s after it. 30 s is a new limit: long enough for the lag of a turn, and
   short of the minute in which a turning aircraft passes most headings. Known limit: two radar records of one aircraft
-  more than 1 NM apart, one with no address, are told as another aircraft. Tests:
+  more than 1 NM apart, one with no address, are told as another aircraft. A speed or a track-angle class given on the
+  aircraft's report alone is taken back where the reference's own positions contradict it: their motion agrees with the
+  reference's speed, or angle, and not with ours, within the same limits. The pair then takes what the classes above say of
+  it, or is unexplained. A cause that is a fault of ours is named, in words that begin with `ours:`, is counted as ours and
+  never with the reference's, and is not left out of the agreement. Two are named, of a pair of one aircraft within 1 NM
+  whose velocity differs, where ours is off the aircraft's next velocity report within 5 s, or with none its last: no
+  report has come for over 5 s and it was turning (its track angle changed by over 5 degrees) in the 15 s before the
+  last; or a gap of over 5 s ended in the last 30 s, the aircraft turned across it, and ours stands more than 15 degrees
+  past the last report the same way. The record holds no time of our last applied report, so the aircraft's reports
+  stand for it: a report we refused counts as heard, and the class is given no more often for that. Each names our
+  forecast, which carries the turn rate on. The reference's faults are judged first. Of the unexplained pairs within 1 NM the report counts, apart from the causes, those neither side
+  can be judged on, by the first of: the record is not shown to be our aircraft's (as above); fewer than two velocity
+  reports within 5 s, ours still the last one reported in the 60 s before; each velocity agrees with one of the two
+  nearest reports, ours with the nearest. Where fewer than two are near and ours has left the last report, that is
+  counted as a finding and is no reason. It says what is left with no cause and no reason. Tests:
   `a_reference_velocity_is_disproved_only_by_both_its_path_and_the_report`,
   `another_aircraft_is_told_only_by_its_code_or_by_our_address_elsewhere` (`own_path_tests.rs`),
   `an_earlier_velocity_of_the_aircraft_is_told_only_when_it_reports_ours_now`,
-  `what_the_paths_settle_leaves_the_unexplained` (`shadow_tests.rs`).
+  `a_class_of_the_report_alone_stands_unless_the_reference_path_contradicts_it`,
+  `what_cannot_be_judged_says_why_and_what_points_at_us_does_not`,
+  `a_turn_carried_on_without_reports_is_named_as_ours`,
+  `a_turn_carried_past_the_report_after_a_gap_is_named_as_ours`,
+  `the_reasons_are_counted_apart_from_what_points_at_us` (`own_path_tests.rs`),
+  `what_the_paths_settle_leaves_the_unexplained`, `a_fault_of_ours_is_named_and_still_counts_against_us`
+  (`shadow_tests.rs`).
   Those figures are of the flight table. What was on the scope is counted beside them, in `judged.txt`: of the same offers
   and completed handoffs, those of a flight whose aircraft gave a report within 10 s of the message, and of those the
   ones for which the frames had made the flight's full block with its data on a track, a limited one, or none,
@@ -1209,8 +1231,9 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   also count apart what was missed in the first 15 minutes of the run, when a session that started cold in the traffic
   holds less than one that ran on. `all_centres.py` beside the tool runs the centers' sessions, `--at-once` at a time,
   each followed by its comparison, at most two at a time. It prints first, for each center and the country, the plans on
-  a wrong aircraft (matched without the address, which only checks), the completed handoffs lost and the differences with
-  no cause; a center that did not end is named and never counted as 0. Started again it runs no center that is done and no
+  a wrong aircraft (matched without the address, which only checks), the completed handoffs lost, the differences with
+  no cause, apart those neither side can be judged on, and apart those whose cause is ours; a center that did not end is
+  named and never counted as 0. Started again it runs no center that is done and no
   session whose record is whole, and it stops itself at 60 GB written in all or under 60 GB free. It starts nothing while
   under `--min-free-gb-memory` (8 GB) of memory is available; under half of that for 30 s it stops the session started
   last, never the only process, and runs it again from its beginning. A process killed by something else, as the kernel
@@ -1243,7 +1266,12 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   (HOLE)` with the evidence, and no proxy is made for it. The STARS plan is joined to an ERAM flight by the SFDPS GUFI
   it carries (`enhancedData/sfdpsGufi`, the `FDPS_GUFI` of the SFDPS flight) before the callsign, and who holds the
   track (`flightPlan/cps`, the centre `C` or a terminal position symbol) is set against our owner as an independent
-  figure. Tests: `a_reference_with_no_independence_flag_gives_one_consistency_figure`,
+  figure. An SFDPS position is judged as the aircraft of the address ERAM's
+  ADS-B target of that flight carried (`ADSB_02M_52B`), a flight given two having none, and only with no such address as
+  the aircraft of the Mode S address published for the plan
+  (`the_address_of_erams_adsb_target_is_six_hex_digits_after_its_mark`,
+  `a_position_is_of_erams_adsb_target_before_the_address_filed`).
+  Tests: `a_reference_with_no_independence_flag_gives_one_consistency_figure`,
   `the_report_names_the_basis_and_a_hole_says_what_is_missing`, the SFDPS flight-data and handoff figures, the STARS
   join and altitude figure.
 

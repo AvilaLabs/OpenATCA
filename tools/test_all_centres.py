@@ -125,7 +125,8 @@ if (here / f"{center}.sleeps").is_file():
     (here / "disk-is-full").write_text("")
     time.sleep(60)
 """
-# A made-up comparison: 3 handoffs lost, and one difference with no cause in each figure.
+# A made-up comparison: 3 handoffs lost, one unexplained difference in each figure, of them one that
+# neither side can be judged, and two differences whose cause is ours.
 COMPARE = """
 center = args["--center"]
 with open(here / "ran", "a") as ran:
@@ -136,6 +137,8 @@ report = ""
 for name, start in all_centres.FIGURES.items():
     agree = 7 if name == "completed" else 10
     report += f"== {start} x [y]\\ncompared 10\\tagree {agree}\\tunexplained 1\\n"
+report += "count\\tunexplained, neither side can be judged, in all\\t1\\n"
+report += "class\\tours: a made-up cause\\t2\\n"
 (out / "report.txt").write_text(report)
 (out / "differences.tsv").write_text("head\\n")
 print("piece 1 of 1: peak 12 MB so far", file=sys.stderr)
@@ -195,16 +198,16 @@ class RunTest(unittest.TestCase):
         (self.folder / "ZTL.fails").write_text("")
         code, text = run(self.argv)
         self.assertEqual(code, 1)
-        self.assertIn("\nZJX\t2\t3\t7\n", text)
+        self.assertIn("\nZJX\t2\t3\t6\t1\t2\n", text)
         self.assertIn("\nZTL\tsession did not end (CalledProcessError, see its log)\n", text)
-        self.assertIn("\ncountry\t2 in 1 of 2\t3 in 1 of 2\t7 in 1 of 2\n", text)
+        self.assertIn("\ncountry\t2 in 1 of 2\t3 in 1 of 2\t6 in 1 of 2\t1 in 1 of 2\t2 in 1 of 2\n", text)
         self.assertEqual(self.ran(), ["comparison ZJX ZJX", "session ZJX b.oaf", "session ZTL b.oaf"])
         records = self.folder / "records"
         self.assertEqual([(records / c).exists() for c in ("ZJX", "feed/ZJX", "feed/ZTL")], [False, False, True])
         (self.folder / "ZTL.fails").unlink()
         code, text = run(self.argv)
         self.assertEqual(code, 0)
-        self.assertIn("\ncountry\t4\t6\t14\n", text)
+        self.assertIn("\ncountry\t4\t6\t12\t2\t4\n", text)
         self.assertEqual(self.ran(), ["comparison ZTL ZTL", "session ZTL b.oaf"])
 
     # REQ: OA-MEAS-007
@@ -215,7 +218,7 @@ class RunTest(unittest.TestCase):
         code, text = run(self.argv)
         self.assertEqual(code, 1)
         self.assertIn("\nZJX\tcomparison did not end (CalledProcessError, see its log)\n", text)
-        self.assertIn("\ncountry\tnot known\tnot known\tnot known\n", text)
+        self.assertIn("\ncountry\tnot known\tnot known\tnot known\tnot known\tnot known\n", text)
         self.assertEqual(self.ran(), ["session ZJX b.oaf", "session ZTL b.oaf"])
         compare.write_text(kept)
         code, text = run(self.argv)
@@ -267,7 +270,7 @@ class RunTest(unittest.TestCase):
         sessions = [line for line in self.ran() if line.startswith("session")]
         self.assertEqual(len(sessions), 3, sessions)
         text = (self.folder / "out" / "country.txt").read_text()
-        self.assertIn("\ncountry\t4\t6\t14\n", text)
+        self.assertIn("\ncountry\t4\t6\t12\t2\t4\n", text)
         self.assertRegex(text, r"\npeak memory, MB\ncenter\tsession\tcomparison\nZJX\t\d+\t\d+\nZTL\t\d+\t\d+\n$")
 
     # REQ: OA-MEAS-007

@@ -51,10 +51,18 @@ pub enum Class {
     ReferenceVelocityDisproved,
     AnotherAircraft,
     ReferenceVelocityEarlier,
+    UnitJustNamed,
+    OursCoastedTurn,
+    OursTurnAcrossGap,
     Unexplained,
 }
 
 impl Class {
+    /// Whether the cause is a fault of ours: named, and still counted against us.
+    pub fn ours(self) -> bool {
+        matches!(self, Class::OursCoastedTurn | Class::OursTurnAcrossGap)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Class::Coasting => "reference track coasting, position not measured",
@@ -157,6 +165,15 @@ impl Class {
             }
             Class::ReferenceVelocityEarlier => {
                 "STARS velocity is one the aircraft itself reported up to 30 s before; it reports ours now"
+            }
+            Class::UnitJustNamed => {
+                "ERAM first named a controlling unit less than 5 s before the sample; we had none"
+            }
+            Class::OursCoastedTurn => {
+                "ours: a turn carried on with no velocity report for over 5 s"
+            }
+            Class::OursTurnAcrossGap => {
+                "ours: a turn read across a gap in the reports, carried past the report after it"
             }
             Class::Unexplained => "unexplained",
         }

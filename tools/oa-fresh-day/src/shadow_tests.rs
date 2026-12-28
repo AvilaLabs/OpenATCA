@@ -408,6 +408,7 @@ fn eram(recv_ms: i64, gufi: u128) -> Eram {
         centre: crate::centre::ZJX.feed_code(),
         callsign: *b"TST1\0\0\0\0",
         address: None,
+        adsb_address: None,
         status: 0,
         assigned_form: 0,
         assigned_ft: 0,
@@ -988,7 +989,7 @@ fn what_the_paths_settle_leaves_the_unexplained() {
         &RefFlags::default(),
     );
     let pair = *checks.first().unwrap();
-    tracks.judged(&[(pair, Judged::Another), (pair, Judged::OursOff)]);
+    tracks.judged(&[(pair, Judged::OursOff), (pair, Judged::Another)]);
     let mut report = Report::default();
     tracks.finish(&mut report);
     let figure = &report.figures[0];
@@ -998,4 +999,91 @@ fn what_the_paths_settle_leaves_the_unexplained() {
     let found = figure.other.iter().find(|o| o.0.starts_with("findings"));
     assert_eq!(found.map(|o| o.1), Some(1));
     assert_eq!(report.differences[0].class, Class::AnotherAircraft);
+}
+
+// Derivation: at 100 s ours holds no owner. A centre's flight first given a unit at 99.5 s is too
+// new to have been taken in; the same unit named at 50 s is not.
+// REQ: OA-MEAS-007
+#[test]
+fn an_owner_we_lack_of_a_unit_first_named_just_before_the_sample_is_a_class() {
+    let table = Table::new(vec![ours_line(1_000, 7, 35_000, "/", 0)]);
+    let mut gufi_of = HashMap::new();
+    gufi_of.insert(text_key(b"us.fdps.test"), 7u128);
+    let s = Stars {
+        recv_ns: 0,
+        track: rec(100, 300_000_000, -800_000_000, Some(0xabc001), false),
+        acid: *b"TST1\0\0\0\0",
+        assigned_ft: None,
+        assigned_beacon: None,
+        coast: None,
+        coasting: false,
+        placeholder: false,
+        gufi_key: Some(text_key(b"us.fdps.test")),
+        cps: *b"C\0\0\0",
+        ocr: 0,
+    };
+    let class_of = |named_ms| {
+        let mut row = eram(named_ms, 7);
+        row.controlling = Some(unit8(b"F11", b"1A"));
+        let mut report = Report::default();
+        compare_with_stars(
+            &[s],
+            &[row],
+            &gufi_of,
+            (&table, &HashMap::new()),
+            &mut report,
+        );
+        report.figures[2]
+            .classes
+            .keys()
+            .copied()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(class_of(99_500), [Class::UnitJustNamed]);
+    assert_eq!(class_of(30_000), [Class::Unexplained]);
+}
+
+// Derivation: the aircraft says 400 kt, as we do, and the reference 300: the class of the report
+// alone. Taken back by the paths, the pair is unexplained again.
+// REQ: OA-MEAS-007
+#[test]
+fn a_class_of_the_report_alone_is_left_to_the_paths_and_taken_back() {
+    let mut record = [rec(
+        5,
+        300_000_000,
+        -800_000_000 + 5_000,
+        Some(0xABC123),
+        false,
+    )];
+    record[0].vx_e2 = Some(30_000);
+    let mut tracks = Tracks::new(("a", "b"), true);
+    let mut adsb = adsb_with(0xABC123, &[5]);
+    adsb.gs.insert(0xABC123, vec![(5_000, 4_000)]);
+    let checks = tracks.add(
+        &mut record,
+        frames(&[0xABC123]),
+        &adsb,
+        &RefFlags::default(),
+    );
+    let pair = *checks.iter().find(|c| c.older.is_some()).unwrap();
+    assert_eq!(pair.older, Some(Class::ReferenceSpeedOff));
+    tracks.judged(&[(pair, Judged::Unsettled)]);
+    let mut report = Report::default();
+    tracks.finish(&mut report);
+    let figure = &report.figures[0];
+    assert_eq!(figure.unexplained(), 1);
+    assert_eq!(figure.classes.get(&Class::ReferenceSpeedOff), None);
+    assert_eq!(report.differences[0].class, Class::Unexplained);
+}
+
+// Derivation: two compared, one agrees, the other is a fault of ours. Named, it is no longer
+// unexplained, and it still counts against the agreement: 1 of 2, not 1 of 1.
+// REQ: OA-MEAS-007
+#[test]
+fn a_fault_of_ours_is_named_and_still_counts_against_us() {
+    let mut figure = Figure::new("a", Basis::Independent);
+    (figure.compared, figure.agree) = (2, 1);
+    figure.differ(Class::OursCoastedTurn);
+    assert_eq!(figure.unexplained(), 0);
+    assert_eq!(figure.rate_unexplained_only(), Some(0.5));
 }

@@ -102,11 +102,17 @@ impl<'a> Published<'a> {
         }
     }
 
-    /// Whether the centre's first message of the name came after the record's time less the lag.
-    pub fn first_after(&self, name: &str, t_ms: i64) -> bool {
-        self.first_of_call
-            .get(name)
-            .is_some_and(|first| *first > t_ms - LAG_S * 1000)
+    /// Whether the centre's first message of the flight came after the record's time less the
+    /// lag: the flight of the GUFI when the record names one, else the first of the name.
+    pub fn first_after(&self, gufi: Option<u128>, name: &str, t_ms: i64) -> bool {
+        let first = match gufi {
+            Some(g) => self
+                .by_gufi
+                .get(&g)
+                .and_then(|rows| rows.iter().map(|r| r.recv_ms).min()),
+            None => self.first_of_call.get(name).copied(),
+        };
+        first.is_some_and(|first| first > t_ms - LAG_S * 1000)
     }
 
     /// [`Class::FeedAddressOther`] when every address we hold is the one ERAM last published for
@@ -161,7 +167,18 @@ impl<'a> Published<'a> {
                 continue;
             }
             if now != Some(held) && before != Some(held) {
-                return None;
+                // A message stamped later, which ours holds, and received before one stamped
+                // earlier that carries STARS's.
+                let stamped = rows
+                    .iter()
+                    .filter(|r| r.recv_ms <= t_ms && r.assigned_form != 0)
+                    .max_by_key(|r| r.ts_ms)
+                    .and_then(|r| form(r));
+                if stamped != Some(held) || now != Some((oa_flight::ALT_SIMPLE, theirs)) {
+                    return None;
+                }
+                class = Some(Class::OutOfOrder);
+                continue;
             }
             let same = |r: &&&Eram| form(r) == Some((oa_flight::ALT_SIMPLE, theirs));
             class = Some(match rows.iter().filter(same).map(|r| r.recv_ms).min() {

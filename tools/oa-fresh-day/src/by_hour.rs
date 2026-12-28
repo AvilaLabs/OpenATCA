@@ -260,10 +260,16 @@ fn count_stars(
 
 /// The en route positions of the messages that lie in the center, as tracks.
 fn positions(rows: &[Eram], centre: Centre, times: (i64, i64)) -> Vec<Track> {
-    let address_of: HashMap<u128, u32> = rows
+    // The address of ERAM's own ADS-B target where it carried one, else the plan's: a position is of
+    // the target, and a filed address may be another aircraft's.
+    let mut address_of: HashMap<u128, u32> = rows
         .iter()
         .filter_map(|r| r.address.map(|a| (r.gufi, a)))
         .collect();
+    address_of.extend(
+        rows.iter()
+            .filter_map(|r| r.adsb_address.map(|a| (r.gufi, a))),
+    );
     rows.iter()
         .filter_map(|r| {
             let (t, lat, lon, alt) = r.position?;
@@ -525,5 +531,36 @@ mod tests {
         // The second in which the next recording starts is still the first's.
         assert!(read(7200, 7300).is_err_and(|e| e.contains("T030000")));
         assert!(read(7201, 7300).is_err_and(|e| e.contains("T050000")));
+    }
+
+    // Derivation: the filed address is one aircraft's and ERAM's ADS-B target another's; the second
+    // is what the position is of. With no target's address, the filed one.
+    // REQ: OA-MEAS-007
+    #[test]
+    fn a_position_is_of_erams_adsb_target_before_the_address_filed() {
+        let row = |gufi, adsb_address| Eram {
+            recv_ms: 0,
+            ts_ms: 0,
+            gufi,
+            centre: crate::centre::ZJX.feed_code(),
+            callsign: *b"TST1\0\0\0\0",
+            address: Some(0xabc001),
+            adsb_address,
+            status: 0,
+            assigned_form: 0,
+            assigned_ft: 0,
+            assigned_hi_ft: 0,
+            controlling: None,
+            handoff_event: 0,
+            receiving: None,
+            transferring: None,
+            accepting: None,
+            position: Some((1_000, 300_000_000, -820_000_000, None)),
+            velocity_dkt: None,
+        };
+        let rows = [row(1, Some(0xabc002)), row(2, None)];
+        let tracks = positions(&rows, crate::centre::ZJX, (0, 2_000));
+        let addresses: Vec<_> = tracks.iter().map(|t| t.addr).collect();
+        assert_eq!(addresses, [Some(0xabc002), Some(0xabc001)]);
     }
 }

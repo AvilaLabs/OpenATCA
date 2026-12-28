@@ -239,20 +239,24 @@ def traced(differences):
 
 def finish_figures(results, center):
     """Plans on a wrong aircraft (matched without the address, which only checks), completed
-    handoffs lost, and differences with no cause named; None for one its files do not give."""
+    handoffs lost, differences with no cause named and no reason stated, those of which neither side
+    can be judged, and those whose known cause is ours; None for one its files do not give."""
     report = (results / center / "report.txt").read_text()
     said = dict(WRONG.findall((results / center / "wrong.txt").read_text()))
     wrong = re.search(r"\bwrong (\d+)", said.get("code and position check", ""))
     completed = figures(report)["completed"]
     unexplained = [int(n) for n in re.findall(r"^compared .*\tunexplained (\d+)$", report, re.M)]
     lost = completed["compared"] - completed["agree"]
-    return [int(wrong[1]) if wrong else None, lost, sum(unexplained)]
+    unjudged = sum(int(n) for n in re.findall(r"^count\tunexplained, neither side can be judged, in all\t(\d+)$", report, re.M))
+    ours = sum(int(n) for n in re.findall(r"^class\tours: [^\t]*\t(\d+)$", report, re.M))
+    return [int(wrong[1]) if wrong else None, lost, sum(unexplained) - unjudged, unjudged, ours]
 
 
 def finish_line(results, centers, ended):
-    """The three figures, a line a center and the country's sum of those that have them."""
-    out = ["finish line", "center\twrong aircraft\thandoffs lost\tdifferences with no cause"]
-    sums, have = [0, 0, 0], [0, 0, 0]
+    """The figures of the finish line, a line a center and the country's sum of those that have them."""
+    head = "center\twrong aircraft\thandoffs lost\tdifferences with no cause\tneither side can be judged\tours, cause known"
+    out = ["finish line", head]
+    sums, have = [0] * 5, [0] * 5
     for center in centers:
         here = center not in ended and done(results, center)
         figures_of = finish_figures(results, center) if here else None

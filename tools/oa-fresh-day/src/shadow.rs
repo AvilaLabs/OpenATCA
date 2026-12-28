@@ -16,7 +16,7 @@ use crate::grade::{
     angle_between, compare, gross, report as grade_text, speed_track, speeds_kt, Outcome, Own,
     Totals, MMPS_PER_KT, SPEED_KT,
 };
-use crate::own_path::{Judged, PathCheck};
+use crate::own_path::{Judged, PathCheck, Said};
 use crate::shadow_unfed::unfed_class;
 use crate::stdds_extract::Track;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -123,11 +123,12 @@ impl Figure {
 
     /// The agreement over what was compared leaving out the explained differences: of the
     /// comparisons that no class of input data or known limit accounts for, the share that agree.
+    /// A fault of ours is not left out.
     pub fn rate_unexplained_only(&self) -> Option<f64> {
         let explained: u64 = self
             .classes
             .iter()
-            .filter(|(c, _)| **c != Class::Unexplained)
+            .filter(|(c, _)| **c != Class::Unexplained && !c.ours())
             .map(|(_, n)| *n)
             .sum();
         let base = self.compared.saturating_sub(explained);
@@ -346,7 +347,8 @@ fn is_suspect(record: &Track, own: &Own, addr: u32, adsb: &AdsbTimes) -> bool {
 
 /// Leaves `pair` to be judged by the paths: as a speed suspect of the tracker, and when it is an
 /// unexplained radar record of the independent set with no address. Any other unexplained pair is
-/// left to be written out only.
+/// left to be written out only. A pair classed on the aircraft's report alone is left too, for the
+/// reference's positions to contradict.
 fn note_checks(
     checks: &mut Vec<PathCheck>,
     pair: PathCheck,
@@ -363,6 +365,13 @@ fn note_checks(
         });
     }
     let no_address = pair.record.addr.filter(|a| *a != 0).is_none();
+    if matches!(class, Class::ReferenceSpeedOff | Class::ReferenceTrackOff) {
+        checks.push(PathCheck {
+            counted: false,
+            older: Some(class),
+            ..pair
+        });
+    }
     if class == Class::Unexplained {
         let counted = independent && no_address;
         checks.push(PathCheck { counted, ..pair });
@@ -576,9 +585,8 @@ pub struct Tracks {
     adj: (SpeedAdj, SpeedAdj),
     trk: (TrackAdj, TrackAdj),
     listed: Vec<Difference>,
-    /// Pairs, of the independent and the other set, in which the references bear the STARS
-    /// velocity out and not ours: findings, no class.
-    ours_off: (u64, u64),
+    /// What the paths and the reports said of pairs, which the report counts.
+    said: Said,
     pub totals: Totals,
 }
 
@@ -592,7 +600,7 @@ impl Tracks {
             adj: Default::default(),
             trk: Default::default(),
             listed: Vec::new(),
-            ours_off: (0, 0),
+            said: Said::default(),
             totals: Totals::default(),
         }
     }
@@ -614,7 +622,7 @@ impl Tracks {
             adj: (ind_adj, dep_adj),
             trk: (ind_trk, dep_trk),
             listed,
-            ours_off: _,
+            said: _,
             totals,
         } = self;
         let split = *split;
@@ -705,7 +713,12 @@ impl Tracks {
                     record: *record,
                     addr: ours_addr,
                     own,
-                    listed: (class == Class::Unexplained).then_some(listed.len()),
+                    listed: matches!(
+                        class,
+                        Class::Unexplained | Class::ReferenceSpeedOff | Class::ReferenceTrackOff
+                    )
+                    .then_some(listed.len()),
+                    older: None,
                 };
                 note_checks(&mut checks, pair, class, independent, adsb);
                 listed.push(Difference {
@@ -732,35 +745,26 @@ impl Tracks {
         checks
     }
 
-    /// Takes what the paths said of pairs no class named: a class moves the pair out of the
-    /// unexplained, and a velocity of ours that both references disprove is counted.
+    /// Takes what the paths said of pairs: a class moves the pair out of the unexplained, one the
+    /// reference's positions contradict is taken back, and what stays is counted by why.
     pub fn judged(&mut self, judged: &[(PathCheck, Judged)]) {
         for (pair, said) in judged {
             let independent = self.split && pair.output == self.ind.output;
-            let class = match said {
-                Judged::Disproved => Class::ReferenceVelocityDisproved,
-                Judged::Another => Class::AnotherAircraft,
-                Judged::Earlier => Class::ReferenceVelocityEarlier,
-                Judged::OursOff => {
-                    let (ind, dep) = &mut self.ours_off;
-                    *(if independent { ind } else { dep }) += 1;
-                    continue;
-                }
-            };
+            let class = self.said.note(independent, *said);
             let Some(d) = pair.listed.and_then(|at| self.listed.get_mut(at)) else {
                 continue;
             };
-            d.class = class;
+            let old = std::mem::replace(&mut d.class, class);
             let fig = if independent {
                 &mut self.ind
             } else {
                 &mut self.dep
             };
-            if let Some(n) = fig.classes.get_mut(&Class::Unexplained) {
+            if let Some(n) = fig.classes.get_mut(&old) {
                 *n -= 1;
             }
-            fig.classes.retain(|_, n| *n > 0);
             fig.differ(class);
+            fig.classes.retain(|_, n| *n > 0);
         }
     }
 
@@ -779,9 +783,10 @@ impl Tracks {
                 });
             }
         }
-        let ours_off = "findings: STARS's positions and the report bear its velocity out, not ours";
-        self.ind.other.push((ours_off, self.ours_off.0));
-        self.dep.other.push((ours_off, self.ours_off.1));
+        for (independent, fig) in [(true, &mut self.ind), (false, &mut self.dep)] {
+            let lines = self.said.lines(independent, fig.unexplained());
+            fig.other.extend(lines);
+        }
         self.ind.other.extend(self.adj.0.lines());
         self.dep.other.extend(self.adj.1.lines());
         self.ind.other.extend(self.trk.0.lines());
@@ -1603,6 +1608,19 @@ struct Found<'a> {
     flights: Vec<&'a Ours>,
     missing: Class,
     by_gufi: bool,
+    /// The flight the plan's GUFI names in the capture.
+    gufi: Option<u128>,
+}
+
+impl Found<'_> {
+    /// The class of finding no flight of ours for the plan.
+    fn absent(&self, published: &causes::Published, name: &str, t_ms: i64) -> Class {
+        if self.missing == Class::Unexplained && published.first_after(self.gufi, name, t_ms) {
+            Class::PublishedLater
+        } else {
+            self.missing
+        }
+    }
 }
 
 impl<'a> StarsFlights<'a> {
@@ -1664,6 +1682,11 @@ impl<'a> StarsFlights<'a> {
             let Some(named) = named else {
                 continue;
             };
+            // Ours is none and the first unit named is too new to have been taken in.
+            if f.owner == "/" && units.first().is_some_and(|u| u.0 > t_ms - LAG_S * 1000) {
+                class = Class::UnitJustNamed;
+                continue;
+            }
             if named.1 != f.owner {
                 return Class::Unexplained;
             }
@@ -1689,11 +1712,13 @@ impl<'a> StarsFlights<'a> {
                         Class::OtherCentre
                     },
                     by_gufi: true,
+                    gufi: Some(*g),
                 },
                 None => Found {
                     flights: Vec::new(),
                     missing: Class::NotInCapture,
                     by_gufi: true,
+                    gufi: None,
                 },
             };
         }
@@ -1717,6 +1742,7 @@ impl<'a> StarsFlights<'a> {
             flights: latest.into_values().collect(),
             missing,
             by_gufi: false,
+            gufi: None,
         }
     }
 }
@@ -1826,14 +1852,8 @@ fn stars_join(
     };
     join.compared += 1;
     let (class, detail) = if found.flights.is_empty() {
-        let later =
-            found.missing == Class::Unexplained && published.first_after(name, s.track.time_ms);
         (
-            if later {
-                Class::PublishedLater
-            } else {
-                found.missing
-            },
+            found.absent(published, name, s.track.time_ms),
             "STARS holds a plan with an address, the session holds no flight for it".to_string(),
         )
     } else if found.flights.iter().any(|f| f.addr == Some(theirs)) {
@@ -1883,7 +1903,7 @@ fn stars_altitude(
         if theirs == 0 {
             Class::NoneAssigned
         } else {
-            found.missing
+            found.absent(published, name, s.track.time_ms)
         }
     } else {
         match altitude_class(&found.flights, theirs) {

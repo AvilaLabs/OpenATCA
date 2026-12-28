@@ -31,6 +31,7 @@ fn offer(recv_ms: i64, gufi: u128) -> Eram {
         centre: *b"ZJX\0",
         callsign: *b"TST     ",
         address: None,
+        adsb_address: None,
         status: 0,
         assigned_form: 0,
         assigned_ft: 0,

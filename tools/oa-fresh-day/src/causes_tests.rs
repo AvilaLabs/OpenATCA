@@ -46,6 +46,7 @@ fn message(recv_s: i64, address: Option<u32>, feet: i32) -> Eram {
         centre: ZJX_CODE,
         callsign: *b"TST1\0\0\0\0",
         address,
+        adsb_address: None,
         status: 2,
         assigned_form: if feet == 0 {
             0
@@ -152,8 +153,8 @@ fn an_address_only_eram_uses_is_the_feeds_and_one_we_hold_against_it_is_not() {
         |held: u32| published.address_class(&[&line(Some(held), 0)], (0xb, "TST1", 20_000), &names);
     assert_eq!(of(0xa), Class::FeedAddressOther);
     assert_eq!(of(0xc), Class::Unexplained);
-    assert!(published.first_after("TST1", 12_000));
-    assert!(!published.first_after("TST1", 20_000));
+    assert!(published.first_after(None, "TST1", 12_000));
+    assert!(!published.first_after(None, "TST1", 20_000));
 }
 
 // REQ: OA-MEAS-007
@@ -175,4 +176,33 @@ fn an_altitude_of_stars_is_placed_in_what_eram_published_only_when_ours_is_the_n
         published.altitude_class(&[&line(None, 0)], 30_000, 5_000),
         Some(Class::NoneAssignedYet)
     );
+}
+
+// Derivation: the message stamped 30 s is received before the one stamped 29 s, which carries
+// STARS's 4,000 ft; ours holds the later stamp's 3,900. With the stamps the other way round ours
+// is the older word, and no class names it.
+// REQ: OA-MEAS-007
+#[test]
+fn ours_of_the_later_stamped_message_against_one_received_after_it_is_out_of_order() {
+    let of = |first_ts: i64, second_ts: i64| {
+        let mut rows = [message(30, None, 3_900), message(31, None, 4_000)];
+        rows[0].ts_ms = first_ts;
+        rows[1].ts_ms = second_ts;
+        Published::new(&rows, ZJX_CODE).altitude_class(&[&line(None, 3_900)], 4_000, 40_000)
+    };
+    assert_eq!(of(30_000, 29_000), Some(Class::OutOfOrder));
+    assert_eq!(of(29_000, 30_000), None);
+}
+
+// Derivation: the flight of GUFI 1 is first published at 100 s though its name was at 10 s.
+// REQ: OA-MEAS-007
+#[test]
+fn a_flight_named_by_its_gufi_is_published_later_by_its_own_first_message() {
+    let mut old = message(10, None, 0);
+    old.gufi = 2;
+    let rows = [old, message(100, None, 0)];
+    let published = Published::new(&rows, ZJX_CODE);
+    assert!(published.first_after(Some(1), "TST1", 90_000));
+    assert!(!published.first_after(None, "TST1", 90_000));
+    assert!(!published.first_after(Some(1), "TST1", 120_000));
 }

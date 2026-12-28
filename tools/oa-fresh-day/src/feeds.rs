@@ -425,6 +425,24 @@ pub fn sfdps_text_gufis(
 ) -> Result<(HashMap<u64, u128>, u64), String> {
     let mut map: HashMap<u64, u128> = HashMap::new();
     let mut clash = 0u64;
+    flight_blocks(files, window, &mut |block| {
+        let (Some(u), Some(t)) = (uuid_of(block), fdps_gufi_of(block)) else {
+            return;
+        };
+        match map.insert(text_key(t), u) {
+            Some(old) if old != u => clash += 1,
+            _ => {}
+        }
+    })?;
+    Ok((map, clash))
+}
+
+/// The `<flight ...>` blocks of the raw messages of the window.
+fn flight_blocks(
+    files: &[PathBuf],
+    window: Window,
+    f: &mut dyn FnMut(&[u8]),
+) -> Result<(), String> {
     for path in files {
         let mut gz = open_gz(path)?;
         oa_feed::stream::read_frames(&mut gz, &mut |frame| {
@@ -439,18 +457,37 @@ pub fn sfdps_text_gufis(
                     .get(..find(rest, b"</flight>").unwrap_or(rest.len()))
                     .unwrap_or(&[]);
                 at = from;
-                let (Some(u), Some(t)) = (uuid_of(block), fdps_gufi_of(block)) else {
-                    continue;
-                };
-                match map.insert(text_key(t), u) {
-                    Some(old) if old != u => clash += 1,
-                    _ => {}
-                }
+                f(block);
             }
         })
         .map_err(|e| format!("{}: {e}", path.display()))?;
     }
-    Ok((map, clash))
+    Ok(())
+}
+
+/// The address ERAM's own ADS-B target of a flight carried (`ADSB_02M_52B`, a mark and six hex
+/// digits), by UUID GUFI. A flight it gave two addresses has none.
+fn adsb_addresses(files: &[PathBuf], window: Window) -> Result<HashMap<u128, u32>, String> {
+    let mut seen: HashMap<u128, Option<u32>> = HashMap::new();
+    flight_blocks(files, window, &mut |block| {
+        if let (Some(u), Some(a)) = (uuid_of(block), adsb_address_of(block)) {
+            let held = seen.entry(u).or_insert(Some(a));
+            *held = held.filter(|h| *h == a);
+        }
+    })?;
+    Ok(seen
+        .into_iter()
+        .filter_map(|(u, a)| Some((u, a?)))
+        .collect())
+}
+
+fn adsb_address_of(block: &[u8]) -> Option<u32> {
+    let open = b"name=\"ADSB_02M_52B\" value=\"";
+    let at = find(block, open)? + open.len();
+    let rest = block.get(at..)?;
+    let value = rest.get(..rest.iter().position(|b| *b == b'"')?)?;
+    let hex = std::str::from_utf8(value.get(value.len().checked_sub(6)?..)?).ok()?;
+    u32::from_str_radix(hex, 16).ok().filter(|a| *a != 0)
 }
 
 fn uuid_of(block: &[u8]) -> Option<u128> {
@@ -484,6 +521,8 @@ pub struct Eram {
     pub centre: [u8; 4],
     pub callsign: [u8; 8],
     pub address: Option<u32>,
+    /// The address of ERAM's ADS-B target of the flight, in any message of the window.
+    pub adsb_address: Option<u32>,
     /// `Events::status` code, 0 when absent.
     pub status: u8,
     /// `assignedAltitude` form (`ALT_FORM_*`, 0 absent) and its feet (simple, VFR plus) or the
@@ -539,6 +578,7 @@ pub fn eram_rows(
                 address: present(ev, row, Field::AircraftAddress)
                     .then(|| ev.address.get(row).copied())
                     .flatten(),
+                adsb_address: None,
                 status: ev.status.get(row).copied().unwrap_or(0),
                 assigned_form: if present(ev, row, Field::AssignedForm) {
                     ev.assigned_form.get(row).copied().unwrap_or(0)
@@ -580,6 +620,10 @@ pub fn eram_rows(
             });
         }
     })?;
+    let addresses = adsb_addresses(files, window)?;
+    for row in &mut out {
+        row.adsb_address = addresses.get(&row.gufi).copied();
+    }
     Ok((out, counts, stats))
 }
 
@@ -807,6 +851,23 @@ mod tests {
 
     // REQ: OA-MEAS-007
     #[test]
+    fn the_address_of_erams_adsb_target_is_six_hex_digits_after_its_mark() {
+        let of = |value: &str| {
+            adsb_address_of(
+                format!("<nameValue name=\"ADSB_02M_52B\" value=\"{value}\"/>").as_bytes(),
+            )
+        };
+        assert_eq!(of("-ABC001"), Some(0xab_c001));
+        assert_eq!(of("-000000"), None);
+        assert_eq!(of("-ABC"), None);
+        assert_eq!(
+            adsb_address_of(b"<nameValue name=\"MSG_SEQ_NO\" value=\"1\"/>"),
+            None
+        );
+    }
+
+    // REQ: OA-MEAS-007
+    #[test]
     #[allow(clippy::unwrap_used)]
     fn a_clip_that_ends_before_the_window_is_not_read_and_reading_stops_past_it() {
         let dir = std::env::temp_dir().join(format!("oa-clip-times-{}", std::process::id()));
@@ -931,6 +992,7 @@ mod tests {
             centre: *centre,
             callsign: [0; 8],
             address: None,
+            adsb_address: None,
             status: 0,
             assigned_form: oa_fixm::ALT_FORM_SIMPLE,
             assigned_ft: 31_000,

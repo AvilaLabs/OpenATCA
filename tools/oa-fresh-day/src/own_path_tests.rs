@@ -109,6 +109,7 @@ impl Pair {
             addr: ADDR,
             own: own(&eastbound()[5]),
             listed: Some(0),
+            older: None,
         };
         Self {
             check,
@@ -118,7 +119,13 @@ impl Pair {
         }
     }
 
+    /// The class the pair is given, or the finding.
     fn judged(&self) -> Option<Judged> {
+        let said = self.said();
+        said.filter(|s| !matches!(s, Judged::Noted(_) | Judged::Unsettled))
+    }
+
+    fn said(&self) -> Option<Judged> {
         let mut report = Report::default();
         let judged = check_paths(
             &[self.check],
@@ -238,4 +245,153 @@ fn an_earlier_velocity_of_the_aircraft_is_told_only_when_it_reports_ours_now() {
     let north = eastbound().iter().map(|p| (p.0, NM_E7 * 2, p.2)).collect();
     away.adsb.places.insert(ADDR, north);
     assert_eq!(away.judged(), None);
+}
+
+// Derivation: the reference's positions go east at 360 kt. A velocity of 370 kt is theirs within
+// the limit; ours at 330 kt is not, at 345 kt it is. So 330 takes back a speed class, which the
+// earlier velocity then takes, the aircraft having said 370 before and 330 now; 345 leaves it.
+// REQ: OA-MEAS-007
+#[test]
+fn a_class_of_the_report_alone_stands_unless_the_reference_path_contradicts_it() {
+    let speed = |theirs: f64, ours: f64, before: u16| {
+        let mut pair = Pair::new(theirs, Some(ADDR), None);
+        pair.check.older = Some(Class::ReferenceSpeedOff);
+        pair.check.own.east_mmps = (ours * MMPS_PER_KT) as i32;
+        let now = (ours * 10.0) as u16;
+        let said = vec![(5_000, before), (24_000, now), (25_000, now)];
+        let east = said.iter().map(|r| (r.0, 900)).collect();
+        pair.adsb.gs.insert(ADDR, said);
+        pair.adsb.trk.insert(ADDR, east);
+        pair.said()
+    };
+    assert_eq!(speed(370.0, 330.0, 3_700), Some(Judged::Earlier));
+    assert_eq!(speed(370.0, 330.0, 3_300), Some(Judged::Unsettled));
+    assert_eq!(speed(370.0, 345.0, 3_700), None);
+    assert_eq!(speed(385.0, 330.0, 3_850), None);
+    // The angle for the track class: their 100 degrees is within 15 of the path's 90, ours 70 is
+    // not, 80 is.
+    let track = |ours_deg: f64| {
+        let mut pair = Pair::new(360.0, Some(ADDR), None);
+        pair.check.older = Some(Class::ReferenceTrackOff);
+        let at = |deg: f64| {
+            (
+                360.0 * deg.to_radians().sin(),
+                360.0 * deg.to_radians().cos(),
+            )
+        };
+        let (east, north) = at(100.0);
+        pair.check.record.vx_e2 = Some((east * 100.0) as i32);
+        pair.check.record.vy_e2 = Some((north * 100.0) as i32);
+        let (east, north) = at(ours_deg);
+        pair.check.own.east_mmps = (east * MMPS_PER_KT) as i32;
+        pair.check.own.north_mmps = (north * MMPS_PER_KT) as i32;
+        pair.said()
+    };
+    assert!(track(70.0).is_some());
+    assert_eq!(track(80.0), None);
+}
+
+// Derivation: each reason on the pair that has it, and the pair just outside it.
+// REQ: OA-MEAS-007
+#[test]
+fn what_cannot_be_judged_says_why_and_what_points_at_us_does_not() {
+    let why = |w| Some(Judged::Noted(w));
+    // No address, no code, no places: not shown to be ours.
+    assert_eq!(Pair::new(300.0, None, None).said(), why(Why::NotShownSame));
+    let with = |theirs: f64, ours: f64, reports: &[(i64, u16)]| {
+        let mut pair = Pair::new(theirs, Some(ADDR), None);
+        pair.check.own.east_mmps = (ours * MMPS_PER_KT) as i32;
+        let east = reports.iter().map(|r| (r.0, 900)).collect();
+        pair.adsb.gs.insert(ADDR, reports.to_vec());
+        pair.adsb.trk.insert(ADDR, east);
+        pair.said()
+    };
+    // No report near: ours on the last one, or away from it.
+    assert_eq!(with(381.0, 360.0, &[(15_000, 3_600)]), why(Why::FewReports));
+    assert_eq!(with(381.0, 360.0, &[(15_000, 3_000)]), why(Why::OursLeft));
+    // Theirs is the second nearest report and ours the nearest; then theirs is neither.
+    let turning = [(24_000, 3_600), (25_000, 3_500)];
+    assert_eq!(with(376.0, 345.0, &turning), why(Why::EachInTurn));
+    assert_eq!(
+        with(376.0, 345.0, &[(24_000, 3_500), (25_000, 3_500)]),
+        None
+    );
+    // Positions over 1 NM apart are given no reason.
+    let mut away = Pair::new(300.0, None, None);
+    away.check.record.lat_e7 = NM_E7 * 11 / 10;
+    assert_eq!(away.said(), None);
+}
+
+// Derivation: two of one reason and one of the finding, of the independent figure with 5 left
+// unexplained: 2 cannot be judged, 3 have no cause and no reason.
+// REQ: OA-MEAS-007
+#[test]
+fn the_reasons_are_counted_apart_from_what_points_at_us() {
+    let mut said = Said::default();
+    for why in [Why::FewReports, Why::FewReports, Why::OursLeft] {
+        assert_eq!(said.note(true, Judged::Noted(why)), Class::Unexplained);
+    }
+    let lines = said.lines(true, 5);
+    let n = |start: &str| lines.iter().find(|l| l.0.ends_with(start)).map(|l| l.1);
+    assert_eq!(n("in all"), Some(2));
+    assert_eq!(n("no cause and no reason"), Some(3));
+    assert_eq!(n("ours has left the last one"), Some(1));
+    assert!(said.lines(false, 0).iter().all(|l| l.1 == 0));
+}
+
+/// [`Pair`] with a reference of 360 kt east, ours on `ours_deg` at the same speed, and the aircraft
+/// reporting 360 kt on the track angle said at each time.
+fn turning(ours_deg: f64, reports: &[(i64, u16)]) -> Pair {
+    let mut pair = Pair::new(360.0, Some(ADDR), None);
+    let (sin, cos) = ours_deg.to_radians().sin_cos();
+    pair.check.own.east_mmps = (360.0 * MMPS_PER_KT * sin) as i32;
+    pair.check.own.north_mmps = (360.0 * MMPS_PER_KT * cos) as i32;
+    let speeds = reports.iter().map(|r| (r.0, 3_600)).collect();
+    pair.adsb.gs.insert(ADDR, speeds);
+    pair.adsb.trk.insert(ADDR, reports.to_vec());
+    pair
+}
+
+// Derivation: the record is at 25 s. The aircraft turned from 040 to 070 and last reported at 18 s,
+// 7 s before; ours says 120, off that report and off the reference's 090. Each other case takes
+// away one thing the class rests on.
+// REQ: OA-MEAS-007
+#[test]
+fn a_turn_carried_on_without_reports_is_named_as_ours() {
+    let ours = Some(Judged::Ours(Class::OursCoastedTurn));
+    let turn = [(6_000, 400), (18_000, 700)];
+    assert_eq!(turning(120.0, &turn).judged(), ours);
+    // No turn before.
+    assert_eq!(
+        turning(120.0, &[(6_000, 700), (18_000, 700)]).judged(),
+        None
+    );
+    // A report within 5 s.
+    assert_eq!(
+        turning(120.0, &[(16_000, 400), (20_000, 700)]).judged(),
+        None
+    );
+    // Ours is on the next report, or on the last one where none follows.
+    let next = [turn[0], turn[1], (28_000, 1_200)];
+    assert_eq!(turning(120.0, &next).judged(), None);
+    assert_eq!(turning(70.0, &turn).judged(), None);
+    // No difference of velocity, or not shown to be the same aircraft.
+    assert_eq!(turning(90.0, &turn).judged(), None);
+    let mut unshown = turning(120.0, &turn);
+    unshown.check.record.addr = None;
+    assert_eq!(unshown.judged(), None);
+}
+
+// Derivation: 090 at 10 s, nothing for 12 s, 120 at 22 s: a turn to the right. Ours says 140, 20
+// degrees further right than the report. Ours short of the report, or the same numbers with no gap,
+// is not the turn carried past it.
+// REQ: OA-MEAS-007
+#[test]
+fn a_turn_carried_past_the_report_after_a_gap_is_named_as_ours() {
+    let ours = Some(Judged::Ours(Class::OursTurnAcrossGap));
+    let gap = [(10_000, 900), (22_000, 1_200)];
+    assert_eq!(turning(140.0, &gap).judged(), ours);
+    assert_eq!(turning(64.0, &gap).judged(), None);
+    let unbroken = [(18_000, 900), (22_000, 1_200)];
+    assert_eq!(turning(140.0, &unbroken).judged(), None);
 }
