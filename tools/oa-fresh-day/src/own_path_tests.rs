@@ -180,8 +180,62 @@ fn another_aircraft_is_told_only_by_its_code_or_by_our_address_elsewhere() {
     // not told.
     assert_eq!(at(11, 0), Some(Judged::Another));
     assert_eq!(at(20, 20), None);
+    // The same in the far west, where two longitudes are past what 32 bits hold.
+    let mut west = Pair::new(360.0, None, None);
+    let shift = |lon: &mut i32| *lon -= 1_180_000_000;
+    let mut named = west.records[5];
+    named.addr = Some(ADDR);
+    named.track_num = Some(2);
+    named.lat_e7 = NM_E7 * 14 / 10;
+    west.records.push(named);
+    west.records.iter_mut().for_each(|r| shift(&mut r.lon_e7));
+    west.check.record.lat_e7 = NM_E7 * 3 / 10;
+    shift(&mut west.check.record.lon_e7);
+    shift(&mut west.check.own.lon_e7);
+    for (_, frame) in &mut west.frames {
+        frame.iter_mut().for_each(|(_, own)| shift(&mut own.lon_e7));
+    }
+    assert_eq!(west.judged(), Some(Judged::Another));
     // Another altitude is not another aircraft.
     let mut high = Pair::new(360.0, None, None);
     high.check.record.alt_ft = Some(20_000);
     assert_eq!(high.judged(), None);
+}
+
+// Derivation: the aircraft reported 300 kt at 5 s and reports 360 kt at 24 and 25 s; the reference
+// says 300 kt at 25 s, of a record with no address whose track stands 0.3 NM from where the
+// aircraft said it was. The velocity is one of 20 s before. Each of the cases below takes away one
+// thing the class rests on.
+// REQ: OA-MEAS-007
+#[test]
+fn an_earlier_velocity_of_the_aircraft_is_told_only_when_it_reports_ours_now() {
+    let pair = |reports: &[(i64, u16)]| {
+        let mut pair = Pair::new(300.0, None, None);
+        let mut speeds = reports.to_vec();
+        speeds.sort_unstable();
+        let tracks = speeds.iter().map(|r| (r.0, 900)).collect();
+        pair.adsb.gs.insert(ADDR, speeds);
+        pair.adsb.trk.insert(ADDR, tracks);
+        pair.adsb.places.insert(ADDR, eastbound());
+        pair
+    };
+    let now = [(24_000, 3_600), (25_000, 3_600)];
+    let with = |first: (i64, u16)| pair(&[first, now[0], now[1]]).judged();
+    assert_eq!(with((5_000, 3_000)), Some(Judged::Earlier));
+    // Older than 30 s, or never said.
+    assert_eq!(with((-6_000, 3_000)), None);
+    assert_eq!(with((5_000, 3_600)), None);
+    // One report now does not say what it flies, nor do the two nearest where they differ; a
+    // third, further off, is the turn.
+    assert_eq!(pair(&[(5_000, 3_000), now[1]]).judged(), None);
+    assert_eq!(with((24_500, 3_000)), None);
+    assert_eq!(with((22_000, 3_000)), Some(Judged::Earlier));
+    // A track of one position, or positions away from the aircraft, is not shown to be its own.
+    let mut one = pair(&[(5_000, 3_000), now[0], now[1]]);
+    one.records = vec![one.records[5]];
+    assert_eq!(one.judged(), None);
+    let mut away = pair(&[(5_000, 3_000), now[0], now[1]]);
+    let north = eastbound().iter().map(|p| (p.0, NM_E7 * 2, p.2)).collect();
+    away.adsb.places.insert(ADDR, north);
+    assert_eq!(away.judged(), None);
 }

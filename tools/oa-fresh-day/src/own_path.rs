@@ -22,6 +22,10 @@ const TURN_DEG: f64 = 10.0;
 const STARTED_MS: i64 = 60_000;
 /// The Mode A code many aircraft flying by sight squawk at once: it names none of them.
 const SHARED_CODE: u16 = 1200;
+/// How old a velocity of the aircraft's own the reference's may still be.
+const EARLIER_MS: i64 = 30_000;
+/// A position of the reference's track this near the record's time says whose track it is.
+const BESIDE_MS: i64 = 60_000;
 /// Fewer reports of the aircraft than this in the ten seconds before the record are sparse.
 const SPARSE_REPORTS: usize = 3;
 
@@ -51,6 +55,8 @@ pub enum Judged {
     Another,
     /// Both references agree with the reference's velocity and neither with ours.
     OursOff,
+    /// The reference's velocity is one the aircraft had before; what it reports now is ours.
+    Earlier,
 }
 
 /// Whether a record that carries our address, of those in `named` near the pair's time, stands
@@ -77,20 +83,73 @@ fn stands_elsewhere(named: Option<&Path>, ours: Option<&Path>, c: &PathCheck) ->
             (Some(p), None) | (None, Some(p)) => (p.1, p.2),
             (None, None) => return false,
         };
+        // The difference first: two western longitudes do not add up in 32 bits.
         let carried = (
-            c.record.lat_e7 + here.0 - c.own.lat_e7,
-            c.record.lon_e7 + here.1 - c.own.lon_e7,
+            c.record.lat_e7 + (here.0 - c.own.lat_e7),
+            c.record.lon_e7 + (here.1 - c.own.lon_e7),
         );
         distance_nm((lat, lon), carried) > POSITION_NM
     })
 }
 
-/// Judges a pair by what neither side's velocity says, and then by the two references of the
-/// velocity. `their_motion` is that of the reference's own positions, and `elsewhere` whether our
-/// address stands away from our track in the reference.
+/// The velocities the aircraft reported from `from_ms` to `to_ms`, with their times: the speed and
+/// the track of one message.
+fn reported(
+    adsb: &AdsbTimes,
+    addr: u32,
+    (from_ms, to_ms): (i64, i64),
+) -> impl Iterator<Item = (i64, Motion)> + '_ {
+    let speeds = adsb.gs.get(&addr).map_or(&[][..], Vec::as_slice);
+    let tracks = adsb.trk.get(&addr).map_or(&[][..], Vec::as_slice);
+    let from = speeds.partition_point(|r| r.0 < from_ms);
+    let speeds = speeds.get(from..).unwrap_or_default().iter();
+    speeds
+        .take_while(move |r| r.0 <= to_ms)
+        .filter_map(|&(t, speed)| {
+            let at = tracks.binary_search_by_key(&t, |r| r.0).ok()?;
+            let track = tracks.get(at)?.1;
+            Some((t, (f64::from(speed) / 10.0, f64::from(track) / 10.0)))
+        })
+}
+
+/// Whether the reference's velocity is an earlier one of the aircraft's own: the two reports nearest
+/// the record both agree with ours and neither with the reference's, which a report of the time
+/// before does. Two, so that one bad report says nothing; no more, as a turning aircraft's reports
+/// part within seconds.
+fn earlier(adsb: &AdsbTimes, addr: u32, t_ms: i64, (theirs, ours): (Motion, Motion)) -> bool {
+    let near_ms = ARBITER_NEAR_S * 1000;
+    let mut now: Vec<(i64, Motion)> =
+        reported(adsb, addr, (t_ms - near_ms, t_ms + near_ms)).collect();
+    now.sort_by_key(|r| (r.0 - t_ms).abs());
+    now.truncate(2);
+    now.len() == 2
+        && now.iter().all(|r| agree(ours, r.1) && !agree(theirs, r.1))
+        && reported(adsb, addr, (t_ms - EARLIER_MS, t_ms)).any(|r| agree(theirs, r.1))
+}
+
+/// Whether the reference's own positions show its track to be this aircraft's: two or more near the
+/// record's time, each within the position limit of a place the aircraft reported about then.
+fn beside(their_path: Option<&Path>, places: Option<&Vec<(i64, i32, i32)>>, t_ms: i64) -> bool {
+    let (Some(path), Some(places)) = (their_path, places) else {
+        return false;
+    };
+    let near = || path.iter().filter(|p| (p.0 - t_ms).abs() <= BESIDE_MS);
+    near().count() >= 2
+        && near().all(|&(t, lat, lon)| {
+            let from = places.partition_point(|p| p.0 < t - EARLIER_MS);
+            let about = places.get(from..).unwrap_or_default().iter();
+            about
+                .take_while(|p| p.0 <= t + ARBITER_NEAR_S * 2000)
+                .any(|p| distance_nm((lat, lon), (p.1, p.2)) <= POSITION_NM)
+        })
+}
+
+/// Judges a pair by what neither side's velocity says, and then by the references of the
+/// velocity. `their_path` holds the reference's own positions of the track, and `elsewhere` says
+/// whether our address stands away from the record in the reference.
 fn settle(
     c: &PathCheck,
-    their_motion: Option<Motion>,
+    their_path: Option<&Path>,
     elsewhere: bool,
     adsb: &AdsbTimes,
 ) -> Option<Judged> {
@@ -111,18 +170,21 @@ fn settle(
         (c.record.lat_e7, c.record.lon_e7),
         (c.own.lat_e7, c.own.lon_e7),
     ) <= POSITION_NM;
-    if !same || !near {
+    if !near || !(our_address || no_address) {
         return None;
     }
-    let report = arbiter_kt(adsb, c.addr, t_ms).zip(arbiter_deg(adsb, c.addr, t_ms))?;
     let (theirs, ours) = (stated(&c.record)?, ours_stated(&c.own)?);
-    let path = their_motion?;
-    let borne = |said| (agree(said, path), agree(said, report));
-    match (borne(theirs), borne(ours)) {
-        ((false, false), (true, true)) => Some(Judged::Disproved),
-        ((true, true), (false, false)) => Some(Judged::OursOff),
-        _ => None,
+    let report = arbiter_kt(adsb, c.addr, t_ms).zip(arbiter_deg(adsb, c.addr, t_ms));
+    if let (true, Some(path), Some(report)) = (same, motion(their_path, t_ms), report) {
+        let borne = |said| (agree(said, path), agree(said, report));
+        match (borne(theirs), borne(ours)) {
+            ((false, false), (true, true)) => return Some(Judged::Disproved),
+            ((true, true), (false, false)) => return Some(Judged::OursOff),
+            _ => {}
+        }
     }
+    let shown = same || beside(their_path, adsb.places.get(&c.addr), t_ms);
+    (shown && earlier(adsb, c.addr, t_ms, (theirs, ours))).then_some(Judged::Earlier)
 }
 
 /// Positions of one track: time (ms), latitude and longitude (1e-7 degree).
@@ -339,7 +401,7 @@ pub fn check_paths(
         );
         if c.listed.is_some() {
             let elsewhere = stands_elsewhere(named.get(&c.addr), our_path, c);
-            let settled = settle(c, motion(their_path, t_ms), elsewhere, adsb);
+            let settled = settle(c, their_path, elsewhere, adsb);
             judged.extend(settled.map(|said| (*c, said)));
         }
         let first = begun.get(&c.addr).copied();

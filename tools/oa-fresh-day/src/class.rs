@@ -50,6 +50,7 @@ pub enum Class {
     OwnerUnknown,
     ReferenceVelocityDisproved,
     AnotherAircraft,
+    ReferenceVelocityEarlier,
     Unexplained,
 }
 
@@ -153,6 +154,9 @@ impl Class {
             }
             Class::AnotherAircraft => {
                 "another aircraft: another beacon code, or our address stands elsewhere"
+            }
+            Class::ReferenceVelocityEarlier => {
+                "STARS velocity is one the aircraft itself reported up to 30 s before; it reports ours now"
             }
             Class::Unexplained => "unexplained",
         }

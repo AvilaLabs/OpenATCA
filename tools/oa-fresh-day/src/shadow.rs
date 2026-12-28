@@ -740,6 +740,7 @@ impl Tracks {
             let class = match said {
                 Judged::Disproved => Class::ReferenceVelocityDisproved,
                 Judged::Another => Class::AnotherAircraft,
+                Judged::Earlier => Class::ReferenceVelocityEarlier,
                 Judged::OursOff => {
                     let (ind, dep) = &mut self.ours_off;
                     *(if independent { ind } else { dep }) += 1;

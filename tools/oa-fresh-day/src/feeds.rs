@@ -624,6 +624,8 @@ pub struct AdsbTimes {
     /// The Mode A code the aircraft reported, each with the time (ms) it was first reported or
     /// changed.
     pub squawk: std::collections::HashMap<u32, Vec<(i64, u16)>>,
+    /// Where the aircraft said it was: time (ms), latitude and longitude (1e-7 degree).
+    pub places: std::collections::HashMap<u32, Vec<(i64, i32, i32)>>,
     /// The flight names the aircraft broadcast, each with the times it did.
     pub names: std::collections::HashMap<u32, Vec<Named>>,
     /// The distinct seconds (Unix s) with a report of any aircraft, in time order: where the clip
@@ -764,6 +766,9 @@ fn add_reports(
             out.any_s.push(sec);
         }
         out.all.entry(icao).or_default().push(ms);
+        if let Some((&lat, &lon)) = reports.lat_e7.get(i).zip(reports.lon_e7.get(i)) {
+            out.places.entry(icao).or_default().push((ms, lat, lon));
+        }
         if let Some(name) = reports.callsign.get(i).filter(|n| n.first() != Some(&0)) {
             note_name(out.names.entry(icao).or_default(), *name, ms);
         }
