@@ -139,8 +139,9 @@ fn is_pair_net(net: u8) -> bool {
     matches!(net, dif::NET_CONFLICT_ALERT | dif::NET_MODE_C_INTRUDER)
 }
 
-/// Whether the two published tracks are diverging (OA-CA-083): `oa_ca::grade::pair_diverging` on
-/// what the frame states of them. A velocity the frame does not state is not diverging, since
+/// Whether the two tracks are diverging (OA-CA-083): `oa_ca::grade::pair_diverging` on what the
+/// frame holds of them when the sounds are decided, its velocities still the rows' own, which the
+/// alerts read; the published velocity of a coasting track is put in afterwards (OA-TRK-493). A velocity the frame does not state is not diverging, since
 /// nothing says the pair is opening; so is an altitude the frame states for one only, since the
 /// vertical is then left out as the conflict alert leaves it out; a vertical rate not stated
 /// with the altitudes does not rule out a closing (the check keeps the aircraft's alert sounding).

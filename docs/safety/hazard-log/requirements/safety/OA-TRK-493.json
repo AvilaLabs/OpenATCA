@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-493",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "A track with no reports for a few seconds after a turn was shown turning on by the filter's forecast, past the heading the aircraft had taken and at a speed it never had, and a controller read that velocity. The published velocity stops at the forecast of the time a report is due; the row the alerts read, position and covariances, and the filter state are not changed."
+}

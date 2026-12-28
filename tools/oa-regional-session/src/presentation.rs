@@ -717,12 +717,9 @@ fn assemble(
     routes(p, rt, frame);
     tracks(p, &rt.surveillance, &input);
     alerts(p, rt, frame, &input);
-    p.aural.update(
-        (input.time_ns, rt.host_faults.number_past()),
-        &p.frame.alerts,
-        &p.frame.tracks,
-        &mut p.frame.aural,
-    );
+    let now = (input.time_ns, rt.host_faults.number_past());
+    rt.surveillance
+        .sound_then_show(&mut p.aural, now, &mut p.frame);
     p.starts.finish();
     // The word of a training session comes first, so it is the first line of the banner.
     training_status(p, rt);

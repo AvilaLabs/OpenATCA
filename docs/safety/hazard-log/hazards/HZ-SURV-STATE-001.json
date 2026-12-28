@@ -63,7 +63,8 @@
     "OA-TRK-456",
     "OA-TRK-457",
     "OA-TRK-458",
-    "OA-TRK-459"
+    "OA-TRK-459",
+    "OA-TRK-493"
   ],
   "source_refs": [
     {
@@ -956,6 +957,26 @@
       "requirement_id": "OA-REG-135",
       "file": "tools/oa-regional-session/src/operator.rs",
       "test_name": "closing_a_session_names_the_rows_of_ended_tracks_in_the_manifest"
+    },
+    {
+      "requirement_id": "OA-TRK-493",
+      "file": "crates/oa-track/tests/coast_turn.rs",
+      "test_name": "a_turn_is_not_carried_on_when_the_reports_stop"
+    },
+    {
+      "requirement_id": "OA-TRK-493",
+      "file": "crates/oa-track/tests/coast_turn.rs",
+      "test_name": "a_straight_coast_shows_what_it_showed"
+    },
+    {
+      "requirement_id": "OA-TRK-493",
+      "file": "crates/oa-track/tests/coast_turn.rs",
+      "test_name": "between_two_plots_of_a_radar_the_turn_goes_on"
+    },
+    {
+      "requirement_id": "OA-TRK-493",
+      "file": "tools/oa-regional-session/src/presentation_tests.rs",
+      "test_name": "a_coasting_turn_is_published_as_held_while_the_row_the_alerts_read_turns_on"
     }
   ],
   "proof_refs": [

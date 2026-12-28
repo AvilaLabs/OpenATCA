@@ -4,13 +4,19 @@
 //! diverging. The rules are read on the frames' own data; the kit does not link the engine, so the
 //! test of a pair moving apart is written here again from the same public rule
 //! (`docs/requirements/safety-nets.md`, OA-CA-083) with a dead band, and a pair too close to the
-//! rule's line to call is left out of every check rather than judged.
+//! rule's line to call is left out of every check rather than judged. So is a pair with a track
+//! older than [`JUDGED_AGE_MS`]: the engine reads its own forecast of the frame's time, and the
+//! velocity the frame states of a coasting track can be another (OA-TRK-493).
 
 use oa_display_interface as dif;
 
 /// The speed (metres per second) under which the horizontal motion of a pair is too small to call:
 /// the velocities are whole millimetres per second, rounded from the engine's.
 const DEAD_BAND_MPS: f64 = 0.01;
+
+/// The oldest newest report (`meas_age_ms`) of a track whose stated velocity is surely the one the
+/// engine judged the pair on (milliseconds).
+const JUDGED_AGE_MS: u32 = 1_500;
 
 /// Metres to one degree of latitude, the engine's figure.
 const M_PER_DEG: f64 = 111_194.9;
@@ -23,7 +29,8 @@ pub enum Divergence {
     /// Not moving apart, or moving apart and closing in height, or too little known to rule the
     /// closing out: the sound stands.
     NotDiverging,
-    /// Too near the line of the rule to call from the rounded values.
+    /// Not to be called from the frame: too near the line of the rule for the rounded values, or a
+    /// track too old for its stated velocity to be the one the engine read.
     Unclear,
 }
 
@@ -75,6 +82,9 @@ pub fn divergence(a: &dif::TrackRecord, b: &dif::TrackRecord) -> Divergence {
         || b.north_mmps == dif::NOT_PROVIDED_I32
     {
         return Divergence::NotDiverging;
+    }
+    if a.meas_age_ms > JUDGED_AGE_MS || b.meas_age_ms > JUDGED_AGE_MS {
+        return Divergence::Unclear;
     }
     let mean_lat = (f64::from(a.lat_e7) + f64::from(b.lat_e7)) / 2.0e7;
     let cos = (mean_lat * (std::f64::consts::PI / 180.0)).cos();
@@ -242,10 +252,12 @@ pub fn stop_follows_acknowledgement(frames: &[&dif::PresentationFrame]) -> Vec<F
             let due = match alert {
                 None => Some(dif::AURAL_STOP_ALERT_CLOSED),
                 Some(a) if a.ack != dif::ACK_UNACKNOWLEDGED => Some(dif::AURAL_STOP_ACKNOWLEDGED),
-                Some(a) if alert_divergence(frame, a) == Divergence::Diverging => {
-                    Some(dif::AURAL_STOP_DIVERGING)
-                }
-                Some(_) => None,
+                Some(a) => match alert_divergence(frame, a) {
+                    Divergence::Diverging => Some(dif::AURAL_STOP_DIVERGING),
+                    // Not judged: whether it stops for diverging is the engine's to say.
+                    Divergence::Unclear => stops.first().map(|_| dif::AURAL_STOP_DIVERGING),
+                    Divergence::NotDiverging => None,
+                },
             };
             let who = format!(
                 "sound of net {} ({:#x}, {:#x})",

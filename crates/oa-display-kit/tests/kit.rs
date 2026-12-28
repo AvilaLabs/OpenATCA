@@ -944,6 +944,38 @@ fn no_sound_for_a_diverging_pair_and_a_stop_with_that_reason_when_it_opens() {
     assert_only_fails(&silent, &["aural_stated"]);
 }
 
+// Derivation: a track's newest report 1,501 ms old: the engine's velocity of it may not be the
+// frame's, so the pair moving apart by the frame is not judged, sounding, silent or stopping for
+// diverging; at 1,500 ms it is, and the sound is named. A stop for another reason is still named.
+// REQ: OA-DIF-034, OA-TRK-493
+#[test]
+fn a_pair_with_a_coasting_track_is_not_judged_from_the_frames_velocities() {
+    let aged = |age_ms: u32, a_north, b_north| {
+        let mut f = closing_frame(a_north, b_north);
+        f.tracks[1].meas_age_ms = age_ms;
+        f
+    };
+    let opening = || aged(1_501, -100, 100);
+    let first = || with_pair(aged(0, 100, -100), dif::ACK_UNACKNOWLEDGED, &[START]);
+    for events in [&[CONTINUING][..], &[STOP_DIVERGING]] {
+        let out = run_frames(&[
+            first(),
+            with_pair(opening(), dif::ACK_UNACKNOWLEDGED, events),
+        ]);
+        assert_only_fails(&out, &[]);
+    }
+    let silent = run_frames(&[with_pair(opening(), dif::ACK_UNACKNOWLEDGED, &[])]);
+    assert_only_fails(&silent, &[]);
+    let judged = aged(1_500, -100, 100);
+    let sounds = run_frames(&[with_pair(judged, dif::ACK_UNACKNOWLEDGED, &[START])]);
+    assert_only_fails(&sounds, &["aural_none_for_diverging"]);
+    let other = run_frames(&[
+        first(),
+        with_pair(opening(), dif::ACK_UNACKNOWLEDGED, &[STOP_CLOSED]),
+    ]);
+    assert_only_fails(&other, &["aural_stop_follows_ack"]);
+}
+
 // Derivation: the controller acts in the second frame (the alert is listed suppressed): one stop,
 // reason acknowledged, is due there; none stated, a stop for another reason, a stop twice, a sound
 // still stated, or a stop in a frame whose frame before had no sound are each named.

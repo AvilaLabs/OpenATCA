@@ -3509,7 +3509,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     `ZAU` (OA-DSP-116). For the tracks of number 12
     (OA-TRK-453, OA-TRK-454): when the session took a ground report or the filter dropped a velocity; a ground report of an
     aircraft that had no confirmed track gets the line needlessly. For the positions of number 13 (OA-FLT-094): when the
-    session had a sector config, whether or not an entry was made. Each
+    session had a sector config, whether or not an entry was made. For the published velocity of number 15 (OA-TRK-493):
+    when a coasting track was published with another velocity than its row's; not said for a log that names no rules,
+    since the programs that measure and drill write such logs under the present rules. Each
     change has a line of its own. A log
     that names no rules is of an earlier number than 3.
   - **A resumed session.** Its new log is judged as it is written, under the present rules, and names them.
@@ -3542,7 +3544,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     `a_replay_says_the_gap_rule_changed_only_for_a_log_of_earlier_rules_with_a_long_gap` and
     `a_record_of_other_rules_than_a_build_has_had_is_refused` (`session_rules.rs`),
     `a_replay_says_the_strip_changed_only_for_a_log_of_earlier_rules_with_a_full_table`
-    (`runtime/flight_refusals_tests.rs`).
+    (`runtime/flight_refusals_tests.rs`),
+    `a_coasting_turn_is_published_as_held_while_the_row_the_alerts_read_turns_on` (`presentation_tests.rs`).
 
 - **OA-REG-135** The rows of a frame are the tracks the tracker holds at the frame's time, one row each: the rows of
   the tick that ends the frame, which is made after every report and plot of the frame is applied.

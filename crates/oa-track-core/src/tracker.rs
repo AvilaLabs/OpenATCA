@@ -91,7 +91,7 @@ use crate::types::{
 use crate::vfilter::{VFilter, VModel};
 
 pub(crate) mod state;
-mod velocity;
+pub(crate) mod velocity;
 pub use state::{tracker_checkpoint, tracker_decode, tracker_encode};
 use velocity::{as_kept, velocity_known};
 

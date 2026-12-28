@@ -157,12 +157,18 @@ fn g(v: &V5, i: usize) -> f64 {
     v.get(i).copied().unwrap_or(0.0)
 }
 
-/// Straight model prediction over `dt`.
-fn cv_predict(m: &HModel, dt: f64, q: f64) -> HModel {
+/// The straight model's transition over `dt`: it carries no turn rate.
+fn cv_transition(dt: f64) -> M5 {
     let mut f = ident();
     set(&mut f, 0, 2, dt);
     set(&mut f, 1, 3, dt);
     set(&mut f, 4, 4, 0.0);
+    f
+}
+
+/// Straight model prediction over `dt`.
+fn cv_predict(m: &HModel, dt: f64, q: f64) -> HModel {
+    let f = cv_transition(dt);
     let x = matvec(&f, &m.x);
     let mut p = sandwich(&f, &m.p);
     add_accel_noise(&mut p, dt, q);
@@ -378,10 +384,7 @@ fn model_pos(m: &HModel) -> HPosModel {
 
 /// The straight prediction's position block, evaluated in the same loop order as [`cv_predict`].
 fn cv_predict_pos(m: &HModel, dt: f64, q: f64) -> HPosModel {
-    let mut f = ident();
-    set(&mut f, 0, 2, dt);
-    set(&mut f, 1, 3, dt);
-    set(&mut f, 4, 4, 0.0);
+    let f = cv_transition(dt);
 
     let mut x = [0.0; 2];
     for i in 0..2 {
@@ -525,42 +528,109 @@ fn ct_predict_pos(m: &HModel, dt: f64) -> Option<HPosModel> {
     })
 }
 
+/// Model `j`'s predicted probability and the weight of each model in its mixed state.
+pub(crate) fn mix_weights(mu: &[f64; 2], pi: &[[f64; 2]; 2], j: usize) -> (f64, [f64; 2]) {
+    let cj: f64 = (0..2).map(|i| pi[i][j] * mu[i]).sum();
+    let w: [f64; 2] = if cj > 0.0 {
+        [pi[0][j] * mu[0] / cj, pi[1][j] * mu[1] / cj]
+    } else {
+        [1.0, 0.0]
+    };
+    (cj, w)
+}
+
+/// Model `j`'s predicted probability, the weight of each model in its mixed state, and that
+/// state.
+fn mixed_state(h: &HFilter, pi: &[[f64; 2]; 2], j: usize) -> (f64, [f64; 2], V5) {
+    let (cj, w) = mix_weights(&h.mu, pi, j);
+    let mut x = [0.0; 5];
+    for i in 0..2 {
+        for (xk, hk) in x.iter_mut().zip(h.m[i].x.iter()) {
+            *xk += w[i] * hk;
+        }
+    }
+    (cj, w, x)
+}
+
+/// The covariance of the mixed state `x` of the weights `w`, as [`mixed_state`] gave them.
+fn mixed_cov(h: &HFilter, w: &[f64; 2], x: &V5) -> M5 {
+    let mut p = ZERO;
+    for i in 0..2 {
+        let mut d = h.m[i].x;
+        for (dk, xk) in d.iter_mut().zip(x.iter()) {
+            *dk -= xk;
+        }
+        for row in 0..N {
+            for col in 0..N {
+                p[row][col] += (h.m[i].p[row][col] + d[row] * d[col]) * w[i];
+            }
+        }
+    }
+    symmetrise(&p)
+}
+
 fn h_mix(h: &HFilter, u: f64) -> ([HModel; 2], [f64; 2]) {
     let pi = h_transition(u);
     let mut mixed = [h.m[0], h.m[1]];
     let mut c = [0.0f64; 2];
     for j in 0..2 {
-        let cj: f64 = (0..2).map(|i| pi[i][j] * h.mu[i]).sum();
+        let (cj, w, x) = mixed_state(h, &pi, j);
         c[j] = cj;
-        let w: [f64; 2] = if cj > 0.0 {
-            [pi[0][j] * h.mu[0] / cj, pi[1][j] * h.mu[1] / cj]
-        } else {
-            [1.0, 0.0]
-        };
-        let mut x = [0.0; 5];
-        for i in 0..2 {
-            for (xk, hk) in x.iter_mut().zip(h.m[i].x.iter()) {
-                *xk += w[i] * hk;
-            }
-        }
-        let mut p = ZERO;
-        for i in 0..2 {
-            let mut d = h.m[i].x;
-            for (dk, xk) in d.iter_mut().zip(x.iter()) {
-                *dk -= xk;
-            }
-            for row in 0..N {
-                for col in 0..N {
-                    p[row][col] += (h.m[i].p[row][col] + d[row] * d[col]) * w[i];
-                }
-            }
-        }
         mixed[j] = HModel {
             x,
-            p: symmetrise(&p),
+            p: mixed_cov(h, &w, &x),
         };
     }
     (mixed, c)
+}
+
+/// The mean of [`ct_predict`], to the bit and refused where it is, with no covariance of the
+/// prediction formed.
+fn ct_predict_mean(m: &HModel, dt: f64) -> Option<V5> {
+    // Past these the covariance that is not formed here could overflow, which refuses.
+    let bounded =
+        dt <= 1.0e9 && (m.x.iter().chain(m.p.iter().flatten())).all(|v| v.abs() <= 1.0e100);
+    if !bounded {
+        return ct_predict(m, dt).map(|full| full.x);
+    }
+    let l = cholesky_psd(&m.p)?;
+    let radius = cubature_radius();
+    let weight = 1.0 / (2 * N) as f64;
+    let mut mean = [0.0; N];
+    for axis in 0..N {
+        for sign in [-1.0, 1.0] {
+            let mut point = m.x;
+            for row in 0..N {
+                point[row] += sign * radius * l[row][axis];
+            }
+            let mapped = ct_map(&point, dt)?;
+            for i in 0..N {
+                mean[i] += weight * mapped[i];
+            }
+        }
+    }
+    mean.iter().all(|v| v.is_finite()).then_some(mean)
+}
+
+/// The mean position and velocity, `[x, y, vx, vy]` in the frame's plane, that [`h_combine`]
+/// gives of [`h_predict`]: to the bit and refused where it is, with no covariance formed but the
+/// one the turn model's points are drawn from.
+pub(crate) fn h_predict_mean(h: &HFilter, dt: f64, u: f64, mode: u8) -> Option<[f64; 4]> {
+    let straight = |x: &V5| matvec(&cv_transition(dt), x);
+    let (cv, ct, mu) = if mode != 0 {
+        (straight(&h.m[0].x), h.m[1].x, [1.0, 0.0])
+    } else {
+        let pi = h_transition(u);
+        let (c0, _, x0) = mixed_state(h, &pi, 0);
+        let (c1, w, x) = mixed_state(h, &pi, 1);
+        let turning = HModel {
+            x,
+            p: mixed_cov(h, &w, &x),
+        };
+        (straight(&x0), ct_predict_mean(&turning, dt)?, [c0, c1])
+    };
+    let [x, y, vx, vy, _] = weighted_mean([&cv, &ct], &mu);
+    Some([x, y, vx, vy])
 }
 
 /// Mixes the two models for the next step and predicts each over `dt`. The returned filter's
@@ -724,15 +794,20 @@ pub(crate) fn h_predict_pos_moments(
     Some((x, [p[0][0], cross, p[1][1]]))
 }
 
+fn weighted_mean(states: [&V5; 2], mu: &[f64; 2]) -> V5 {
+    let mut x = [0.0; 5];
+    for (state, w) in states.iter().zip(mu.iter()) {
+        for (xk, sk) in x.iter_mut().zip(state.iter()) {
+            *xk += w * sk;
+        }
+    }
+    x
+}
+
 /// Mean and covariance of the filter's output: the probability-weighted moments of the two
 /// models.
 pub(crate) fn h_combine(h: &HFilter) -> (V5, M5) {
-    let mut x = [0.0; 5];
-    for (m, w) in h.m.iter().zip(h.mu.iter()) {
-        for (xk, mk) in x.iter_mut().zip(m.x.iter()) {
-            *xk += w * mk;
-        }
-    }
+    let x = weighted_mean([&h.m[0].x, &h.m[1].x], &h.mu);
     let mut p = ZERO;
     for (m, w) in h.m.iter().zip(h.mu.iter()) {
         let mut d = m.x;

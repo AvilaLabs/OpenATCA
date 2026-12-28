@@ -24,6 +24,7 @@
 //! | 12 | a hold ends with the first airborne report, which its zero speed could refuse, and ends an unconfirmed move only past the move's window; and a velocity the filter's gate dropped makes no speed known (OA-TRK-453, OA-TRK-454) |
 //! | 13 | with a sector config, a position is the config's and acts by the sectors it holds, where the actor's fixed name had to be the flight's owner; and a feed unit is named as the config writes it (OA-FLT-094) |
 //! | 14 | after a take-over or a restart, a sound the displays may not have had is stated again, diverging or not (OA-REG-139) |
+//! | 15 | the velocity published of a coasting track is carried on no further than a report is due, where the forecast carried it on (OA-TRK-493); alerts and evidence are the same |
 //!
 //! The coast rule was in the program before its number: a log that names 4 to 6 can be of a run that had
 //! it, and its replay then says a change that is none.
@@ -39,7 +40,7 @@ use oa_ca::probe_minima::ProbeMinima;
 pub(crate) const KIND: u8 = 57;
 
 /// The rules of this build.
-pub const PRESENT: u16 = SAID_AGAIN;
+pub const PRESENT: u16 = TURN_HELD;
 
 /// The first rules with the minima of the place ahead and the coast rule of an area inhibit.
 pub(crate) const MEETING: u16 = 7;
@@ -78,6 +79,10 @@ pub(crate) const FACILITY_POSITIONS: u16 = HOLD_ENDS + 1;
 /// The first rules under which a sound the displays may not have had is said again after a take-over
 /// or a restart (OA-REG-139).
 pub(crate) const SAID_AGAIN: u16 = FACILITY_POSITIONS + 1;
+
+/// The first rules under which the velocity published of a coasting track stops where a report is
+/// due (OA-TRK-493).
+pub(crate) const TURN_HELD: u16 = SAID_AGAIN + 1;
 
 /// The center a runtime is built with: that of a session on the synthetic model, and of any session
 /// under rules before 10.
@@ -123,6 +128,9 @@ pub(crate) struct SessionRules {
     /// level bust waited on a late feed, which they told at once. Not part of a state: a state of
     /// earlier rules is refused.
     pub(crate) rules_10_differ: bool,
+    /// A coasting track was published with another velocity than its row's, which the rules before
+    /// 13 published. Not part of a state, as above.
+    pub(crate) coast_held: bool,
 }
 
 pub(crate) fn encode(enc: &mut Enc, number: u16) -> u8 {
@@ -179,7 +187,7 @@ pub(crate) fn set_session_separation(
 
 /// What a replay says first when its log was run under earlier rules that can have judged this
 /// session otherwise, one text for each change; none when they are the present ones or cannot have.
-pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>; 14] {
+pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>; 15] {
     let rules = crate::runtime::regional_rules(runtime);
     let gap = (rules.named < 3 && rules.long_gap).then_some(GAP_RULE_CHANGED);
     let long = runtime.display_report_counts().long > 0;
@@ -195,13 +203,19 @@ pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>;
     let name = (rules.named < NAMES_HELD && named).then_some(NAMES_HELD_CHANGED);
     let tracks = crate::runtime::regional_tracks_differ_before_12(runtime);
     let tracks = (rules.named < HOLD_ENDS && tracks).then_some(HOLD_ENDS_CHANGED);
+    // Not for a log that names no rules: the programs that measure and drill write such logs under
+    // the present ones.
+    let unsaid = rules.named == 0;
+    let turn =
+        (!unsaid && rules.named < TURN_HELD && rules.coast_held).then_some(TURN_HELD_CHANGED);
     let sectors = crate::runtime::regional_has_sectors(runtime);
     let sectors = (rules.named < FACILITY_POSITIONS && sectors).then_some(POSITIONS_CHANGED);
     let stepped = runtime.frame_numbers_stepped();
     let again = (rules.named < SAID_AGAIN && stepped).then_some(SAID_AGAIN_ADDED);
     let Some(config) = crate::runtime::regional_ca_config_in_use(runtime) else {
         return [
-            None, None, gap, report, sua, own, None, None, hold, full, name, tracks, sectors, again,
+            None, None, gap, report, sua, own, None, None, hold, full, name, tracks, sectors,
+            again, turn,
         ];
     };
     let (horizontal, vertical) = oa_ca::minima_differ(config);
@@ -222,6 +236,7 @@ pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>;
         tracks,
         sectors,
         again,
+        turn,
     ]
 }
 
@@ -294,6 +309,11 @@ session had a ground report or a velocity the filter dropped. The replay takes u
 reported speed with the first report after a ground hold, ends an unconfirmed move at a hold only past \
 the move's window, and calls no speed known from a dropped velocity (OA-TRK-453, OA-TRK-454). Its \
 tracks and alerts may differ from the run's.";
+
+pub(crate) const TURN_HELD_CHANGED: &str = "TRACK SPEED RULE CHANGED: the log is of rules before \
+15, and its session published a coasting track. The replay carries a published velocity no further than \
+a report of the track is due (OA-TRK-493). Its presentation frames differ from the run's; its alerts do \
+not.";
 
 pub(crate) const SAID_AGAIN_ADDED: &str = "SOUND RULE CHANGED: the log is of rules before 14 and \
 holds a take-over or a restart. Its run did not say again a sound the displays may not have had. The \

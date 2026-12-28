@@ -38,7 +38,7 @@
 //! The step makes each update's block and lines; the compression and every call on the files are
 //! made by the run's record writer (row w2-67).
 
-use crate::runtime::RegionalFrame;
+use crate::runtime::{RegionalFrame, RegionalRuntime};
 use crate::scale_memory::{Bytes, Rows};
 use crate::whole_nas_writer::{lock, RecordWriter};
 use oa_deflate::GzipWriter;
@@ -370,11 +370,13 @@ impl DayRecorder {
         text
     }
 
-    /// Hands the writer update `index` and the alerts it closed.
+    /// Hands the writer update `index` and the alerts it closed. `runtime`, which built `frame`,
+    /// says the velocity to publish of a coasting track; without one the rows' own are written.
     pub fn update(
         &mut self,
         index: u32,
         frame: &RegionalFrame,
+        runtime: Option<&RegionalRuntime>,
         writer: &mut RecordWriter,
     ) -> Result<(), String> {
         let s = &frame.surveillance;
@@ -393,8 +395,10 @@ impl DayRecorder {
             let flags = s.flags.get(i).copied().unwrap_or(0);
             // A speed the tracker does not publish as known is written as the interface's
             // not-provided value (`i32::MIN`), never the filter's start value (OA-TRK-453).
-            let (east, north) =
-                oa_track_core::published_velocity_mmps(flags, t.east_mmps, t.north_mmps);
+            let (east, north) = runtime.map_or((t.east_mmps, t.north_mmps), |rt| {
+                rt.shown_velocity_mmps(s.time_ns, t)
+            });
+            let (east, north) = oa_track_core::published_velocity_mmps(flags, east, north);
             for v in [
                 t.address as i32,
                 t.lat_e7,
@@ -532,7 +536,7 @@ mod tests {
         arm_stall(&dir, "alerts-write", Duration::from_millis(50));
         let mut writer = RecordWriter::start().unwrap();
         let mut recorder = DayRecorder::start(&dir, 4).unwrap();
-        recorder.update(0, &frame, &mut writer).unwrap();
+        recorder.update(0, &frame, None, &mut writer).unwrap();
         assert!(recorder.finish(&mut writer, &[]).unwrap() > 0);
         let thread = take_stall(&dir, "alerts-write");
         // seal-allow: test reads the alerts file it wrote in its temp dir
@@ -666,9 +670,9 @@ mod tests {
             let mut writer = RecordWriter::start().unwrap();
             let mut recorder = DayRecorder::start_with(&dir, 4, asked).unwrap();
             frame.surveillance.ca_open = vec![alert()];
-            recorder.update(0, &frame, &mut writer).unwrap();
+            recorder.update(0, &frame, None, &mut writer).unwrap();
             frame.surveillance.ca_open.clear();
-            recorder.update(1, &frame, &mut writer).unwrap();
+            recorder.update(1, &frame, None, &mut writer).unwrap();
             recorder.finish(&mut writer, &[]).unwrap();
             // seal-allow: test reads the file it wrote in its temp dir
             texts.push(std::fs::read_to_string(dir.join("open-alerts.tsv")).ok());

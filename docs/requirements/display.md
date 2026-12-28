@@ -2910,7 +2910,10 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
   a stop is stated only for a sound of the frame before), `aural_none_for_diverging` (no sound for a pair that is
   diverging) and `aural_presented` (the report says each sounding event was shown). The kit writes the rule of
   OA-CA-083 for a pair moving apart on the frame's own data with a dead band, because it cannot link the engine, and
-  leaves out of its checks a pair too near the line of the rule to call. A test holds the kit's rule to the engine's
+  leaves out of its checks a pair too near the line of the rule to call, and a pair with a track whose newest report
+  (`meas_age_ms`) is over 1.5 s old: the engine judges on its own forecast of the frame's time, and the velocity the
+  frame states of a coasting track can be another (OA-TRK-493). The kit does not catch a wrong sound, or a wrong
+  silence, for such a pair. A test holds the kit's rule to the engine's
   over 2,400 pairs. Five recorded scenarios (`aural_conflict`, `aural_diverging`, `aural_emergency_codes`, `aural_intruder_suppressed`, `aural_terrain_and_intruder`) are
   recorded from the session's own decision (`AuralBook`) and the kit's other scenarios that carry alerts now carry their
   events. A run whose frames carry no event, or whose reports state no aural entries, is not checkable and says why.

@@ -5,6 +5,7 @@ use super::*;
 use crate::runtime::regional_step;
 use crate::scale_load::{LoadSpec, LoadVariant, ScaleLoad};
 use crate::scale_run::{centre_for, new_runtime, profile_for};
+use crate::ReceiptBatch;
 use oa_display_interface as dif;
 
 const SEED: u64 = 20_261_201;
@@ -1065,4 +1066,98 @@ fn a_frame_that_no_display_was_sent_is_not_waited_on_for_a_report() {
     };
     assert!(!after_ten_of(dif::MAX_FRAME_BYTES + 1));
     assert!(after_ten_of(dif::MAX_FRAME_BYTES));
+}
+
+/// The turning aircraft of [`turning_batch`].
+const TURNING: u32 = 0x00AB_C123;
+
+/// One second of the feed: a report of an aircraft going north all along, so the feed stays live,
+/// and, while it is heard, one of an aircraft at 100 m/s turning right from north at 3 degrees a
+/// second.
+fn turning_batch(second: u32, heard: bool) -> ReceiptBatch {
+    const SPEED_MPS: f64 = 100.0;
+    const RATE: f64 = 3.0 * core::f64::consts::PI / 180.0;
+    const M_PER_E7: f64 = 0.011_132;
+    let receipt_ns = i64::from(second) * 1_000_000_000;
+    let mut route_text = crate::input::RouteTexts::new();
+    let mut event = |address: u32, lat: f64, lon: f64, east: f64, north: f64| {
+        let [lat, lon, east, north] = [lat, lon, east, north].map(oa_ieee::round);
+        let line = format!(
+            "v1\t{receipt_ns}\t{receipt_ns}\t{address}{second:03}\tSURVEILLANCE\t{:032X}\t{address:06X}\t\
+             ZAU1\tPOS\t{lat}\t{lon}\t25000\t{east}\t{north}\t0\tCALLSIGN\tTEST1\tACCURACY\t10000\t\
+             2000\t0\tOK",
+            0
+        );
+        crate::input::parse_event_line_into(&line, &mut route_text).expect("row")
+    };
+    let angle = RATE * f64::from(second);
+    let radius = SPEED_MPS / RATE;
+    let east_m = radius * (1.0 - oa_math::cos(angle));
+    let north_m = SPEED_MPS * f64::from(second);
+    let straight = event(
+        TURNING + 1,
+        420_000_000.0 + north_m / M_PER_E7,
+        -870_000_000.0,
+        0.0,
+        SPEED_MPS * 1000.0,
+    );
+    let turning = heard.then(|| {
+        event(
+            TURNING,
+            410_000_000.0 + radius * oa_math::sin(angle) / M_PER_E7,
+            -870_000_000.0 + east_m / (M_PER_E7 * 0.7547),
+            SPEED_MPS * 1000.0 * oa_math::sin(angle),
+            SPEED_MPS * 1000.0 * oa_math::cos(angle),
+        )
+    });
+    ReceiptBatch {
+        receipt_ns,
+        source_clock_regressions: 0,
+        events: turning.into_iter().chain([straight]).collect(),
+        route_text,
+    }
+}
+
+// REQ: OA-TRK-493
+#[test]
+fn a_coasting_turn_is_published_as_held_while_the_row_the_alerts_read_turns_on() {
+    let view = centre_for(LoadVariant::Dense);
+    let mut runtime = new_runtime(view, profile_for(false), false).expect("runtime");
+    crate::runtime::regional_set_rules(&mut runtime, 14);
+    let heading =
+        |east: i32, north: i32| oa_math::atan2(f64::from(east), f64::from(north)).to_degrees();
+    let turned = |from: f64, to: f64| (to - from + 540.0).rem_euclid(360.0) - 180.0;
+    let mut last = 0.0;
+    for second in 1..=36 {
+        let frame =
+            regional_step(&mut runtime, &turning_batch(second, second <= 30)).expect("step");
+        if second < 30 {
+            continue;
+        }
+        let row = *frame
+            .surveillance
+            .tracks
+            .iter()
+            .find(|track| track.address == TURNING)
+            .expect("the turning aircraft's row");
+        let shown = runtime.presentation_frame().unwrap();
+        let shown = shown.tracks.iter().find(|track| track.key == TURNING);
+        let shown = shown.expect("the turning aircraft in the frame");
+        let published = runtime.shown_velocity_mmps(frame.surveillance.time_ns, &row);
+        assert_eq!((shown.east_mmps, shown.north_mmps), published);
+        if second == 30 {
+            // Heard this second: what is published is the row's own.
+            assert_eq!(published, (row.east_mmps, row.north_mmps));
+            last = heading(row.east_mmps, row.north_mmps);
+        }
+        if second == 36 {
+            let held = turned(last, heading(shown.east_mmps, shown.north_mmps));
+            let carried = turned(last, heading(row.east_mmps, row.north_mmps));
+            assert!(held.abs() < 8.0, "{held:.1}");
+            assert!(carried > 15.0, "{carried:.1}");
+            // A replay of a log of rules 14, which published the row's own, says so (OA-REG-136).
+            let said = crate::session_rules::changes_since(&runtime);
+            assert_eq!(said[14], Some(crate::session_rules::TURN_HELD_CHANGED));
+        }
+    }
 }

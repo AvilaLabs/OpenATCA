@@ -296,6 +296,15 @@ pub const MAX_TRACK_SPEED_MPS: f64 = oa_adsb_model::CAP_ORDINARY_KT * 0.514_444_
 pub const VELOCITY_KNOWN_REPORTS: usize = 4;
 /// See [`VELOCITY_KNOWN_REPORTS`].
 pub const VELOCITY_KNOWN_SPAN_NS: i64 = 10 * NS_PER_S;
+/// A track's published velocity and turn rate are those of a forecast at most this long past its
+/// newest update, or its expected interval where that is longer (OA-TRK-493). Ours, on the
+/// 2026-12-17 ZDC and ZLA hour, ADS-B reports set against the next one: after a turn, 10 to 20 s
+/// without a report, a velocity held from 1.5 s agreed with it in 92 and 90 % of seconds, one held
+/// from 5 s in 88 and 87 %, the forecast carried on in 84 and 82 %; straight, the three agree.
+pub const COAST_TURN_HOLD_NS: i64 = 3 * NS_PER_S / 2;
+/// Where the held velocity and the row's can differ by less than this, m/s, the row's is shown
+/// (OA-TRK-493): nothing a display draws or a controller reads tells the two apart.
+pub const HELD_VELOCITY_LEAST_MPS: f64 = 0.1;
 /// Velocity standard deviation of a track held on the ground, m/s (a held track is still).
 pub const GROUND_HOLD_VEL_STD: f64 = 1.0;
 /// The position of the report that ends a hold (OA-TRK-454) is spread, an axis and one standard

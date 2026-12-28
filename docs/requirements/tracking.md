@@ -1834,6 +1834,25 @@ fusion on (OA-REG-105 to OA-REG-107; the fusion's record of what it applied is O
     as it does with no ground report.
   - **Tests.** `oa-track` `hold_velocity.rs`, `ground_hold.rs`; `oa-regional-session` `surveillance.rs`
     (`a_ground_report_holds_the_airborne_track_of_its_address_still`) and `ground_tests.rs`.
+- **OA-TRK-493** The velocity published of a track is that of a forecast no further past the filter's newest update than a
+  report of the track is due: `max(1.5 s, the track's expected update interval)` (`COAST_TURN_HOLD_NS`; its own interval,
+  which the radar fusion sets from the scan periods, else the configured one, 1 s on live ADS-B). Past that no report says
+  that a turn goes on, so it is not carried into what is shown: the heading stays where it then was, and the speed the two
+  models' mean velocity had then. It is the velocity of the presentation frame and of the recorded tracks of a whole-NAS
+  run. The track's row, which conflict alert and the other nets read, keeps the forecast of its own time, as do the aural
+  events (OA-CA-083), the position and its covariances; nothing the filter stores changes. Where the two can differ by
+  less than 0.1 m/s (`HELD_VELOCITY_LEAST_MPS`) the row's is published: that is decided from the stored state by an upper
+  bound on the difference, so it is never published for a difference of 0.1 m/s or more.
+  - **Why.** The turning model keeps its turn rate with no reports: an aircraft that rolled out unseen was shown turning
+    on, and two headings drawing apart averaged to a speed it never had. On the 17 December 2026 hour at ZDC and ZLA,
+    ADS-B reports set against the next one: after a turn, 10 to 20 s without a report, a velocity held from 1.5 s agreed
+    with the next report in 92 and 90 % of seconds, the forecast carried on in 84 and 82 %; straight, they agree alike.
+    The alerts keep the carried forecast because, given the held one, conflict alert at ZLA lost an alert that was right.
+  - **Limits.** What is shown of a coasting track and what the alerts use then differ, and so do its shown velocity and
+    the way its shown position moves. A turn that does go on unseen is shown behind by what it turned since. Radar-only
+    tracks and the position forecast were not measured.
+  - **Tests.** `oa-track` `coast_turn.rs`; `oa-regional-session` `presentation_tests.rs`
+    (`a_coasting_turn_is_published_as_held_while_the_row_the_alerts_read_turns_on`).
 - **OA-TRK-455** A controller's track entry, or an auto-acquisition area file, never stops an aircraft's reports from
   being tracked, drawn or read by the nets that cover aircraft with no flight (row w4-34;
   `docs/design/TRACK_CONTROL.md`). Track control changes the association of a flight with a target, the

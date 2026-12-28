@@ -31,10 +31,9 @@ use oa_geo::aeqd::{
 use crate::confirm::move_is_large;
 use crate::hfilter::{
     dwell_decay, h_change_frame, h_combine, h_gate_d2, h_init, h_pos_moments, h_pos_nis, h_predict,
-    h_predict_pos_moments, h_predict_with, h_reach_m, h_update, h_vel_gate_d2, HFilter, HModel,
-    VelMeas,
+    h_predict_pos_moments, h_predict_with, h_reach_m, h_update, h_vel_gate_d2, HFilter, VelMeas,
 };
-use crate::linalg::{sym_pack, sym_unpack, Sym5, V5};
+use crate::linalg::{sym_pack, Sym5, V5};
 use crate::params::{
     ACCEL_CAP_MPS2, ACCEL_MAX_GAP_S, ACCEL_NIS_CHI2, ALT_BASE_SIGMA_FT, ALT_GATE_SIGMAS, GATE_CHI2,
     NS_PER_S, PLAUSIBLE_SLACK_M, RESYNC_AFTER, VRATE_VAR_FPS2, V_PRIOR_RATE_STD_FPS,
@@ -47,7 +46,9 @@ use crate::vfilter::{v_alt_innovation, v_combine, v_init, v_predict, v_update, V
 
 mod hold;
 pub(crate) mod state;
+mod velocity;
 pub(crate) use hold::{filter_hold, is_held};
+pub(crate) use velocity::{held_difference_bound, velocity_after};
 
 /// One track's filter state. Hot (A7): stored per track and per stored update.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -159,22 +160,8 @@ impl StoredFilter {
     }
 
     pub(crate) fn get(&self) -> Filter {
-        let [xa, xb] = self.x;
-        let [pa, pb] = &self.p;
         Filter {
-            h: HFilter {
-                m: [
-                    HModel {
-                        x: xa,
-                        p: sym_unpack(pa),
-                    },
-                    HModel {
-                        x: xb,
-                        p: sym_unpack(pb),
-                    },
-                ],
-                mu: self.mu,
-            },
+            h: self.horizontal(),
             v: self.v,
             t_ns: self.t_ns,
             lat_e7: self.lat_e7,
@@ -1124,6 +1111,7 @@ pub(crate) fn filter_altitude_forecast(
 )]
 mod tests {
     use super::*;
+    use crate::hfilter::HModel;
     use crate::types::NO_ADDR;
     use oa_geo::aeqd::Frame;
 

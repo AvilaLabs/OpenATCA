@@ -51,6 +51,7 @@ pub use tracker::state::{
 };
 #[cfg(any(test, feature = "test-hooks"))]
 pub use tracker::tracker_latch_radar_for_test;
+pub use tracker::velocity::tracker_shown_velocity;
 pub use tracker::{
     check_advance_time, measurement_check, r95_m_of, tracker_advance, tracker_altitude_forecast,
     tracker_buffers, tracker_checkpoint, tracker_clear_radars_split, tracker_complete_report,

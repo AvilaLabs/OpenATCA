@@ -221,8 +221,9 @@ A pair is **diverging** when both of these hold, each on the straight lines the 
    on either aircraft leaves the vertical out (as the conflict alert does). An altitude known with a vertical
    rate that is not stated cannot rule a closing out, so the pair is not diverging.
 
-A pair is judged on the tracks of the frame, so a turn that brings the pair together ends the diverging in the
-frame that shows it. A velocity not stated on either aircraft says nothing of the motion, so the pair is not
+A pair is judged on the positions, altitudes and rates of the frame and on the engine's own forecast of the frame's
+time for the velocities, which the alerts read; for a coasting track that is not the velocity the frame states
+(OA-TRK-493). A turn that brings the pair together ends the diverging in the frame whose rows show it. A velocity not stated on either aircraft says nothing of the motion, so the pair is not
 diverging and the sound stands. A terrain alert has no pair and is never diverging.
 
 The rule is written for a sound, not for the alert: a diverging pair keeps its alert and its grade (the lists are
@@ -231,7 +232,9 @@ unchanged); only the sound is withheld.
 The kit writes the same rule on a frame's own data, with a dead band, because it cannot link the engine. A pair
 too near the line of the rule to call from the rounded wire values (a relative speed along the line of sight
 under 0.01 m/s) is left out of every check; the test `the_kits_rule_for_a_diverging_pair_is_the_engines` holds
-the two to one another over 2,400 pairs.
+the two to one another over 2,400 pairs. A pair with a track whose newest report is over 1.5 s old is
+left out too, since the velocity the frame states of it may not be the one the engine read; the kit therefore does not
+catch an engine that sounds, or keeps quiet, wrongly for such a pair.
 
 ## How the controller acknowledges: the entries that exist
 

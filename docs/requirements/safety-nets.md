@@ -1046,8 +1046,9 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     track (the alert judges the pair horizontally, as the conflict alert does), and a vertical rate not stated for a
     track with a known altitude cannot rule a closing out, so that pair is not diverging. A pair on one velocity keeps
     its distance and is not diverging. A velocity not stated on either track says nothing of the motion: not
-    diverging. The tracks are the frame's, so a turn that brings the pair together ends the diverging in the frame that
-    shows it. No sound is made for a pair that is diverging, and one that was sounding stops, diverging, in the first
+    diverging. The positions, altitudes and rates are the frame's; the velocities are the engine's own forecast of the frame's
+    time, which the alerts read and which for a coasting track is not the velocity the frame states (OA-TRK-493). A turn
+    that brings the pair together ends the diverging in the frame whose rows show it. No sound is made for a pair that is diverging, and one that was sounding stops, diverging, in the first
     frame it is; the alert, its grade and the lists are not changed by it. The one exception is a sound said again
     after a take-over or a restart (OA-REG-139, No sound lost).
   - **Why.** The sound is withheld for the pair the controller need not act on, as the nuisance criterion of FAA

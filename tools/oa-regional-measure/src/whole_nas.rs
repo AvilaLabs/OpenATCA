@@ -1054,7 +1054,7 @@ impl Stepper<'_> {
         self.stats.add(&update);
         self.updates.push(update);
         if let Some(recorder) = self.recorder.as_mut() {
-            recorder.update(index, &frame, &mut self.writer)?;
+            recorder.update(index, &frame, Some(runtime), &mut self.writer)?;
         }
         // After the update is measured, and before the next feed's clock starts.
         if let Some(writer) = self.frames.as_mut() {

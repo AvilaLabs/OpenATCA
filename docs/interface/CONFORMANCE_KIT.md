@@ -212,7 +212,9 @@ of minor 0 or 1, or states no text in any frame, is not checkable, and the check
 frames to it; they read the frames the kit plays, so they check the engine's states as well as a display. A pair is
 diverging by the rule of OA-CA-083, which the kit writes again on the frame's own data (it cannot link the engine) with
 a dead band: a pair too near the line of the rule to call from the rounded values (a relative speed along the line of
-sight under 0.01 m/s) is left out of every aural check. A display plays nothing the kit can hear; `aural_presented` reads
+sight under 0.01 m/s) is left out of every aural check, and so is a pair with a track whose newest report is over 1.5 s
+old: the engine judges on its own velocities of the frame's time, which for a coasting track are not those the frame
+states. For such a pair a wrong sound, or a wrong silence, passes. A display plays nothing the kit can hear; `aural_presented` reads
 the display's own account (`PRESENTATION_REPORT.md`, section 2.4): each sounding event must be reported shown, and an
 entry for a place that holds no sounding event is a failure; events past the 1,024 entries of a report are counted as left out. A run whose frames carry no event is not checkable for the
 first three; a display whose reports are of minor 2 or less is not checkable for the fourth, and the check says so.
