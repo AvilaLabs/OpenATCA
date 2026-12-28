@@ -621,6 +621,9 @@ pub struct AdsbTimes {
     /// The track angle the aircraft itself reported (ADS-B airborne velocity), 0.1 degree, with
     /// the report time (ms): the arbiter of a track-angle difference between two trackers.
     pub trk: std::collections::HashMap<u32, Vec<(i64, u16)>>,
+    /// The Mode A code the aircraft reported, each with the time (ms) it was first reported or
+    /// changed.
+    pub squawk: std::collections::HashMap<u32, Vec<(i64, u16)>>,
     /// The flight names the aircraft broadcast, each with the times it did.
     pub names: std::collections::HashMap<u32, Vec<Named>>,
     /// The distinct seconds (Unix s) with a report of any aircraft, in time order: where the clip
@@ -780,6 +783,12 @@ fn add_reports(
             .filter(|t| **t != oa_adsb::NONE_U16 && **t < 3600)
         {
             out.trk.entry(icao).or_default().push((ms, *t));
+        }
+        if let Some(&code) = reports.squawk.get(i).filter(|c| **c != oa_adsb::NONE_U16) {
+            let said = out.squawk.entry(icao).or_default();
+            if said.last().is_none_or(|l| l.1 != code) {
+                said.push((ms, code));
+            }
         }
         if reports.squawk.get(i) == Some(&1200) {
             out.vfr.entry(icao).or_default().push(ms);

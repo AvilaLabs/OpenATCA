@@ -326,7 +326,8 @@ impl Against {
             .tracks
             .add(&mut records, frames.iter().cloned(), adsb, flags);
         let (read_at, into) = ((read, frames), (&mut self.paths, &mut self.found));
-        check_paths(&checks, read_at, (adsb, begun), into);
+        let judged = check_paths(&checks, read_at, (adsb, begun), into);
+        self.tracks.judged(&judged);
     }
 
     fn finish(self, report: &mut Report) {

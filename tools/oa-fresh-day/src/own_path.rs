@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::feeds::AdsbTimes;
 use crate::grade::{
-    angle_between, speed_track, Own, MMPS_PER_KT, SPEED_KT, SPEED_NOT_PROVIDED, TRACK_DEG,
-    TRACK_MIN_KT,
+    angle_between, distance_nm, speed_track, Own, MMPS_PER_KT, POSITION_NM, SPEED_KT,
+    SPEED_NOT_PROVIDED, TRACK_DEG, TRACK_MIN_KT,
 };
-use crate::shadow::{Class, Difference, Report};
+use crate::shadow::{arbiter_deg, arbiter_kt, Class, Difference, Report, ARBITER_NEAR_S};
 use crate::stdds_extract::Track;
 
 /// A path is made of two positions around the record, one not after it and one not before, this
@@ -20,6 +20,8 @@ const WINDOW_MS: i64 = 20_000;
 const TURN_DEG: f64 = 10.0;
 /// A track of ours first held this short before the record has just started.
 const STARTED_MS: i64 = 60_000;
+/// The Mode A code many aircraft flying by sight squawk at once: it names none of them.
+const SHARED_CODE: u16 = 1200;
 /// Fewer reports of the aircraft than this in the ten seconds before the record are sparse.
 const SPARSE_REPORTS: usize = 3;
 
@@ -35,6 +37,92 @@ pub struct PathCheck {
     /// The address of the track of ours the record was set against.
     pub addr: u32,
     pub own: Own,
+    /// The place of the pair's difference in the list, when no class has named it yet.
+    pub listed: Option<usize>,
+}
+
+/// What the references settle of a pair no class has named.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Judged {
+    /// The reference's velocity is off both its own path and the aircraft's report, and ours
+    /// agrees with both, for one aircraft.
+    Disproved,
+    /// The record is of another aircraft than our track.
+    Another,
+    /// Both references agree with the reference's velocity and neither with ours.
+    OursOff,
+}
+
+/// Whether a record that carries our address, of those in `named` near the pair's time, stands
+/// more than the position limit from the pair's record: the record is carried along our track,
+/// `ours`, to the other's time.
+fn stands_elsewhere(named: Option<&Path>, ours: Option<&Path>, c: &PathCheck) -> bool {
+    let near_ms = ARBITER_NEAR_S * 1000;
+    let (Some(named), Some(ours)) = (named, ours) else {
+        return false;
+    };
+    let t_ms = c.record.time_ms;
+    let mut near = named.iter().filter(|r| (r.0 - t_ms).abs() <= near_ms);
+    near.any(|&(t, lat, lon)| {
+        let at = ours.partition_point(|p| p.0 < t);
+        let after = ours.get(at).filter(|p| p.0 - t <= near_ms);
+        let before = at.checked_sub(1).and_then(|i| ours.get(i));
+        let before = before.filter(|p| t - p.0 <= near_ms);
+        let here = match (before, after) {
+            (Some(a), Some(b)) => {
+                let share = (t - a.0) as f64 / (b.0 - a.0).max(1) as f64;
+                let between = |x: i32, y: i32| x + (f64::from(y - x) * share) as i32;
+                (between(a.1, b.1), between(a.2, b.2))
+            }
+            (Some(p), None) | (None, Some(p)) => (p.1, p.2),
+            (None, None) => return false,
+        };
+        let carried = (
+            c.record.lat_e7 + here.0 - c.own.lat_e7,
+            c.record.lon_e7 + here.1 - c.own.lon_e7,
+        );
+        distance_nm((lat, lon), carried) > POSITION_NM
+    })
+}
+
+/// Judges a pair by what neither side's velocity says, and then by the two references of the
+/// velocity. `their_motion` is that of the reference's own positions, and `elsewhere` whether our
+/// address stands away from our track in the reference.
+fn settle(
+    c: &PathCheck,
+    their_motion: Option<Motion>,
+    elsewhere: bool,
+    adsb: &AdsbTimes,
+) -> Option<Judged> {
+    let t_ms = c.record.time_ms;
+    let squawk = adsb.squawk.get(&c.addr).and_then(|said| {
+        let at = said.partition_point(|s| s.0 <= t_ms + ARBITER_NEAR_S * 1000);
+        at.checked_sub(1).and_then(|i| said.get(i)).map(|s| s.1)
+    });
+    let code = |code: Option<u16>| code.filter(|c| *c != SHARED_CODE);
+    let codes = code(c.record.beacon).zip(code(squawk));
+    let our_address = c.record.addr == Some(c.addr);
+    if !our_address && (elsewhere || codes.is_some_and(|(a, b)| a != b)) {
+        return Some(Judged::Another);
+    }
+    let no_address = c.record.addr.filter(|a| *a != 0).is_none();
+    let same = our_address || (no_address && codes.is_some_and(|(a, b)| a == b));
+    let near = distance_nm(
+        (c.record.lat_e7, c.record.lon_e7),
+        (c.own.lat_e7, c.own.lon_e7),
+    ) <= POSITION_NM;
+    if !same || !near {
+        return None;
+    }
+    let report = arbiter_kt(adsb, c.addr, t_ms).zip(arbiter_deg(adsb, c.addr, t_ms))?;
+    let (theirs, ours) = (stated(&c.record)?, ours_stated(&c.own)?);
+    let path = their_motion?;
+    let borne = |said| (agree(said, path), agree(said, report));
+    match (borne(theirs), borne(ours)) {
+        ((false, false), (true, true)) => Some(Judged::Disproved),
+        ((true, true), (false, false)) => Some(Judged::OursOff),
+        _ => None,
+    }
 }
 
 /// Positions of one track: time (ms), latitude and longitude (1e-7 degree).
@@ -142,13 +230,13 @@ fn ours_stated(own: &Own) -> Option<Motion> {
     })
 }
 
-/// The reference's paths by producing facility and track number, and ours by address, of the
-/// tracks the checks name.
+/// The reference's paths by producing facility and track number, ours by address, and the
+/// reference's positions that carry our address, of the tracks the checks name.
 fn paths(
     checks: &[PathCheck],
     records: &[Track],
     frames: &[(i64, Vec<(u32, Own)>)],
-) -> (TheirPaths, HashMap<u32, Path>) {
+) -> (TheirPaths, HashMap<u32, Path>, HashMap<u32, Path>) {
     let key = |r: &Track| r.track_num.map(|n| (r.src, n));
     let mut theirs: TheirPaths = checks
         .iter()
@@ -160,6 +248,12 @@ fn paths(
         }
     }
     theirs.values_mut().for_each(|p| p.sort_unstable());
+    let mut named: HashMap<u32, Path> = checks.iter().map(|c| (c.addr, Path::new())).collect();
+    for r in records {
+        if let Some(path) = r.addr.and_then(|a| named.get_mut(&a)) {
+            path.push((r.time_ms, r.lat_e7, r.lon_e7));
+        }
+    }
     let mut ours: HashMap<u32, Path> = checks.iter().map(|c| (c.addr, Path::new())).collect();
     for (_, frame) in frames {
         for (addr, own) in frame {
@@ -168,7 +262,7 @@ fn paths(
             }
         }
     }
-    (theirs, ours)
+    (theirs, ours, named)
 }
 
 /// The columns of [`pair_row`].
@@ -221,14 +315,16 @@ pub type Update = (i64, Vec<(u32, Own)>);
 
 /// Judges `checks` by the paths of `records` and `frames`, counts them into `counts` and lists the
 /// suspects and the findings in `report`. `begun` is when the run first held each address (ms),
-/// which `frames` need not reach back to.
+/// which `frames` need not reach back to. Returns what the references settle of the pairs no
+/// class has named.
 pub fn check_paths(
     checks: &[PathCheck],
     (records, frames): (&[Track], &[Update]),
     (adsb, begun): (&AdsbTimes, &HashMap<u32, i64>),
     (counts, report): (&mut PathCounts, &mut Report),
-) {
-    let (theirs, ours) = paths(checks, records, frames);
+) -> Vec<(PathCheck, Judged)> {
+    let (theirs, ours, named) = paths(checks, records, frames);
+    let mut judged = Vec::new();
     for c in checks {
         let t_ms = c.record.time_ms;
         let their_path = c
@@ -241,6 +337,11 @@ pub fn check_paths(
             motion(their_path, t_ms),
             motion(our_path, t_ms),
         );
+        if c.listed.is_some() {
+            let elsewhere = stands_elsewhere(named.get(&c.addr), our_path, c);
+            let settled = settle(c, motion(their_path, t_ms), elsewhere, adsb);
+            judged.extend(settled.map(|said| (*c, said)));
+        }
         let first = begun.get(&c.addr).copied();
         let finding = said.starts_with("FINDING");
         let state = flight_state(adsb, c.addr, t_ms, first);
@@ -266,6 +367,7 @@ pub fn check_paths(
         }
         *counts.entry((c.output, line)).or_default() += 1;
     }
+    judged
 }
 
 /// Adds the counts to the figure of each output.

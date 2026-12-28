@@ -1164,6 +1164,19 @@ The STARS plot/playback files of public NTSB dockets are read by `tools/oa-ppb` 
   of the track figures, and ours against the motion of our own positions, so that a velocity of ours off both paths (a
   finding, listed) is told from two tracks on different paths. A finding and a suspect say the state of the flight:
   turning, just started, sparse reports or steady. These lines change no class and no count of the figures.
+  Two classes are given at that stage to a gross matched pair no other class named. Another aircraft: the record is not
+  of our track's address, and either its beacon code and the one our aircraft squawked (to 5 s after the record) differ,
+  neither being 1200, or a reference record of our address within 5 s stands more than 1 NM from this one, carried along
+  our track to its time; an altitude or a path never says it. STARS velocity disproved: the record is of our aircraft
+  (its address, or with no address the same code, not 1200) and within 1 NM of our track, and its velocity is off both
+  the motion of the reference's own positions and the aircraft's own ground speed and track (within 5 s), while ours
+  agrees with both, within the limits of the track figures; one of the two alone settles nothing. A record flagged
+  coasting keeps that class alone. Where both agree with the reference's velocity and neither with ours, the pair stays
+  unexplained and is counted as a finding. Known limit: two radar records of one aircraft more than 1 NM apart, one with
+  no address, are told as another aircraft. Tests:
+  `a_reference_velocity_is_disproved_only_by_both_its_path_and_the_report`,
+  `another_aircraft_is_told_only_by_its_code_or_by_our_address_elsewhere` (`own_path_tests.rs`),
+  `what_the_paths_settle_leaves_the_unexplained` (`shadow_tests.rs`).
   Those figures are of the flight table. What was on the scope is counted beside them, in `judged.txt`: of the same offers
   and completed handoffs, those of a flight whose aircraft gave a report within 10 s of the message, and of those the
   ones for which the frames had made the flight's full block with its data on a track, a limited one, or none,

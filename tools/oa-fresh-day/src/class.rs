@@ -48,6 +48,8 @@ pub enum Class {
     StarsAltitudeOwn,
     NoneAssignedYet,
     OwnerUnknown,
+    ReferenceVelocityDisproved,
+    AnotherAircraft,
     Unexplained,
 }
 
@@ -145,6 +147,12 @@ impl Class {
             Class::NoneAssignedYet => "ERAM had published no assigned altitude for the flight",
             Class::OwnerUnknown => {
                 "ERAM's newest controlling unit is `???`: the owner is kept, in doubt (OA-FLT-018)"
+            }
+            Class::ReferenceVelocityDisproved => {
+                "STARS velocity disproved by its own positions and the aircraft's report, ours agrees with both"
+            }
+            Class::AnotherAircraft => {
+                "another aircraft: another beacon code, or our address stands elsewhere"
             }
             Class::Unexplained => "unexplained",
         }

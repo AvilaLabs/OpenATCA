@@ -51,3 +51,137 @@ fn the_velocity_off_the_path_is_named() {
         "too few positions of the reference's track"
     );
 }
+
+/// A pair at 25 s: our track eastbound at 360 kt on the equator, the reference's record 0.3 NM
+/// north of it saying `theirs` kt east, the aircraft reporting 360 kt east and squawking 1234.
+struct Pair {
+    check: PathCheck,
+    records: Vec<Track>,
+    frames: Vec<Update>,
+    adsb: AdsbTimes,
+}
+
+const ADDR: u32 = 0xAB_C123;
+/// 1e-7 degree of latitude in a nautical mile.
+const NM_E7: i32 = 166_667;
+
+impl Pair {
+    fn new(theirs: f64, addr: Option<u32>, beacon: Option<u16>) -> Self {
+        let record = |n: i64, lat: i32, lon: i32, addr| Track {
+            time_ms: n * 5_000,
+            lat_e7: lat,
+            lon_e7: lon,
+            alt_ft: Some(35_000),
+            vx_e2: Some((theirs * 100.0) as i32),
+            vy_e2: Some(0),
+            vvert: None,
+            addr,
+            track_num: Some(1),
+            beacon,
+            adsb: Some(false),
+            src: *b"JAX\0",
+        };
+        let records: Vec<Track> = eastbound()
+            .iter()
+            .map(|p| record(p.0 / 5_000, NM_E7 * 3 / 10, p.2, addr))
+            .collect();
+        let own = |p: &(i64, i32, i32)| Own {
+            time_ns: p.0 * 1_000_000,
+            lat_e7: p.1,
+            lon_e7: p.2,
+            alt_ft: 35_000,
+            east_mmps: (360.0 * MMPS_PER_KT) as i32,
+            north_mmps: 0,
+        };
+        let frames = eastbound()
+            .iter()
+            .map(|p| (p.0 * 1_000_000, vec![(ADDR, own(p))]))
+            .collect();
+        let mut adsb = AdsbTimes::default();
+        adsb.gs.insert(ADDR, vec![(25_000, 3_600)]);
+        adsb.trk.insert(ADDR, vec![(25_000, 900)]);
+        adsb.squawk.insert(ADDR, vec![(0, 1234)]);
+        let check = PathCheck {
+            output: "tracks",
+            suspect: false,
+            counted: true,
+            record: records[5],
+            addr: ADDR,
+            own: own(&eastbound()[5]),
+            listed: Some(0),
+        };
+        Self {
+            check,
+            records,
+            frames,
+            adsb,
+        }
+    }
+
+    fn judged(&self) -> Option<Judged> {
+        let mut report = Report::default();
+        let judged = check_paths(
+            &[self.check],
+            (&self.records, &self.frames),
+            (&self.adsb, &HashMap::new()),
+            (&mut PathCounts::new(), &mut report),
+        );
+        judged.first().map(|j| j.1)
+    }
+}
+
+// Derivation: the path and the report say 360 kt. A reference of 381 kt is 21 kt from both, over
+// the 20 kt limit, and ours agrees with both; at 379 kt the reference agrees with them.
+// REQ: OA-MEAS-007
+#[test]
+fn a_reference_velocity_is_disproved_only_by_both_its_path_and_the_report() {
+    let said = |theirs, addr, beacon| Pair::new(theirs, addr, beacon).judged();
+    assert_eq!(said(381.0, Some(ADDR), None), Some(Judged::Disproved));
+    // Shown to be the same aircraft by the code where the record has no address.
+    assert_eq!(said(381.0, None, Some(1234)), Some(Judged::Disproved));
+    assert_eq!(said(379.0, Some(ADDR), None), None);
+    assert_eq!(said(381.0, None, None), None);
+    // One reference is not enough: the report agrees with the reference.
+    let mut one = Pair::new(381.0, Some(ADDR), None);
+    one.adsb.gs.insert(ADDR, vec![(25_000, 3_810)]);
+    assert_eq!(one.judged(), None);
+    // Nor is a velocity that explains the pair when the positions are over 1 NM apart.
+    let mut away = Pair::new(381.0, Some(ADDR), None);
+    away.check.record.lat_e7 = NM_E7 * 11 / 10;
+    assert_eq!(away.judged(), None);
+    // Both references with the reference and neither with ours is ours off.
+    let mut ours = Pair::new(360.0, Some(ADDR), None);
+    ours.check.own.east_mmps = (300.0 * MMPS_PER_KT) as i32;
+    assert_eq!(ours.judged(), Some(Judged::OursOff));
+}
+
+// Derivation: another code is another aircraft, but not 1200, which many squawk; so is our address
+// standing 1.1 NM from the record (0.3 NM north of us) in the reference, and not 0.9 NM.
+// REQ: OA-MEAS-007
+#[test]
+fn another_aircraft_is_told_only_by_its_code_or_by_our_address_elsewhere() {
+    let coded = |beacon| Pair::new(360.0, None, beacon).judged();
+    assert_eq!(coded(Some(4321)), Some(Judged::Another));
+    assert_eq!(coded(Some(1234)), None);
+    assert_eq!(coded(Some(1200)), None);
+    let at = |record_tenths: i32, nm_tenths: i32| {
+        let mut pair = Pair::new(360.0, None, None);
+        pair.check.record.lat_e7 = NM_E7 * record_tenths / 10;
+        let mut named = pair.records[5];
+        named.addr = Some(ADDR);
+        named.track_num = Some(2);
+        named.lat_e7 = NM_E7 * nm_tenths / 10;
+        pair.records.push(named);
+        pair.judged()
+    };
+    assert_eq!(at(3, 14), Some(Judged::Another));
+    assert_eq!(at(3, 12), None);
+    // Our address beside us and the record away: another. Both away together, our track off:
+    // not told.
+    assert_eq!(at(11, 0), Some(Judged::Another));
+    assert_eq!(at(20, 20), None);
+    // Another altitude is not another aircraft.
+    let mut high = Pair::new(360.0, None, None);
+    high.check.record.alt_ft = Some(20_000);
+    assert_eq!(high.judged(), None);
+}

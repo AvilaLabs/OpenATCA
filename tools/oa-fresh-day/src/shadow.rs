@@ -16,7 +16,7 @@ use crate::grade::{
     angle_between, compare, gross, report as grade_text, speed_track, speeds_kt, Outcome, Own,
     Totals, MMPS_PER_KT, SPEED_KT,
 };
-use crate::own_path::PathCheck;
+use crate::own_path::{Judged, PathCheck};
 use crate::shadow_unfed::unfed_class;
 use crate::stdds_extract::Track;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -312,13 +312,13 @@ fn hex6(a: Option<u32>) -> String {
 }
 
 /// The ground speed the aircraft itself reported nearest to `t_ms`, within [`ARBITER_NEAR_S`].
-fn arbiter_kt(adsb: &AdsbTimes, addr: u32, t_ms: i64) -> Option<f64> {
+pub(crate) fn arbiter_kt(adsb: &AdsbTimes, addr: u32, t_ms: i64) -> Option<f64> {
     nearest_report(adsb.gs.get(&addr)?, t_ms)
 }
 
 /// The track angle (degrees) the aircraft itself reported nearest to `t_ms`, within
 /// [`ARBITER_NEAR_S`].
-fn arbiter_deg(adsb: &AdsbTimes, addr: u32, t_ms: i64) -> Option<f64> {
+pub(crate) fn arbiter_deg(adsb: &AdsbTimes, addr: u32, t_ms: i64) -> Option<f64> {
     nearest_report(adsb.trk.get(&addr)?, t_ms)
 }
 
@@ -358,6 +358,7 @@ fn note_checks(
     if held && is_suspect(&pair.record, &pair.own, pair.addr, adsb) {
         checks.push(PathCheck {
             suspect: true,
+            listed: None,
             ..pair
         });
     }
@@ -575,6 +576,9 @@ pub struct Tracks {
     adj: (SpeedAdj, SpeedAdj),
     trk: (TrackAdj, TrackAdj),
     listed: Vec<Difference>,
+    /// Pairs, of the independent and the other set, in which the references bear the STARS
+    /// velocity out and not ours: findings, no class.
+    ours_off: (u64, u64),
     pub totals: Totals,
 }
 
@@ -588,6 +592,7 @@ impl Tracks {
             adj: Default::default(),
             trk: Default::default(),
             listed: Vec::new(),
+            ours_off: (0, 0),
             totals: Totals::default(),
         }
     }
@@ -609,6 +614,7 @@ impl Tracks {
             adj: (ind_adj, dep_adj),
             trk: (ind_trk, dep_trk),
             listed,
+            ours_off: _,
             totals,
         } = self;
         let split = *split;
@@ -699,6 +705,7 @@ impl Tracks {
                     record: *record,
                     addr: ours_addr,
                     own,
+                    listed: (class == Class::Unexplained).then_some(listed.len()),
                 };
                 note_checks(&mut checks, pair, class, independent, adsb);
                 listed.push(Difference {
@@ -725,6 +732,37 @@ impl Tracks {
         checks
     }
 
+    /// Takes what the paths said of pairs no class named: a class moves the pair out of the
+    /// unexplained, and a velocity of ours that both references disprove is counted.
+    pub fn judged(&mut self, judged: &[(PathCheck, Judged)]) {
+        for (pair, said) in judged {
+            let independent = self.split && pair.output == self.ind.output;
+            let class = match said {
+                Judged::Disproved => Class::ReferenceVelocityDisproved,
+                Judged::Another => Class::AnotherAircraft,
+                Judged::OursOff => {
+                    let (ind, dep) = &mut self.ours_off;
+                    *(if independent { ind } else { dep }) += 1;
+                    continue;
+                }
+            };
+            let Some(d) = pair.listed.and_then(|at| self.listed.get_mut(at)) else {
+                continue;
+            };
+            d.class = class;
+            let fig = if independent {
+                &mut self.ind
+            } else {
+                &mut self.dep
+            };
+            if let Some(n) = fig.classes.get_mut(&Class::Unexplained) {
+                *n -= 1;
+            }
+            fig.classes.retain(|_, n| *n > 0);
+            fig.differ(class);
+        }
+    }
+
     /// The two figures, their distributions and what is listed, into the report.
     pub fn finish(mut self, report: &mut Report) -> Totals {
         for (adj, fig) in [(&self.adj.0, &self.ind), (&self.adj.1, &self.dep)] {
@@ -740,6 +778,9 @@ impl Tracks {
                 });
             }
         }
+        let ours_off = "findings: STARS's positions and the report bear its velocity out, not ours";
+        self.ind.other.push((ours_off, self.ours_off.0));
+        self.dep.other.push((ours_off, self.ours_off.1));
         self.ind.other.extend(self.adj.0.lines());
         self.dep.other.extend(self.adj.1.lines());
         self.ind.other.extend(self.trk.0.lines());

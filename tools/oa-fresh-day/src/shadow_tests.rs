@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 use super::*;
 use crate::feeds::text_key;
+use crate::own_path::Judged;
 
 /// [`Tracks`] over the whole of a run at once.
 fn compare_tracks(
@@ -969,4 +970,32 @@ fn an_ownership_difference_is_classed_by_what_eram_had_published() {
     ] {
         assert_eq!(own.classes.get(&class), Some(&1), "{class:?}");
     }
+}
+
+// Derivation: a record of another code, gross by position, is unexplained until the paths are
+// asked; then it is another aircraft, and one of ours off is counted and stays unexplained.
+// REQ: OA-MEAS-007
+#[test]
+fn what_the_paths_settle_leaves_the_unexplained() {
+    let mut record = [rec(5, 300_000_000, -800_000_000, Some(0), false)];
+    record[0].vx_e2 = Some(30_000);
+    let mut tracks = Tracks::new(("a", "b"), true);
+    let adsb = AdsbTimes::default();
+    let checks = tracks.add(
+        &mut record,
+        frames(&[0xABC123]),
+        &adsb,
+        &RefFlags::default(),
+    );
+    let pair = *checks.first().unwrap();
+    tracks.judged(&[(pair, Judged::Another), (pair, Judged::OursOff)]);
+    let mut report = Report::default();
+    tracks.finish(&mut report);
+    let figure = &report.figures[0];
+    assert_eq!(figure.unexplained(), 0);
+    assert_eq!(figure.classes.get(&Class::AnotherAircraft), Some(&1));
+    assert_eq!(figure.differing(), 1);
+    let found = figure.other.iter().find(|o| o.0.starts_with("findings"));
+    assert_eq!(found.map(|o| o.1), Some(1));
+    assert_eq!(report.differences[0].class, Class::AnotherAircraft);
 }
