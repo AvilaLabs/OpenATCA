@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-159",
+  "function": "offline_encounter_and_migration_evaluation",
+  "register_clause": "In a device session of the console given `--key-times FILE`, off by default, the time from the kernel's time of each key press that changes the console row to the flip complete of the first picture composed after that row was drawn (for Enter, after the answer) is kept in reserved memory and written to the new file as the session ends, with its median, 95th percentile and worst by kind.",
+  "rationale": "A measurement a developer asks for on one session: a non-safety assessment. It sets the keyboard's event clock, reads times the kernel already gives and writes one file at the end; no frame, record, digest or control differs, and without the option nothing changes."
+}

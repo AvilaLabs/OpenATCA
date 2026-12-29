@@ -340,6 +340,7 @@ fn a_live_session_at_a_display_starts_with_a_registry_or_says_it_goes_without() 
         connector: 0,
         input_device: "/dev/null",
         idle_limit_seconds: 60,
+        key_times: None,
     };
     let absent = Path::new("/nonexistent/oa-sign-in");
     let output = std::env::temp_dir().join("oa-sign-in-refused");

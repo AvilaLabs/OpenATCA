@@ -65,6 +65,16 @@ fn every_option_accepted_alone_and_refused_doubled_or_without_its_value() {
     add(cat(&[&run, &device]), Ok(()));
     add(cat(&[&run, &device, &["--idle", "1"]]), Ok(()));
     add(cat(&[&run, &device, &["--idle", "300"]]), Ok(()));
+    // REQ: OA-REG-159
+    add(cat(&[&run, &device, &["--key-times", "k"]]), Ok(()));
+    add(
+        cat(&[&run, &["--script", "s", "--key-times", "k"]]),
+        Err("--key-times needs a device session"),
+    );
+    add(
+        cat(&[&run, &device, &["--key-times", "k", "--key-times", "l"]]),
+        Err(&dup("--key-times")),
+    );
     add(
         cat(&[&run, &device, &["--idle", "5", "--idle", "6"]]),
         Ok(()),
@@ -279,6 +289,7 @@ fn every_option_that_takes_a_value_refuses_the_line_ending_before_it() {
         "--connector",
         "--input-device",
         "--idle",
+        "--key-times",
     ] {
         add(
             vec![name.to_owned()],

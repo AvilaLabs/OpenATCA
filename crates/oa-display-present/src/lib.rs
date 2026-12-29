@@ -180,6 +180,14 @@ pub struct InputEvent {
     pub code: u16,
     pub value: i32,
 }
+impl InputEvent {
+    /// The kernel's time of the event in microseconds, on the clock the device was set to; none
+    /// for a time before that clock's start.
+    pub fn at_us(&self) -> Option<u64> {
+        let micros = self.seconds.checked_mul(1_000_000)?;
+        u64::try_from(micros.checked_add(self.microseconds)?).ok()
+    }
+}
 // Budget: fixed 64-bit evdev record copied by each shell read.
 const _: () = assert!(core::mem::size_of::<InputEvent>() == 24);
 

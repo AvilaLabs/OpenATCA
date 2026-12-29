@@ -1265,7 +1265,7 @@
     {
       "name": "paths_devices_and_replay",
       "class": "NOT NEEDED",
-      "what": "Where input and output are, the screen and keyboard, the size drawn, and the options of a replay or a measured window.",
+      "what": "Where input and output are, the screen and keyboard, the size drawn, the file the times of key presses are measured into, and the options of a replay or a measured window.",
       "file": "tools/oa-regional-session/src/main.rs",
       "function": "arguments_from",
       "options": {
@@ -1280,7 +1280,8 @@
           "--connector",
           "--input-device",
           "--scalar-sha256",
-          "--scope-size"
+          "--scope-size",
+          "--key-times"
         ],
         "run": [
           "--input",

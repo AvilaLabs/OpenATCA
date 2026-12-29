@@ -112,6 +112,7 @@ fn a_live_start_needs_the_approval_of_its_package_and_a_restart_asks_nobody() {
         connector: 0,
         input_device: "/dev/null",
         idle_limit_seconds: 60,
+        key_times: None,
     };
     let start = |model: &ModelSource, training: bool| {
         let files = ConsoleFiles {

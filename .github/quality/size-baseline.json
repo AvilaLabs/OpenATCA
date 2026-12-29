@@ -8,7 +8,7 @@
     "crates/oa-audit-log/src/shell/mod.rs": 2592,
     "crates/oa-ca/tests/ca.rs": 4943,
     "crates/oa-demo-engine/src/core/mod.rs": 7332,
-    "crates/oa-display-present/src/linux.rs": 2129,
+    "crates/oa-display-present/src/linux.rs": 2091,
     "crates/oa-display/src/core/raster.rs": 2742,
     "crates/oa-display/src/core/raster_inc.rs": 2686,
     "crates/oa-display/src/core/safety.rs": 2788,
@@ -71,7 +71,7 @@
     "tools/oa-regional-session/src/msaw_provider/cifp.rs": 2083,
     "tools/oa-regional-session/src/msaw_provider/floors.rs": 3756,
     "tools/oa-regional-session/src/nam_flight.rs": 2406,
-    "tools/oa-regional-session/src/operator.rs": 9921,
+    "tools/oa-regional-session/src/operator.rs": 9888,
     "tools/oa-regional-session/src/presentation.rs": 2502,
     "tools/oa-regional-session/src/probe_cycle.rs": 5219,
     "tools/oa-regional-session/src/route.rs": 2857,
@@ -86,5 +86,5 @@
     "tools/oa-trace/tests/classcheck.rs": 4918,
     "validation/oa-cov-check/tests/calibration.rs": 2091
   },
-  "rust_lines": 1080825
+  "rust_lines": 1081378
 }

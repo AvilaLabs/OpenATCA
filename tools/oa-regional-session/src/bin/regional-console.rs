@@ -75,6 +75,7 @@ fn main() {
                     connector,
                     input_device: &input_device,
                     idle_limit_seconds,
+                    key_times: options.key_times.as_deref(),
                 },
                 options.input_log.as_deref(),
                 options.holds,

@@ -3,6 +3,13 @@
 
 #[path = "operator_begin.rs"]
 mod begin;
+#[path = "operator_key_times.rs"]
+mod key_times;
+#[path = "operator_keys.rs"]
+mod keys;
+use key_times::KeyTimes;
+pub use keys::key_ascii;
+use keys::usable_key_edge;
 #[path = "operator_neighbour.rs"]
 pub mod neighbour;
 #[path = "operator_refusals.rs"]
@@ -252,6 +259,9 @@ pub struct ConsoleOptions {
     /// compared against one on them (OA-SHA-005). It covers the frame digests only: every other
     /// hash is on the portable rounds already.
     pub scalar_sha256: bool,
+    /// `--key-times FILE`: a device session times each key press to the picture that shows it
+    /// and writes the times to the new file `FILE` as it ends (OA-REG-159).
+    pub key_times: Option<PathBuf>,
 }
 
 /// The optional files a console run is given, by path (A7.2: cold shell configuration).
@@ -288,6 +298,8 @@ pub struct NativeConsoleConfig<'a> {
     pub connector: u32,
     pub input_device: &'a str,
     pub idle_limit_seconds: u64,
+    /// As [`ConsoleOptions::key_times`].
+    pub key_times: Option<&'a Path>,
 }
 
 const CONTROL_FOR_ANOTHER: &str =
@@ -310,7 +322,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
     let (mut weather_dir, mut weather_mode) = (None, None);
     let (mut acquisition_file, mut power_status, mut scope) = (None, None, None);
     let (mut controllers, mut preferences) = (None, None);
-    let (mut training, mut neighbour) = (None, None);
+    let (mut training, mut neighbour, mut key_times) = (None, None, None);
     let (mut scalar_sha256, mut no_sign_in) = (false, false);
     let mut index = 0usize;
     while index < args.len() {
@@ -388,6 +400,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
                 scope = Some(parse_scope_size(value(&mut index)?)?)
             }
             "--idle" => idle = parse_idle(value(&mut index)?)?,
+            "--key-times" if key_times.is_none() => key_times = Some(path(&mut index)?),
             _ => return Err(format!("unknown, duplicated or misplaced option: {key}; correct the option and start again")),
         }
         index += 1;
@@ -420,9 +433,6 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
         (drm, tty, connector, input_device),
         idle,
     )?;
-    if preferences.is_some() && controllers.is_none() {
-        return Err("--preferences needs --controllers".into());
-    }
     let options = ConsoleOptions {
         input,
         output,
@@ -444,9 +454,19 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
         training,
         neighbour,
         scalar_sha256,
+        key_times,
     };
-    neighbour::admit(&options)?;
+    admit(&options)?;
     Ok(options)
+}
+
+/// What the options need of each other, checked once they are all read.
+fn admit(options: &ConsoleOptions) -> Result<(), String> {
+    if options.preferences.is_some() && options.controllers.is_none() {
+        return Err("--preferences needs --controllers".into());
+    }
+    key_times::admit(options.key_times.as_deref(), &options.mode)?;
+    neighbour::admit(options)
 }
 
 /// The `--weather-mode` word of the console.
@@ -6140,61 +6160,6 @@ fn present_native(
         .map_err(|e| format!("KMS present: {e:?}"))
 }
 
-/// The character of a key press, as the console grammar has it; none for a key it does not use.
-pub fn key_ascii(event: oa_display_present::InputEvent, shifted: bool) -> Option<char> {
-    if event.kind != oa_display_present::EV_KEY {
-        return None;
-    }
-    let code = event.code;
-    let letter = match code {
-        16 => 'Q',
-        17 => 'W',
-        18 => 'E',
-        19 => 'R',
-        20 => 'T',
-        21 => 'Y',
-        22 => 'U',
-        23 => 'I',
-        24 => 'O',
-        25 => 'P',
-        30 => 'A',
-        31 => 'S',
-        32 => 'D',
-        33 => 'F',
-        34 => 'G',
-        35 => 'H',
-        36 => 'J',
-        37 => 'K',
-        38 => 'L',
-        44 => 'Z',
-        45 => 'X',
-        46 => 'C',
-        47 => 'V',
-        48 => 'B',
-        49 => 'N',
-        50 => 'M',
-        _ => {
-            return match code {
-                57 => Some(' '),
-                12 if shifted => Some('_'),
-                12 => Some('-'),
-                2 => Some('1'),
-                3 => Some('2'),
-                4 => Some('3'),
-                5 => Some('4'),
-                6 => Some('5'),
-                7 => Some('6'),
-                8 => Some('7'),
-                9 => Some('8'),
-                10 => Some('9'),
-                11 => Some('0'),
-                _ => None,
-            }
-        }
-    };
-    Some(letter)
-}
-
 /// True when the confirming entry still has the flight and generation the take was armed on.
 /// A library's reason as the console row gives it: one that has a next action of its own (after a
 /// semicolon) as it is, any other sent to the technician (OA-REG-102).
@@ -6210,14 +6175,6 @@ fn take_matches(selected: Option<SelectedTarget>, take: &PendingTake) -> bool {
     selected.is_some_and(|selected| {
         selected.identity == take.identity && selected.view.generation == take.generation
     })
-}
-
-fn usable_key_edge(event: oa_display_present::InputEvent, shift: bool) -> bool {
-    event.kind == oa_display_present::EV_KEY
-        && ((matches!(event.code, 42 | 54) && event.value == 0)
-            || (oa_display_present::input_event_is_action_press(event)
-                && (matches!(event.code, 1 | 14 | 28 | 42 | 54)
-                    || key_ascii(event, shift).is_some())))
 }
 
 fn submit_line(
@@ -6281,6 +6238,7 @@ pub fn run_device_session(
         connector,
         input_device,
         idle_limit_seconds,
+        key_times,
     } = *device;
     if idle_limit_seconds == 0 || idle_limit_seconds > NATIVE_IDLE_LIMIT_SECONDS {
         return Err("native idle limit must be 1..=300 seconds".into());
@@ -6306,6 +6264,7 @@ pub fn run_device_session(
     }
     // The display is opened first: the scope is drawn at its size (OA-REG-089), which the runtime
     // is built for. A refusal from here on closes it explicitly.
+    let mut key_times = KeyTimes::open(key_times)?;
     let mut display = oa_display_present::open_kms(drm, tty, connector)
         .map_err(|e| format!("KMS open: {e:?}"))?;
     let scope = match console_scope_size(files.scope, display.dimensions()) {
@@ -6358,6 +6317,7 @@ pub fn run_device_session(
     let operation = (|| {
         let mut evdev = oa_display_present::open_evdev(input_device)
             .map_err(|e| format!("evdev open: {e:?}"))?;
+        key_times.same_clock(&mut evdev, &display)?;
         let start = Instant::now();
         let initial_input = evdev
             .resynchronize(1024, 1000)
@@ -6546,6 +6506,7 @@ pub fn run_device_session(
                                 ))?;
                                 continue;
                             }
+                            let typed = line.len();
                             if record.event.kind == oa_display_present::EV_KEY
                                 && (record.event.code == 42 || record.event.code == 54)
                             {
@@ -6593,6 +6554,7 @@ pub fn run_device_session(
                                 // The typed line cannot be shown, so it is not kept to be entered.
                                 line.clear();
                             }
+                            key_times.key(record.event, typed, line.len());
                         }
                         oa_display_present::InputRecordKind::Discarded => {
                             runner.journal_event(format!(
@@ -6607,7 +6569,9 @@ pub fn run_device_session(
                 if present_now(timed_out, records_since_present) {
                     records_since_present = 0;
                     if runner.current_frame.is_some() {
+                        key_times.picture_begins(&mut display, runner.entries_answered());
                         present_native(&mut display, &runner.runtime, &mut pixels, width, height)?;
+                        key_times.picture_shown(display.take_flip_us());
                         runner.settle_digests()?;
                         runner.frame_out();
                     }
@@ -6632,6 +6596,8 @@ pub fn run_device_session(
         result
     })();
     let close_result = display.close();
+    // The terminal is text again. A session that ended in an error still gives its figures.
+    key_times.report();
     if let Err(error) = operation {
         // The close is the one every error makes: the entries, the log and the archive writer are
         // waited for within the limit and the journal is written, and no manifest.
@@ -8139,6 +8105,7 @@ mod entry_console_tests {
             connector: 0,
             input_device: "/dev/null",
             idle_limit_seconds,
+            key_times: None,
         };
         let input = Path::new("/nonexistent/oa-operator-input.tsv");
         let output = std::env::temp_dir().join("oa-operator-device-refused");

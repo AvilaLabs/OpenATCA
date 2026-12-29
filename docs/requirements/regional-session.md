@@ -1798,6 +1798,28 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     `crates/oa-track/src/core/primary/bytes.rs`, `crates/oa-track/src/core/wam/bytes.rs`,
     `crates/oa-track/src/core/cat048/bytes.rs`, `tools/oa-regional-session/src/session_state_radar_tests.rs`,
     `crates/oa-adsb-check/tests/restore.rs`.
+
+- **OA-REG-159** `regional-console --key-times FILE`, in a device session only and off by default, times each key press
+  to the picture that shows it and writes the times to the new file FILE as the session ends.
+  - **One clock.** The keyboard's event device is set to the monotonic clock (`EVIOCSCLOCKID`), the clock of the
+    display's flip complete. Where the device refuses, or the display's flip times are not of that clock, the session
+    does not start. Without the option nothing is asked of either device.
+  - **A press** is a key press that changes the console row: a character or a backspace that leaves a line (`echo`),
+    or Enter (`entry`). A shift key, a key the console does not use, a backspace that leaves no line and Escape are not.
+  - **Shown.** The time is from the kernel's time of the press to the flip complete of the first picture composed after
+    the console had drawn the press's row, so a picture on its way when the key came does not count. For Enter it is
+    the first such picture composed when no entry still waits for its record, so it shows the engine's answer and not
+    "recording". The pixels are not compared, as OA-REG-080 compares them: the comparison would lie inside the time.
+    A press with no such picture within 2 s is counted as not shown.
+  - **Kept** in memory reserved at the start, 4,096 presses; later ones are counted. No file is written while the
+    session runs. The file has one line a press and, by kind, the number, the median, the 95th percentile (nearest
+    rank) and the worst; the table is printed on the terminal when the display is given back.
+  - **Left out.** The keyboard's own scan and USB time before the kernel, and the panel's time after the flip.
+  - **Limits.** An answer that a later key's row covers before any picture is composed is counted shown by that
+    picture. A press made before the session's first cutoff has no picture to show it.
+  - **Source.** Ours. It measures the limit of OA-REG-088 on real keys.
+  - **Tests.** `tools/oa-regional-session/src/operator_key_times_tests.rs`,
+    `crates/oa-display-present/src/linux_times.rs`, `tools/oa-regional-session/tests/operator_args.rs`.
 - **OA-REG-105** A session with radar fusion (OA-REG-098) checks each ADS-B position against the radar's plots of the
   same aircraft (`oa-adsb-check`, OA-TRK-425 to 428) and publishes what it found. The check describes only: it changes
   no track, report, alert or digest of the tracks, and with neither `--radar-fusion` nor a fusion attached it does not
