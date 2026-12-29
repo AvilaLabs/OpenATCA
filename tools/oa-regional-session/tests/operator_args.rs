@@ -43,7 +43,7 @@ fn cat(parts: &[&[&str]]) -> Vec<String> {
         .collect()
 }
 
-// REQ: OA-REG-077
+// REQ: OA-REG-077, OA-REG-159
 #[test]
 fn every_option_accepted_alone_and_refused_doubled_or_without_its_value() {
     let run = ["--input", "i", "--out", "o", "--synthetic-model"];
@@ -65,7 +65,6 @@ fn every_option_accepted_alone_and_refused_doubled_or_without_its_value() {
     add(cat(&[&run, &device]), Ok(()));
     add(cat(&[&run, &device, &["--idle", "1"]]), Ok(()));
     add(cat(&[&run, &device, &["--idle", "300"]]), Ok(()));
-    // REQ: OA-REG-159
     add(cat(&[&run, &device, &["--key-times", "k"]]), Ok(()));
     add(
         cat(&[&run, &["--script", "s", "--key-times", "k"]]),
