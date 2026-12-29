@@ -120,3 +120,20 @@ fn no_statement_and_an_old_one_are_not_a_match() {
     });
     assert_eq!(held.stands_against(&name("S1"), &[], &[], AT_NS), None);
 }
+
+// Derivation: a flight with no callsign is named by the address its block shows, and an ACCEPT of
+// that name passes it; unnamed it would refuse every cutover of its sector.
+// REQ: OA-MIG-505
+#[test]
+fn a_flight_with_no_callsign_is_named_by_its_address() {
+    let held = held(Vec::new());
+    let mut flight = ours("AAL1", 0, "S1");
+    (flight.callsign, flight.ident) = ([0; 8], name("A1B2C3"));
+    let why = held.stands_against(&name("S1"), &[flight], &[], AT_NS);
+    assert_eq!(why.as_deref(), Some("S1 DIFFERS FROM LEGACY: A1B2C3"));
+    let accept = [name("A1B2C3")];
+    assert_eq!(
+        held.stands_against(&name("S1"), &[flight], &accept, AT_NS),
+        None
+    );
+}

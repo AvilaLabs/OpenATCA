@@ -223,7 +223,7 @@
   stands and ages. What is taken is logged, so a replay does not open the file. Flights are matched by callsign and code
   both; one of the two matching alone is a difference of its own, and so is another owner, handoff or assigned altitude.
   A refused cutover says each flight and what differs. `CUTOVER <sector> ACCEPT <callsign>...` takes the differences of
-  those flights (by the code, for one with no callsign), and its audit record names them. A flight legacy holds and this
+  those flights (by the address, or else the code, for one with no callsign), and its audit record names them. A flight legacy holds and this
   system does not is never accepted, nor are two flights of one callsign, which cannot be told apart. A rollback is never
   refused by any of this.
   - **Source.** Ours (row w5-14). The 30 s, the 256 rows and the 96 bytes are this system's own numbers; no standard

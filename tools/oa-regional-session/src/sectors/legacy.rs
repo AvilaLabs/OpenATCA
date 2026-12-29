@@ -164,7 +164,7 @@ impl Held {
 #[derive(Clone, Debug, PartialEq, Eq)]
 // A7.2: cold struct, size guard waived; made for one order.
 pub(crate) struct Difference {
-    /// The name `ACCEPT` takes: the callsign, or the code of a flight with none.
+    /// The name `ACCEPT` takes: the callsign, or for a flight with none its address or code.
     pub name: [u8; 8],
     pub words: String,
     pub acceptable: bool,
@@ -178,6 +178,7 @@ fn difference(name: [u8; 8], words: impl Into<String>, acceptable: bool) -> Diff
     }
 }
 
+const NO_CALLSIGN: &str = "(NO CALLSIGN) HERE, NOT ON LEGACY";
 const NOT_TOLD_APART: &str = "TWO FLIGHTS OF THIS CALLSIGN, NOT TOLD APART";
 
 /// The differences of the sector of `statement`: flights are matched by callsign and code both,
@@ -242,20 +243,26 @@ pub(crate) fn differences(statement: &Statement, ours: &[FlightFact]) -> Vec<Dif
             .count()
             > 1;
         found.push(match (flight.callsign, flight.code) {
-            ([0, ..], 0) => difference(*b"NOCALL\0\0", "HERE, NOT ON LEGACY", false),
-            ([0, ..], code) => {
-                let mut name = [0; 8];
-                let digits = format!("{code:04o}");
-                name.iter_mut()
-                    .zip(digits.bytes())
-                    .for_each(|(to, b)| *to = b);
-                difference(name, "(NO CALLSIGN) HERE, NOT ON LEGACY", true)
-            }
+            // Named by what its block shows, the address, or by its code.
+            ([0, ..], code) => match (flight.ident, code) {
+                ([0, ..], 0) => difference(*b"NOCALL\0\0", "HERE, NOT ON LEGACY", false),
+                (ident, _) if ident != [0; 8] => difference(ident, NO_CALLSIGN, true),
+                (_, code) => difference(octal_name(code), NO_CALLSIGN, true),
+            },
             (callsign, _) if twice => difference(callsign, NOT_TOLD_APART, false),
             (callsign, _) => difference(callsign, "HERE, NOT ON LEGACY", true),
         });
     }
     found
+}
+
+fn octal_name(code: u16) -> [u8; 8] {
+    let mut name = [0; 8];
+    let digits = format!("{code:04o}");
+    name.iter_mut()
+        .zip(digits.bytes())
+        .for_each(|(to, b)| *to = b);
+    name
 }
 
 fn code_text(code: u16) -> String {

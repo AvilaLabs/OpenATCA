@@ -1,4 +1,9 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
 
 use super::*;
 
@@ -42,7 +47,7 @@ fn a_statement_is_whole_or_it_is_not_used() {
             format!("LEGACY S1 1000 1\n{ROW}{ROW}END\n"),
             (Why::TooManyRows, 3),
         ),
-        (format!("LEGACY S1 2001 0\nEND\n"), (Why::Ahead, 1)),
+        ("LEGACY S1 2001 0\nEND\n".to_owned(), (Why::Ahead, 1)),
         (
             format!("LEGACY S1 1000 999\n{ROW}END\n"),
             (Why::TooManyRows, 1),
