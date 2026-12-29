@@ -66,6 +66,8 @@ const STAMP_RIGHT_PX: i32 = 8;
 /// Pixels from the bottom of the frame to the top of the stamp line, the footer.
 pub const STAMP_FROM_BOTTOM_PX: i32 = 22;
 const STAMP_BYTES: usize = 96;
+/// The longest word a display sets beside one target (`NO SOURCE`).
+const TARGET_WORD_BYTES: usize = 9;
 const RAW_BANNER: &str = "RAW SURVEILLANCE ONLY";
 const RAW_NO_POSITION_NOTICE: &str = "NO FRESH RAW POSITIONS";
 const RAW_BANNER_SIZE: u8 = 16;
@@ -331,8 +333,12 @@ pub fn replay_new_with_top_inset(
         circles: 0,
         polylines: 0,
         poly_vertices: 0,
-        texts: 3,
-        text_bytes: STAMP_BYTES + RAW_BANNER.len() + RAW_NO_POSITION_NOTICE.len(),
+        // With one word for each target that the display may set beside it.
+        texts: 3 + cfg.max_targets,
+        text_bytes: STAMP_BYTES
+            + RAW_BANNER.len()
+            + RAW_NO_POSITION_NOTICE.len()
+            + cfg.max_targets * TARGET_WORD_BYTES,
     };
     // The traffic rows are sized for the longest trail the display holds (`MAX_TRAIL`), which
     // covers any trail length a controller can ask for (`ctl_tools`), whatever the start-up one.

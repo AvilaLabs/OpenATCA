@@ -18,5 +18,6 @@ pub mod route_status;
 pub mod scope;
 pub mod setup;
 pub mod silence;
+mod source_marks;
 pub mod stage_clock;
 pub mod strip_row;

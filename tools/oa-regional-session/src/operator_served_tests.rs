@@ -1141,3 +1141,45 @@ fn a_rollback_is_taken_before_the_first_frame_of_a_restarted_session() {
         Some(Source::Legacy)
     );
 }
+
+// Derivation: the frame of a switch-over says that it is one, names the source of each sector and
+// states in a required status those of this scope that are on legacy: SECTOR1 at the start, none
+// once it is cut over. A session with no switch-over writes neither record nor status.
+// REQ: OA-MIG-504
+#[test]
+fn a_switch_over_frame_states_each_sectors_source() {
+    use oa_display_interface as dif;
+    let said = |runtime: &RegionalRuntime| {
+        let frame = runtime.presentation_frame().unwrap();
+        let switch = frame.overlays.iter();
+        let switch = switch.filter(|o| o.kind == dif::OVERLAY_SWITCHOVER).count();
+        let sectors = frame.overlays.iter();
+        let sectors = sectors.filter(|o| o.kind == dif::OVERLAY_SECTOR);
+        let status = frame
+            .statuses
+            .iter()
+            .find(|s| s.kind == dif::STATUS_SOURCE)
+            .map(|s| (s.flags, s.msg, s.text.as_str().to_owned()));
+        (switch, sectors.map(|o| o.state).collect::<Vec<_>>(), status)
+    };
+    let dir = new_dir("frame-sources");
+    let mut session = Session::over(switching(), &dir, None);
+    session.cutoff(&[]);
+    let on_legacy = "ON LEGACY - DO NOT WORK: SECTOR1".to_owned();
+    let status = Some((dif::FLAG_REQUIRED, 926, on_legacy));
+    let runtime = &session.served.runner.runtime;
+    assert_eq!(said(runtime), (1, vec![dif::SOURCE_LEGACY], status));
+    told_to(&mut session, &["ACTOR 2", "CUTOVER SECTOR1"]);
+    let runtime = &session.served.runner.runtime;
+    assert_eq!(said(runtime), (1, vec![dif::SOURCE_OPENATCA], None));
+    let _ = session.served.close();
+
+    let plain = dir.join("plain");
+    fs::create_dir(&plain).unwrap();
+    let mut session = Session::over(adapted(), &plain, None);
+    session.cutoff(&[]);
+    let (switch, sectors, status) = said(&session.served.runner.runtime);
+    assert!(sectors.iter().all(|state| *state == 0));
+    assert_eq!((switch, status), (0, None));
+    let _ = fs::remove_dir_all(dir);
+}

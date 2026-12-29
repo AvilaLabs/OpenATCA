@@ -16,6 +16,7 @@
     "OA-MIG-207",
     "OA-MIG-208",
     "OA-MIG-503",
+    "OA-MIG-504",
     "OA-AUDIT-001",
     "OA-AUDIT-002",
     "OA-AUDIT-003",
@@ -62,6 +63,16 @@
       "requirement_id": "OA-MIG-503",
       "file": "tools/oa-regional-session/src/operator_served_tests.rs",
       "test_name": "a_standby_that_takes_over_serves_the_same_sources"
+    },
+    {
+      "requirement_id": "OA-MIG-504",
+      "file": "tools/oa-regional-session/src/operator_served_tests.rs",
+      "test_name": "a_switch_over_frame_states_each_sectors_source"
+    },
+    {
+      "requirement_id": "OA-MIG-504",
+      "file": "crates/oa-reference-display/src/source_marks.rs",
+      "test_name": "a_flight_of_a_legacy_sector_is_marked_and_a_source_not_stated_is_said"
     },
     {
       "requirement_id": "OA-MIG-101",

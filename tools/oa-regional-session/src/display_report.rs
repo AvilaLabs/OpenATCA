@@ -160,7 +160,7 @@ pub struct ReportCounts {
     pub alerts_by_net: [u64; 16],
     /// Conflict alerts not presented, by their grade (0 ungraded, 1 advisory, 2 caution, 3 warning).
     pub conflict_by_grade: [u64; 4],
-    pub statuses_by_kind: [u64; 32],
+    pub statuses_by_kind: [u64; 33],
     /// Reports taken that state the smallest text drawn (minor 2), and of those the frames drawn
     /// with text under a floor, one count per report (OA-DIF-030).
     pub text_stated: u64,
@@ -252,7 +252,7 @@ impl ReportMonitor {
                 long: 0,
                 alerts_by_net: [0; 16],
                 conflict_by_grade: [0; 4],
-                statuses_by_kind: [0; 32],
+                statuses_by_kind: [0; 33],
                 text_stated: 0,
                 text_below_floor_frames: 0,
                 aural_not_shown_frames: 0,

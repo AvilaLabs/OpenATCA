@@ -196,8 +196,20 @@
     the start and not authenticated. A rollback that neither the chain nor the input log took, which needs both to fail
     (the log stopped or its disk gone, and the chain not answering until the engine died), is in no file, and the engine
     that goes on serves what the log says. So does one that cannot read the old chain, which it says. A replay of the log
-    alone does not have a rollback given after the log stopped. The session holds no list of the flights that legacy and this system differ on yet, and no frame
-    names the sources.
+    alone does not have a rollback given after the log stopped. The session holds no list of the flights that legacy and this system differ on yet.
   - **Hazard.** `HZ-CUTOVER-001`.
   - **Tests.** `tools/oa-regional-session/src/source_order_tests.rs`,
     `tools/oa-regional-session/src/operator_served_tests.rs`.
+- **OA-MIG-504** Each frame of a switch-over says that it is one and names the source of each sector, and while a sector
+  of the scope is on legacy (of the config, where the scope holds no known sectors) it has a required status that names
+  them. A display shows that status, sets the word `LEGACY` at each target of a flight of a sector on legacy, and, for a
+  sector it draws whose source the frame does not state, says `SOURCE NOT STATED - DO NOT WORK` and sets `NO SOURCE` at
+  its targets. A frame of a session that is no switch-over is as it was.
+  - **Source.** Ours (row w5-14: cutover and rollback per sector).
+  - **Limits.** A flight with no target drawn (the coast list, the flight lists) has no word, and neither has one whose
+    owner the frame does not give. The word is not in the presentation report, so the conformance kit checks the status
+    and not the words. A display made before these records draws the status, as it draws any status it does not know,
+    and no words.
+  - **Hazard.** `HZ-CUTOVER-001`.
+  - **Tests.** `tools/oa-regional-session/src/operator_served_tests.rs`,
+    `crates/oa-reference-display/src/source_marks.rs`, the kit scenario `switch_over`.

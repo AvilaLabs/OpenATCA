@@ -1,0 +1,6 @@
+{
+  "id": "OA-MIG-504",
+  "function": "migration_selector_and_rollback",
+  "hazard_id": "HZ-CUTOVER-001",
+  "rationale": "A controller who cannot see which system works a sector may work it from both, or from neither."
+}
