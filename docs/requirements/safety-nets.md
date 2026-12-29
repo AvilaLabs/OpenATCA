@@ -279,7 +279,7 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     `a_low_pair_with_an_unapproved_aircraft_takes_no_look_ahead_work`,
     `a_low_pair_with_an_unapproved_aircraft_does_not_cost_another_pair_its_alert` (`crates/oa-ca/src/read_tests.rs`)
     and `the_probe_holds_the_same_pair_to_2000_feet`
-    (`crates/oa-ca/src/rvsm_tests.rs`), `a_statement_is_held_until_the_track_ends`
+    (`crates/oa-ca/src/rvsm_tests.rs`; `crates/oa-ca/tests/rvsm.rs`), `a_statement_is_held_until_the_track_ends`
     (`tools/oa-regional-session/src/surveillance/ca_rows.rs`), and end to end
     `a_flight_not_approved_for_rvsm_alerts_1500_feet_from_another_above_fl290` and
     `a_plan_that_no_longer_states_rvsm_takes_the_2000_feet_from_its_track`
