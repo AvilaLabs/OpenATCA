@@ -31,7 +31,7 @@ impl SectorRequest {
     pub(crate) const fn log_kind(&self) -> u8 {
         match self {
             Self::Source { .. } | Self::Cutover => 64,
-            Self::Legacy(_) | Self::LegacyRefused { .. } => 65,
+            Self::Legacy(_) | Self::LegacyRefused { .. } => 66,
             Self::Move { .. } | Self::Undo { .. } | Self::Scope { .. } | Self::Config { .. } => 26,
         }
     }

@@ -291,8 +291,9 @@ fn a_record_of_a_node_is_tag_58_with_no_body_and_a_tag_past_it_is_refused() {
     assert!(decode_input(58, &[0]).is_err());
     // Tag 57 is the record of the rules, 59 is of what the session itself does, the one after it says
     // that the log goes on in a new file, 61 is of the exchange with a neighbour, 62 of what the
-    // altimeter folder gave, 63 of what the notice folder gave, 64 is of a switch-over order, 65 of
-    // what the legacy file gave, and none past it is a record of this log.
+    // altimeter folder gave, 63 of what the notice folder gave, 64 is of a switch-over order, 65 is
+    // the flight restrictions', 66 of what the legacy file gave, and none past it is a record of this
+    // log.
     let rules = LogInput::SessionRules { number: 1 };
     assert_eq!(decode_input(57, &[1, 0]).unwrap(), rules);
     assert_eq!(encode_input(&rules).unwrap(), (57, vec![1, 0]));
@@ -306,7 +307,7 @@ fn a_record_of_a_node_is_tag_58_with_no_body_and_a_tag_past_it_is_refused() {
         why: crate::sectors::legacy::Why::CutShort,
         line: 0,
     };
-    assert_eq!(order + 1, legacy.log_kind());
+    assert_eq!(order + 2, legacy.log_kind());
     for tag in legacy.log_kind() + 1..=u8::MAX {
         assert_eq!(
             decode_input(tag, &[]),
