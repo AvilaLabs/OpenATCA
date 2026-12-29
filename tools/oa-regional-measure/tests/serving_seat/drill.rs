@@ -580,6 +580,15 @@ impl Run {
             after(applied),
             after(second(1, new.0))
         ));
+        let zero = said[1].1;
+        let steps: Vec<i64> = (said[1].0.iter())
+            .filter_map(|line| cell(line, "step", 0))
+            .zip(std::iter::repeat(taken))
+            .filter_map(|(step, taken)| Some(step - zero - taken?))
+            .collect();
+        say(format!(
+            "pair-drill\tSTEPS\tafter the take, ms, each began: {steps:?}"
+        ));
         let gave = gave.map(|gave| gave.1);
         let began = gave.zip(ran).map(|(gave, ran)| gave - ran);
         say(format!(

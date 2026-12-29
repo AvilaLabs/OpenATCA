@@ -438,7 +438,10 @@ impl ServingArgs {
             }
         };
         let own_log = own_dir.join(oa_regional_session::standby::LOG_FILE);
+        // The first cutoffs stepped after a takeover say when each began, kept back or shown.
+        let steps = std::cell::Cell::new(0_u32);
         let mut taken = || {
+            steps.set(5);
             if !seated.is_none_or(|seated| seated.comes_to_serve(&own_log)) {
                 told.close.store(true, Ordering::Release);
             } else if let Some(path) = displays {
@@ -454,7 +457,13 @@ impl ServingArgs {
                 told.close.store(true, Ordering::Release);
             }
         };
-        let cover = || Some(told.cover(seated.map(|seated| seated.chair.unbacked())));
+        let cover = || {
+            if let Some(left) = steps.get().checked_sub(1) {
+                steps.set(left);
+                says.line(format!("step\t{}", read_stamp().wall_ms));
+            }
+            Some(told.cover(seated.map(|seated| seated.chair.unbacked())))
+        };
         let own = feed.map(|feed| Own {
             feed,
             at: &mut at,
