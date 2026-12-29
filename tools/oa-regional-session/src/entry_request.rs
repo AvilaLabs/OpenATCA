@@ -569,6 +569,8 @@ fn sector_parts(action: &SectorAction) -> (u16, Vec<Arg>) {
         SectorAction::Undo => (k::SECTORS_UNDO, vec![]),
         SectorAction::Move { sectors, to } => moved(k::SECTORS_MOVE, sectors, to),
         SectorAction::Plan { sectors, to } => moved(k::SECTORS_PLAN, sectors, to),
+        // The switch-over orders are typed at the console; a display's request has no form.
+        SectorAction::Source { .. } => (0, vec![]),
     }
 }
 

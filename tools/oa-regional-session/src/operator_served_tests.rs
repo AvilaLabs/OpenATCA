@@ -896,3 +896,77 @@ fn a_line_of_the_console_is_never_the_answer_to_another_entry() {
     session.served.close().unwrap();
     let _ = fs::remove_dir_all(dir);
 }
+
+// Derivation: the supervisor gives SECTOR1 to this system and the engine then dies. The standby
+// that takes over follows the log, so it serves the same source. Were the source not in the log it
+// would read LEGACY.
+// REQ: OA-MIG-503
+#[test]
+fn a_standby_that_takes_over_serves_the_same_sources() {
+    let source = |runtime: &RegionalRuntime| {
+        let sector = crate::sectors::parse_name("SECTOR1").unwrap();
+        let positions = crate::runtime::regional_positions(runtime);
+        positions
+            .sectors
+            .and_then(|sectors| sectors.source(&sector))
+    };
+    let switching = || {
+        let mut runtime = runtime();
+        let config = "sector SECTOR1\nposition POSA\nposition POSB\nassign SECTOR1 POSA\n";
+        let config = crate::sectors::parse_config(config.as_bytes()).unwrap();
+        let config = config.switching_over(2).unwrap();
+        crate::runtime::regional_enable_sectors(&mut runtime, &config).unwrap();
+        runtime
+    };
+    let dir = new_dir("sources");
+    let old = dir.join("old");
+    fs::create_dir(&old).unwrap();
+    let mut session = Session::over(switching(), &old, None);
+    session.cutoff(&[]);
+    for line in ["ACTOR 2", "CUTOVER SECTOR1"] {
+        super::super::log_limit_tests::run_line(&mut session.served.runner, line);
+    }
+    session.cutoff(&[]);
+    session.cutoff(&[]);
+    assert_eq!(
+        source(&session.served.runner.runtime),
+        Some(crate::sectors::Source::OpenAtca)
+    );
+    session.served.close().unwrap();
+    let died = dir.join("died");
+    let log = oa_sealed::read(old.join(LOG_FILE)).unwrap();
+    let chain = oa_sealed::read(old.join(ENTRY_AUDIT_FILE)).unwrap();
+    leave(&died, &log, &chain);
+
+    let mut rebuilt = switching();
+    let mut take = |_: &mut Vec<FromDisplay>| std::thread::sleep(Duration::from_millis(150));
+    let model = crate::cli::ModelSource::Synthetic;
+    let console = Console::new(&mut rebuilt, model, None, &mut take).unwrap();
+    let (heard, from_feed) = std::sync::mpsc::channel();
+    for batch in session.feed.take(3) {
+        heard.send(batch).unwrap();
+    }
+    drop(heard);
+    let mut served = Vec::new();
+    crate::standby::test_clock::each_look_takes(Duration::from_secs(1));
+    let own = Own {
+        feed: from_feed,
+        at: &mut |_| (),
+        ordered: &AtomicBool::new(false),
+        closed: &AtomicBool::new(false),
+        taken: &mut || (),
+        shown: &mut |runtime, _| served.push(source(runtime)),
+        old_chain: None,
+        cover: &|| None,
+        seat: None,
+    };
+    let followed = stand_by_console(
+        rebuilt,
+        &died.join(LOG_FILE),
+        &dir.join("standby"),
+        own,
+        console,
+    );
+    assert!(followed.unwrap().in_step());
+    assert_eq!(served, vec![Some(crate::sectors::Source::OpenAtca); 3]);
+}

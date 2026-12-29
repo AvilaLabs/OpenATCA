@@ -89,6 +89,8 @@ pub(crate) use neighbours::{
 pub use neighbours::{regional_neighbours, regional_set_peer_links};
 pub use package_approval::{regional_find_package_approval, regional_issued_manifest_sha256};
 pub(crate) use presentation::{state as presentation_state, ScopeIn, StandalonePresentation};
+#[cfg(test)]
+pub(crate) use rules::regional_fail_for_test;
 pub(crate) use rules::{
     regional_assume_old_rules, regional_centre_text, regional_join_differs_before_17,
     regional_rules, regional_set_rules, regional_take_centre, regional_tracks_differ_before_12,
@@ -3113,7 +3115,7 @@ pub(crate) fn admit_deferred<R, F>(
 ) -> Admitted<R, F> {
     use crate::entry_held::{Mode, Pass};
     let refused = |reason: &str| Admitted::Done(Err((words.refuse)(reason)));
-    if runtime.failed {
+    if runtime.failed && !command.is_rollback() {
         return refused(words.failed);
     }
     let Some(pending) = runtime.pending_entries.as_mut() else {
@@ -3302,8 +3304,8 @@ pub(crate) fn regional_sector_deferred(
     runtime: &mut RegionalRuntime,
     command: &crate::sectors::SectorCommand,
 ) -> Admitted<crate::sectors::SectorReceipt, crate::sectors::SectorRefusal> {
-    use crate::sectors::{SectorRefusal, SectorRequest};
-    if let SectorRequest::Scope { .. } | SectorRequest::Config { .. } = &command.request {
+    use crate::sectors::SectorRefusal;
+    if command.request.is_setting() {
         return Admitted::Done(regional_sector(runtime, command));
     }
     let refuse = |reason: &str| SectorRefusal {
@@ -3318,7 +3320,7 @@ pub(crate) fn regional_sector_deferred(
     admit_deferred(
         runtime,
         &commands::HeldCommand::Sector(command.clone()),
-        None,
+        command.request.at_once(),
         &words,
         &|runtime, mode| regional_sector_with(runtime, command, mode),
     )
@@ -4881,24 +4883,20 @@ pub fn regional_sector(
     runtime: &mut RegionalRuntime,
     command: &crate::sectors::SectorCommand,
 ) -> Result<crate::sectors::SectorReceipt, crate::sectors::SectorRefusal> {
-    use crate::sectors::{SectorReceipt, SectorRefusal, SectorRequest, NOT_CONFIGURED};
+    use crate::sectors::{SectorReceipt, SectorRefusal, NOT_CONFIGURED};
     let refusal = |reason: &str| SectorRefusal {
         reason: reason.to_owned(),
         audited: false,
     };
-    if runtime.failed {
+    if runtime.failed && !command.request.is_rollback() {
         return Err(refusal("session failed; reconstruct before a sector entry"));
     }
-    if let SectorRequest::Scope { .. } | SectorRequest::Config { .. } = &command.request {
+    if command.request.is_setting() {
         let Some(sectors) = runtime.sectors.as_deref_mut() else {
             return Err(refusal(NOT_CONFIGURED));
         };
-        match &command.request {
-            SectorRequest::Scope { position } => sectors.set_scope(*position),
-            SectorRequest::Config { sha256 } => sectors.check_config(sha256),
-            SectorRequest::Move { .. } | SectorRequest::Undo { .. } => Ok(()),
-        }
-        .map_err(|reason| refusal(&reason))?;
+        let taken = sectors.take_setting(&command.request);
+        taken.map_err(|reason| refusal(&reason))?;
         return Ok(SectorReceipt {
             version: sectors.version(),
             audit_sequence: 0,

@@ -30,6 +30,18 @@ pub fn unit_registry_text(positions: u32) -> Vec<u8> {
     text
 }
 
+/// [`unit_registry_text`] with the configure role for the position `supervisor`, who orders the
+/// switch-over of a session that has one (OA-MIG-503).
+pub(crate) fn supervised_registry_text(positions: u32, supervisor: Option<u32>) -> Vec<u8> {
+    let text = unit_registry_text(positions);
+    let Some(unit) = supervisor else { return text };
+    let held = format!("\n{unit}\toperate\n");
+    let given = format!("\n{unit}\tconfigure\n");
+    String::from_utf8_lossy(&text)
+        .replace(&held, &given)
+        .into_bytes()
+}
+
 /// The registry of [`unit_registry_text`].
 pub fn unit_registry(positions: u32) -> Result<PrincipalRegistry, String> {
     oa_audit_core::parse_principal_registry(&unit_registry_text(positions))

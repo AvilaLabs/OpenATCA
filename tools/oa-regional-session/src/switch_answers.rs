@@ -77,7 +77,9 @@ fn kind_of(action: &Action) -> Kind {
         },
         Action::Sectors(sectors) => match sectors {
             SectorAction::List | SectorAction::Plan { .. } => Kind::Reads,
-            SectorAction::Move { .. } | SectorAction::Undo => Kind::Changes,
+            SectorAction::Move { .. } | SectorAction::Undo | SectorAction::Source { .. } => {
+                Kind::Changes
+            }
         },
         Action::Emergency(entry) => match entry {
             EmergencyEntry::List { .. } => Kind::Reads,
