@@ -1,0 +1,5 @@
+# Recorded by `cargo run -p oa-display-kit-reference --bin oa-display-kit-record`; do not edit.
+name: switch_over
+exercises: a switch-over session: the source of each sector and the required status that names those on legacy, one fewer at the second frame
+frame: switch_over_1.hex
+frame: switch_over_2.hex

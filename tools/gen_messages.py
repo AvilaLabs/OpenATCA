@@ -125,6 +125,8 @@ SOURCES = {
     S + "entry_request.rs": ("const",),
     S + "sector_console.rs": ("err",),
     S + "chain_rollbacks.rs": ("const",),
+    S + "presentation_from_runtime.rs": ("const",),
+    "crates/oa-reference-display/src/source_marks.rs": ("const",),
     S + "sectors/source.rs": ("err", "const", "bare"),
     S + "operator_sectors.rs": ("refusal", "err", "ok_or", "notice", "limit", "bare", "const"),
     S + "crda_session.rs": ("refusal", "err"),

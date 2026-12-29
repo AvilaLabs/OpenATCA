@@ -1728,6 +1728,7 @@ pub fn record() -> Result<Files, String> {
         crowded::crowded,
         switch_answers,
         sector_list::sector_list,
+        sector_list::switch_over,
     ] {
         files.extend(make(&mut builder)?);
     }

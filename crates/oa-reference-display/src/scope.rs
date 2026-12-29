@@ -405,7 +405,8 @@ pub(crate) const fn banner_line(kind: u8) -> Option<PictureLineKind> {
         | dif::STATUS_TRAINING
         | dif::STATUS_EMERGENCY_NOT_PASSED
         | dif::STATUS_EMERGENCY_CHECK
-        | dif::STATUS_NEIGHBOUR_NOTICE => PictureLineKind::Feed,
+        | dif::STATUS_NEIGHBOUR_NOTICE
+        | dif::STATUS_SOURCE => PictureLineKind::Feed,
         dif::STATUS_DISPLAY_NOT_PRESENTING | dif::STATUS_REQUIRED_NOT_PRESENTED => {
             PictureLineKind::NotPresenting
         }
@@ -417,15 +418,17 @@ pub(crate) const fn banner_line(kind: u8) -> Option<PictureLineKind> {
     })
 }
 
+/// The lines of the banner, how many there are, and the `NOT PROVIDED` status with the number of
+/// functions it names.
+type Banner<'a> = (
+    [PictureLine<'a>; MAX_BANNER_LINES],
+    usize,
+    Option<(&'a str, u32)>,
+);
+
 /// The banner lines the engine published, in its ranking, how many there are, and the `NOT
 /// PROVIDED` status with the number of functions it names.
-fn banner_lines(
-    frame: &dif::PresentationFrame,
-) -> (
-    [PictureLine<'_>; MAX_BANNER_LINES],
-    usize,
-    Option<(&str, u32)>,
-) {
+fn banner_lines(frame: &dif::PresentationFrame) -> Banner<'_> {
     let mut lines = [PictureLine {
         text: "",
         kind: PictureLineKind::Frozen,
@@ -449,6 +452,20 @@ fn banner_lines(
         }
     }
     (lines, line_count, not_provided)
+}
+
+/// The banner lines, and after them the line the display itself has to say, if the banner has
+/// room.
+fn and_said<'a>(banner: Banner<'a>, said: Option<&'a str>) -> Banner<'a> {
+    let (mut lines, mut count, not_provided) = banner;
+    if let (Some(text), Some(slot)) = (said, lines.get_mut(count)) {
+        *slot = PictureLine {
+            text,
+            kind: PictureLineKind::Feed,
+        };
+        count += 1;
+    }
+    (lines, count, not_provided)
 }
 
 /// Orders the tracks that carry a target, takes the block policy of each, places the targets on
@@ -702,7 +719,8 @@ pub fn draw_base(parts: DisplayParts<'_>, frame: &dif::PresentationFrame) -> Res
     let marks = marks_of(scene, time_ns);
 
     // The safety layer the engine published: the banner lines in its ranking and the areas.
-    let (lines, line_count, not_provided) = banner_lines(frame);
+    let unstated = crate::source_marks::unstated_line(frame);
+    let (lines, line_count, not_provided) = and_said(banner_lines(frame), unstated.as_deref());
     let (areas, area_count) = inhibit_areas(&mut scratch.vertices, frame);
     let inputs = PictureInputs {
         lines: lines.get(..line_count).unwrap_or(&[]),
@@ -768,6 +786,8 @@ pub fn draw_base(parts: DisplayParts<'_>, frame: &dif::PresentationFrame) -> Res
         msaw_marker_budget,
         sizes,
     )?;
+    // Priority text too: a data block keeps clear of the word of a flight that is not ours.
+    crate::source_marks::append(scope, sizes, frame)?;
     crate::stage_clock::leave(overlays_mark);
 
     let second_yield = declutter_pass(
@@ -1430,7 +1450,7 @@ mod tests {
         let mut frame = dif::PresentationFrame::default();
         for (kind, text) in [
             (dif::STATUS_NEIGHBOUR_NOTICE, "HANDOFF NOTICE"),
-            (dif::STATUS_NEIGHBOUR_NOTICE + 1, "ONE KIND NEWER"),
+            (dif::STATUS_SOURCE + 1, "ONE KIND NEWER"),
             (dif::STATUS_MODE, "MODE"),
             (u8::MAX, "SOMETHING NEW"),
         ] {

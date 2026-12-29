@@ -146,6 +146,7 @@ a terminal cluster; no real traffic), set up the way the engine publishes them. 
 | `silence_short_gap` | gaps shorter than the limit, 4,999 ms of 5 s and 1,999 ms of a frame's own 2 s, between frames: quiet throughout |
 | `silence_after_first_frame` | the engine stops right after the first frame: quiet at 4,999 ms, the notice from the limit, cleared by the next frame |
 | `switch_answers` | two entries are made and another engine goes on: its frames are numbered 2^20 further on, the first carries what the engine before made of the second entry alone, and 10 s after it the first is shown as not made |
+| `switch_over` | a switch-over session (`PRESENTATION_FRAME.md`, section 3.4): the source of each sector, and the required status that names the sectors on legacy, which the report names; the word a display sets at a target is not in the report and is not checked |
 | `silence_frame_limit` | the limit is the last frame's own, never over 5 s: a frame that gives 2 s is silent from 2 s, the next, which gives 5 s, from 5 s, and one that gives 60 s from 5 s all the same |
 | `aural_terrain_and_intruder` | a terrain warning and a mode C intruder pair sound; the aircraft's terrain inhibit acknowledges the warning and its sound stops; the intruder alert closing stops its sound |
 

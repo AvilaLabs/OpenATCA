@@ -138,7 +138,7 @@ pub struct Taken {
 const ITEMS_BEFORE: usize = 672;
 
 /// What the engine counts of the reports, over the run.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReportCounts {
     /// Reports taken, and of those on time and late.
     pub taken: u64,
@@ -160,7 +160,7 @@ pub struct ReportCounts {
     pub alerts_by_net: [u64; 16],
     /// Conflict alerts not presented, by their grade (0 ungraded, 1 advisory, 2 caution, 3 warning).
     pub conflict_by_grade: [u64; 4],
-    pub statuses_by_kind: [u64; 32],
+    pub statuses_by_kind: [u64; 33],
     /// Reports taken that state the smallest text drawn (minor 2), and of those the frames drawn
     /// with text under a floor, one count per report (OA-DIF-030).
     pub text_stated: u64,
@@ -172,6 +172,25 @@ pub struct ReportCounts {
 }
 
 impl ReportCounts {
+    /// What is counted before any report.
+    pub(crate) const NONE: Self = Self {
+        taken: 0,
+        on_time: 0,
+        late: 0,
+        refused: [0; 4],
+        not_presented: [0; dif::REASONS],
+        left_out: 0,
+        strip_only: 0,
+        long: 0,
+        alerts_by_net: [0; 16],
+        conflict_by_grade: [0; 4],
+        statuses_by_kind: [0; 33],
+        text_stated: 0,
+        text_below_floor_frames: 0,
+        aural_not_shown_frames: 0,
+        aural_without_alert_frames: 0,
+    };
+
     /// The counts field monitoring names, as one row of the journal; none before a report was
     /// taken or refused.
     pub(crate) fn row(&self) -> Option<String> {
@@ -241,23 +260,7 @@ impl ReportMonitor {
             latest_causes: (0, 0),
             sua_alert: false,
             position_alert: false,
-            counts: ReportCounts {
-                taken: 0,
-                on_time: 0,
-                late: 0,
-                refused: [0; 4],
-                not_presented: [0; dif::REASONS],
-                left_out: 0,
-                strip_only: 0,
-                long: 0,
-                alerts_by_net: [0; 16],
-                conflict_by_grade: [0; 4],
-                statuses_by_kind: [0; 32],
-                text_stated: 0,
-                text_below_floor_frames: 0,
-                aural_not_shown_frames: 0,
-                aural_without_alert_frames: 0,
-            },
+            counts: ReportCounts::NONE,
         }
     }
 

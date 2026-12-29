@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-850 texts, 772 of them failures or refusals: 263 already named a next action, 446 changed to name one (283 of them say REPORT TO TECHNICIAN), 61 need none, 2 are held (their text is not changed yet, see the why of each row).
+854 texts, 772 of them failures or refusals: 263 already named a next action, 446 changed to name one (283 of them say REPORT TO TECHNICIAN), 61 need none, 2 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -859,3 +859,7 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-923 | ` NOT APPLIED; REPORT TO TECHNICIAN` | a rollback on the old entry chain is refused by the engine that goes on | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/chain_rollbacks.rs` |
 | MSG-924 | ` NOT APPLIED; ON LEGACY` | a cutover on the old entry chain that the input log does not hold is not given again | none: not a failure | `tools/oa-regional-session/src/chain_rollbacks.rs` |
 | MSG-925 | `OLD CHAIN NOT READ; CHECK SECTORS` | an engine that goes on from another cannot read the old entry chain | enter SECTORS and roll back a sector that legacy works | `tools/oa-regional-session/src/chain_rollbacks.rs` |
+| MSG-926 | `ON LEGACY - DO NOT WORK: {names}` | a sector of this scope is on the legacy system in a switch-over session | none: not a failure | `tools/oa-regional-session/src/presentation_from_runtime.rs` |
+| MSG-927 | `LEGACY` | a target is of a flight of a sector on legacy | none: not a failure | `crates/oa-reference-display/src/source_marks.rs` |
+| MSG-928 | `NO SOURCE` | a target is of a flight of a sector whose source the frame does not state | none: not a failure | `crates/oa-reference-display/src/source_marks.rs` |
+| MSG-929 | `SOURCE NOT STATED - DO NOT WORK: {names}` | the frame of a switch-over session states no source for a sector the display draws | none: not a failure | `crates/oa-reference-display/src/source_marks.rs` |

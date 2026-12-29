@@ -11976,3 +11976,57 @@ changed = true
 no_action = false
 held = false
 technician = false
+
+[[message]]
+id = "MSG-926"
+text = "ON LEGACY - DO NOT WORK: "
+template = "ON LEGACY - DO NOT WORK: {names}"
+condition = "a sector of this scope is on the legacy system in a switch-over session"
+next_action = "none: not a failure"
+source = "tools/oa-regional-session/src/presentation_from_runtime.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-927"
+text = "LEGACY"
+condition = "a target is of a flight of a sector on legacy"
+next_action = "none: not a failure"
+source = "crates/oa-reference-display/src/source_marks.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-928"
+text = "NO SOURCE"
+condition = "a target is of a flight of a sector whose source the frame does not state"
+next_action = "none: not a failure"
+source = "crates/oa-reference-display/src/source_marks.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-929"
+text = "SOURCE NOT STATED - DO NOT WORK: "
+template = "SOURCE NOT STATED - DO NOT WORK: {names}"
+condition = "the frame of a switch-over session states no source for a sector the display draws"
+next_action = "none: not a failure"
+source = "crates/oa-reference-display/src/source_marks.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false

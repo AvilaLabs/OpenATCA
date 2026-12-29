@@ -18,8 +18,8 @@ use oa_display::core::coast_list::{
 use oa_display::core::ctl_tools::ctl_caps;
 use oa_display::core::font::{text_width_units, CAP_HEIGHT};
 use oa_display::core::list::{
-    list_clear, list_new, push_rect, push_text, DisplayError, DisplayList, ListCaps, ALIGN_CENTRE,
-    ALIGN_RIGHT,
+    list_clear, list_more_texts, list_new, push_rect, push_text, DisplayError, DisplayList,
+    ListCaps, ALIGN_CENTRE, ALIGN_RIGHT,
 };
 use oa_display::core::ownership::{
     build_ownership_status_with, ownership_caps, ownership_status_fits_with, OwnershipStatus,
@@ -66,6 +66,8 @@ const STAMP_RIGHT_PX: i32 = 8;
 /// Pixels from the bottom of the frame to the top of the stamp line, the footer.
 pub const STAMP_FROM_BOTTOM_PX: i32 = 22;
 const STAMP_BYTES: usize = 96;
+/// The longest word a display sets beside one target (`NO SOURCE`).
+const TARGET_WORD_BYTES: usize = 9;
 const RAW_BANNER: &str = "RAW SURVEILLANCE ONLY";
 const RAW_NO_POSITION_NOTICE: &str = "NO FRESH RAW POSITIONS";
 const RAW_BANNER_SIZE: u8 = 16;
@@ -172,6 +174,8 @@ pub struct Replay {
     /// them. Set before the first frame.
     pub sizes: TextSizes,
     pub view: View,
+    /// Whether the list has room for a word beside each target ([`replay_target_words`]).
+    target_words: bool,
     model: Model,
     index: SceneIndex,
     scratch: Scratch,
@@ -209,6 +213,7 @@ pub fn replay_checkpoint(source: &Replay) -> Option<Replay> {
         furniture_tops_px: source.furniture_tops_px,
         sizes: source.sizes,
         view: source.view,
+        target_words: source.target_words,
         model: source.model.clone(),
         index: source.index.clone(),
         scratch: source.scratch.clone(),
@@ -374,11 +379,24 @@ pub fn replay_new_with_top_inset(
         furniture_tops_px: None,
         sizes: TEXT_SIZES_TODAY,
         view,
+        target_words: false,
         model,
         index,
         scratch,
         ell: oa_geo::wgs84(),
     })
+}
+
+/// Makes room in the list, once, for one word beside each target the replay can hold: only a display
+/// that sets such words asks for it. The tables of the raster stay as they are, so a list with more
+/// rows than they have room for is drawn whole, with the same pixels.
+pub fn replay_target_words(r: &mut Replay) -> Result<(), ReplayError> {
+    if !r.target_words {
+        let words = r.cfg.max_targets;
+        list_more_texts(&mut r.list, words, words.saturating_mul(TARGET_WORD_BYTES))?;
+        r.target_words = true;
+    }
+    Ok(())
 }
 
 /// Builds the display list of the frame at `t_ns`: the map, then the traffic, then `stamp` and the

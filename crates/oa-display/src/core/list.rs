@@ -324,6 +324,28 @@ pub fn list_new(caps: ListCaps) -> Result<DisplayList, DisplayError> {
     })
 }
 
+/// Gives the list room for `rows` more texts of `bytes` more bytes in all, keeping what it holds. A
+/// capacity above [`MAX_LIST_ROWS`] or [`MAX_LIST_TEXT_BYTES`] is refused and nothing changes.
+pub fn list_more_texts(l: &mut DisplayList, rows: usize, bytes: usize) -> Result<(), DisplayError> {
+    let texts = l.caps.texts.saturating_add(rows);
+    let text_bytes = l.caps.text_bytes.saturating_add(bytes);
+    check_limit("texts", texts as u128, MAX_LIST_ROWS)?;
+    check_limit("text bytes", text_bytes as u128, MAX_LIST_TEXT_BYTES)?;
+    (l.caps.texts, l.caps.text_bytes) = (texts, text_bytes);
+    let more = texts.saturating_sub(l.texts.x.len());
+    l.texts.x.reserve_exact(more);
+    l.texts.y.reserve_exact(more);
+    l.texts.size.reserve_exact(more);
+    l.texts.align.reserve_exact(more);
+    l.texts.start.reserve_exact(more);
+    l.texts.len.reserve_exact(more);
+    l.texts.colour.reserve_exact(more);
+    l.texts.layer.reserve_exact(more);
+    let text = text_bytes.saturating_sub(l.text.len());
+    l.text.reserve_exact(text);
+    Ok(())
+}
+
 /// Empties the list for the next frame. Every capacity is kept; nothing is freed or allocated.
 pub fn list_clear(l: &mut DisplayList) {
     l.lines.x0.clear();
@@ -775,6 +797,32 @@ mod tests {
         let mut oversized = source.clone();
         oversized.text.push('e');
         assert!(list_checkpoint(&oversized).is_none());
+    }
+
+    // Derivation: a list of 2 texts and 4 bytes holds two texts. With one more row and three more
+    // bytes it keeps both, takes a third of three bytes without allocating, and refuses a fourth. Room
+    // over the limit is refused and changes nothing.
+    // REQ: OA-MIG-504
+    #[test]
+    fn a_list_given_more_text_room_keeps_its_rows_and_its_new_bound() {
+        let caps = ListCaps {
+            text_bytes: 4,
+            ..caps(2)
+        };
+        let mut list = list_new(caps).unwrap();
+        push_text(&mut list, (1, 2), 3, ALIGN_LEFT, 1, 0, "ab").unwrap();
+        push_text(&mut list, (1, 2), 3, ALIGN_LEFT, 1, 0, "cd").unwrap();
+        let before = list.clone();
+        assert!(list_more_texts(&mut list, MAX_LIST_ROWS, 0).is_err());
+        assert!(list_more_texts(&mut list, 0, MAX_LIST_TEXT_BYTES).is_err());
+        assert_eq!(list, before);
+        list_more_texts(&mut list, 1, 3).unwrap();
+        assert_eq!((list.caps.texts, list.caps.text_bytes), (3, 7));
+        assert_eq!((&list.texts, &list.text), (&before.texts, &before.text));
+        let room = crate::shell::probe::list_capacities(&list);
+        push_text(&mut list, (1, 2), 3, ALIGN_LEFT, 1, 0, "efg").unwrap();
+        assert_eq!(crate::shell::probe::list_capacities(&list), room);
+        assert!(push_text(&mut list, (1, 2), 3, ALIGN_LEFT, 1, 0, "").is_err());
     }
 
     // Derivation: every refusal reads as its own sentence, with the value that was refused.

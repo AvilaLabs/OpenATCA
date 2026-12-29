@@ -512,6 +512,9 @@ pub const STATUS_ENTRY_NOT_AUDITED: u8 = 30;
 /// came (OA-IFC-036): the newest four, `subject` counting them from 0, or the newest three and how
 /// many more. Written only while one stands.
 pub const STATUS_NEIGHBOUR_NOTICE: u8 = 31;
+/// The sectors of this scope that are on the legacy system, in a switch-over session: all of the
+/// config's where the frame does not say which the scope holds. Required.
+pub const STATUS_SOURCE: u8 = 32;
 
 /// `StatusRecord::next_step`: the text states no next step.
 pub const STEP_NONE: u8 = 0;
@@ -739,8 +742,16 @@ pub const OVERLAY_WX_EXTENT: u8 = 15;
 pub const OVERLAY_POSITION: u8 = 16;
 /// One sector of the sector config, one record each in the config's order: `a` its number from 1,
 /// as an entry names it, `id` its name, `other` the name of the position that holds it now, all
-/// zero when none does. Only with a sector config.
+/// zero when none does; `state` its source in a switch-over session (`SOURCE_*`), else 0. Only
+/// with a sector config.
 pub const OVERLAY_SECTOR: u8 = 17;
+/// The session is a switch-over: each sector has a source. One record, before those of the sector
+/// config; none in a session that is not. No fields.
+pub const OVERLAY_SWITCHOVER: u8 = 20;
+/// `OVERLAY_SECTOR` `state`: the legacy system is the source of the sector.
+pub const SOURCE_LEGACY: u8 = 1;
+/// `OVERLAY_SECTOR` `state`: this system is the source of the sector.
+pub const SOURCE_OPENATCA: u8 = 2;
 /// The meter times as a whole, before their records: `a` the flights and meter fixes with a
 /// scheduled time, `b` those of them the frame does not list, `c`, `d` and `e` the rows of the
 /// metering publication that named no flight, named two, or contradicted the one they named, `id`
