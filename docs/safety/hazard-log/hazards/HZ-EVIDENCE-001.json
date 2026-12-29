@@ -8,6 +8,7 @@
   "severity_rationale": "Incomplete evidence can weaken a staged decision gate; the generator does not grant authority or external approval. Where a disk is too slow for the input log of a session with a person at it, the order is the picture first, then the log: no frame waits for the disk, and the log stops at its bound, names the last second on disk and asks for the technician (OA-REG-115). A log that stopped is stated as partial in the manifest, in a file beside it and by its replay, and its session is not marked complete (OA-REG-078).",
   "mitigation_requirement_ids": [
     "OA-E1-002",
+    "OA-REG-163",
     "OA-MIG-401",
     "OA-MIG-402",
     "OA-MIG-415",
@@ -108,6 +109,26 @@
     }
   ],
   "verification_refs": [
+    {
+      "requirement_id": "OA-REG-163",
+      "file": "tools/oa-regional-session/src/field_counts_tests.rs",
+      "test_name": "every_count_in_service_is_in_the_table_and_every_hazard_has_one"
+    },
+    {
+      "requirement_id": "OA-REG-163",
+      "file": "tools/oa-regional-session/src/field_counts_tests.rs",
+      "test_name": "a_row_holds_every_count_at_the_start_and_each_hour_and_what_changed_between"
+    },
+    {
+      "requirement_id": "OA-REG-163",
+      "file": "tools/oa-regional-session/src/operator_session_tests.rs",
+      "test_name": "the_console_writes_the_counts_at_the_start_and_at_the_close"
+    },
+    {
+      "requirement_id": "OA-REG-163",
+      "file": "tools/oa-dis-compare/src/compare.rs",
+      "test_name": "the_summary_ends_with_the_counts_in_service"
+    },
     {
       "requirement_id": "OA-E1-002",
       "file": "tools/oa-trace/src/accreditation.rs",

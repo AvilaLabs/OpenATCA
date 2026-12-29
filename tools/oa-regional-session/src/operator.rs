@@ -1431,7 +1431,7 @@ struct SessionRunner {
     side: InputSide,
     fill: crate::fill_monitor::FillMonitor,
     /// Terrain alert markers left out of the scope, summed over the frames so far.
-    markers_omitted: u64,
+    counts: crate::field_counts::FieldCounts,
     /// The journal digests that wait for the frame to be shown, oldest first, as the byte offset
     /// of each in the journal (`None` where its row was not kept).
     later: Vec<Option<usize>>,
@@ -1586,12 +1586,12 @@ impl SessionRunner {
             *slot = operator_journal_fill(&self.journal);
         }
         if let Some(stats) = markers {
-            self.markers_omitted = self.markers_omitted.saturating_add(stats.omitted);
+            self.counts.omit_markers(stats.omitted);
             if let Some(slot) = samples.get_mut(Table::AlertMarkers as usize) {
                 *slot = crate::fill_monitor::FillSample {
                     used: stats.examined,
                     capacity: oa_display::core::alert_markers::MAX_ALERT_MARKERS as u64,
-                    refused: self.markers_omitted,
+                    refused: self.counts.markers_omitted(),
                 };
             }
         }
@@ -2734,7 +2734,7 @@ impl SessionRunner {
             self.file_frame(&frame)?;
         }
         self.console_redraws.advance_to(frame.sequence);
-        let before = self.current_frame.replace(frame);
+        let before = self.keep_frame(frame);
         if let Some(before) = before.filter(|_| self.fed.is_some()) {
             crate::runtime::regional_reclaim(&mut self.runtime, before);
         }

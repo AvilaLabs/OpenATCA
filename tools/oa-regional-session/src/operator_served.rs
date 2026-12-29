@@ -295,6 +295,8 @@ impl<'a> Served<'a> {
         let request = match oa_display_interface::decode_request(bytes) {
             Ok(request) => request,
             Err(why) => {
+                let not_read = crate::field_counts::Count::RequestsNotRead;
+                self.runner.counts.add(not_read, 1);
                 let row = format!("REQUEST_NOT_READ\t{display}\t{}\n", why.reason());
                 return self.runner.journal_event(row);
             }

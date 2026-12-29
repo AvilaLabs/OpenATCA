@@ -42,11 +42,10 @@ const MAX_NODES: usize = 50_000;
 const MAX_DEPTH: usize = 32;
 const MAX_HAZARDS: usize = 256;
 const MAX_REQUIREMENTS: usize = 10_000;
-// The conflict-alert hazard has 166 verification refs (it was at the old cap of 160); 256 leaves 90
-// further links while keeping source/proof refs at 128. The full log is 3,090 refs, 1,942,388
-// bytes and 25,796 nodes, within the generator's 5,632-ref, 2 MiB document and 48,000-node bounds
-// and this checker's 50,000.
-const MAX_VERIFICATION_REFS_PER_HAZARD: usize = 256;
+// Verification refs are bounded for each requirement of a hazard, so that a runaway list is refused
+// without a limit on how many requirements a hazard may have; the file, total and node limits bound
+// the whole. The most one requirement had on 29 Dec 2026 was 41 (OA-IFC-032).
+const MAX_VERIFICATION_REFS_PER_REQUIREMENT: usize = 64;
 const MAX_REFS_PER_HAZARD: usize = 128;
 
 #[derive(Debug)]
@@ -1026,16 +1025,7 @@ fn check_inner(root: &Path, notes: &mut Vec<String>) -> Vec<String> {
             }
         }
         let verification_refs = match hazard.get("verification_refs").and_then(array) {
-            Some(refs) if !refs.is_empty() && refs.len() <= MAX_VERIFICATION_REFS_PER_HAZARD => {
-                refs
-            }
-            Some(refs) if refs.len() > MAX_VERIFICATION_REFS_PER_HAZARD => {
-                errors.push(format!(
-                    "hazard {hazard_id}: verification_refs cap exceeded (maximum {})",
-                    MAX_VERIFICATION_REFS_PER_HAZARD
-                ));
-                &[]
-            }
+            Some(refs) if !refs.is_empty() => refs,
             _ => {
                 errors.push(format!(
                     "hazard {hazard_id}: at least one bounded verification_ref is required"
@@ -1043,6 +1033,7 @@ fn check_inner(root: &Path, notes: &mut Vec<String>) -> Vec<String> {
                 &[]
             }
         };
+        let mut refs_of = BTreeMap::<&str, usize>::new();
         for (ref_index, ref_value) in verification_refs.iter().enumerate() {
             let Some(reference) = object(ref_value) else {
                 errors.push(format!(
@@ -1077,6 +1068,13 @@ fn check_inner(root: &Path, notes: &mut Vec<String>) -> Vec<String> {
             if !mitigation_ids.iter().any(|id| id == requirement) {
                 errors.push(format!(
                     "hazard {hazard_id}: verification ref requirement is not a mitigation"
+                ));
+            }
+            let held = refs_of.entry(requirement).or_default();
+            *held += 1;
+            if *held == MAX_VERIFICATION_REFS_PER_REQUIREMENT + 1 {
+                errors.push(format!(
+                    "hazard {hazard_id}: verification_refs cap exceeded for {requirement} (maximum {MAX_VERIFICATION_REFS_PER_REQUIREMENT})"
                 ));
             }
             let exists = report.covered.get(requirement).is_some_and(|tests| {
@@ -1420,6 +1418,41 @@ mod tests {
         )
     }
 
+    /// [`fixture`] with the hazard mitigated by each of `ids`, verified by `refs`.
+    fn fixture_with_requirements(ids: &[String], refs: &str) -> String {
+        let quoted: Vec<String> = ids.iter().map(|id| format!("\"{id}\"")).collect();
+        let assessments: Vec<String> = ids
+            .iter()
+            .map(|id| format!(r#"{{"id":"{id}","function":"synthetic","hazard_id":"HZ-SYN-1","rationale":"synthetic"}}"#))
+            .collect();
+        let quoted = quoted.join(",");
+        let assessed = format!(
+            "\"safety_requirement_assessments\":[{}],",
+            assessments.join(",")
+        );
+        let log = fixture_with_verification_count(1)
+            .replace(
+                "\"safety_requirement_ids\":[\"OA-AAA-001\"]",
+                &format!("\"safety_requirement_ids\":[{quoted}]"),
+            )
+            .replace(
+                "\"mitigation_requirement_ids\":[\"OA-AAA-001\"]",
+                &format!("\"mitigation_requirement_ids\":[{quoted}]"),
+            );
+        let from = log.find("\"safety_requirement_assessments\"").unwrap();
+        let to = log.find("\"non_safety_requirement_assessments\"").unwrap();
+        let log = format!("{}{assessed}{}", &log[..from], &log[to..]);
+        let from = log.find("\"verification_refs\"").unwrap();
+        let to = log
+            .find(",\"proof_refs\"")
+            .unwrap_or_else(|| log.find("\"proof_refs\"").unwrap());
+        format!(
+            "{}\"verification_refs\":[{refs}]\n            {}",
+            &log[..from],
+            &log[to..]
+        )
+    }
+
     // REQ: OA-MIG-602
     #[test]
     fn declared_hazard_requirement_and_test_links_resolve() {
@@ -1492,19 +1525,51 @@ mod tests {
 
     // REQ: OA-MIG-602
     #[test]
-    fn verification_reference_cap_accepts_256_and_refuses_257() {
+    fn verification_reference_cap_accepts_64_of_a_requirement_and_refuses_65() {
         let root = TempRoot::new();
         root.write_log(&fixture_with_verification_count(
-            MAX_VERIFICATION_REFS_PER_HAZARD,
+            MAX_VERIFICATION_REFS_PER_REQUIREMENT,
         ));
         assert!(check(&root.0).is_empty());
 
         root.write_log(&fixture_with_verification_count(
-            MAX_VERIFICATION_REFS_PER_HAZARD + 1,
+            MAX_VERIFICATION_REFS_PER_REQUIREMENT + 1,
         ));
         assert!(check(&root.0)
             .iter()
-            .any(|error| error.contains("verification_refs cap exceeded (maximum 256)")));
+            .any(|error| error
+                .contains("verification_refs cap exceeded for OA-AAA-001 (maximum 64)")));
+    }
+
+    // Derivation: the cap is of each requirement. Five requirements with 64 refs each, 320 on the
+    // hazard, are all accepted.
+    // REQ: OA-MIG-602
+    #[test]
+    fn a_hazard_holds_more_refs_than_the_cap_of_one_requirement() {
+        let root = TempRoot::new();
+        let ids: Vec<String> = (1..=5).map(|n| format!("OA-AAA-00{n}")).collect();
+        let register: String = ids
+            .iter()
+            .map(|id| format!("- **{id}** synthetic safety requirement\n"))
+            .collect();
+        fs::write(root.0.join("docs/requirements/area.md"), register).unwrap();
+        let tags = format!(
+            "// REQ: {}\n#[test]\nfn safety_fixture() {{}}\n",
+            ids.join(", ")
+        );
+        fs::write(root.0.join("tests/safety.rs"), tags).unwrap();
+        let refs: Vec<String> = ids
+            .iter()
+            .flat_map(|id| {
+                let one = format!(
+                    r#"{{"requirement_id":"{id}","file":"tests/safety.rs","test_name":"safety_fixture"}}"#
+                );
+                std::iter::repeat_n(one, MAX_VERIFICATION_REFS_PER_REQUIREMENT)
+            })
+            .collect();
+        root.write_log(&fixture_with_requirements(&ids, &refs.join(",")));
+        let errors = check(&root.0);
+        assert!(errors.is_empty(), "{errors:?}");
     }
 
     // REQ: OA-MIG-602

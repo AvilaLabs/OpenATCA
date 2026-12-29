@@ -3647,3 +3647,20 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Tests.** `tools/oa-regional-session/src/surveillance/tests/row_track_tests.rs`, `frame_index_tests.rs`
     (`only_the_rows_of_the_tick_are_the_frame_and_an_update_without_one_is_counted_apart`), `src/operator.rs`
     (`closing_a_session_names_the_rows_of_ended_tracks_in_the_manifest`).
+
+- **OA-REG-163** Each hazard of the hazard log has in `docs/safety/field-monitoring.toml` one to three counts that show
+  it happening or its guard failing in service, or the reason nothing counts it, and each of those counts is written by
+  a running program. The console writes its own to the operator journal as `COUNTS`, the session's time in seconds, then
+  `name=value`: every count with its first frame, those that changed at each minute of session time after, every count
+  again each hour and at the close. dis-compare ends its summary with the counts whose names start with `dis.`.
+  - **Count.** From the frame where this engine began to run the session; a count the tracker, the flight table or the
+    runtime keeps over the session is theirs. A count of one cycle is added up over the frames; a pair or an aircraft
+    left out in ten cycles is ten.
+  - **Source.** Ours.
+  - **Residual risk.** A session with no frames writes none, and a full journal takes no row. The counts do not move a
+    saved state: an engine that takes a session over counts its own from the frame it began at. No reading has a figure
+    from a requirement or a measured baseline. `HZ-CUTOVER-001` has no count: no program runs the migration crates.
+  - **Hazard.** `HZ-EVIDENCE-001`.
+  - **Tests.** `tools/oa-regional-session/src/field_counts_tests.rs`, `src/operator_session_tests.rs`
+    (`the_console_writes_the_counts_at_the_start_and_at_the_close`), `tools/oa-dis-compare/src/compare.rs`
+    (`the_summary_ends_with_the_counts_in_service`).

@@ -488,7 +488,7 @@ fn a_digest_with_no_place_does_not_stop_the_digests_after_it_reaching_theirs() {
     step(&mut runner, &Step::Typed("AB"));
     assert_eq!(runner.later.len(), 2);
     // The first row's place is made to lie outside the journal.
-    let outside = operator_journal_bytes(&runner.journal).len() + 1_000;
+    let outside = operator_journal_bytes(&runner.journal).len() + 100_000;
     runner.later[0] = Some(outside);
     let second = runner.later[1].unwrap();
     let settled = runner.finish_log();

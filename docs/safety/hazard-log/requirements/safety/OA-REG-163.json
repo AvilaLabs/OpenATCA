@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-163",
+  "function": "migration_comparison_and_safety_evidence",
+  "hazard_id": "HZ-EVIDENCE-001",
+  "rationale": "A hazard that happens in service, or a guard that fails there, is not seen by anyone when no running program writes a count of it, and a count named but never written is taken as watched."
+}

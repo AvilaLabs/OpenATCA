@@ -3,6 +3,7 @@
 //! (OA-AUDIT-019).
 
 use super::*;
+use crate::field_counts::Count;
 use crate::session_change::{digest, position_text, reason_field, Change, SessionChange, Started};
 
 /// Why a session that QUIT or the Esc key ended was ended.
@@ -279,10 +280,59 @@ impl SessionRunner {
         .map(|_| ())
     }
 
+    /// Takes the frame just made as the current one and gives the one before; the counts
+    /// watched in service take its numbers, and are written when a row is due (OA-REG-163).
+    pub(super) fn keep_frame(&mut self, frame: RegionalFrame) -> Option<RegionalFrame> {
+        self.counts.frame(&frame);
+        if let Some(wake) = crate::runtime::regional_wake_frame(&self.runtime) {
+            let left = wake.not_checked.iter().map(|&n| u64::from(n)).sum();
+            self.counts.add(Count::WakeNotChecked, left);
+        }
+        let before = self.current_frame.replace(frame);
+        self.write_counts(false);
+        before
+    }
+
+    /// Writes the row of counts in the journal when one is due, and at the `close` in any case.
+    fn write_counts(&mut self, close: bool) {
+        let Some(frame) = &self.current_frame else {
+            return;
+        };
+        let now_ns = frame.surveillance.time_ns;
+        if !close && !self.counts.due(now_ns) {
+            return;
+        }
+        self.counts.runtime(&mut self.runtime);
+        let at_limit = self.limits.refused().iter().sum();
+        self.counts.set(Count::RefusedAtLimit, at_limit);
+        self.counts
+            .set(Count::RowsDropped, self.limits.rows_dropped);
+        // A log or a writer that the close has taken away leaves its last figure.
+        if let Some(log) = &self.log {
+            let [records, _] = log.fill();
+            self.counts.set(Count::InputsNotLogged, records.refused);
+            let stopped = u64::from(log.stop().is_some());
+            self.counts.set(Count::LogStopped, stopped);
+        }
+        if let Some(writer) = &self.refusal_writer {
+            self.counts.set(Count::RefusalRecordsLost, writer.lost());
+        }
+        let Some(row) = self.counts.row(now_ns, close) else {
+            return;
+        };
+        // The room the journal keeps for its last rows is not for these.
+        if self.journal.can_hold(row.len() + 1 + JOURNAL_CLOSE_ROOM) {
+            if let Err(full) = operator_journal_push(&mut self.journal, format!("{row}\n")) {
+                eprintln!("counts not in the journal: {full}");
+            }
+        }
+    }
+
     /// Writes the counts watched in service, on the terminal and in the journal, as the session
     /// closes: what the engine counted of the display's reports (OA-DIF-068), where it took or
     /// refused one, and what each neighbour's link counted (OA-IFC-038), where there is one.
     fn report_counts(&mut self) {
+        self.write_counts(true);
         let display = self.runtime.display_report_counts().row();
         let links = crate::runtime::regional_neighbours(&mut self.runtime)
             .map(|held| held.bridge().link_count_rows().collect::<Vec<_>>());

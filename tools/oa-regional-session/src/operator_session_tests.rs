@@ -130,6 +130,29 @@ fn a_session_tells_its_start_its_terminal_and_its_end_and_its_log_replays_to_the
     console.remove();
 }
 
+// Derivation: a session's journal has a row of every count from its first frame, and another at its
+// close. A refused entry between them is in the close row.
+// REQ: OA-REG-163
+#[test]
+fn the_console_writes_the_counts_at_the_start_and_at_the_close() {
+    let mut console = Console::new("counts");
+    run_line(&mut console.runner, "ENTER");
+    console
+        .runner
+        .record_end(Instant::now() + std::time::Duration::from_secs(5));
+    let journal = operator_journal_bytes(&console.runner.journal).to_vec();
+    let journal = String::from_utf8(journal).unwrap();
+    let mut rows = journal.lines().filter(|row| row.starts_with("COUNTS\t"));
+    let (first, last) = (rows.next().unwrap(), rows.next_back().unwrap());
+    for row in [first, last] {
+        assert_eq!(row.matches('=').count(), crate::field_counts::NAMES.len());
+    }
+    assert!(first.contains("\tconsole.entries_refused=0\t"), "{first}");
+    assert!(last.contains("\tconsole.entries_refused=1\t"), "{last}");
+    let _ = console.runner.finish_log();
+    console.remove();
+}
+
 // Derivation: an error ends the session (here the idle limit's). Its chain says so, by the console
 // and not by the position that was set, in the close that every error makes. A session that is only dropped, as by a crash,
 // leaves a start and no end.

@@ -57,6 +57,7 @@ pub mod entry_request;
 #[cfg(test)]
 mod entry_request_tests;
 pub mod feed_interval;
+pub mod field_counts;
 pub mod fill_monitor;
 pub mod final_monitor;
 pub mod flight;

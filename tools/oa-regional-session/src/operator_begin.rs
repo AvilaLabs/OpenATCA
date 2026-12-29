@@ -124,7 +124,7 @@ impl SessionRunner {
             polling: false,
             side,
             fill: crate::fill_monitor::FillMonitor::default(),
-            markers_omitted: 0,
+            counts: Default::default(),
             later: Vec::new(),
             relief_pages: [Vec::new(), Vec::new()],
             fed: None,

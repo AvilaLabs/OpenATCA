@@ -426,7 +426,23 @@ impl Totals {
                 "ALERT PAIRS not compared: the session was not asked for its open alerts"
             );
         }
+        let _ = writeln!(s, "{}", self.counts_line());
         s
+    }
+
+    /// The counts of the run that field monitoring names (OA-REG-163), one `name=value` each; the
+    /// pair count is `unknown` where the session was not asked for its open alerts.
+    fn counts_line(&self) -> String {
+        let t = &self.sum;
+        let pairs = match self.pairs_compared {
+            true => (t.pairs_only_main + t.pairs_only_simple).to_string(),
+            false => "unknown".to_owned(),
+        };
+        format!(
+            "COUNTS\tdis.tracks_one_side={}\tdis.position_over_gate={}\tdis.alert_pairs_one_side={pairs}",
+            t.only_main + t.only_simple,
+            t.pos_far
+        )
     }
 
     fn episode_summary(&self) -> String {
@@ -623,6 +639,37 @@ mod tests {
             text.contains("median 6 p05 6 p95 6 min 6 max 6; simple earlier by 1 s or more 1"),
             "{text}"
         );
+    }
+
+    // Derivation: the summary ends with one line of the counts field monitoring names for this
+    // program, each under the name the file gives it: two tracks on one side only and one over the
+    // gate, and no pair count where no alerts were compared.
+    // REQ: OA-REG-163
+    #[test]
+    fn the_summary_ends_with_the_counts_in_service() {
+        let mut totals = Totals::default();
+        totals.sum.only_main = 1;
+        totals.sum.only_simple = 1;
+        totals.sum.pos_far = 1;
+        let text = totals.summary(5);
+        let last = text.lines().last().unwrap();
+        assert_eq!(
+            last,
+            "COUNTS\tdis.tracks_one_side=2\tdis.position_over_gate=1\tdis.alert_pairs_one_side=unknown"
+        );
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/safety/field-monitoring.toml");
+        let file = String::from_utf8(oa_sealed::read(file).unwrap()).unwrap();
+        let named = file.split('"').filter(|name| name.starts_with("dis."));
+        let mut count = 0;
+        for name in named {
+            assert!(
+                last.contains(&format!("\t{name}=")),
+                "{name} is not written"
+            );
+            count += 1;
+        }
+        assert!(count > 0);
     }
 
     // Derivation: percentiles of 1..=100 by nearest rank are 51 (median, index 50 by the rounding of

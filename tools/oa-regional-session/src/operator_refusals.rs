@@ -153,6 +153,8 @@ impl SessionRunner {
         if self.refused.shows {
             return Ok(());
         }
+        self.counts
+            .add(crate::field_counts::Count::EntriesRefused, 1);
         let flight = self.selected.map(|s| s.view.address).or(self.pointed);
         let fields = format!(
             "{}selected\t{}\n{}",

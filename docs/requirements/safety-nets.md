@@ -1580,8 +1580,8 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
   - **Source.** Ours: no document names the ground state a net reads.
   - **Residual risk.** An airborne aircraft whose ground report is wrong (one `ground` altitude string) is left out of
     seven nets for up to 15 s after it, and is evaluated again when a later position or the expiry clears the report;
-    every net counts what it left out, so a count that stays high away from an airport is the sign (HZ-NET-STATE-001's
-    field indicator).
+    every net counts what it left out, so a count that stays high away from an airport is the sign; no program writes it
+    in service.
   - **Hazard.** `HZ-NET-STATE-001`.
   - **Measured.** 16 December 2026, ZJX, SFDPS 12 December 2026, 15:30 to 16:30 UTC (whole-NAS run with the grader's files),
     main (22f0194, with OA-TRK-453, and the two counts below added to its report) and this change, one run each, under load,
