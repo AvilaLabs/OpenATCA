@@ -194,7 +194,6 @@ fn a_cutover_waits_for_a_legacy_picture_that_holds_what_this_system_does() {
     let second = second.surveillance.time_ns / 1_000_000_000;
     let text = format!("LEGACY S1 {second} 1\nJBU6 0026 S1 - 35000\nEND\n");
     fs::write(&path, text).unwrap();
-    session.runner.folders_wait = true;
     session.runner.start_legacy(Some(&path), true);
     run_line(&mut session.runner, "NEXT");
     run_line(&mut session.runner, "CUTOVER S1 ACCEPT JBU6");

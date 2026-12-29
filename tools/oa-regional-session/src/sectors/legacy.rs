@@ -92,6 +92,7 @@ impl Held {
     /// Takes `statement` in place of the one of its sector, unless that one is as new, as when a
     /// session that goes on reads the file again.
     pub fn take(&mut self, statement: &Statement) {
+        let room = self.statements.len() < MAX_SECTORS;
         let held = self
             .statements
             .iter_mut()
@@ -99,7 +100,7 @@ impl Held {
         match held {
             Some(held) if held.second < statement.second => held.clone_from(statement),
             Some(_) => {}
-            None if self.statements.len() < MAX_SECTORS => self.statements.push(statement.clone()),
+            None if room => self.statements.push(statement.clone()),
             None => self.refused = self.refused.saturating_add(1),
         }
     }

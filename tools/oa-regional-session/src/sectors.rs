@@ -311,6 +311,7 @@ impl SectorRequest {
             Self::Source {
                 to: Source::Legacy, ..
             } => "rollback",
+            Self::Legacy(_) | Self::LegacyRefused { .. } => "legacy",
         }
     }
 }
