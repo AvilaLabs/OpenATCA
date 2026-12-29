@@ -1816,7 +1816,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     rank) and the worst; the table is printed on the terminal when the display is given back.
   - **Left out.** The keyboard's own scan and USB time before the kernel, and the panel's time after the flip.
   - **Limits.** An answer that a later key's row covers before any picture is composed is counted shown by that
-    picture. A press made before the session's first cutoff has no picture to show it.
+    picture. A press made before the session's first cutoff is not timed: no picture shows it.
   - **Source.** Ours. It measures the limit of OA-REG-088 on real keys.
   - **Tests.** `tools/oa-regional-session/src/operator_key_times_tests.rs`,
     `crates/oa-display-present/src/linux_times.rs`, `tools/oa-regional-session/tests/operator_args.rs`.

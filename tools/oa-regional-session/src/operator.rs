@@ -6554,7 +6554,10 @@ pub fn run_device_session(
                                 // The typed line cannot be shown, so it is not kept to be entered.
                                 line.clear();
                             }
-                            key_times.key(record.event, typed, line.len());
+                            // Before the first cutoff there is no picture to show a key.
+                            if runner.current_frame.is_some() {
+                                key_times.key(record.event, typed, line.len());
+                            }
                         }
                         oa_display_present::InputRecordKind::Discarded => {
                             runner.journal_event(format!(
