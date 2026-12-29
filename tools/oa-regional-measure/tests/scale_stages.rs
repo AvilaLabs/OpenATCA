@@ -157,12 +157,12 @@ fn scale_stage_table_lists_each_stage_and_the_rest_of_the_step() {
             "{name}"
         );
     }
-    // 1,000 us less the 595 us of the first frame's 34 stages (1 + 2 + ... + 34 us), and 2,000 us
-    // less 5,950 us (the stages ran past the step: zero).
+    // 1,000 us less the 630 us of the first frame's 35 stages (1 + 2 + ... + 35 us), and 2,000 us
+    // less 6,300 us (the stages ran past the step: zero).
     let outside = row(&table, OUTSIDE_STAGES);
-    assert_eq!(outside[4], "405");
+    assert_eq!(outside[4], "370");
     assert_eq!(outside[1], "0");
-    assert_eq!(outside[3], "405");
+    assert_eq!(outside[3], "370");
     // Every stage is bracketed: no trailer, and the table ends the way the CI job reads it.
     assert!(!table.contains("not bracketed"));
     assert_eq!(UNBRACKETED.iter().count(), 0);
