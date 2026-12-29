@@ -583,16 +583,6 @@ pub struct Filter {
     pub to_ns: i64,
 }
 
-/// The ZAU (Chicago ARTCC) clip box: 38.5 to 46.5 N, 83.5 to 93.5 W; no time limit.
-pub const ZAU_BOX: Filter = Filter {
-    lat_min_e7: 385_000_000,
-    lat_max_e7: 465_000_000,
-    lon_min_e7: -935_000_000,
-    lon_max_e7: -835_000_000,
-    from_ns: i64::MIN,
-    to_ns: i64::MAX,
-};
-
 /// Why a row was refused, indexing [`Stats::rejected`]. Only what the position's meaning needs
 /// refuses a row: its time, its position, the shape of the row and the flags (stale and
 /// new-leg say whether the position is current and continuous, so a flags value that cannot be

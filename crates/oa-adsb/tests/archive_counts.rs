@@ -6,6 +6,9 @@
     clippy::indexing_slicing
 )]
 
+mod common;
+
+use common::ZAU_BOX;
 use std::io::Cursor;
 
 use oa_adsb::*;

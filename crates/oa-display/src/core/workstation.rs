@@ -208,6 +208,7 @@ pub const R_SIDE_TRACES: [ElementTrace; 20] = [
         evidence: EvidenceClass::OpenAtcaOnly,
         status: DemoStatus::OpenAtcaDifference,
         availability: ElementAvailability::NotPresented,
+        // facility-allow: says on the picture that no real facility's data is shown
         note: "No real ZAU/C90 sector names, frequencies or facility adaptation are presented.",
     },
     ElementTrace {

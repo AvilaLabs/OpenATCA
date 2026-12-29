@@ -5,6 +5,7 @@
 use super::*;
 use crate::field_counts::Count;
 use crate::session_change::{digest, position_text, reason_field, Change, SessionChange, Started};
+pub(crate) use crate::session_rules::UNNAMED_CENTRE as CENTRE;
 
 /// Why a session that QUIT or the Esc key ended was ended.
 pub(super) const QUIT_ENTERED: &str = "QUIT entered";

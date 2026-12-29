@@ -15,7 +15,7 @@ pub mod served;
 mod session;
 #[path = "operator_terminal.rs"]
 mod terminal;
-pub(crate) use session::TRAINING_WEATHER;
+pub(crate) use session::{CENTRE, TRAINING_WEATHER};
 
 use crate::frame_text::{bounded, FRAME_TEXT_BYTES};
 use crate::input::{
@@ -4902,7 +4902,7 @@ fn start_runtime(
                     );
                 }
             };
-            let runtime = match regional_new_from_issued_package(package, *b"ZAU1", cfg, profile) {
+            let runtime = match regional_new_from_issued_package(package, CENTRE, cfg, profile) {
                 Ok(runtime) => runtime,
                 Err(reason) => {
                     fs::create_dir(output).map_err(|e| e.to_string())?;
@@ -4944,7 +4944,7 @@ fn start_runtime(
         }
         _ => {
             let (model, model_sha, model_label) = load_model(model_source)?;
-            let runtime = regional_new_with_profile(model, model_sha, *b"ZAU1", cfg, profile)?;
+            let runtime = regional_new_with_profile(model, model_sha, CENTRE, cfg, profile)?;
             Ok((
                 runtime,
                 model_label,
@@ -6662,10 +6662,10 @@ fn replay_runtime_unheld(
             *processor_id,
         )
         .map_err(|_| "issued adaptation startup verification refused".to_owned())?;
-        return regional_new_from_issued_package(package, *b"ZAU1", cfg, profile);
+        return regional_new_from_issued_package(package, CENTRE, cfg, profile);
     }
     let (model, model_sha, _) = load_model(model_source)?;
-    regional_new_with_profile(model, model_sha, *b"ZAU1", cfg, profile)
+    regional_new_with_profile(model, model_sha, CENTRE, cfg, profile)
 }
 
 /// Replays a console session's input log alone; the lines are those the live run wrote beside

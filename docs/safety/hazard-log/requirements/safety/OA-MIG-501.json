@@ -1,0 +1,6 @@
+{
+  "id": "OA-MIG-501",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "A facility's name written into the engine makes it treat another facility's adaptation as that one's, or not at all, so a route, boundary or constraint is misplaced or missing at the second facility."
+}

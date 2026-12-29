@@ -131,12 +131,12 @@ can read and counts the rest (`PayloadCounts`):
 ## Clip tool
 
 ```
-oa-adsb-clip --out <file|-> [--box lat_min,lat_max,lon_min,lon_max]
+oa-adsb-clip --out <file|-> --box lat_min,lat_max,lon_min,lon_max
              [--from <time>] [--to <time>] [--frame-ms <n>] [--allow-truncated] [--audit <file>] <part>...
 ```
 
 Streams the parts of one archive in order (or a single tar), keeps reports inside the box
-(default: ZAU, 38.5 to 46.5 N, 83.5 to 93.5 W, edges included) and the window `[from, to)`,
+(edges included) and the window `[from, to)`,
 sorts by time and writes frames of at most `--frame-ms` milliseconds of report time (1 to 60000,
 default 1000; anything else is refused with exit 2). Reports are held in memory until the end (at most 40 Mi; the
 tool stops with an error rather than dropping any). Counts, the number of distinct aircraft, the

@@ -11521,7 +11521,7 @@ why = "a reason a neighbour gave for a refusal, said after REFUSED: (MSG-769)"
 
 [[message]]
 id = "MSG-860"
-text = "--simulated-neighbour is OURS=CODE,THEIRS=CODE, as KZMP=ZMP,KZDC=ZDC; correct it and start again"
+text = "--simulated-neighbour is OURS=CODE,THEIRS=CODE, as KAAA=AAA,KBBB=BBB; correct it and start again"
 condition = "the option's value is not two facilities, each with a designator of four characters and a feed code"
 next_action = "the text says what to do"
 source = "tools/oa-regional-session/src/operator_neighbour.rs"
@@ -11613,7 +11613,7 @@ technician = false
 
 [[message]]
 id = "MSG-867"
-text = "--neighbour is OURS=CODE,THEIRS=CODE,DIRECTORY, as KZMP=ZMP,KZDC=ZDC,/run/oa; correct it and start again"
+text = "--neighbour is OURS=CODE,THEIRS=CODE,DIRECTORY, as KAAA=AAA,KBBB=BBB,/run/oa; correct it and start again"
 condition = "the option's value is not two facilities, each with a designator of four characters and a feed code, and a directory"
 next_action = "the text says what to do"
 source = "tools/oa-regional-session/src/operator_neighbour.rs"

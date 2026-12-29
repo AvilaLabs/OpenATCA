@@ -7,6 +7,9 @@
     clippy::indexing_slicing
 )]
 
+mod common;
+
+use common::ZAU_BOX;
 use oa_adsb::*;
 
 const WIDE: Filter = Filter {

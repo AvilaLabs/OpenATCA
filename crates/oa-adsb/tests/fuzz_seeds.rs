@@ -9,6 +9,10 @@
     clippy::panic
 )]
 
+mod common;
+
+use common::ZAU_BOX;
+
 #[test]
 fn every_committed_seed_decodes_or_is_refused_as_named() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/seeds/adsb-trace");
@@ -32,7 +36,7 @@ fn every_committed_seed_decodes_or_is_refused_as_named() {
         let data = std::fs::read(path).unwrap();
         assert!(data.len() < 64 * 1024, "{name} is over 64 KiB");
         let mut results = Vec::new();
-        for f in [&oa_adsb::ZAU_BOX, &all] {
+        for f in [&ZAU_BOX, &all] {
             let mut out = oa_adsb::Reports::default();
             let mut st = oa_adsb::Stats::default();
             let r = oa_adsb::decode_trace(&data, f, &mut out, &mut st);

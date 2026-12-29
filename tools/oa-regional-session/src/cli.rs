@@ -6,6 +6,7 @@ use crate::frame_text::{bounded, FRAME_TEXT_BYTES};
 use crate::input::NormalizedEvent;
 use crate::input_log::LogInput;
 use crate::input_log_file::FileLog;
+pub use crate::review_view::{resolve_regional_review_view, RegionalReviewView};
 use crate::runtime::{
     regional_acknowledge_quarantine_before_commit, regional_adaptation_sha256, regional_frame_spec,
     regional_new_from_issued_package_with_audit_checkpoint,
@@ -14,6 +15,7 @@ use crate::runtime::{
     DEFAULT_REGIONAL_RUN_PROFILE,
 };
 use crate::session::{session_cursor_new_with_budget, CutoffBudget};
+use crate::session_rules::UNNAMED_CENTRE;
 use crate::surveillance::SurveillanceConfig;
 #[cfg(test)]
 use crate::surveillance::{FRAME_HEIGHT, FRAME_WIDTH};
@@ -93,134 +95,6 @@ pub enum RegionalCliProfile {
     Default,
     RecordedPeakRendered,
     RecordedHourRendered,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RegionalReviewView {
-    ZauOverview,
-    ZauDetailed,
-    OrdCentered,
-}
-
-impl RegionalReviewView {
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::ZauOverview => "ZAU_OVERVIEW_180NM",
-            Self::ZauDetailed => "ZAU_DETAILED_180NM",
-            Self::OrdCentered => "ORD_CENTERED_60NM",
-        }
-    }
-
-    pub const fn map_detail(self) -> &'static str {
-        match self {
-            Self::ZauOverview => "BOUNDARIES_IFR_AIRPORTS",
-            Self::ZauDetailed => "ALL_EXISTING_LAYERS",
-            Self::OrdCentered => "EXISTING_ORD_LAYERS",
-        }
-    }
-
-    pub fn map_layers(self) -> oa_display::core::scene::Layers {
-        let mut layers = oa_display::core::scene::layers_all();
-        if self == Self::ZauOverview {
-            layers.high_airways = false;
-            layers.low_airways = false;
-            layers.vors = false;
-            layers.fixes = false;
-            layers.rings = false;
-        }
-        layers
-    }
-
-    pub const fn ifr_airports_only(self) -> bool {
-        matches!(self, Self::ZauOverview)
-    }
-
-    pub const fn fixes_to_view_range(self) -> bool {
-        matches!(self, Self::ZauDetailed)
-    }
-}
-
-pub fn resolve_regional_review_view(
-    model: &Model,
-    view: RegionalReviewView,
-) -> Result<SurveillanceConfig, String> {
-    if model.meta.artcc != "ZAU" {
-        return Err("review view requires a ZAU adaptation model".into());
-    }
-    match view {
-        RegionalReviewView::ZauOverview | RegionalReviewView::ZauDetailed => {
-            Ok(SurveillanceConfig {
-                centre_lat_e7: 410_000_000,
-                centre_lon_e7: -870_000_000,
-                range_nm: 180.0,
-            })
-        }
-        RegionalReviewView::OrdCentered => review_ord_airport_config(model),
-    }
-}
-
-fn review_ord_airport_config(model: &Model) -> Result<SurveillanceConfig, String> {
-    let count = model.points.kind.len();
-    if model.points.lat.len() != count
-        || model.points.lon.len() != count
-        || model.points.ident.len() != count
-        || model.points.alt_ident.len() != count
-    {
-        return Err("review model airport geometry columns are inconsistent".into());
-    }
-    let mut selected = None;
-    for row in 0..count {
-        if model.points.kind.get(row) != Some(&model::point_kind::AIRPORT) {
-            continue;
-        }
-        let ident_ix = *model
-            .points
-            .ident
-            .get(row)
-            .ok_or("review airport identifier column is inconsistent")?;
-        let ident = model::str_at(&model.strings, ident_ix)
-            .ok_or("review airport identifier is malformed")?;
-        let alt_ix = *model
-            .points
-            .alt_ident
-            .get(row)
-            .ok_or("review airport alternate identifier column is inconsistent")?;
-        let alternate = if alt_ix == model::StrIx::NONE {
-            None
-        } else {
-            Some(model::str_at(&model.strings, alt_ix).ok_or("review airport alias is malformed")?)
-        };
-        if !matches!(ident, "KORD" | "ORD") && !matches!(alternate, Some("KORD" | "ORD")) {
-            continue;
-        }
-        if selected.is_some() {
-            return Err("review model has multiple ORD/KORD airport points".into());
-        }
-        let latitude = *model
-            .points
-            .lat
-            .get(row)
-            .ok_or("review airport latitude column is inconsistent")?;
-        let longitude = *model
-            .points
-            .lon
-            .get(row)
-            .ok_or("review airport longitude column is inconsistent")?;
-        if !(-900_000_000..=900_000_000).contains(&latitude)
-            || !(-1_800_000_000..=1_800_000_000).contains(&longitude)
-            || latitude.abs() == 900_000_000
-        {
-            return Err("review model ORD/KORD airport coordinates are invalid".into());
-        }
-        selected = Some((latitude, longitude));
-    }
-    let (centre_lat_e7, centre_lon_e7) =
-        selected.ok_or("review model has no ORD/KORD airport point")?;
-    Ok(SurveillanceConfig {
-        centre_lat_e7,
-        centre_lon_e7,
-        range_nm: 60.0,
-    })
 }
 
 /// Half-open source interval for one whole-second replay window up to 3,600 frames. The importer
@@ -1646,10 +1520,10 @@ fn construct_session_runtime(
             let centre = if request.options.profile == RegionalCliProfile::RecordedHourRendered {
                 crate::session_rules::facility_code(&model.meta.artcc)?
             } else {
-                *b"ZAU1"
+                UNNAMED_CENTRE
             };
             if let Some(view) = request.options.review_view {
-                cfg = resolve_regional_review_view(&model, view)?;
+                cfg = resolve_regional_review_view(&model, view, cfg)?;
             }
             let snapshot_sha = oa_sha256::sha256(&model_bytes);
             let mut runtime = regional_new_with_profile_and_quarantine_audit_checkpoint(
@@ -1682,13 +1556,13 @@ fn construct_session_runtime(
             let model = oa_airspace::core::snapshot::decode(&model_bytes)
                 .map_err(|e| format!("synthetic snapshot: {e:?}"))?;
             if let Some(view) = request.options.review_view {
-                cfg = resolve_regional_review_view(&model, view)?;
+                cfg = resolve_regional_review_view(&model, view, cfg)?;
             }
             let snapshot_sha = oa_sha256::sha256(&model_bytes);
             regional_new_with_profile_and_quarantine_audit_checkpoint(
                 model,
                 snapshot_sha,
-                *b"ZAU1",
+                UNNAMED_CENTRE,
                 cfg,
                 profile,
                 audit_checkpoint,
@@ -1715,12 +1589,12 @@ fn construct_session_runtime(
                 }
             };
             if let Some(view) = request.options.review_view {
-                cfg = resolve_regional_review_view(package.model(), view)?;
+                cfg = resolve_regional_review_view(package.model(), view, cfg)?;
             }
             let centre = if request.options.profile == RegionalCliProfile::RecordedHourRendered {
                 crate::session_rules::facility_code(&package.identity().facility)?
             } else {
-                *b"ZAU1"
+                UNNAMED_CENTRE
             };
             let runtime = regional_new_from_issued_package_with_audit_checkpoint(
                 package,
@@ -4520,25 +4394,24 @@ mod recorded_hour_tests {
         assert!(!output.exists());
     }
 
+    const START: SurveillanceConfig = SurveillanceConfig {
+        centre_lat_e7: 410_000_000,
+        centre_lon_e7: -870_000_000,
+        range_nm: 180.0,
+    };
     // Mutation killed: using an arbitrary camera center instead of the selected
     // KORD/ORD airport row from the loaded public adaptation model.
     // REQ: OA-REG-019
     #[test]
     fn ord_review_preset_uses_model_airport_geometry_and_refuses_missing_or_ambiguous_points() {
         let mut model = crate::cli::synthetic_model().expect("public synthetic model");
-        model.meta.artcc = "ZAU".into();
-        let expected_overview = SurveillanceConfig {
-            centre_lat_e7: 410_000_000,
-            centre_lon_e7: -870_000_000,
-            range_nm: 180.0,
-        };
-        let overview = resolve_regional_review_view(&model, RegionalReviewView::ZauOverview)
-            .expect("ZAU overview preset");
-        assert_eq!(overview, expected_overview);
+        let at = |model: &Model, view| resolve_regional_review_view(model, view, START);
+        let airport = RegionalReviewView::Airport(*b"KORD");
+        let overview = at(&model, RegionalReviewView::Overview).expect("overview preset");
+        assert_eq!(overview, START);
         let expected_coordinates =
             append_review_airport(&mut model, "KORD", "ORD").expect("synthetic airport point");
-        let config = resolve_regional_review_view(&model, RegionalReviewView::OrdCentered)
-            .expect("ORD preset resolves from model point");
+        let config = at(&model, airport).expect("ORD preset resolves from model point");
         assert_eq!(
             (config.centre_lat_e7, config.centre_lon_e7),
             expected_coordinates
@@ -4546,12 +4419,10 @@ mod recorded_hour_tests {
         let expected_range_nm = 60.0;
         assert_eq!(config.range_nm, expected_range_nm);
 
-        let mut missing = crate::cli::synthetic_model().expect("public synthetic model");
-        missing.meta.artcc = "ZAU".into();
-        assert!(resolve_regional_review_view(&missing, RegionalReviewView::OrdCentered).is_err());
+        let missing = crate::cli::synthetic_model().expect("public synthetic model");
+        assert!(at(&missing, airport).is_err());
 
         let mut wrong_kind = crate::cli::synthetic_model().expect("public synthetic model");
-        wrong_kind.meta.artcc = "ZAU".into();
         append_review_airport(&mut wrong_kind, "KORD", "ORD")
             .expect("synthetic airport-identity fixture");
         *wrong_kind
@@ -4559,12 +4430,10 @@ mod recorded_hour_tests {
             .kind
             .get_mut(2)
             .expect("appended model point") = model::point_kind::FIX;
-        assert!(
-            resolve_regional_review_view(&wrong_kind, RegionalReviewView::OrdCentered).is_err()
-        );
+        assert!(at(&wrong_kind, airport).is_err());
 
         append_review_airport(&mut model, "ORD", "KORD").expect("second synthetic airport point");
-        assert!(resolve_regional_review_view(&model, RegionalReviewView::OrdCentered).is_err());
+        assert!(at(&model, airport).is_err());
     }
 
     // Mutation killed: leaving the default ZAU review's optional map layers enabled, or applying
@@ -4605,22 +4474,21 @@ mod recorded_hour_tests {
             let (_, selected) = session_profile_and_config(&request);
             selected.surveillance
         };
-        let overview = layers(RegionalReviewView::ZauOverview);
+        let overview = layers(RegionalReviewView::Overview);
         assert_eq!(
             oa_display::core::scene::layers_flags(&overview.map_layers),
             [true, true, false, false, false, true, false, true, false]
         );
         assert!(overview.ifr_airports_only);
-        let mut synthetic = synthetic_model().expect("public synthetic adaptation");
-        synthetic.meta.artcc = "ZAU".into();
+        let synthetic = synthetic_model().expect("public synthetic adaptation");
         let overview_config =
-            resolve_regional_review_view(&synthetic, RegionalReviewView::ZauOverview)
+            resolve_regional_review_view(&synthetic, RegionalReviewView::Overview, START)
                 .expect("ZAU overview view");
         let mut overview_run_profile = regional_cli_runtime_profile(profile);
         overview_run_profile.surveillance.map_layers = overview.map_layers;
         overview_run_profile.surveillance.ifr_airports_only = overview.ifr_airports_only;
         let overview_settings = review_view_settings(
-            Some(RegionalReviewView::ZauOverview),
+            Some(RegionalReviewView::Overview),
             overview_config,
             overview_run_profile,
         );
@@ -4629,7 +4497,7 @@ mod recorded_hour_tests {
             .contains("map_layers\town-boundary,neighbour-boundaries,airports,labels\n"));
         assert!(overview_settings.contains("runway_detail_max_nm\t0\n"));
 
-        let detailed = layers(RegionalReviewView::ZauDetailed);
+        let detailed = layers(RegionalReviewView::Detailed);
         assert!(detailed.fixes_to_view_range);
         assert_eq!(
             oa_display::core::scene::layers_flags(&detailed.map_layers),
@@ -4641,14 +4509,14 @@ mod recorded_hour_tests {
         detailed_run_profile.surveillance.ifr_airports_only = detailed.ifr_airports_only;
         detailed_run_profile.surveillance.fixes_to_view_range = detailed.fixes_to_view_range;
         let detailed_settings = review_view_settings(
-            Some(RegionalReviewView::ZauDetailed),
-            resolve_regional_review_view(&synthetic, RegionalReviewView::ZauDetailed)
+            Some(RegionalReviewView::Detailed),
+            resolve_regional_review_view(&synthetic, RegionalReviewView::Detailed, START)
                 .expect("ZAU detailed view"),
             detailed_run_profile,
         );
         assert!(detailed_settings.contains("map_detail\tALL_EXISTING_LAYERS\n"));
         assert!(detailed_settings.contains("fix_max_nm\t180\n"));
-        let ord = layers(RegionalReviewView::OrdCentered);
+        let ord = layers(RegionalReviewView::Airport(*b"KORD"));
         assert_eq!(
             oa_display::core::scene::layers_flags(&ord.map_layers),
             oa_display::core::scene::layers_flags(&oa_display::core::scene::layers_all())
@@ -4663,7 +4531,6 @@ mod recorded_hour_tests {
     #[test]
     fn ord_review_consumer_renders_profile_dimensions_and_reports_model_geometry() {
         let mut model = crate::cli::synthetic_model().expect("public synthetic model");
-        model.meta.artcc = "ZAU".into();
         let (centre_lat_e7, centre_lon_e7) =
             append_review_airport(&mut model, "KORD", "ORD").expect("synthetic airport point");
         let snapshot = oa_airspace::core::snapshot::encode(&model).expect("synthetic snapshot");
@@ -4692,7 +4559,7 @@ mod recorded_hour_tests {
             RegionalSessionOptions {
                 profile: RegionalCliProfile::Default,
                 recorded_hour: None,
-                review_view: Some(RegionalReviewView::OrdCentered),
+                review_view: Some(RegionalReviewView::Airport(*b"KORD")),
                 display: Default::default(),
                 route_conform: None,
                 crda: None,
@@ -4718,7 +4585,7 @@ mod recorded_hour_tests {
             std::fs::read_to_string(output.join("settings.tsv")).expect("review settings");
         assert!(settings.contains(&format!(
             "review_view\t{}\n",
-            RegionalReviewView::OrdCentered.id()
+            RegionalReviewView::Airport(*b"KORD").id()
         )));
         assert!(settings.contains(&format!("centre_lat_e7\t{centre_lat_e7}\n")));
         assert!(settings.contains(&format!("centre_lon_e7\t{centre_lon_e7}\n")));

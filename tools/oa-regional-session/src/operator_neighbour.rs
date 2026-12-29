@@ -13,9 +13,9 @@ use oa_ifc::sim::{Sim, SimConfig};
 use oa_ifc::WIRE_MAX;
 
 const FORM: &str =
-    "--simulated-neighbour is OURS=CODE,THEIRS=CODE, as KZMP=ZMP,KZDC=ZDC; correct it and start again";
+    "--simulated-neighbour is OURS=CODE,THEIRS=CODE, as KAAA=AAA,KBBB=BBB; correct it and start again";
 const FORM_LOCAL: &str =
-    "--neighbour is OURS=CODE,THEIRS=CODE,DIRECTORY, as KZMP=ZMP,KZDC=ZDC,/run/oa; correct it and start again";
+    "--neighbour is OURS=CODE,THEIRS=CODE,DIRECTORY, as KAAA=AAA,KBBB=BBB,/run/oa; correct it and start again";
 const NEEDS_LOG: &str =
     "a neighbour needs --input-log: a frame goes out only once its record is on disk";
 const NBR_NO_ACTOR: &str = "NBR requires an ACTOR; enter ACTOR 1 or ACTOR 2";

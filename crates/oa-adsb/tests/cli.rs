@@ -6,11 +6,33 @@
     clippy::indexing_slicing
 )]
 
+mod common;
+
+use common::ZAU_BOX;
 use oa_adsb::cli::{parse_args, parse_iso, parse_time, usage};
 use oa_adsb::*;
 
+/// Parses `v`, with the tests' box in front where it gives none.
 fn args(v: &[&str]) -> Result<oa_adsb::cli::Args, String> {
-    parse_args(&v.iter().map(|s| (*s).to_string()).collect::<Vec<_>>())
+    let given: &[&str] = match v.contains(&"--box") {
+        true => &[],
+        false => &["--box", "38.5,46.5,-93.5,-83.5"],
+    };
+    parse_args(
+        &given
+            .iter()
+            .chain(v)
+            .map(|s| (*s).to_string())
+            .collect::<Vec<_>>(),
+    )
+}
+
+// Derivation: no box is built in: the clip is refused until the command names one.
+// REQ: OA-ADSB-161
+#[test]
+fn a_command_without_a_box_is_refused() {
+    let v = ["--out", "o", "p"].map(String::from);
+    assert_eq!(parse_args(&v).unwrap_err(), "--box is required");
 }
 
 // REQ: OA-ADSB-160

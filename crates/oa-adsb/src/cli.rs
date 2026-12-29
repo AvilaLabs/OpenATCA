@@ -1,7 +1,7 @@
 //! Argument parsing of the `oa-adsb-clip` binary, kept in the library so it can be tested.
 //! Core (pure).
 
-use crate::{Filter, DEFAULT_FRAME_MS, MAX_FRAME_MS, MIN_FRAME_MS, ZAU_BOX};
+use crate::{Filter, DEFAULT_FRAME_MS, MAX_FRAME_MS, MIN_FRAME_MS};
 
 /// The parsed command line. Plain record (A1).
 #[derive(Debug, Clone, PartialEq)]
@@ -23,7 +23,7 @@ pub struct Args {
 
 /// The usage line.
 pub fn usage() -> &'static str {
-    "usage: oa-adsb-clip --out <file|-> [--box lat_min,lat_max,lon_min,lon_max] [--from <time>] [--to <time>] [--frame-ms <n>] [--allow-truncated] [--audit <file>] <part>..."
+    "usage: oa-adsb-clip --out <file|-> --box lat_min,lat_max,lon_min,lon_max [--from <time>] [--to <time>] [--frame-ms <n>] [--allow-truncated] [--audit <file>] <part>..."
 }
 
 /// `YYYY-MM-DDTHH:MM:SSZ` to Unix seconds (proleptic Gregorian, UTC).
@@ -51,7 +51,15 @@ pub fn parse_time(s: &str) -> Result<i64, String> {
 /// Parses the arguments after the program name; the error is a message, empty for `--help`.
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut out = None;
-    let mut filter = ZAU_BOX;
+    let mut filter = Filter {
+        lat_min_e7: 0,
+        lat_max_e7: 0,
+        lon_min_e7: 0,
+        lon_max_e7: 0,
+        from_ns: i64::MIN,
+        to_ns: i64::MAX,
+    };
+    let mut boxed = false;
     let mut frame_ms = DEFAULT_FRAME_MS;
     let mut allow_truncated = false;
     let mut audit = None;
@@ -81,6 +89,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
                 filter.lat_max_e7 = e7(la1);
                 filter.lon_min_e7 = e7(lo0);
                 filter.lon_max_e7 = e7(lo1);
+                boxed = true;
             }
             "--from" => {
                 filter.from_ns = parse_time(&value("--from")?)?.saturating_mul(1_000_000_000)
@@ -109,6 +118,9 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     }
     if out == "-" && audit.is_none() {
         return Err("--out - needs --audit FILE, the chain its record goes on".into());
+    }
+    if !boxed {
+        return Err("--box is required".into());
     }
     Ok(Args {
         out,

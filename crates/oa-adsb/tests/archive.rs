@@ -7,6 +7,9 @@
     clippy::indexing_slicing
 )]
 
+mod common;
+
+use common::ZAU_BOX;
 use std::io::{Cursor, Read};
 use std::path::PathBuf;
 use std::process::Command;
@@ -260,8 +263,12 @@ fn clip_cmd(exe: &str, args: &[&str]) -> std::process::Output {
             let _ = std::fs::remove_file(format!("{o}.audit"));
         }
     }
+    let given: &[&str] = match args.contains(&"--box") {
+        true => &[],
+        false => &["--box", "38.5,46.5,-93.5,-83.5"],
+    };
     // seal-allow: runs the built binary of this package on the test's own temp files
-    Command::new(exe).args(args).output().unwrap()
+    Command::new(exe).args(given).args(args).output().unwrap()
 }
 
 fn read_frames(path: &PathBuf) -> (Vec<u8>, Reports, usize) {
@@ -639,6 +646,8 @@ fn clip_refuses_a_report_in_a_sealed_window_and_writes_a_source_sidecar_otherwis
     // seal-allow: runs the built binary of this package on the test's own temp files
     let o = Command::new(exe)
         .args([
+            "--box",
+            "38.5,46.5,-93.5,-83.5",
             "--out",
             out.to_str().unwrap(),
             "--to",
@@ -690,6 +699,7 @@ fn clip_creates_the_sidecar_and_the_clip_new_and_never_follows_or_replaces_a_nam
     let go = |out: &PathBuf| {
         // seal-allow: runs the built binary of this package on the test's own temp files
         Command::new(exe)
+            .args(["--box", "38.5,46.5,-93.5,-83.5"])
             .args(["--out", out.to_str().unwrap(), &tar])
             .output()
             .unwrap()

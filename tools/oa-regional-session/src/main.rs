@@ -740,12 +740,7 @@ fn parse_replay_option(
 fn parse_review_view(
     value: &str,
 ) -> Result<oa_regional_session::cli::RegionalReviewView, CliError> {
-    match value {
-        "zau" => Ok(oa_regional_session::cli::RegionalReviewView::ZauOverview),
-        "zau-detailed" => Ok(oa_regional_session::cli::RegionalReviewView::ZauDetailed),
-        "ord" => Ok(oa_regional_session::cli::RegionalReviewView::OrdCentered),
-        _ => Err(CliError::Usage),
-    }
+    oa_regional_session::cli::RegionalReviewView::parse(value).ok_or(CliError::Usage)
 }
 
 fn parse_cli_profile(
@@ -1410,7 +1405,7 @@ fn main() {
     oa_regional_session::host_faults::install_panic_abort();
     if let Err(error) = run() {
         let message = match error {
-            CliError::Usage => "usage: oa-regional-session run --input FILE --out NEW_DIR (--snapshot FILE | --synthetic-model | --issued-package DIR --issued-manifest-sha256 PIN --processor-id ID) [--entry-audit NEW_FILE] [--msaw-inputs MANIFEST | --synthetic-msaw] [--performance MANIFEST] [--profile recorded-peak-rendered|recorded-hour-rendered --replay-start-ns NS --replay-end-ns NS [--replay-warmup-start-ns NS]] [--review-view zau|zau-detailed|ord] [--radar-fusion [--radar-registration] [--primary-paths]] [--quarantine-release-source flight-data|surveillance --quarantine-release-instance N --quarantine-release-item N --manual-handoff-ref TEXT --audit-registry FILE --audit-registry-sha256 SHA256 --audit-log FILE --audit-count N --audit-tail SHA256 --audit-principal N [--audit-role operate|configure] --audit-time-ns NS]; stage --input FILE --out NEW_DIR".to_owned(),
+            CliError::Usage => "usage: oa-regional-session run --input FILE --out NEW_DIR (--snapshot FILE | --synthetic-model | --issued-package DIR --issued-manifest-sha256 PIN --processor-id ID) [--entry-audit NEW_FILE] [--msaw-inputs MANIFEST | --synthetic-msaw] [--performance MANIFEST] [--profile recorded-peak-rendered|recorded-hour-rendered --replay-start-ns NS --replay-end-ns NS [--replay-warmup-start-ns NS]] [--review-view overview|detailed|airport=CODE] [--radar-fusion [--radar-registration] [--primary-paths]] [--quarantine-release-source flight-data|surveillance --quarantine-release-instance N --quarantine-release-item N --manual-handoff-ref TEXT --audit-registry FILE --audit-registry-sha256 SHA256 --audit-log FILE --audit-count N --audit-tail SHA256 --audit-principal N [--audit-role operate|configure] --audit-time-ns NS]; stage --input FILE --out NEW_DIR".to_owned(),
             CliError::Io(error) => format!("I/O error: {error}"),
             CliError::InputTooLarge { max_bytes } => format!(
                 "input exceeds the {} MiB profile limit",
@@ -1670,22 +1665,24 @@ mod tests {
     #[test]
     fn replay_cli_parser_accepts_only_named_review_view_presets() {
         let mut replay = super::ReplayArgs::default();
-        let mut view = vec![OsString::from("ord")].into_iter();
+        let mut view = vec![OsString::from("airport=KORD")].into_iter();
         super::parse_replay_option("--review-view", &mut view, &mut replay)
             .expect("recognized ORD review preset");
         assert_eq!(
             replay.review_view,
-            Some(oa_regional_session::cli::RegionalReviewView::OrdCentered)
+            super::parse_review_view("airport=KORD").ok()
         );
         let mut detailed = super::ReplayArgs::default();
-        let mut detailed_value = vec![OsString::from("zau-detailed")].into_iter();
+        let mut detailed_value = vec![OsString::from("detailed")].into_iter();
         super::parse_replay_option("--review-view", &mut detailed_value, &mut detailed)
             .expect("recognized detailed ZAU review preset");
         assert_eq!(
             detailed.review_view,
-            Some(oa_regional_session::cli::RegionalReviewView::ZauDetailed)
+            Some(oa_regional_session::cli::RegionalReviewView::Detailed)
         );
-        assert!(super::parse_review_view("unspecified-view").is_err());
+        for wrong in ["nothing", "airport=", "airport=ordx"] {
+            assert!(super::parse_review_view(wrong).is_err(), "{wrong}");
+        }
         assert!(super::parse_replay_option(
             "--review-view",
             &mut Vec::<OsString>::new().into_iter(),

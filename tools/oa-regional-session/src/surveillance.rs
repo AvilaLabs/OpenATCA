@@ -12153,7 +12153,7 @@ mod tests {
             range_nm: 180.0,
         };
         let mut profile = DEFAULT_SURVEILLANCE_PROFILE;
-        profile.map_layers = crate::cli::RegionalReviewView::ZauDetailed.map_layers();
+        profile.map_layers = crate::cli::RegionalReviewView::Detailed.map_layers();
         profile.fixes_to_view_range = true;
         let mut moved =
             surveillance_new_with_profile(review_map_model(), start, profile).expect("runtime");
@@ -12397,7 +12397,7 @@ mod tests {
             range_nm: 180.0,
         };
         let mut overview_profile = DEFAULT_SURVEILLANCE_PROFILE;
-        overview_profile.map_layers = crate::cli::RegionalReviewView::ZauOverview.map_layers();
+        overview_profile.map_layers = crate::cli::RegionalReviewView::Overview.map_layers();
         overview_profile.ifr_airports_only = true;
         let mut overview = surveillance_new_with_profile(review_map_model(), cfg, overview_profile)
             .expect("synthetic overview runtime");
@@ -12419,7 +12419,7 @@ mod tests {
         assert_eq!(overview_info.scene.rings, 0);
 
         let mut detailed_profile = DEFAULT_SURVEILLANCE_PROFILE;
-        detailed_profile.map_layers = crate::cli::RegionalReviewView::ZauDetailed.map_layers();
+        detailed_profile.map_layers = crate::cli::RegionalReviewView::Detailed.map_layers();
         detailed_profile.fixes_to_view_range = true;
         let mut detailed = surveillance_new_with_profile(review_map_model(), cfg, detailed_profile)
             .expect("synthetic detailed runtime");
@@ -12477,7 +12477,7 @@ mod tests {
         assert!(zoomed_detailed_info.scene.rings > 0);
 
         let mut ord_profile = DEFAULT_SURVEILLANCE_PROFILE;
-        ord_profile.map_layers = crate::cli::RegionalReviewView::OrdCentered.map_layers();
+        ord_profile.map_layers = crate::cli::RegionalReviewView::Airport(*b"KORD").map_layers();
         let ord_config = SurveillanceConfig {
             centre_lat_e7: 411_000_000,
             centre_lon_e7: -870_000_000,
@@ -12501,7 +12501,7 @@ mod tests {
             oa_display::core::scene::layers_flags(&ord_profile.map_layers),
             oa_display::core::scene::layers_flags(&oa_display::core::scene::layers_all())
         );
-        assert!(!crate::cli::RegionalReviewView::OrdCentered.ifr_airports_only());
+        assert!(!crate::cli::RegionalReviewView::Airport(*b"KORD").ifr_airports_only());
     }
 
     // Mutation killed: apply the fixed one-second TRACK thresholds to an explicitly configured

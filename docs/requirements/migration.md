@@ -152,3 +152,17 @@
   `inherited` records state missing facts; facility/hosting inheritance remains unverified until
   the responsible provider and boundary evidence are identified. These engineering dispositions
   are not compliance findings, an ATO, or FAA authorization.
+
+### A facility is its adaptation
+
+- **OA-MIG-501** No product source names a facility: no center, TRACON or airport identifier in a string of the
+  product's Rust code, and no center code in the name of an item of it. A facility differs from another by its
+  adaptation and what the run is given. `.github/scripts/check_facility_code.py` reads the sources in CI and in the local
+  checks and fails on one. A line that must name one carries `// facility-allow: <why>`; the count of them is fixed in
+  the script, and one that covers no name fails.
+  - **Source.** Ours (row w5-14: a second facility loads with no code change).
+  - **Limits.** Tests, the measurement and grading tools, and the demonstration are not read. It does not see a bare
+    three-letter airport name, a TRACON name that is a word of another meaning (`SCT`, `D10`), `KIND`, or a facility's
+    coordinates: the scope a run starts with is still centred at 41 N, 87 W whatever the adaptation.
+  - **Hazard.** `HZ-AIRSPACE-001`.
+  - **Tests.** `.github/scripts/test_check_facility_code.py`.

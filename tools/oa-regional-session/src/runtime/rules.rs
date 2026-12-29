@@ -1,6 +1,7 @@
 //! The rules a session judges its traffic under and the center whose plans are its own (OA-REG-136).
 
 use super::{flight, surveillance, RegionalRuntime};
+pub(super) use crate::session_rules::MEASURED;
 use crate::session_rules::{
     session_centre, SessionRules, EMERGENCY_AGAIN, NAMES_HELD, PRESENT, QUIET_PLANS, UNNAMED_CENTRE,
 };

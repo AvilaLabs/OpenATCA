@@ -4,11 +4,11 @@
 //! the files, the process and stdout (B3).
 //!
 //! ```text
-//! oa-adsb-clip --out <file|-> [--box lat_min,lat_max,lon_min,lon_max]
+//! oa-adsb-clip --out <file|-> --box lat_min,lat_max,lon_min,lon_max
 //!              [--from <time>] [--to <time>] [--frame-ms <n>] [--allow-truncated] [--audit <file>] <part>...
 //! ```
 //!
-//! The box is in degrees (default: ZAU, 38.5,46.5,-93.5,-83.5). Times are Unix seconds or
+//! The box is in degrees and has no default. Times are Unix seconds or
 //! `YYYY-MM-DDTHH:MM:SSZ`; the window is `[from, to)`. Parts are the pieces of one split tar in
 //! order, or a single tar. A frame holds the reports within `--frame-ms` (1 to 60000, default
 //! 1000) of its first report, at most 60 000; its receive time is the first report's time. If the parts end early the tool says so and exits 3 unless
@@ -27,7 +27,7 @@ use oa_adsb::{
 use oa_audit_log::offline::{chain_beside, plain, record_then};
 use oa_feed::{encode_frame, FLAG_BYTES, MAX_FRAME_LEN};
 
-/// Limit: reports held before sorting, 40 Mi (about 2.5 GB). A day over the ZAU box is a few
+/// Limit: reports held before sorting, 40 Mi (about 2.5 GB). A day over one centre's box is a few
 /// million; hitting this means the box or window is far too wide, and the tool stops with an
 /// error rather than dropping reports.
 const MAX_HELD_ROWS: usize = 40 * 1024 * 1024;
@@ -456,7 +456,8 @@ mod tests {
     }
 
     fn args(out: &str, part: &str) -> Args {
-        parse_args(&["--out".into(), out.into(), part.into()]).unwrap()
+        let a = ["--box", "0,1,0,1", "--out", out, part];
+        parse_args(&a.map(String::from)).unwrap()
     }
 
     // REQ: OA-SEAL-015

@@ -66,6 +66,7 @@ pub(crate) const HOLD_NEAR_FIX: u16 = 8;
 pub(crate) const NOT_TAKEN_TOLD: u16 = HOLD_NEAR_FIX + 1;
 
 /// The one center whose flights the rules before 10 gave a full block.
+// facility-allow: a log of rules before 10 replays as it ran
 pub(crate) const FULL_BLOCK_CENTRE_BEFORE_10: [u8; 4] = *b"ZAU\0";
 
 /// The first rules that hold a callsign over reports without one and take the plan by address first,
@@ -120,8 +121,13 @@ pub(crate) const PROBE_SOONEST: u16 = TERMINAL_PLANS + 1;
 /// keeps the old, so no notice says that it differs.
 pub(crate) const EMERGENCY_AGAIN: u16 = PROBE_SOONEST + 1;
 
+/// The facility that the offline measurements' own preset and monitor body state.
+// facility-allow: the measurements are of one recorded hour of that center
+pub(crate) const MEASURED: &str = "ZAU";
+
 /// The center a runtime is built with: that of a session on the synthetic model, and of any session
 /// under rules before 10.
+// facility-allow: a model of no source, and a log of rules before 10, replay as they ran
 pub(crate) const UNNAMED_CENTRE: [u8; 4] = *b"ZAU1";
 
 /// A facility's name as the flight feed writes a center: its letters, then zeros.
@@ -374,6 +380,7 @@ strip did not say that flights were not taken for a full flight table, and its s
 flights. The replay's strip says so (OA-REG-146). The replay's frames and picture differ from the \
 run's while it does.";
 
+// facility-allow: tells a replay what an earlier rule did
 pub(crate) const NAMES_HELD_CHANGED: &str = "CALLSIGN AND FLIGHT RULE CHANGED: the log is of rules \
 before 10, under which a report without a callsign dropped the one held, a proposed plan stated at an \
 address clouded the plan flying beside it and kept the plan with the track's code off it, a level bust did \

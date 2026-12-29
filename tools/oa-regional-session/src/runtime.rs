@@ -5019,7 +5019,7 @@ pub fn regional_new_with_ca_preset_and_profile(
             model,
             expected_snapshot_sha256: snapshot_sha256,
             issued_manifest_sha256: None,
-            ca_preset: Some(issued_ca_preset("ZAU", Some(preset_bytes))?),
+            ca_preset: Some(issued_ca_preset(rules::MEASURED, Some(preset_bytes))?),
             final_monitor: None,
         },
         centre,
@@ -8403,7 +8403,7 @@ pub fn regional_new_with_final_monitor_and_profile(
     adaptation: &[u8],
 ) -> Result<RegionalRuntime, String> {
     regional_new_with_final_monitor_for_facility(
-        "ZAU",
+        rules::MEASURED,
         model,
         snapshot_sha256,
         centre,

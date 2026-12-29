@@ -166,6 +166,7 @@ pub mod raw_fallback;
 mod redraw_window;
 pub(crate) mod refusal_writer;
 pub mod relief_brief;
+pub mod review_view;
 pub mod route;
 pub mod route_conform;
 #[cfg(test)]

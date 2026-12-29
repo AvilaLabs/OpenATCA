@@ -788,8 +788,7 @@ the SFDPS `gufi` (they are different kinds of value, survey).
 - **OA-ADSB-005** Only the rules the position's meaning needs (position range, flags, row shape,
   time) refuse a row, alone, counted under their own reason; the other rows of the trace are kept.
 - **OA-ADSB-006** The box (edges inclusive) and the time window (`[from, to)`) are applied while
-  decoding; rows outside are counted separately and not delivered; the ZAU box is
-  38.5 to 46.5 N, 83.5 to 93.5 W.
+  decoding; rows outside are counted separately and not delivered.
 - **OA-ADSB-007** A structural error (not an object, missing or malformed `icao`, `timestamp` or
   `trace`, an out-of-range timestamp, a JSON error) refuses the whole trace and leaves the output
   and the counts untouched; a `~` address sets the non-ICAO bit.
@@ -820,7 +819,7 @@ the SFDPS `gufi` (they are different kinds of value, survey).
   output with `--out -`, and exits 2 on bad arguments and 1 on an unreadable part.
 - **OA-ADSB-016** On the real first part of an adsb.lol day archive (`OPENATCA_DATA/raw/adsblol`;
   the first 8 MiB, or all of it with `OPENATCA_ADSB_FULL`) no trace is refused and no row is
-  rejected, reports are kept in the ZAU box, and under 0.1 % of consecutive pairs are position
+  rejected, reports are kept in a box around Chicago center, and under 0.1 % of consecutive pairs are position
   jumps; the test prints the counts. Verified by a data run, not in CI.
 - **OA-ADSB-017** `oa-adsb-clip` starts a new frame when the next report is at least
   `--frame-ms` (default 1000) after the frame's first report, stamps each frame with its first
@@ -927,7 +926,8 @@ the SFDPS `gufi` (they are different kinds of value, survey).
   reserved byte and is never read as NIC_baro. A reader of `ADS1` and `ADS2` only refuses an `ADS3` payload by its magic.
 - **OA-ADSB-161** The clip command line reads every flag (`--out`, `--box`, `--from`, `--to`, `--frame-ms`,
   `--allow-truncated`, `--help`, `-h`, parts), with times as Unix seconds or ISO, and refuses a missing value, an
-  unknown option, a bad box, a frame span outside 1 to 60000 ms, a missing output or no parts.
+  unknown option, a bad box, a frame span outside 1 to 60000 ms, a missing output or no parts. No box is built in: a command without
+  `--box` is refused.
 
 - **OA-ADSB-162** A command-line date is refused unless its day exists in its month (28 or 29 days in
   February by the Gregorian leap rule, 30 in April, June, September and November) and every field is

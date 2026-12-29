@@ -407,8 +407,13 @@ pub fn new_runtime(
     let model = synthetic_model()?;
     let snapshot = oa_airspace::core::snapshot::encode(&model)
         .map_err(|error| format!("snapshot encode: {error:?}"))?;
-    let mut runtime =
-        regional_new_with_profile(model, oa_sha256::sha256(&snapshot), *b"ZAU1", view, profile)?;
+    let mut runtime = regional_new_with_profile(
+        model,
+        oa_sha256::sha256(&snapshot),
+        crate::session_rules::UNNAMED_CENTRE,
+        view,
+        profile,
+    )?;
     if CHECK_REDRAWS.with(std::cell::Cell::get) {
         crate::runtime::regional_check_redraws(&mut runtime, true)?;
     }
@@ -434,7 +439,13 @@ pub fn runtime_from_snapshot(
 ) -> Result<RegionalRuntime, String> {
     let model = oa_airspace::core::snapshot::decode(snapshot)
         .map_err(|error| format!("adaptation snapshot: {error:?}"))?;
-    regional_new_with_profile(model, oa_sha256::sha256(snapshot), *b"ZAU1", view, profile)
+    regional_new_with_profile(
+        model,
+        oa_sha256::sha256(snapshot),
+        crate::session_rules::UNNAMED_CENTRE,
+        view,
+        profile,
+    )
 }
 
 /// As [`new_runtime`], with conflict alert on the preset text `preset` (facility ZAU) instead of
@@ -451,7 +462,7 @@ pub fn new_runtime_with_ca_preset(
     let mut runtime = crate::runtime::regional_new_with_ca_preset_and_profile(
         model,
         oa_sha256::sha256(&snapshot),
-        *b"ZAU1",
+        crate::session_rules::UNNAMED_CENTRE,
         view,
         profile,
         preset,
