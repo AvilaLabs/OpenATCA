@@ -200,6 +200,9 @@ pub(super) fn check_code_join(
             src.join.note_name_veto();
         }
     }
+    if !judged.outcome.confirmed() && said.is_some_and(|name| other_flight(&view.callsign, &name)) {
+        src.join.note_offer_withheld();
+    }
     confirm.record(at, judged);
     (judged.outcome.confirmed() && !row.pick).then_some(view)
 }

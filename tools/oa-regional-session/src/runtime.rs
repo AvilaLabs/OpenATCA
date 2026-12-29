@@ -66,7 +66,8 @@ pub(crate) mod state_part;
 mod unwaited;
 use code_join::{check_code_join, CodePlans, Nameless};
 pub(crate) use flight_refusals::{
-    regional_code_name_vetoed, regional_flights_not_taken_told, regional_join_differs_before_10,
+    regional_code_name_vetoed, regional_code_offer_withheld, regional_flights_not_taken_told,
+    regional_join_differs_before_10,
 };
 pub(crate) use held::{run_held, HeldPass};
 use hold_entries::hold_flight_lookup;

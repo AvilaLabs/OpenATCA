@@ -43,6 +43,8 @@ fn holding(flight: &dif::FlightRecord, held: &[[u8; 8]]) -> Holding {
 #[derive(Default)]
 pub(crate) struct AlertPositions {
     aircraft: Vec<(u32, Holding)>,
+    /// The tracks of the frame whose unconfirmed code join is not offered (OA-FLT-097).
+    withheld: Vec<u32>,
 }
 
 impl AlertPositions {
@@ -53,12 +55,28 @@ impl AlertPositions {
             "presentation: alert owners",
             &self.aircraft,
         );
+        rows.vec(
+            crate::scale_memory::RUNTIME,
+            "presentation: withheld joins",
+            &self.withheld,
+        );
+    }
+
+    /// The join a flight of the frame is given with. Of one not offered (OA-FLT-097) the track is
+    /// noted until the frame's alerts are marked: its aircraft may still be the position's, as
+    /// with the join offered.
+    pub(crate) fn offered(&mut self, offer: Result<(u8, u32), u32>) -> (u8, u32) {
+        offer.unwrap_or_else(|address| {
+            self.withheld.push(address);
+            (dif::JOIN_NONE, 0)
+        })
     }
 
     /// Marks the alerts of `frame` for the position of the scope `s`, and orders them for it.
     pub(crate) fn mark(&mut self, frame: &mut dif::PresentationFrame, s: &surv::Surveillance) {
         let held = surv::surveillance_scope_sectors(s);
         self.mark_for(frame, held, surv::surveillance_pointouts(s));
+        self.withheld.clear();
     }
 
     /// Marks the alerts of `frame` for the position that holds the sectors `held`; none is marked
@@ -74,11 +92,13 @@ impl AlertPositions {
         };
         self.aircraft.clear();
         // A plan that only states an aircraft's address says nothing beside one that is its own.
+        let withheld = &self.withheld;
         let aside = |flight: &dif::FlightRecord| {
             flight.join == dif::JOIN_ADDRESS_UNCONFIRMED
-                && frame.flights.iter().any(|other| {
-                    other.key == flight.key && other.join != dif::JOIN_ADDRESS_UNCONFIRMED
-                })
+                && (withheld.contains(&flight.key)
+                    || frame.flights.iter().any(|other| {
+                        other.key == flight.key && other.join != dif::JOIN_ADDRESS_UNCONFIRMED
+                    }))
         };
         let joined = frame
             .flights
@@ -86,6 +106,8 @@ impl AlertPositions {
             .filter(|flight| flight.key != 0 && !aside(flight));
         self.aircraft
             .extend(joined.map(|flight| (flight.key, holding(flight, held))));
+        let unsure = |&address| (address, Holding::Unsure);
+        self.aircraft.extend(self.withheld.iter().map(unsure));
         self.aircraft.sort_unstable_by_key(|(address, _)| *address);
         self.aircraft.dedup_by(|later, first| {
             let same = later.0 == first.0;
@@ -398,6 +420,36 @@ mod tests {
             marked(&flights, &alerts, Some(&held), &[open]),
             [true, true]
         );
+    }
+
+    // Derivation: aircraft 1 may be the position's by an unconfirmed code join and 2 is another
+    // unit's, so their pair is marked. With the join not offered the pair is marked the same; with
+    // neither the offer nor the note of it, it is not.
+    // REQ: OA-FLT-097
+    #[test]
+    fn a_withheld_join_marks_an_alert_as_the_offered_one_did() {
+        let offered = dif::FlightRecord {
+            join: dif::JOIN_CODE_UNCONFIRMED,
+            ..flight(1, OTHER)
+        };
+        let not = dif::FlightRecord {
+            key: 0,
+            join: dif::JOIN_NONE,
+            ..flight(1, OTHER)
+        };
+        let alerts = [alert(dif::NET_CONFLICT_ALERT, 1, 2)];
+        let held: &[[u8; 8]] = &[MINE];
+        let second = flight(2, OTHER);
+        assert_eq!(marked(&[offered, second], &alerts, Some(held), &[]), [true]);
+        assert_eq!(marked(&[not, second], &alerts, Some(held), &[]), [false]);
+        let mut frame = dif::PresentationFrame::default();
+        frame.flights.extend([not, second]);
+        frame.alerts.extend(alerts);
+        let mut positions = AlertPositions::default();
+        assert_eq!(positions.offered(Err(1)), (dif::JOIN_NONE, 0));
+        positions.mark_for(&mut frame, Some(held), &[]);
+        let flags = frame.alerts.first().unwrap().flags;
+        assert!(flags & dif::FLAG_POSITION != 0);
     }
 
     // A plan that only states an aircraft's address is no doubt about the one that is its own, and

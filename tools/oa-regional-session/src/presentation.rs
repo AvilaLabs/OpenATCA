@@ -17,7 +17,7 @@
 //! alerts or sounds does (OA-REG-081). Class: shell, a child of `runtime` for its private tables.
 
 use self::state::StartBook;
-use super::read_frame::published::join_of;
+use super::read_frame::published::offer_of;
 use super::{regional_signin_holder, RegionalFrame, RegionalRuntime};
 use crate::aural_events::{AuralBook, AURAL_ROOM};
 use crate::emergency_alerts;
@@ -1163,7 +1163,7 @@ fn flights(p: &mut Presentation, rt: &RegionalRuntime, frame: &RegionalFrame) {
     let pointouts = surv::surveillance_pointouts(&rt.surveillance);
     for view in &frame.flight_data {
         let (assigned, interim) = super::conformance_levels(view);
-        let (join, key) = join_of(rt, view);
+        let (join, key) = p.positions.offered(offer_of(rt, view));
         p.frame.flights.push(dif::FlightRecord {
             key,
             gufi: view.gufi.to_be_bytes(),

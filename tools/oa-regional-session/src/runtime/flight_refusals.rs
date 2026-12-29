@@ -186,6 +186,12 @@ pub(crate) fn regional_code_name_vetoed(runtime: &RegionalRuntime) -> bool {
     buffers.is_some_and(|buffers| buffers.join.name_vetoed())
 }
 
+/// Whether an unconfirmed code join was of a track saying another flight's callsign (OA-FLT-097).
+pub(crate) fn regional_code_offer_withheld(runtime: &RegionalRuntime) -> bool {
+    let buffers = runtime.frame_buffers.as_ref();
+    buffers.is_some_and(|buffers| buffers.join.offer_withheld())
+}
+
 /// Whether the session has shown the notice.
 pub(crate) fn regional_flights_not_taken_told(runtime: &RegionalRuntime) -> bool {
     runtime.flights_not_taken.told

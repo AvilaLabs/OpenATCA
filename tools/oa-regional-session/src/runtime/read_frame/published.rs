@@ -6,6 +6,7 @@ use oa_display_interface as dif;
 
 use super::super::{flight_message_is_fresh, known_flight_receipt};
 use super::{frame_links, RegionalRuntime, RuntimeFrameBuffers};
+use crate::callsign::other_flight;
 use crate::flight::{plan_gufi, SharedFlightView};
 use crate::plan_join::NO_SLOT;
 use crate::{flight, surveillance};
@@ -15,6 +16,26 @@ use crate::{flight, surveillance};
 /// names a track and is not that one is unconfirmed. Else by its assigned beacon code, with the
 /// position check confirming it or not (yet). None joined has no key.
 pub(crate) fn join_of(rt: &RegionalRuntime, view: &SharedFlightView) -> (u8, u32) {
+    offer_of(rt, view).unwrap_or((dif::JOIN_NONE, 0))
+}
+
+/// The join the interface gives for the plan of `view` ([`join_of`]). `Err` is the track of an
+/// unconfirmed code join that is not offered, the track saying another flight's callsign
+/// (OA-FLT-097).
+pub(crate) fn offer_of(rt: &RegionalRuntime, view: &SharedFlightView) -> Result<(u8, u32), u32> {
+    let (kind, key) = joined_of(rt, view);
+    let another = kind == dif::JOIN_CODE_UNCONFIRMED
+        && surveillance::surveillance_held_callsign(&rt.surveillance, key)
+            .is_some_and(|said| other_flight(&view.callsign, &said));
+    if another {
+        Err(key)
+    } else {
+        Ok((kind, key))
+    }
+}
+
+/// How the session holds the plan of `view` to a track, offered or not.
+fn joined_of(rt: &RegionalRuntime, view: &SharedFlightView) -> (u8, u32) {
     let Some(buffers) = rt.frame_buffers.as_ref() else {
         return (dif::JOIN_NONE, 0);
     };

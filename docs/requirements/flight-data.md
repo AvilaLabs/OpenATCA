@@ -1049,3 +1049,12 @@ wording therefore stay ours, and a source found in one of those documents replac
   - **Limits.** The session keeps 65,536 ended flights; with the list full none is started. A message with a status that
     cannot be read starts none. The flight has no plan identifier until a status states one.
   - **Tests.** `flight/memory.rs`, `oa-regional-input` `recordings.rs`.
+
+- **OA-FLT-097** An unconfirmed code join is not offered where the track says another flight's callsign (row w5-03). Ours.
+  The presentation interface gives such a plan as not joined to a track, with no key. Another flight's callsign is as in
+  OA-FLT-093. A track that says none, or none yet, is offered the join as before. The join itself stands: the conflict
+  alert still takes the track as one with a plan (OA-FLT-083), and an alert of the aircraft is marked and ordered for a
+  position as with the join offered (OA-DSP-203), the aircraft counting as one whose match is not confirmed.
+  - **What it gives up.** An aircraft that broadcasts another registration or callsign than its plan's, with another
+    number, is not offered its plan, though it may be the plan's aircraft.
+  - **Replay.** A log of rules before 18 is replayed under this rule, and the replay says so when it withheld a join.

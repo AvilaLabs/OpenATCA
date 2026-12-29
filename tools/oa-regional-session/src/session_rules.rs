@@ -27,6 +27,7 @@
 //! | 15 | the velocity published of a coasting track is carried on no further than a report is due, where the forecast carried it on (OA-TRK-493); alerts and evidence are the same |
 //! | 16 | a code join is not confirmed where the track says another flight's callsign, or has said none for under 30 s (OA-FLT-093), where its place alone confirmed it |
 //! | 17 | a plan's address does not join a track that says another flight's callsign and reports a code the plan has not lately had (OA-FLT-095); and a track message with no plan status starts a flight not held (OA-FLT-096), which no earlier log holds |
+//! | 18 | an unconfirmed code join is not offered on the presentation interface where the track says another flight's callsign (OA-FLT-097) |
 //!
 //! The coast rule was in the program before its number: a log that names 4 to 6 can be of a run that had
 //! it, and its replay then says a change that is none.
@@ -42,7 +43,7 @@ use oa_ca::probe_minima::ProbeMinima;
 pub(crate) const KIND: u8 = 57;
 
 /// The rules of this build.
-pub const PRESENT: u16 = OWN_EVIDENCE;
+pub const PRESENT: u16 = OFFER_NAMES;
 
 /// The first rules with the minima of the place ahead and the coast rule of an area inhibit.
 pub(crate) const MEETING: u16 = 7;
@@ -92,6 +93,10 @@ pub(crate) const CODE_NAMES: u16 = TURN_HELD + 1;
 /// The first rules under which an address that the session's own evidence shows to be another
 /// flight's aircraft does not join (OA-FLT-095).
 pub(crate) const OWN_EVIDENCE: u16 = CODE_NAMES + 1;
+
+/// The first rules under which an unconfirmed code join of a track saying another flight's callsign
+/// is not offered (OA-FLT-097).
+pub(crate) const OFFER_NAMES: u16 = OWN_EVIDENCE + 1;
 
 /// The center a runtime is built with: that of a session on the synthetic model, and of any session
 /// under rules before 10.
@@ -196,7 +201,7 @@ pub(crate) fn set_session_separation(
 
 /// What a replay says first when its log was run under earlier rules that can have judged this
 /// session otherwise, one text for each change; none when they are the present ones or cannot have.
-pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>; 17] {
+pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>; 18] {
     let rules = crate::runtime::regional_rules(runtime);
     let gap = (rules.named < 3 && rules.long_gap).then_some(GAP_RULE_CHANGED);
     let long = runtime.display_report_counts().long > 0;
@@ -225,10 +230,12 @@ pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>;
     let other = (rules.named < OWN_EVIDENCE && other).then_some(ADDRESS_RULE_CHANGED);
     let vetoed = crate::runtime::regional_code_name_vetoed(runtime);
     let code = (!unsaid && rules.named < CODE_NAMES && vetoed).then_some(CODE_NAMES_CHANGED);
+    let withheld = crate::runtime::regional_code_offer_withheld(runtime);
+    let offer = (!unsaid && rules.named < OFFER_NAMES && withheld).then_some(OFFER_NAMES_CHANGED);
     let Some(config) = crate::runtime::regional_ca_config_in_use(runtime) else {
         return [
             None, None, gap, report, sua, own, None, None, hold, full, name, tracks, sectors,
-            again, turn, code, other,
+            again, turn, code, other, offer,
         ];
     };
     let (horizontal, vertical) = oa_ca::minima_differ(config);
@@ -252,6 +259,7 @@ pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>;
         turn,
         code,
         other,
+        offer,
     ]
 }
 
@@ -259,6 +267,11 @@ const CODE_NAMES_CHANGED: &str = "CODE JOIN NAME RULE CHANGED: the log is of rul
 run confirmed a flight plan's join by beacon code from the place of the track alone. It is replayed \
 under rules 16: a track that says another flight's callsign, or none yet, is not confirmed (OA-FLT-093). The \
 replay may lack plans the run drew.";
+
+const OFFER_NAMES_CHANGED: &str = "JOIN OFFER RULE CHANGED: the log is of rules before 18, whose run \
+offered on the presentation interface every unconfirmed join of a flight plan by beacon code. It is \
+replayed under rules 18: a plan is not offered on a track that says another flight's callsign \
+(OA-FLT-097). The replay's interface frames may lack joins the run's had.";
 
 const GAP_RULE_CHANGED: &str = "GAP RULE CHANGED: the log is of rules before 3 and holds two \
 cutoffs over 60 s apart. Its run refused the later one and every cutoff after it, unless every feed \

@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-097",
+  "function": "plot_to_track_association_and_identity",
+  "hazard_id": "HZ-SURV-ASSOC-001",
+  "rationale": "Engineering safety candidate: an unconfirmed join by beacon code offered to a display names another aircraft's flight plan on a track, which a reader may take for the track's. Where the track says another flight's callsign the join is not offered. The hazard of the change is the right aircraft, broadcasting another registration or callsign than its plan's, given no plan, and an alert losing its mark for a position, which the note of the withheld track keeps."
+}

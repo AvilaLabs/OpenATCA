@@ -330,6 +330,9 @@ pub struct PlanJoin {
     /// A code join where the plan expects the track was not confirmed for the track's callsign,
     /// which the rules before 16 confirmed.
     name_vetoed: AtomicBool,
+    /// A code join that is not confirmed was of a track saying another flight's callsign, which the
+    /// rules before 18 offered on the interface.
+    offer_withheld: AtomicBool,
     /// An address did not join that the rules before 17 joined.
     differs_before_17: AtomicBool,
 }
@@ -351,6 +354,7 @@ impl PlanJoin {
             now_ns: 0,
             differs_before_10: AtomicBool::new(false),
             name_vetoed: AtomicBool::new(false),
+            offer_withheld: AtomicBool::new(false),
             differs_before_17: AtomicBool::new(false),
         }
     }
@@ -497,6 +501,15 @@ impl PlanJoin {
 
     pub(crate) fn name_vetoed(&self) -> bool {
         self.name_vetoed.load(Relaxed)
+    }
+
+    /// Notes a code join that is not offered for the callsign the track says (OA-FLT-097).
+    pub(crate) fn note_offer_withheld(&self) {
+        self.offer_withheld.store(true, Relaxed);
+    }
+
+    pub(crate) fn offer_withheld(&self) -> bool {
+        self.offer_withheld.load(Relaxed)
     }
 
     pub(crate) fn differs_before_10(&self) -> bool {

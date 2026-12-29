@@ -89,7 +89,8 @@
     "OA-FLT-090",
     "OA-FLT-092",
     "OA-FLT-093",
-    "OA-FLT-095"
+    "OA-FLT-095",
+    "OA-FLT-097"
   ],
   "source_refs": [
     {
@@ -115,9 +116,23 @@
     {
       "document": "docs/requirements/flight-data.md",
       "locator": "OA-FLT-093"
+    },
+    {
+      "document": "docs/requirements/flight-data.md",
+      "locator": "OA-FLT-097"
     }
   ],
   "verification_refs": [
+    {
+      "requirement_id": "OA-FLT-097",
+      "file": "tools/oa-regional-session/src/code_confirm_session_tests.rs",
+      "test_name": "an_unconfirmed_code_join_is_not_offered_on_a_track_that_says_another_callsign"
+    },
+    {
+      "requirement_id": "OA-FLT-097",
+      "file": "tools/oa-regional-session/src/alert_position.rs",
+      "test_name": "a_withheld_join_marks_an_alert_as_the_offered_one_did"
+    },
     {
       "requirement_id": "OA-FLT-093",
       "file": "tools/oa-regional-session/src/code_confirm_session_tests.rs",

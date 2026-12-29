@@ -10,6 +10,7 @@ use crate::input::NormalizedEvent;
 use crate::input_log::{apply_with, InputSide, LogInput, LogReader, LoggedSession};
 use crate::plan_confirm::{ConfirmFrame, Outcome};
 use crate::route_conform::RouteConformSetup;
+use crate::runtime::read_frame::published::offer_of;
 use crate::runtime::{
     regional_adaptation_sha256, regional_association_tally, regional_confirm_last,
     regional_enable_association_tally, regional_enable_route_conform, regional_new, regional_step,
@@ -18,6 +19,7 @@ use crate::runtime::{
 use crate::surveillance::SurveillanceConfig;
 use crate::ReceiptBatch;
 use oa_airspace::core::model;
+use oa_display_interface as dif;
 
 const SECOND: i64 = 1_000_000_000;
 /// The time of cutoff 0, as the beacon join's tests have it.
@@ -655,6 +657,37 @@ fn a_track_that_has_said_no_callsign_is_confirmed_only_after_30_s_without_one() 
         "{:?}",
         shown[first - 1].confirm
     );
+}
+
+// Derivation: the plan is ABC101 and the aircraft, outside the corridor, squawks its code. Saying
+// ABC101 or nothing it is offered the plan as unconfirmed; saying another flight's callsign it is
+// not. The conflict alert's question, whether the track has a plan, is answered the same.
+// REQ: OA-FLT-097
+#[test]
+fn an_unconfirmed_code_join_is_not_offered_on_a_track_that_says_another_callsign() {
+    let offer = |said| {
+        let scene = Scene {
+            at: OFF_ROUTE,
+            said,
+            ..BASE
+        };
+        let mut runtime = runtime();
+        let mut rows = Rows(0);
+        let mut view = None;
+        for second in 1..=8 {
+            let frame = regional_step(&mut runtime, &cutoff(&mut rows, &scene, second)).unwrap();
+            view = frame.flight_data.into_iter().next();
+        }
+        (
+            offer_of(&runtime, &view.unwrap()),
+            crate::runtime::regional_plan_joined(&runtime, AIRCRAFT),
+            crate::runtime::regional_code_offer_withheld(&runtime),
+        )
+    };
+    let offered = Ok((dif::JOIN_CODE_UNCONFIRMED, AIRCRAFT));
+    assert_eq!(offer(Some("ABC101")), (offered, true, false));
+    assert_eq!(offer(None), (offered, true, false));
+    assert_eq!(offer(Some("XYZ202")), (Err(AIRCRAFT), true, true));
 }
 
 fn logged(scene: &Scene, seconds: i64) -> (Vec<u8>, Vec<String>) {
