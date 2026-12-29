@@ -377,7 +377,7 @@ const ALLOW: &str = "seal-allow:";
 // The state beside a log's file (OA-REG-156): the link that gives it its name, +1; its tests' listing of
 // their temp folder, +1; a test's copy of its own chain, +1.
 // Day comparison proof: the built comparator run on made-up files, and one read of its reports.
-const ALLOW_COUNT: usize = 228;
+const ALLOW_COUNT: usize = 230;
 
 /// Text that names the real data root: a file that holds one must read through `oa_sealed`.
 /// Written in two pieces so this file does not name the root itself.

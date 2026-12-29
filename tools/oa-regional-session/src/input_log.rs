@@ -180,6 +180,8 @@ pub enum LogInput {
     /// The length and digest of one weather file as the watched directory gave it, logged before
     /// the step that first shows it; its bytes are in the store beside the log.
     WeatherFile(crate::weather::WeatherFile),
+    /// What the watched altimeter folder gave (OA-MSAW-095).
+    Metar(crate::msaw_bridge::altimeter::MetarRecord),
     /// Something wrong with the weather input began (`on`) or ended.
     WeatherTrouble {
         trouble: oa_wx::Trouble,
@@ -658,6 +660,7 @@ fn encode_entry_flow(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> 
             enc.u8(u8::from(*on));
             53
         }
+        LogInput::Metar(record) => crate::msaw_bridge::altimeter::encode(record, enc),
         LogInput::Training => crate::training::TRAINING_RECORD_KIND,
         LogInput::Node => NODE_RECORD_KIND,
         LogInput::GoesOn => crate::input_log_set::encode(enc),
@@ -857,6 +860,7 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
             runtime_left_s: dec.u32()?,
         },
         51..=53 => crate::input_log_codec_ext::decode_weather(dec, kind)?,
+        crate::msaw_bridge::altimeter::RECORD_KIND => crate::msaw_bridge::altimeter::decode(dec)?,
         NODE_RECORD_KIND => LogInput::Node,
         45 => LogInput::DeferEntries,
         crate::training::TRAINING_RECORD_KIND => LogInput::Training,
@@ -1584,7 +1588,10 @@ pub fn apply_with(
         ),
         LogInput::Sua(command) => apply_sua(runtime, command),
         LogInput::WeatherSetup(_) | LogInput::WeatherFile(_) | LogInput::WeatherTrouble { .. } => {
-            apply_weather(runtime, input)
+            crate::weather::apply(runtime, input)
+        }
+        LogInput::Metar(record) => {
+            done_evidence(crate::msaw_bridge::altimeter::apply(runtime, record))
         }
         LogInput::Track(command) => apply_track(runtime, command),
         LogInput::AcquisitionFile { sha256 } => done_evidence(
@@ -1638,33 +1645,6 @@ pub fn apply_with(
         ),
         other => apply_controller(runtime, other),
     }
-}
-
-/// A weather record applied by a session that keeps no log.
-pub(crate) fn apply_weather_unlogged(
-    runtime: &mut RegionalRuntime,
-    input: &LogInput,
-) -> Result<(), String> {
-    match apply_weather(runtime, input).evidence {
-        Evidence::Refused(why) => Err(why),
-        _ => Ok(()),
-    }
-}
-
-/// The weather records applied. What is said of a file is its record's alone, so that a replay
-/// that cannot have the file says the same.
-fn apply_weather(runtime: &mut RegionalRuntime, input: &LogInput) -> Applied {
-    done_evidence(match input {
-        LogInput::WeatherSetup(setup) => crate::runtime::regional_enable_weather(runtime, *setup)
-            .map(|()| "weather layer on".to_owned()),
-        LogInput::WeatherFile(file) => crate::runtime::regional_offer_weather(runtime, file)
-            .map(|()| format!("weather file {}", oa_sha256::to_hex(&file.sha256))),
-        LogInput::WeatherTrouble { trouble, on } => {
-            crate::runtime::regional_weather_trouble(runtime, *trouble, *on)
-                .map(|()| format!("weather trouble {} {}", *trouble as u8, u8::from(*on)))
-        }
-        _ => Err("not a weather record".into()),
-    })
 }
 
 fn apply_controller(runtime: &mut RegionalRuntime, input: &LogInput) -> Applied {

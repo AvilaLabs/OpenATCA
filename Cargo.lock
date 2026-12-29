@@ -676,6 +676,7 @@ dependencies = [
  "oa-hold",
  "oa-ieee",
  "oa-ifc",
+ "oa-iwxxm",
  "oa-malloc-tune",
  "oa-math",
  "oa-msaw",

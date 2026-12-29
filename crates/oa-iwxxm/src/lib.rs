@@ -20,7 +20,10 @@ mod decode;
 mod encode;
 mod model;
 
-pub use decode::{decode_report, DecodeError, DecodeFailure, DecodeResult, DecodeStats};
+pub use decode::{
+    aerodrome_position, decode_report, AerodromePosition, DecodeError, DecodeFailure, DecodeResult,
+    DecodeStats,
+};
 pub use encode::{encode_report, EncodeError};
 pub use model::{
     Cloud, CloudAmount, CloudLayer, ForecastChange, ForecastGroup, Measure, NilValue,

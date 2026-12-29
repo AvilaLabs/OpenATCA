@@ -2776,7 +2776,12 @@ fn step_cutoff(
     batch: &ReceiptBatch,
 ) -> Result<Option<crate::runtime::RegionalFrame>, String> {
     feed_radar(context, batch.receipt_ns)?;
-    feed_weather(context, batch.receipt_ns)?;
+    crate::weather::feed(
+        context.weather.as_mut(),
+        context.runtime,
+        context.log.as_deref_mut(),
+        batch.receipt_ns,
+    )?;
     if let Some(log) = context.log.as_deref_mut() {
         let input = match context.performance_data {
             Some(data) => LogInput::StepPerformance {
@@ -2828,27 +2833,6 @@ fn feed_radar(
             }
         };
         feed.recycle(rows);
-    }
-    Ok(())
-}
-
-/// Gives the engine what the weather directory has at `receipt_ns`, through the input log when
-/// there is one, before the cutoff whose frame shows it (OA-WX-021).
-fn feed_weather(
-    context: &mut SessionFrameContext<'_, '_, '_>,
-    receipt_ns: i64,
-) -> Result<(), String> {
-    let Some(watch) = context.weather.as_mut() else {
-        return Ok(());
-    };
-    for event in watch.before_cutoff(receipt_ns) {
-        let input = crate::weather::take(context.runtime, event);
-        match context.log.as_deref_mut() {
-            Some(log) => {
-                log.apply_strict(context.runtime, &input)?;
-            }
-            None => crate::input_log::apply_weather_unlogged(context.runtime, &input)?,
-        }
     }
     Ok(())
 }

@@ -249,6 +249,8 @@ pub struct RegionalData {
     pub floors: Floors,
     pub qnh: Qnh,
     pub provenance: RegionalProvenance,
+    /// The folder the files name for reports taken while the session runs.
+    pub metar_dir: Option<PathBuf>,
 }
 
 fn checked_limits(l: RegionalDataLimits) -> Result<(), String> {
@@ -647,6 +649,7 @@ pub fn load_regional_data(
         metar_skipped_no_altimeter: qnh.stats.skipped_no_altimeter,
     };
     Ok(RegionalData {
+        metar_dir: None,
         settings,
         floors,
         qnh,

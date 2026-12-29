@@ -238,6 +238,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-iwxxm"
+version = "0.0.1"
+dependencies = [
+ "oa-xml",
+]
+
+[[package]]
 name = "oa-json"
 version = "0.0.1"
 
@@ -372,6 +379,7 @@ dependencies = [
  "oa-hold",
  "oa-ieee",
  "oa-ifc",
+ "oa-iwxxm",
  "oa-malloc-tune",
  "oa-math",
  "oa-msaw",

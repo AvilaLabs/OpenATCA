@@ -11,7 +11,7 @@ use oa_msaw::{
     SkipLog, Skipped, FLOOR_NONE, F_COLD_CORRECTED, F_COLD_HIGH, F_COLD_UNKNOWN, F_QNH_MISSING,
 };
 use oa_safety::inhibit::InhibitTable;
-use oa_safety::net::{state_latch, Area, NetId, NetReport, Reason, StateTable};
+use oa_safety::net::{state_latch, NetId, NetReport, Reason, StateTable};
 use qnh::Qnh;
 use regional::RegionalData;
 use std::path::{Path, PathBuf};
@@ -60,6 +60,7 @@ pub fn load_msaw_manifest(path: &Path, cutoff_ms: i64) -> Result<(RegionalData, 
     let mut metar_files = Vec::new();
     let mut chart = None;
     let mut cifp = None;
+    let mut watched = None;
     for (index, line) in lines.enumerate() {
         if index >= 66 || line.len() > 1100 {
             return Err("MSAW manifest row/byte budget exceeded".into());
@@ -101,6 +102,7 @@ pub fn load_msaw_manifest(path: &Path, cutoff_ms: i64) -> Result<(RegionalData, 
                     sha256_hex: (*sha256_hex).to_owned(),
                 });
             }
+            ["METAR-DIR", name] if watched.is_none() => watched = Some(resolve(name)?),
             ["METAR", received, name] if metar_files.len() < 32 => {
                 let received_at_ms = received
                     .parse::<i64>()
@@ -136,14 +138,17 @@ pub fn load_msaw_manifest(path: &Path, cutoff_ms: i64) -> Result<(RegionalData, 
         chart,
         cifp,
     };
-    let data = load_regional_data(
+    let mut data = load_regional_data(
         &paths,
         RegionalDataLimits::default(),
         WeatherAdmission { cutoff_ms },
     )?;
+    data.metar_dir = watched;
     Ok((data, oa_sha256::sha256(&bytes)))
 }
 
+pub(crate) mod altimeter;
+use altimeter::{weather_degraded, weather_doubt};
 mod state;
 pub(crate) use state::{
     regional_msaw_note_lost_input, regional_msaw_rename_key, regional_msaw_start_of,
@@ -156,6 +161,8 @@ pub struct RegionalMsaw {
     settings: Settings,
     floors: Option<Floors>,
     qnh: Qnh,
+    /// The `METAR-DIR` of the session's files, or `None`.
+    folder: Option<altimeter::Folder>,
     synthetic: bool,
     provenance_sha256: [u8; 32],
     alerts: AlertLog,
@@ -261,6 +268,7 @@ pub(crate) fn checkpoint_clone(service: &RegionalMsaw) -> Result<RegionalMsaw, S
             .qnh
             .checkpoint()
             .ok_or("MSAW QNH checkpoint allocation refused")?,
+        folder: service.folder.clone(),
         synthetic: service.synthetic,
         provenance_sha256: service.provenance_sha256,
         alerts: AlertLog {
@@ -375,27 +383,6 @@ pub enum CycleErrorKind {
     Latched,
 }
 
-/// The METAR records behind the datum that the parser refused or whose altimeter setting
-/// disagreed with the report text.
-fn weather_doubt(stats: &qnh::QnhStats) -> u64 {
-    stats.metar_refused.saturating_add(stats.altim_disagree)
-}
-
-/// The report of a cycle with the weather doubt counted in: a running net with `doubt` records
-/// refused or disagreeing reads degraded, `AltimeterRefused`, with that count. A report that is
-/// already degraded or unavailable is kept; it is already shown.
-fn weather_degraded(report: NetReport, doubt: u64) -> NetReport {
-    if doubt > 0 && report == NetReport::Running {
-        NetReport::Degraded {
-            reason: Reason::AltimeterRefused,
-            area: Area::Whole,
-            count: u32::try_from(doubt).unwrap_or(u32::MAX),
-        }
-    } else {
-        report
-    }
-}
-
 /// A cycle error: its kind and the text kept in the frame.
 type CycleError = (CycleErrorKind, String);
 
@@ -491,6 +478,7 @@ fn assemble(
         settings,
         floors,
         qnh,
+        folder: None,
         synthetic,
         provenance_sha256,
         alerts,
@@ -539,6 +527,7 @@ pub fn regional_msaw_new_for_profile(
         max_rows,
         max_cycles,
     )?;
+    service.folder = data.metar_dir.map(altimeter::Folder::new);
     service.admitted_cutoff_ms = admitted_cutoff_ms;
     service.dof_rejected_lines = dof_rejected_lines;
     service.gtm_areas_refused = gtm_areas_refused;
@@ -860,13 +849,16 @@ fn evaluate_cycle(
     );
     // A METAR the parser refused, or whose altimeter disagreed with its text, means the settings
     // behind the datum may be incomplete or wrong: the net is not read as running. The count is
-    // held on the table with the other standing reasons, so it shows beside them, not behind.
-    let doubt = weather_doubt(&service.qnh.stats);
+    // held on the table with the other standing reasons, so it shows beside them, not behind; one
+    // of a report refused while the session runs counts for a setting's age limit (OA-MSAW-096).
+    let (taken, counting) = service.qnh.live_refusals(time_ns);
+    let standing = weather_doubt(&service.qnh.stats).saturating_sub(taken);
+    let doubt = standing.saturating_add(counting);
     state_latch(
         states,
         NetId::Msaw,
         Reason::AltimeterRefused,
-        u32::try_from(doubt).unwrap_or(u32::MAX),
+        u32::try_from(standing).unwrap_or(u32::MAX),
     );
     let report = weather_degraded(cycle.report, doubt);
     latch_obstacle_data_reasons(service, time_ns, states);
@@ -980,6 +972,7 @@ pub fn regional_msaw_cycle(
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
     use super::*;
+    use oa_safety::net::Area;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     const LEGACY_MAX_ROWS: usize = 32;

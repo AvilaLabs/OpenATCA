@@ -521,47 +521,65 @@ fn change(held: &mut bool, now: bool, trouble: Trouble, events: &mut Vec<Weather
     }
 }
 
-/// The directory a run watches for new files of the product, on its own thread; only names ending
-/// `.grib2.gz` are read.
+/// A watched directory, listed on its own thread: what each look at it gives, a cutoff at a time.
 #[derive(Debug)]
 // A7.2: cold struct, size guard waived; one per run.
-pub struct WeatherWatch {
+pub struct Watch<E> {
     requests: Option<Sender<i64>>,
-    replies: Receiver<Vec<WeatherEvent>>,
+    replies: Receiver<Vec<E>>,
     /// A run that is driven as fast as it goes waits for the thread; a live one never does.
     wait: bool,
     asked: bool,
     ended: bool,
+    /// What is said, once, when the thread has ended.
+    stopped: E,
 }
 
-impl WeatherWatch {
+/// The directory a run watches for new files of the product; only names ending `.grib2.gz` are
+/// read.
+pub type WeatherWatch = Watch<WeatherEvent>;
+
+impl Watch<WeatherEvent> {
     /// Watches `dir`, putting what it takes into `store` when the run keeps a log.
     pub fn new(dir: PathBuf, store: Option<PathBuf>, wait: bool) -> WeatherWatch {
+        let mut scanner = Scanner::new(dir, store);
+        let stopped = WeatherEvent::Trouble(Trouble::Stopped, true);
+        Watch::spawn("oa-wx-reader", move |at| scanner.scan(at), stopped, wait)
+    }
+}
+
+impl<E: Clone + Send + 'static> Watch<E> {
+    pub(crate) fn spawn(
+        name: &str,
+        mut scan: impl FnMut(i64) -> Vec<E> + Send + 'static,
+        stopped: E,
+        wait: bool,
+    ) -> Watch<E> {
         let (requests, asked) = channel::<i64>();
         let (answer, replies) = channel();
-        let mut scanner = Scanner::new(dir, store);
         // A thread that does not start leaves the channels closed, which the first cutoff states.
         let _ = std::thread::Builder::new()
-            .name("oa-wx-reader".into())
+            .name(name.into())
             .spawn(move || {
                 while let Ok(receipt_ns) = asked.recv() {
-                    if answer.send(scanner.scan(receipt_ns)).is_err() {
+                    if answer.send(scan(receipt_ns)).is_err() {
                         break;
                     }
                 }
             });
-        WeatherWatch {
+        Watch {
             requests: Some(requests),
             replies,
             wait,
             asked: false,
             ended: false,
+            stopped,
         }
     }
 
     /// What to log before the cutoff at `receipt_ns`. A live run takes what the thread has
     /// finished and asks for the next look, without waiting.
-    pub fn before_cutoff(&mut self, receipt_ns: i64) -> Vec<WeatherEvent> {
+    pub fn before_cutoff(&mut self, receipt_ns: i64) -> Vec<E> {
         let mut events = Vec::new();
         if self.ended {
             return events;
@@ -595,9 +613,9 @@ impl WeatherWatch {
         events
     }
 
-    fn stopped(&mut self) -> Vec<WeatherEvent> {
+    fn stopped(&mut self) -> Vec<E> {
         self.ended = true;
-        vec![WeatherEvent::Trouble(Trouble::Stopped, true)]
+        vec![self.stopped.clone()]
     }
 
     /// Ends the thread, as a fault in it would.

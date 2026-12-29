@@ -60,6 +60,10 @@
     "OA-MSAW-084",
     "OA-MSAW-092",
     "OA-MSAW-093",
+    "OA-MSAW-094",
+    "OA-MSAW-095",
+    "OA-MSAW-096",
+    "OA-MSAW-097",
     "OA-MSAW-206",
     "OA-MSAW-207",
     "OA-DEMO-018"
@@ -555,6 +559,61 @@
       "requirement_id": "OA-MSAW-093",
       "file": "tools/oa-regional-session/src/msaw_provider/floors.rs",
       "test_name": "terrain_west_of_the_antimeridian_is_read_and_the_east_side_is_counted_as_no_coverage"
+    },
+    {
+      "requirement_id": "OA-MSAW-094",
+      "file": "tools/oa-regional-session/src/metar_watch_tests.rs",
+      "test_name": "a_file_that_does_not_parse_is_refused_once_it_stands_and_a_lost_folder_is_said"
+    },
+    {
+      "requirement_id": "OA-MSAW-094",
+      "file": "tools/oa-regional-session/src/metar_watch_tests.rs",
+      "test_name": "every_new_file_of_either_form_is_taken_once_and_stored_by_its_digest"
+    },
+    {
+      "requirement_id": "OA-MSAW-094",
+      "file": "tools/oa-regional-session/src/msaw_bridge/altimeter_tests.rs",
+      "test_name": "a_training_session_refuses_the_reports"
+    },
+    {
+      "requirement_id": "OA-MSAW-095",
+      "file": "tools/oa-regional-session/src/msaw_bridge/altimeter_tests.rs",
+      "test_name": "a_state_taken_after_reports_gives_the_settings_to_a_service_made_from_the_files"
+    },
+    {
+      "requirement_id": "OA-MSAW-095",
+      "file": "tools/oa-regional-session/src/msaw_bridge/altimeter_tests.rs",
+      "test_name": "the_altimeter_records_come_back_from_the_log_as_they_went"
+    },
+    {
+      "requirement_id": "OA-MSAW-095",
+      "file": "tools/oa-regional-session/src/msaw_bridge/altimeter_tests.rs",
+      "test_name": "a_report_put_in_the_folder_reaches_the_warning_and_the_log_replays_without_the_folder"
+    },
+    {
+      "requirement_id": "OA-MSAW-096",
+      "file": "tools/oa-regional-session/src/metar_watch_tests.rs",
+      "test_name": "a_report_dated_past_the_cutoff_is_refused"
+    },
+    {
+      "requirement_id": "OA-MSAW-096",
+      "file": "tools/oa-regional-session/src/msaw_bridge/altimeter_tests.rs",
+      "test_name": "a_setting_counts_from_its_cutoff_inside_a_bucket_already_looked_up"
+    },
+    {
+      "requirement_id": "OA-MSAW-096",
+      "file": "tools/oa-regional-session/src/msaw_bridge/altimeter_tests.rs",
+      "test_name": "a_setting_that_falls_an_inch_brings_the_warning_to_a_level_aircraft"
+    },
+    {
+      "requirement_id": "OA-MSAW-096",
+      "file": "tools/oa-regional-session/src/msaw_bridge/altimeter_tests.rs",
+      "test_name": "the_newest_observation_counts_and_only_a_correction_replaces_one"
+    },
+    {
+      "requirement_id": "OA-MSAW-097",
+      "file": "tools/oa-regional-session/src/msaw_bridge/altimeter_tests.rs",
+      "test_name": "a_folder_not_read_is_said"
     },
     {
       "requirement_id": "OA-MSAW-206",

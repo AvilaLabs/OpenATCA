@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-095",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "A setting that replay, restart or standby did not have at the same cutoff would make their alerts differ from the session's (RULESET G6)."
+}

@@ -146,8 +146,12 @@ CONFIG<TAB>path/to/config.json
 TERRAIN<TAB>path/to/terrain-directory
 DOF<TAB>path/to/obstacles.zip
 METAR<TAB>actual_file_receipt_unix_ms<TAB>path/to/metar.json
+METAR-DIR<TAB>path/to/watched-folder
 CHART<TAB>sha256<TAB>path/to/ZAU_TAV.xml
 ```
+
+`METAR-DIR` is optional and unique: reports (IWXXM `.xml`, or `.json` as above) put in that folder
+while the session runs are taken at their cutoff (OA-MSAW-094 to OA-MSAW-097).
 
 CONFIG is required; TERRAIN and CHART are optional and unique; at most 32 DOF and 32 METAR
 files are accepted. CHART is an FAA AIXM minimum IFR altitude chart; the session refuses one whose

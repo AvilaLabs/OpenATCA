@@ -877,7 +877,8 @@ fn an_emergency_status_and_its_acknowledgment_replay_from_the_log_with_their_ent
 #[test]
 fn the_console_lends_its_runtime_only_to_the_logged_input_function() {
     let source = include_str!("operator.rs");
-    let product = source.split("#[cfg(test)]").next().unwrap();
+    let console = source.split("#[cfg(test)]").next().unwrap();
+    let product = [console, include_str!("operator_folders.rs")].concat();
     let lends: Vec<&str> = product
         .lines()
         .map(str::trim)
@@ -899,13 +900,16 @@ fn the_console_lends_its_runtime_only_to_the_logged_input_function() {
             "if !log.drain_entries_until(&mut self.runtime, gate.until) {",
             // A frame no longer shown gives its buffers back for the next; no state is in them.
             "crate::runtime::regional_reclaim(&mut self.runtime, before);",
-            // The weather thread's decoded grid is staged for the record that follows it, which
-            // is a logged input and names the grid's file by digest.
-            "let input = crate::weather::take(&mut self.runtime, event);",
             // The display's report is made from what the draw placed and numbered by the
             // display; the engine takes it through the logged input.
             "match crate::runtime::regional_display_report(&mut self.runtime, position, latency) {",
             "&mut self.runtime,",
+            // The weather thread's decoded grid is staged for the record that follows it, which
+            // is a logged input and names the grid's file by digest.
+            "let input = crate::weather::take(&mut self.runtime, event);",
+            // The altimeter folder's watcher is taken from the terrain warning service, which
+            // changes no state of it: what the folder gave is applied as logged inputs.
+            "for input in crate::msaw_bridge::altimeter::poll(&mut self.runtime, receipt_ns, log, wait) {",
         ]
     );
     assert!(product.contains("regional_entry_preview(\n            &mut self.runtime,"));

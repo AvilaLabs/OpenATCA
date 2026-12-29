@@ -33,6 +33,7 @@ use oa_quarantine::{
 use oa_track::source_contract::REPORT_KINDS;
 use std::fmt::Write as _;
 use std::path::Path;
+use surveillance::refused_input_notice_with_rows;
 
 use crate::stage_clock::{self, Stage};
 
@@ -1874,24 +1875,6 @@ fn refused_item_line(event: &crate::input::NormalizedEvent, reasons: u16) -> Str
         refused_item_name(event),
         refused_reason_word(reasons)
     )
-}
-
-/// The strip line for the items set aside this frame: the first one by name and reason, and how
-/// many more. `None` when nothing was refused, so a clean frame draws exactly what it always did.
-/// The strip line for the items set aside this frame, after any rows set aside before it: the first
-/// one by name and reason, and how many more. `None` when nothing was refused, so a clean frame
-/// draws exactly what it always did.
-fn refused_input_notice_with_rows(
-    lines: &[String],
-    row_first: Option<&String>,
-    row_count: u64,
-) -> Option<String> {
-    let first = row_first.or(lines.first())?;
-    let total = row_count.saturating_add(u64::try_from(lines.len()).unwrap_or(u64::MAX));
-    Some(match total {
-        0 | 1 => format!("REFUSED {first}"),
-        more => format!("REFUSED {first} +{}", more - 1),
-    })
 }
 
 /// Most unparsed rows kept by line and kind; the rest are counted only.
@@ -5998,6 +5981,7 @@ fn execute(
             runtime.pending_row_count,
         ),
     );
+    surveillance::join_altimeter_notice(&mut runtime.surveillance);
     runtime.pending_row_first = None;
     runtime.pending_row_count = 0;
     surveillance::set_log_stopped_notice(&mut runtime.surveillance, runtime.log_stopped);
@@ -7921,6 +7905,13 @@ pub fn regional_set_session_mode(
         oa_display::interaction::keep_undo_through_accept(&mut runtime.interaction);
     }
     Ok(())
+}
+
+/// The terrain warning service, for the altimeter reports it takes while the session runs.
+pub(crate) fn regional_msaw_mut(
+    runtime: &mut RegionalRuntime,
+) -> Option<&mut crate::msaw_bridge::RegionalMsaw> {
+    surveillance::surveillance_msaw_mut(&mut runtime.surveillance)
 }
 
 /// The mode the session is in; live until the log chooses training.

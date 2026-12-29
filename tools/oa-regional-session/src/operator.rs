@@ -3,6 +3,8 @@
 
 #[path = "operator_begin.rs"]
 mod begin;
+#[path = "operator_folders.rs"]
+mod folders;
 #[path = "operator_neighbour.rs"]
 pub mod neighbour;
 #[path = "operator_refusals.rs"]
@@ -1416,6 +1418,8 @@ struct SessionRunner {
     power: Option<crate::power_status::PowerWatch>,
     /// The watched directory of weather files (OA-WX-021).
     weather: Option<crate::weather::WeatherWatch>,
+    /// Whether a look at a watched folder is waited for; a live console never does.
+    folders_wait: bool,
     input_loss_unresolved: bool,
     /// The refusal record, started at the first limit refusal made with a position set.
     refusal_writer: Option<crate::refusal_writer::RefusalWriter>,
@@ -2641,7 +2645,7 @@ impl SessionRunner {
                 runtime_left_s: power.runtime_left_s,
             })?;
         }
-        self.feed_weather(batch.receipt_ns)?;
+        self.feed_folders(batch.receipt_ns)?;
         self.log_notices(stamp)?;
         let began = Instant::now();
         let stepped = self.stepped(&LogInput::Step { batch, stamp }, &queued)?;
@@ -2750,18 +2754,6 @@ impl SessionRunner {
                 class: notice.class,
                 value: notice.value,
             })?;
-        }
-        Ok(())
-    }
-
-    /// Gives the engine what the weather directory has at `receipt_ns`, through the log
-    /// (OA-WX-021).
-    fn feed_weather(&mut self, receipt_ns: i64) -> Result<(), String> {
-        let weather = self.weather.as_mut();
-        let found = weather.map(|watch| watch.before_cutoff(receipt_ns));
-        for event in found.into_iter().flatten() {
-            let input = crate::weather::take(&mut self.runtime, event);
-            self.strict(&input)?;
         }
         Ok(())
     }
@@ -3878,26 +3870,6 @@ impl SessionRunner {
         let position = positions.name(unit);
         self.log_scope(unit, position)
             .map_or_else(String::new, |reason| format!(" | SCOPE REFUSED: {reason}"))
-    }
-
-    /// Turns weather on before the first cutoff and watches its directory (OA-WX-021). Nothing
-    /// without the option: no byte.
-    fn start_weather(
-        &mut self,
-        weather: Option<(&Path, crate::weather::WeatherSetup)>,
-        wait: bool,
-    ) -> Result<(), String> {
-        let Some((dir, setup)) = weather else {
-            return Ok(());
-        };
-        self.strict(&LogInput::WeatherSetup(setup))?;
-        let store = self.log_path.as_deref().map(crate::weather::store_of);
-        self.weather = Some(crate::weather::WeatherWatch::new(
-            dir.to_path_buf(),
-            store,
-            wait,
-        ));
-        Ok(())
     }
 
     /// Logs and applies one scope setting; the reason when the session refused it.

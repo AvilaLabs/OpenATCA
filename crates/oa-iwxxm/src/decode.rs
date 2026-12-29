@@ -15,6 +15,10 @@ use oa_xml::{
 };
 use std::fmt;
 
+mod aerodrome;
+use aerodrome::aerodrome;
+pub use aerodrome::{aerodrome_position, AerodromePosition};
+
 const IWXXM: &[u8] = b"http://icao.int/iwxxm/2025-2";
 const AIXM: &[u8] = b"http://www.aixm.aero/schema/5.1.1";
 const GML: &[u8] = b"http://www.opengis.net/gml/3.2";
@@ -1131,117 +1135,6 @@ fn time_reference(
     check_attributes(doc, pos, input, &[], stats)?;
     let text = scalar_text(doc, pos, input, stats)?;
     parse_time(&text).ok_or_else(|| err(DecodeFailure::InvalidValue, *stats))
-}
-
-fn aerodrome(
-    doc: &oa_xml::Doc<'_>,
-    wrapper: usize,
-    input: &[u8],
-    stats: &mut DecodeStats,
-) -> Result<String, DecodeError> {
-    check_attributes(doc, wrapper, input, &[], stats)?;
-    let aerodrome = only_child(doc, wrapper, AIXM, b"AirportHeliport", input, stats)?;
-    require_gml_id(doc, aerodrome, input, stats)?;
-    check_attributes(doc, aerodrome, input, &[], stats)?;
-    // AirportHeliport has required sibling metadata such as gml:identifier; extract exactly one
-    // inline timeSlice while leaving the other AIXM feature properties outside this projection.
-    let time_slice = unique_child(doc, aerodrome, AIXM, b"timeSlice", input, stats)?;
-    check_attributes(doc, time_slice, input, &[], stats)?;
-    let slice = only_child(
-        doc,
-        time_slice,
-        AIXM,
-        b"AirportHeliportTimeSlice",
-        input,
-        stats,
-    )?;
-    require_gml_id(doc, slice, input, stats)?;
-    check_attributes(doc, slice, input, &[], stats)?;
-    let interpretation = unique_child(doc, slice, AIXM, b"interpretation", input, stats)?;
-    check_attributes(doc, interpretation, input, &[], stats)?;
-    match scalar_text(doc, interpretation, input, stats)?.as_slice() {
-        b"BASELINE" => validate_aixm_slice_time(doc, slice, input, stats)?,
-        b"SNAPSHOT" => validate_aixm_snapshot_time(doc, slice, input, stats)?,
-        _ => {
-            refuse(stats);
-            return Err(DecodeError {
-                failure: DecodeFailure::UnsupportedConstruct,
-                stats: *stats,
-                context: "aixm-interpretation",
-            });
-        }
-    }
-    let designator = unique_child(doc, slice, AIXM, b"designator", input, stats)?;
-    check_attributes(doc, designator, input, &[], stats)?;
-    let raw = scalar_text(doc, designator, input, stats)?;
-    if raw.len() < 3 || raw.len() > 8 || !raw.iter().all(u8::is_ascii_alphanumeric) {
-        return Err(err(DecodeFailure::InvalidValue, *stats));
-    }
-    String::from_utf8(raw).map_err(|_| err(DecodeFailure::InvalidValue, *stats))
-}
-
-fn validate_aixm_snapshot_time(
-    doc: &oa_xml::Doc<'_>,
-    slice: usize,
-    input: &[u8],
-    stats: &mut DecodeStats,
-) -> Result<(), DecodeError> {
-    let valid = unique_child(doc, slice, GML, b"validTime", input, stats)?;
-    check_attributes(doc, valid, input, &[], stats)?;
-    if first_child(doc, valid).is_some() {
-        refuse(stats);
-        return Err(DecodeError {
-            failure: DecodeFailure::UnsupportedConstruct,
-            stats: *stats,
-            context: "snapshot-validTime",
-        });
-    }
-    no_significant_text(doc, valid, input, stats)
-}
-
-fn validate_aixm_slice_time(
-    doc: &oa_xml::Doc<'_>,
-    slice: usize,
-    input: &[u8],
-    stats: &mut DecodeStats,
-) -> Result<(), DecodeError> {
-    // AirportHeliportTimeSlice contains other required siblings such as interpretation and
-    // designator; select its one GML validTime property without rejecting those AIXM fields.
-    let valid_time = unique_child(doc, slice, GML, b"validTime", input, stats)?;
-    check_attributes(doc, valid_time, input, &[], stats)?;
-    let period = only_child(doc, valid_time, GML, b"TimePeriod", input, stats)?;
-    require_gml_id(doc, period, input, stats)?;
-    let (begin, end) = exact_children2(
-        doc,
-        period,
-        GML,
-        b"beginPosition",
-        b"endPosition",
-        input,
-        stats,
-    )?;
-    check_attributes(doc, begin, input, &[], stats)?;
-    let begin_ms = parse_time(&scalar_text(doc, begin, input, stats)?)
-        .ok_or_else(|| err(DecodeFailure::InvalidValue, *stats))?;
-    check_attributes(doc, end, input, &[b"indeterminatePosition"], stats)?;
-    match attr_value(doc, end, input, b"indeterminatePosition", stats)? {
-        Some(b"unknown") => {
-            if first_child(doc, end).is_some() {
-                return Err(err(DecodeFailure::InvalidValue, *stats));
-            }
-            no_significant_text(doc, end, input, stats)?;
-            Ok(())
-        }
-        Some(_) => Err(err(DecodeFailure::UnsupportedConstruct, *stats)),
-        None => {
-            let end_ms = parse_time(&scalar_text(doc, end, input, stats)?)
-                .ok_or_else(|| err(DecodeFailure::InvalidValue, *stats))?;
-            if end_ms < begin_ms {
-                return Err(err(DecodeFailure::InvalidValue, *stats));
-            }
-            Ok(())
-        }
-    }
 }
 
 fn unique_child(

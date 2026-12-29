@@ -101,6 +101,7 @@ impl SessionRunner {
             host: crate::host_faults::HostWatch::new(),
             power: None,
             weather: None,
+            folders_wait: false,
             input_loss_unresolved: false,
             refusal_writer: None,
             refusal_next_told: 1,

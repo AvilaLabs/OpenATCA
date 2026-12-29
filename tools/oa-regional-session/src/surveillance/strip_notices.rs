@@ -5,6 +5,46 @@
 use super::Surveillance;
 use crate::track_counts::{alert_track_lost_text, tracks_not_shown_breakdown_text};
 
+/// The strip line for the items set aside this frame, after any rows set aside before it: the first
+/// one by name and reason, and how many more. `None` when nothing was refused, so a clean frame
+/// draws exactly what it always did.
+pub(crate) fn refused_input_notice_with_rows(
+    lines: &[String],
+    row_first: Option<&String>,
+    row_count: u64,
+) -> Option<String> {
+    let first = row_first.or(lines.first())?;
+    let total = row_count.saturating_add(u64::try_from(lines.len()).unwrap_or(u64::MAX));
+    Some(match total {
+        0 | 1 => format!("REFUSED {first}"),
+        more => format!("REFUSED {first} +{}", more - 1),
+    })
+}
+
+/// Sets the line naming the inputs set aside this frame (drawn on the status strip).
+pub(crate) fn set_refused_input_notice(s: &mut Surveillance, text: Option<String>) {
+    s.notice_refused_inputs = text;
+}
+
+/// Adds to that line what is wrong with the altimeter reports (OA-MSAW-097).
+pub(crate) fn join_altimeter_notice(s: &mut Surveillance) {
+    let altimeter = s
+        .msaw
+        .as_ref()
+        .and_then(crate::msaw_bridge::altimeter::notice);
+    s.notice_refused_inputs = match (s.notice_refused_inputs.take(), altimeter) {
+        (Some(refused), Some(altimeter)) => Some(format!("{refused}, {altimeter}")),
+        (refused, altimeter) => refused.or(altimeter),
+    };
+}
+
+/// The terrain warning service, when the session has one.
+pub(crate) fn surveillance_msaw_mut(
+    s: &mut Surveillance,
+) -> Option<&mut crate::msaw_bridge::RegionalMsaw> {
+    s.msaw.as_mut()
+}
+
 /// Sets the notice of flights not taken for want of room in this cutoff (OA-REG-146).
 pub(crate) fn set_flight_table_notice(s: &mut Surveillance, text: Option<String>) {
     s.notice_flight_table = text;

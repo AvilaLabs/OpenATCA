@@ -2063,6 +2063,43 @@ FAA value.
     the line reads its tile, and a point or lookup box east of it has no tile, which is no terrain
     coverage, counted and listed by OA-MSAW-004 and never read as clear. A corridor whose threshold
     lies across the line from a point does not match it.
+- **OA-MSAW-094** A session whose MSAW manifest has a `METAR-DIR` row takes the altimeter reports of that folder while it
+  runs. Without the row nothing is watched and no frame or log byte changes. The folder is read on the thread a weather
+  directory is read on (OA-WX-021): every new or changed file ending `.xml` (IWXXM, one METAR or SPECI) or `.json` (the form
+  of the start files) is taken, by name, at most 64 at a cutoff. The bytes go by their SHA-256 into `<log>.metar` beside the
+  log, at most 2 GiB, oldest first out. A file that does not parse is refused once it has stood unchanged for two looks; one
+  over 8 MiB (256 KiB for IWXXM) is refused unread. Nothing here fetches the files.
+  - **Limits.** 16,384 names are looked at; past that the strip says the folder is full, and its writer is to remove old
+    files. At 64 files a cutoff, one report to a file, 2,500 stations arriving at once take 40 cutoffs.
+  - **Training.** A training session refuses the reports, and so does not start with a `METAR-DIR` row: they are real and
+    its traffic is not.
+- **OA-MSAW-095** Each file taken is an input of the log, written before the cutoff that uses it: its length, digest, whether
+  it was stored, the cutoff's time, the number of reports refused and every report read from it. A replay, a restart and a
+  standby apply the record, so need neither the folder nor the store, and have the setting from the same cutoff. The stations
+  a session that takes reports holds are part of its whole state (OA-REG-156).
+  - **A restart or takeover** reads the folder again: a report already held changes nothing, and a refused one still in
+    the folder is counted once more.
+- **OA-MSAW-096** A report counts from the cutoff it was taken at. Of a station, the newest observation by its observation
+  time counts, so an older one that arrives later does not undo it; a corrected report (COR) replaces the one of the same
+  time, and the original arriving after it changes nothing. Refused, and counted with the start files' refusals
+  (`AltimeterRefused`, OA-MSAW-083): a report the parser refuses, an altimeter that disagrees with its report text, one dated
+  more than 300 s past the cutoff, a second value for a station and time without COR, one of a station with no position,
+  one past 8,192 stations, a non-operational IWXXM report, and a setting outside 850 to 1,090 hPa in either form. A report
+  refused while the session runs counts for as long as the age limit of a setting from its cutoff and then no more; those
+  of the start files stand for the session. The age limit is the start files' (`metar_max_age_s`).
+  - **No report inside the limit.** The lowest setting of the last 12 h within 200 NM is used, as before. It is too high
+    if the pressure has fallen below all of them, and meanwhile the track is counted `QnhMissing` and the warning reads
+    `INPUT MISSING`.
+  - **IWXXM.** One standalone report a file, METAR or SPECI, in the version `oa-iwxxm` reads; a bulletin of several is
+    refused. No real US message has been tried.
+  - **Position.** A station already held keeps its position. A new one takes it from the report: the JSON record's, or the
+    IWXXM report's `aixm:ARP` in EPSG 4326.
+  - **Bounds.** 64 observations a station, and none more than 12 h older than its newest. A change empties the lookup caches;
+    a lookup reads the stations of the whole degrees its circle touches (28 of 2,500 at most, spread over the country). A
+    report from all 2,500 at once and then the datum of 10,000 aircraft took 13 ms on a GitHub runner, the test profile.
+- **OA-MSAW-097** A session that takes reports says on the status strip, with the other inputs set aside: the reader thread
+  ended, the folder or a file of it not read, the folder full and a file not stored. One that takes none says nothing new. A
+  refused file or report degrades the net (`AltimeterRefused`) while it counts (OA-MSAW-096).
 - **OA-MSAW-206** Every key of the MSAW configuration has a row in `oa_msaw::keys::MSAW_KEYS`, and `msaw_check`
   takes the range of each key from its row (OA-SAF-025). The refusal for a key, its text and the order of the
   checks are those of OA-MSAW-001: a value one step outside either end of a row is refused by the key's name, the

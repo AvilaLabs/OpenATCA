@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-094",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "A setting read only at the start ages out within the hour, and the net then judges altitude with a setting hours old; reports taken while it runs keep the datum current."
+}

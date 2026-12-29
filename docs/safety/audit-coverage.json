@@ -874,7 +874,8 @@
         "Radar",
         "DisplayReport",
         "WeatherFile",
-        "WeatherTrouble"
+        "WeatherTrouble",
+        "Metar"
       ],
       "record": "the input log",
       "when": "none",

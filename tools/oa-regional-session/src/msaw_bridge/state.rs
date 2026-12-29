@@ -36,9 +36,9 @@ pub(crate) fn regional_msaw_state_encode(service: &RegionalMsaw, enc: &mut Enc) 
         settings: _,
         // Its caches give what a lookup without them gives.
         floors: _,
-        // As `floors`. Its counts of refused and disagreeing reports are made when the files are
-        // read; its counts of lookups feed no decision.
-        qnh: _,
+        // What reports taken during the session made of it is written; the rest is its files'.
+        qnh,
+        folder: _,
         synthetic: _,
         provenance_sha256: _,
         // A cycle empties both logs before it fills them; only the overflow counts stay.
@@ -71,6 +71,7 @@ pub(crate) fn regional_msaw_state_encode(service: &RegionalMsaw, enc: &mut Enc) 
     enc.bool(*failed);
     enc.u64(alerts.overflow);
     enc.u64(skips.overflow);
+    qnh.live_encode(enc);
 }
 
 /// Reads what [`regional_msaw_state_encode`] wrote into a service made from the same files.
@@ -86,7 +87,7 @@ pub(crate) fn regional_msaw_state_decode(
     service.failed = dec.bool()?;
     service.alerts.overflow = dec.u64()?;
     service.skips.overflow = dec.u64()?;
-    Ok(())
+    service.qnh.live_decode(dec)
 }
 
 #[cfg(test)]

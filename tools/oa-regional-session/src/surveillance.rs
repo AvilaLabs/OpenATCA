@@ -74,7 +74,9 @@ pub(crate) use ca_rows::{surveillance_note_rvsm, surveillance_probe_marks, Probe
 mod strip_notices;
 use strip_notices::strip_notice_parts;
 pub(crate) use strip_notices::{
-    set_flight_table_notice, surveillance_has_strip_notices, surveillance_strip_notices,
+    join_altimeter_notice, refused_input_notice_with_rows, set_flight_table_notice,
+    set_refused_input_notice, surveillance_has_strip_notices, surveillance_msaw_mut,
+    surveillance_strip_notices,
 };
 mod track_codes;
 pub(crate) mod tracks;
@@ -8372,11 +8374,6 @@ pub(crate) fn set_hold_notice(s: &mut Surveillance, text: Option<String>) {
 /// Sets the flights-without-a-code notice of this cutoff (OA-FLT-065).
 pub(crate) fn set_code_notice(s: &mut Surveillance, text: Option<String>) {
     s.notice_codes = text;
-}
-
-/// Sets the line naming the inputs set aside this frame (drawn on the status strip).
-pub(crate) fn set_refused_input_notice(s: &mut Surveillance, text: Option<String>) {
-    s.notice_refused_inputs = text;
 }
 
 /// One active MSAW alert as the list shows it.

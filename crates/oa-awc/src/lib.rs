@@ -28,7 +28,9 @@ pub use metar::{
     finalize_metar, metar_altim_hpa, metar_len, metar_raw, new_metar_table, parse_metar,
     DedupeReport, MetarStats, MetarTable, ALTIM_AGREE_TOL_DHPA, WDIR_VRB,
 };
-pub use units::{indicated_altitude_ft, pack_ident, parse_iso_ms, unpack_ident};
+pub use units::{
+    indicated_altitude_ft, pack_ident, parse_iso_ms, unpack_ident, ALTIM_MAX_HPA, ALTIM_MIN_HPA,
+};
 
 /// Bound: records in one file. The API caps a METAR response at 400 and a PIREP response at a
 /// few hundred; 100 000 leaves room for a CONUS-wide TAF or SIGMET dump and still bounds memory.

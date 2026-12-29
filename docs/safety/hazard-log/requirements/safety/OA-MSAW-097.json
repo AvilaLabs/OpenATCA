@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-097",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "A feed that has stopped must be seen by the controller's technician before the net is trusted on stale settings."
+}

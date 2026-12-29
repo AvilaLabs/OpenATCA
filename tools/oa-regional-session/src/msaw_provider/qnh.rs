@@ -11,6 +11,11 @@
 //! A lookup is made for the 0.1 degree cell of the track at the 5 minute bucket of the time: at
 //! the cell's centre, with observations at or before the start of the bucket, received by then, and
 //! at most the age old at its end, so that the age of what a track uses is never more than the limit.
+//! A report taken while the session runs ([`live`]) counts from its cutoff: the caches are emptied
+//! and the lookups of that bucket are made as of that cutoff and not as of the bucket's start.
+
+pub mod decode;
+pub mod live;
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -84,8 +89,17 @@ fn add_metar_stats(stats: &mut QnhStats, ms: &MetarStats) {
 /// A station given directly: latitude, longitude and observations (Unix seconds, hPa).
 pub type StationSpec = (f64, f64, Vec<(i64, f64)>);
 
+/// The identifier of the `n`th station given directly: `Z` and three figures in base 36.
+fn made_up_id(n: u32) -> u32 {
+    let figure =
+        |v: u32| char::from_digit(v % 36, 36).map_or(b'0', |c| c.to_ascii_uppercase() as u8);
+    u32::from_be_bytes([b'Z', figure(n / 1296), figure(n / 36), figure(n)])
+}
+
 /// One station: its position and its observations with an altimeter setting, by time.
 struct Station {
+    /// The station's identifier, packed (`oa_awc::pack_ident`).
+    id: u32,
     lat: f64,
     lon: f64,
     obs: Vec<(i64, f64)>,
@@ -212,6 +226,10 @@ pub struct Qnh {
     max_age_s: i64,
     cache: BucketCache<Option<Found>>,
     low_cache: BucketCache<Option<f64>>,
+    /// The stations by where they are and by identifier.
+    index: live::Index,
+    /// `None` in a session that takes no report after its start.
+    live: Option<Box<live::Live>>,
     pub stats: QnhStats,
 }
 
@@ -239,6 +257,8 @@ impl Qnh {
             max_age_s,
             cache: BucketCache::new(),
             low_cache: BucketCache::new(),
+            index: live::Index::default(),
+            live: None,
             stats: QnhStats::default(),
         }
     }
@@ -249,6 +269,7 @@ impl Qnh {
             .iter()
             .map(|station| {
                 Some(Station {
+                    id: station.id,
                     lat: station.lat,
                     lon: station.lon,
                     obs: crate::checkpoint::clone_vec(&station.obs, station.obs.capacity()).ok()?,
@@ -280,6 +301,8 @@ impl Qnh {
             max_age_s: self.max_age_s,
             cache: self.cache.checkpoint()?,
             low_cache: self.low_cache.checkpoint()?,
+            index: self.index.clone(),
+            live: self.live.clone(),
             stats: self.stats,
         })
     }
@@ -290,7 +313,9 @@ impl Qnh {
         let mut q = Qnh::empty(radius_nm, max_age_s);
         q.stations = stations
             .into_iter()
-            .map(|(lat, lon, obs)| Station {
+            .zip(1u32..)
+            .map(|((lat, lon, obs), n)| Station {
+                id: made_up_id(n),
                 lat,
                 lon,
                 temp_c: vec![f64::NAN; obs.len()],
@@ -301,6 +326,7 @@ impl Qnh {
             })
             .collect();
         q.stats.stations = q.stations.len() as u64;
+        q.reindex();
         q
     }
 
@@ -396,8 +422,9 @@ impl Qnh {
             }
         }
         let mut stations = Vec::with_capacity(grouped.len());
-        for (_, (lat, lon, elev_ft, rows)) in grouped {
+        for (id, (lat, lon, elev_ft, rows)) in grouped {
             let mut station = Station {
+                id,
                 lat,
                 lon,
                 obs: Vec::with_capacity(rows.len()),
@@ -418,6 +445,7 @@ impl Qnh {
         q.stats.rows = retained_rows;
         q.stats.stations = stations.len() as u64;
         q.stations = stations;
+        q.reindex();
         Ok(q)
     }
 
@@ -452,11 +480,11 @@ impl Qnh {
             (f64::from(key.0) + 0.5) * CELL_DEG,
             (f64::from(key.1) + 0.5) * CELL_DEG,
         );
-        let (start, end) = (key.2 * BUCKET_S, (key.2 + 1) * BUCKET_S);
+        let (start, end) = (self.as_of_s(key.2), (key.2 + 1) * BUCKET_S);
         let start_ms = start.saturating_mul(1000);
         let cos = oa_math::cos(clat.to_radians()).max(0.01);
         let mut near: Vec<(f64, usize)> = Vec::new();
-        for (i, s) in self.stations.iter().enumerate() {
+        for (i, s) in self.stations_near(clat, clon, self.radius_m) {
             let (dy, dx) = ((s.lat - clat) * M_PER_DEG, (s.lon - clon) * M_PER_DEG * cos);
             // Taken at the cell's centre, like the answer, which every track in the cell gets.
             let d = (dx * dx + dy * dy).sqrt();
@@ -512,11 +540,11 @@ impl Qnh {
             (f64::from(key.0) + 0.5) * CELL_DEG,
             (f64::from(key.1) + 0.5) * CELL_DEG,
         );
-        let start = key.2 * BUCKET_S;
+        let start = self.as_of_s(key.2);
         let cos = oa_math::cos(clat.to_radians()).max(0.01);
         let limit = FALLBACK_RADIUS_NM * NM_M;
         let mut low: Option<f64> = None;
-        for s in &self.stations {
+        for (_, s) in self.stations_near(clat, clon, limit) {
             let (dy, dx) = ((s.lat - clat) * M_PER_DEG, (s.lon - clon) * M_PER_DEG * cos);
             if (dx * dx + dy * dy).sqrt() > limit {
                 continue;

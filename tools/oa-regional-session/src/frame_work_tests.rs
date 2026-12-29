@@ -290,13 +290,15 @@ fn a_record_of_a_node_is_tag_58_with_no_body_and_a_tag_past_it_is_refused() {
     assert_eq!(decode_input(58, &[]).unwrap(), LogInput::Node);
     assert!(decode_input(58, &[0]).is_err());
     // Tag 57 is the record of the rules, 59 is of what the session itself does, the one after it says
-    // that the log goes on in a new file, 61 is of the exchange with a neighbour, and none past it is a
-    // record of this log.
+    // that the log goes on in a new file, 61 is of the exchange with a neighbour, 62 of what the
+    // altimeter folder gave, and none past it is a record of this log.
     let rules = LogInput::SessionRules { number: 1 };
     assert_eq!(decode_input(57, &[1, 0]).unwrap(), rules);
     assert_eq!(encode_input(&rules).unwrap(), (57, vec![1, 0]));
     assert_eq!(crate::input_log_set::KIND + 1, NEIGHBOUR_RECORD_KIND);
-    for tag in NEIGHBOUR_RECORD_KIND + 1..=u8::MAX {
+    let altimeter = crate::msaw_bridge::altimeter::RECORD_KIND;
+    assert_eq!(NEIGHBOUR_RECORD_KIND + 1, altimeter);
+    for tag in altimeter + 1..=u8::MAX {
         assert_eq!(
             decode_input(tag, &[]),
             Err(CodecError::UnknownTag("input", tag))

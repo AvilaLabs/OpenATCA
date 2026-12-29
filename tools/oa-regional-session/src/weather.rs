@@ -204,6 +204,78 @@ pub(crate) fn take(
     }
 }
 
+/// The weather records applied. What is said of a file is its record's alone, so that a replay
+/// that cannot have the file says the same.
+pub(crate) fn apply(
+    runtime: &mut crate::runtime::RegionalRuntime,
+    input: &crate::input_log::LogInput,
+) -> crate::input_log::Applied {
+    use crate::input_log::LogInput;
+    crate::input_log::done_evidence(match input {
+        LogInput::WeatherSetup(setup) => crate::runtime::regional_enable_weather(runtime, *setup)
+            .map(|()| "weather layer on".to_owned()),
+        LogInput::WeatherFile(file) => crate::runtime::regional_offer_weather(runtime, file)
+            .map(|()| format!("weather file {}", oa_sha256::to_hex(&file.sha256))),
+        LogInput::WeatherTrouble { trouble, on } => {
+            crate::runtime::regional_weather_trouble(runtime, *trouble, *on)
+                .map(|()| format!("weather trouble {} {}", *trouble as u8, u8::from(*on)))
+        }
+        _ => Err("not a weather record".into()),
+    })
+}
+
+/// A watched folder's record applied by a session that keeps no log.
+pub(crate) fn apply_unlogged(
+    runtime: &mut crate::runtime::RegionalRuntime,
+    input: &crate::input_log::LogInput,
+) -> Result<(), String> {
+    let applied = match input {
+        crate::input_log::LogInput::Metar(record) => {
+            return crate::msaw_bridge::altimeter::apply(runtime, record).map(|_| ());
+        }
+        _ => apply(runtime, input),
+    };
+    match applied.evidence {
+        crate::input_log::Evidence::Refused(why) => Err(why),
+        _ => Ok(()),
+    }
+}
+
+/// Gives the engine what the watched folders have at `receipt_ns`, before the cutoff whose frame
+/// shows it, through the input log when there is one: the weather directory (OA-WX-021) and the
+/// altimeter folder of the MSAW files (OA-MSAW-094). The run is a recorded one and waits for both.
+pub(crate) fn feed(
+    watch: Option<&mut WeatherWatch>,
+    runtime: &mut crate::runtime::RegionalRuntime,
+    mut log: Option<&mut crate::input_log_file::FileLog>,
+    receipt_ns: i64,
+) -> Result<(), String> {
+    let found = watch.map(|watch| watch.before_cutoff(receipt_ns));
+    let mut inputs: Vec<_> = found
+        .into_iter()
+        .flatten()
+        .map(|event| take(runtime, event))
+        .collect();
+    let path = log
+        .as_deref()
+        .and_then(|log| log.path().map(std::path::Path::to_owned));
+    inputs.extend(crate::msaw_bridge::altimeter::poll(
+        runtime,
+        receipt_ns,
+        path.as_deref(),
+        true,
+    ));
+    for input in inputs {
+        match log.as_deref_mut() {
+            Some(log) => {
+                log.apply_strict(runtime, &input)?;
+            }
+            None => apply_unlogged(runtime, &input)?,
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[path = "weather_tests.rs"]
 mod tests;

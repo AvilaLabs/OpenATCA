@@ -1,0 +1,6 @@
+{
+  "id": "OA-MSAW-096",
+  "function": "minimum_safe_altitude_warning",
+  "hazard_id": "HZ-MSAW-001",
+  "rationale": "An old, repeated or wrong report displacing a newer setting would move every altitude judged near that station, and a fall in pressure not taken hides an aircraft below the floor."
+}
