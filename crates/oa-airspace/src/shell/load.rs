@@ -15,7 +15,7 @@ use crate::sources::{NasrData, Sources};
 use oa_arinc424 as cifp_lib;
 use oa_nasr::procedure::ProcedureKind;
 use oa_nasr::schema::{parse_schemas, validate, Schemas, ViolationKind};
-use oa_nasr::{apt, arb, awy, cls, fix, nav, pfr, procedure, NasrError, Parsed, RowError};
+use oa_nasr::{apt, arb, atc, awy, cls, fix, nav, pfr, procedure, NasrError, Parsed, RowError};
 use oa_sha256::{sha256, to_hex};
 use oa_zip::{read_archive_file, Archive, ZipError};
 use std::fmt;
@@ -341,6 +341,13 @@ fn load_nasr(name: &str, bytes: &[u8], diag: &mut Diagnostics) -> Result<NasrDat
         schemas.files.extend(part.files);
         schemas.warnings.extend(part.warnings);
     }
+    // The approach controls are a terminal facility's alone; an archive may lack them.
+    let has_atc = extract(name, &zip, "ATC_BASE.csv").is_ok();
+    if let Ok(sb) = extract(name, &zip, "ATC_CSV_DATA_STRUCTURE.csv") {
+        let part = parse_schemas("ATC_CSV_DATA_STRUCTURE.csv", &sb[..])?;
+        schemas.files.extend(part.files);
+        schemas.warnings.extend(part.warnings);
+    }
     diag.schema_warnings = schemas.warnings.clone();
     let rd = NasrReader {
         name,
@@ -392,6 +399,10 @@ fn load_nasr(name: &str, bytes: &[u8], diag: &mut Diagnostics) -> Result<NasrDat
     );
     let b = rd.bytes("CLS_ARSP.csv", diag)?;
     out.class_airspace = take(cls::parse_class_airspace("CLS_ARSP.csv", &b[..])?, diag);
+    if has_atc {
+        let b = rd.bytes("ATC_BASE.csv", diag)?;
+        out.atc = take(atc::parse_sites("ATC_BASE.csv", &b[..])?, diag);
+    }
     Ok(out)
 }
 

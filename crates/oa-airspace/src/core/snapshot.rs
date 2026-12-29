@@ -18,6 +18,10 @@
 //!
 //! Version 5 is written for new builds and carries preferred-route rows plus availability.
 //! Versions 3 and 4 remain readable with preferred-route data explicitly unavailable.
+//! Version 6 is version 5 with a terminal facility's section after PFRG (OA-ASP-084): tag TERM,
+//! the facility, the parents, the units as (center, unit) and the airport points, each list after
+//! its u32 count and each text after its u32 length. A model without the section is written as
+//! version 5, byte for byte as before.
 //!
 //! The snapshot's identity is the SHA-256 of the whole file. Because every table is written in
 //! its sorted key order and nothing is derived from hash-map order, the same inputs always give
@@ -28,12 +32,15 @@
 //! makes it panic. Trailing bytes are an error.
 
 use super::model::*;
+use super::terminal::{Terminal, Unit, MAX_PARENTS, MAX_UNITS, MAX_UNIT_BYTES};
 use std::fmt;
 
 /// File magic.
 pub const MAGIC: &[u8; 11] = b"OATCA-ADAPT";
-/// Format version written and accepted.
+/// Format version written and accepted for a center's model.
 pub const FORMAT_VERSION: u32 = 5;
+/// Format version of a terminal facility's model: [`FORMAT_VERSION`] with its section.
+pub const FORMAT_VERSION_TERMINAL: u32 = 6;
 /// Older format version with a cycle-mismatch note but no PFR tables.
 pub const FORMAT_VERSION_NOTE: u32 = 4;
 /// Oldest accepted format version.
@@ -59,6 +66,7 @@ const TAG_UNRS: &[u8; 4] = b"UNRS";
 const TAG_DISA: &[u8; 4] = b"DISA";
 const TAG_PFRS: &[u8; 4] = b"PFRS";
 const TAG_PFRG: &[u8; 4] = b"PFRG";
+const TAG_TERM: &[u8; 4] = b"TERM";
 
 /// Why a snapshot could not be written or read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,7 +110,7 @@ impl fmt::Display for SnapshotError {
             SnapshotError::BadMagic => write!(f, "snapshot: not an OATCA-ADAPT file"),
             SnapshotError::BadVersion(v) => write!(
                 f,
-                "snapshot: format version {v} is not supported (this reader reads versions {FORMAT_VERSION_LEGACY}, {FORMAT_VERSION_NOTE}, and {FORMAT_VERSION}); rebuild the snapshot with oa-adapt build"
+                "snapshot: format version {v} is not supported (this reader reads versions {FORMAT_VERSION_LEGACY}, {FORMAT_VERSION_NOTE}, {FORMAT_VERSION} and {FORMAT_VERSION_TERMINAL}); rebuild the snapshot with oa-adapt build"
             ),
             SnapshotError::Truncated(w) => write!(f, "snapshot: truncated in {w}"),
             SnapshotError::BadTag { expected } => write!(f, "snapshot: expected table {expected}"),
@@ -127,6 +135,31 @@ impl std::error::Error for SnapshotError {}
 
 // ---------------------------------------------------------------------------------------------
 // Writing
+
+/// The section of a terminal facility, after the tables. Its counts are within the model's limits.
+fn put_terminal(out: &mut Vec<u8>, terminal: &Terminal) -> Result<(), SnapshotError> {
+    let text = |out: &mut Vec<u8>, text: &str| -> Result<(), SnapshotError> {
+        put_u32(out, count("terminal", text.len())?);
+        out.extend_from_slice(text.as_bytes());
+        Ok(())
+    };
+    out.extend_from_slice(TAG_TERM);
+    text(out, &terminal.facility)?;
+    put_u32(out, count("terminal", terminal.parents.len())?);
+    for parent in &terminal.parents {
+        text(out, parent)?;
+    }
+    put_u32(out, count("terminal", terminal.units.len())?);
+    for unit in &terminal.units {
+        text(out, &unit.center)?;
+        text(out, &unit.unit)?;
+    }
+    put_u32(out, count("terminal", terminal.airports.len())?);
+    for airport in &terminal.airports {
+        put_u32(out, airport.get());
+    }
+    Ok(())
+}
 
 fn count(table: &'static str, n: usize) -> Result<u32, SnapshotError> {
     u32::try_from(n).map_err(|_| SnapshotError::TooLarge(table))
@@ -214,7 +247,11 @@ pub fn encode(m: &Model) -> Result<Vec<u8>, SnapshotError> {
     {
         return Err(SnapshotError::BadNote);
     }
-    put_u32(&mut out, FORMAT_VERSION);
+    let version = match m.terminal {
+        Some(_) => FORMAT_VERSION_TERMINAL,
+        None => FORMAT_VERSION,
+    };
+    put_u32(&mut out, version);
     put_u32(&mut out, m.meta.nasr_effective);
     put_u32(&mut out, m.meta.cifp_cycle);
     put_u32(&mut out, m.meta.buffer_m);
@@ -404,6 +441,9 @@ pub fn encode(m: &Model) -> Result<Vec<u8>, SnapshotError> {
     put_strs(&mut out, &seg.icao_region_code);
     put_strs(&mut out, &seg.nav_type);
     put_strs(&mut out, &seg.next_segment);
+    if let Some(terminal) = &m.terminal {
+        put_terminal(&mut out, terminal)?;
+    }
     check_len(out.len())?;
     Ok(out)
 }
@@ -593,6 +633,7 @@ pub fn decode(bytes: &[u8]) -> Result<Model, SnapshotError> {
     }
     let version = r.u32("version")?;
     if version != FORMAT_VERSION
+        && version != FORMAT_VERSION_TERMINAL
         && version != FORMAT_VERSION_NOTE
         && version != FORMAT_VERSION_LEGACY
     {
@@ -846,6 +887,12 @@ pub fn decode(bytes: &[u8]) -> Result<Model, SnapshotError> {
         )
     };
 
+    let terminal = if version == FORMAT_VERSION_TERMINAL {
+        Some(take_terminal(&mut r)?)
+    } else {
+        None
+    };
+
     if r.remaining() != 0 {
         return Err(SnapshotError::TrailingBytes {
             extra: r.remaining(),
@@ -870,9 +917,58 @@ pub fn decode(bytes: &[u8]) -> Result<Model, SnapshotError> {
         unresolved,
         disagreements,
         cycle_override,
+        terminal,
     };
     validate_model(&m).map_err(SnapshotError::Model)?;
     Ok(m)
+}
+
+/// A text of the terminal section, at most [`MAX_UNIT_BYTES`] long.
+fn take_code(r: &mut Reader<'_>) -> Result<String, SnapshotError> {
+    let len = r.u32("TERM")? as usize;
+    if len > MAX_UNIT_BYTES {
+        return Err(SnapshotError::Truncated("TERM"));
+    }
+    String::from_utf8(r.bytes(len, "TERM")?).map_err(|_| SnapshotError::BadText)
+}
+
+/// A count of the terminal section, refused over `most` before anything is allocated for it.
+fn take_count(r: &mut Reader<'_>, most: usize) -> Result<usize, SnapshotError> {
+    let rows = r.u32("TERM")? as usize;
+    if rows > most {
+        return Err(SnapshotError::CountExceedsFile {
+            table: "TERM",
+            rows: rows as u64,
+        });
+    }
+    Ok(rows)
+}
+
+fn take_terminal(r: &mut Reader<'_>) -> Result<Terminal, SnapshotError> {
+    if r.take(TAG_TERM.len(), "TERM")? != TAG_TERM {
+        return Err(SnapshotError::BadTag { expected: "TERM" });
+    }
+    let facility = take_code(r)?;
+    let parents = (0..take_count(r, MAX_PARENTS)?)
+        .map(|_| take_code(r))
+        .collect::<Result<_, _>>()?;
+    let units = (0..take_count(r, MAX_UNITS)?)
+        .map(|_| {
+            Ok(Unit {
+                center: take_code(r)?,
+                unit: take_code(r)?,
+            })
+        })
+        .collect::<Result<_, SnapshotError>>()?;
+    let most = r.remaining() / 4;
+    let n = take_count(r, most)?;
+    let airports = r.points(n, "TERM")?;
+    Ok(Terminal {
+        facility,
+        parents,
+        units,
+        airports,
+    })
 }
 
 #[cfg(test)]

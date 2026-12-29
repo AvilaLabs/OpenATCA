@@ -38,5 +38,7 @@ compile_error!(
 pub mod core;
 pub mod shell;
 
-pub use crate::core::{airac, build_info, diff, geom, model, report, route, snapshot, source};
-pub use crate::shell::{build, load, sources};
+pub use crate::core::{
+    airac, build_info, diff, geom, model, report, route, snapshot, source, terminal,
+};
+pub use crate::shell::{build, load, sources, terminal_build};

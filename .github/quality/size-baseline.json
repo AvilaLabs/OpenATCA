@@ -2,8 +2,8 @@
   "schema": "openatca-size-baseline-v1",
   "limit_lines": 2000,
   "files": {
-    "crates/oa-airspace/src/shell/build.rs": 3237,
-    "crates/oa-airspace/src/shell/route_parse.rs": 2275,
+    "crates/oa-airspace/src/shell/build.rs": 3199,
+    "crates/oa-airspace/src/shell/route_parse.rs": 2269,
     "crates/oa-airspace/tests/airspace.rs": 2153,
     "crates/oa-audit-log/src/shell/mod.rs": 2592,
     "crates/oa-ca/tests/ca.rs": 4943,
@@ -60,7 +60,7 @@
     "tools/oa-regional-measure/src/whole_nas.rs": 3192,
     "tools/oa-regional-session/src/adsb_check.rs": 2318,
     "tools/oa-regional-session/src/alert_control.rs": 2856,
-    "tools/oa-regional-session/src/cli.rs": 5131,
+    "tools/oa-regional-session/src/cli.rs": 5125,
     "tools/oa-regional-session/src/commands.rs": 2483,
     "tools/oa-regional-session/src/entry_live_tests.rs": 4127,
     "tools/oa-regional-session/src/flight.rs": 3097,
@@ -78,7 +78,7 @@
     "tools/oa-regional-session/src/runtime.rs": 12826,
     "tools/oa-regional-session/src/runtime/transaction_tests/alert_control_tests.rs": 3511,
     "tools/oa-regional-session/src/separation_mode.rs": 3050,
-    "tools/oa-regional-session/src/surveillance.rs": 24083,
+    "tools/oa-regional-session/src/surveillance.rs": 24077,
     "tools/oa-regional-session/src/surveillance/tests/radar_fusion_tests.rs": 3317,
     "tools/oa-regional-session/src/wake_session_tests.rs": 3753,
     "tools/oa-regional-session/tests/runtime.rs": 2250,
@@ -86,5 +86,5 @@
     "tools/oa-trace/tests/classcheck.rs": 4918,
     "validation/oa-cov-check/tests/calibration.rs": 2091
   },
-  "rust_lines": 1078341
+  "rust_lines": 1078973
 }

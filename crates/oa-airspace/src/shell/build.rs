@@ -57,6 +57,9 @@ pub const MAX_ARTCC_LEN: usize = 8;
 pub struct BuildParams {
     /// ARTCC identifier, e.g. `ZAU`.
     pub artcc: String,
+    /// Further centers whose areas are selected with `artcc`'s: a terminal facility's other
+    /// parents (OA-ASP-084). Empty for a center's model.
+    pub more_artccs: Vec<String>,
     /// Buffer around the HIGH and LOW boundaries, metres (default 50 NM = 92,600).
     pub buffer_m: u32,
     /// Build although the NASR effective date and the CIFP header are in different AIRAC cycles;
@@ -69,6 +72,8 @@ pub struct BuildParams {
 pub enum BuildError {
     /// A parameter is out of range.
     BadParams(String),
+    /// A terminal facility's section cannot be what was asked (OA-ASP-084).
+    Terminal(String),
     /// The ARTCC is not in `ARB_BASE` or has no boundary.
     UnknownArtcc(String),
     /// An effective date is malformed, or the NASR records carry none.
@@ -105,6 +110,7 @@ impl fmt::Display for BuildError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             BuildError::BadParams(m) => write!(f, "bad parameters: {m}"),
+            BuildError::Terminal(m) => write!(f, "terminal facility: {m}"),
             BuildError::UnknownArtcc(a) => {
                 write!(f, "ARTCC {a:?} has no boundary in this NASR cycle")
             }
@@ -136,7 +142,7 @@ impl fmt::Display for BuildError {
 
 impl std::error::Error for BuildError {}
 
-fn geo(context: &'static str) -> impl Fn(GeoError) -> BuildError {
+pub(crate) fn geo(context: &'static str) -> impl Fn(GeoError) -> BuildError {
     move |error| BuildError::Geo { context, error }
 }
 
@@ -268,7 +274,7 @@ fn pos_distance(ell: &Ellipsoid, a: (f64, f64), b: (f64, f64)) -> f64 {
     }
 }
 
-fn nasr_pos(p: &nasr::Position) -> (f64, f64) {
+pub(crate) fn nasr_pos(p: &nasr::Position) -> (f64, f64) {
     (p.lat, p.lon)
 }
 
@@ -1896,7 +1902,7 @@ fn note_round_trip(r: &mut Rounding, what: &str, measured: Result<f64, GeoError>
 }
 
 /// Stores a coordinate pair (degrees) as model units, tracking the conversion error.
-fn store_pos(
+pub(crate) fn store_pos(
     ell: &Ellipsoid,
     r: &mut Rounding,
     what: &str,
@@ -1979,58 +1985,14 @@ pub fn build_model_scoped(
         });
     };
 
-    // The area: the ARTCC's HIGH and LOW boundaries, in model units.
-    let own: Vec<&nasr::arb::Boundary> = src
-        .nasr
-        .boundaries
-        .iter()
-        .filter(|b| {
-            b.location_id == params.artcc
-                && b.boundary_type == "ARTCC"
-                && (b.altitude == "HIGH" || b.altitude == "LOW")
-        })
-        .collect();
-    if own.is_empty()
-        || !src
-            .nasr
-            .arb_base
-            .iter()
-            .any(|a| a.location_id == params.artcc)
-    {
-        return Err(BuildError::UnknownArtcc(params.artcc.clone()));
-    }
-    info.artcc_name = src
-        .nasr
-        .arb_base
-        .iter()
-        .find(|a| a.location_id == params.artcc)
-        .and_then(|a| a.location_name.clone())
-        .unwrap_or_default();
+    // The area: each center's HIGH and LOW boundaries, in model units.
     let mut rings: Vec<Vec<LatLon>> = Vec::new();
-    for b in &own {
-        let mut ring = Vec::with_capacity(b.points.len());
-        for p in &b.points {
-            let (la, lo) = store_pos(
-                &ell,
-                &mut Rounding::default(),
-                "boundary",
-                nasr_pos(&p.position),
-            )?;
-            ring.push(latlon_e7(la, lo).map_err(geo("reading a boundary vertex"))?);
-        }
-        let label: &'static str = if b.altitude == "HIGH" { "HIGH" } else { "LOW" };
-        info.area_rings.push(format!(
-            "{} {} ({} vertices, source NASR ARB_SEG)",
-            params.artcc,
-            label,
-            ring.len()
-        ));
-        // Validate each ring on its own so the error names it.
-        build_area(vec![ring.clone()], 0.0).map_err(|error| BuildError::BadBoundary {
-            stratum: label,
-            error,
-        })?;
-        rings.push(ring);
+    let centers: Vec<&String> = [&params.artcc]
+        .into_iter()
+        .chain(&params.more_artccs)
+        .collect();
+    for center in &centers {
+        crate::terminal_build::area_rings(src, center, &ell, &mut info, &mut rings)?;
     }
     let area: Area =
         build_area(rings, f64::from(params.buffer_m)).map_err(|error| BuildError::BadBoundary {
@@ -2428,7 +2390,7 @@ pub fn build_model_scoped(
             ));
             continue;
         };
-        let is_own = b.location_id == params.artcc
+        let is_own = centers.contains(&&b.location_id)
             && (stratum == stratum::ARTCC_HIGH || stratum == stratum::ARTCC_LOW);
         let mut verts = Vec::with_capacity(b.points.len());
         let mut ring = Vec::with_capacity(b.points.len());

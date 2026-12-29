@@ -648,3 +648,43 @@ fn the_fixture_snapshot_bytes_are_the_pinned_bytes_and_the_library_bytes() {
     assert_eq!(written, library);
     assert_eq!(to_hex(&sha256(&written)), FIXTURE_SNAPSHOT_SHA256);
 }
+
+// REQ: OA-ASP-084
+#[test]
+fn a_terminal_build_takes_its_facility_parents_and_units_from_the_arguments() {
+    let base = ["--nasr", "n", "--cifp", "c", "--artcc", "ZAU", "--out", "o"];
+    let with = |more: &[&str]| {
+        let mut all = base.to_vec();
+        all.extend_from_slice(more);
+        parse_build_args(&args(&all))
+    };
+    assert!(with(&[]).expect("parses").terminal.is_none());
+    let built = with(&[
+        "--terminal",
+        "T90",
+        "--unit",
+        "ZAU:TTT",
+        "--parent",
+        "ZID",
+        "--unit",
+        "ZID:UUU",
+    ]);
+    let built = built.expect("parses");
+    assert_eq!(built.more_artccs, ["ZID"]);
+    let terminal = built.terminal.expect("terminal");
+    assert_eq!(terminal.facility, "T90");
+    let units: Vec<_> = terminal
+        .units
+        .iter()
+        .map(|u| (u.center.as_str(), u.unit.as_str()))
+        .collect();
+    assert_eq!(units, [("ZAU", "TTT"), ("ZID", "UUU")]);
+    for bad in [
+        &["--unit", "ZAU:TTT"][..],
+        &["--parent", "ZID"],
+        &["--terminal", "T90", "--unit", "TTT"],
+        &["--terminal", "T90", "--terminal", "T91"],
+    ] {
+        assert!(matches!(with(bad), Err(CliError::Usage(_))), "{bad:?}");
+    }
+}

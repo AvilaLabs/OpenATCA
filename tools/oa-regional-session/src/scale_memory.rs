@@ -474,6 +474,7 @@ pub fn model_tables(model: &Model) -> Vec<(&'static str, Bytes)> {
         unresolved,
         disagreements,
         cycle_override,
+        terminal,
     } = model;
     let mut small = Bytes::default();
     let m::Meta {
@@ -495,6 +496,19 @@ pub fn model_tables(model: &Model) -> Vec<(&'static str, Bytes)> {
     let _ = preferred_route_state;
     if let Some(text) = cycle_override {
         small.string(text);
+    }
+    if let Some(terminal) = terminal {
+        small.string(&terminal.facility);
+        for parent in &terminal.parents {
+            small.string(parent);
+        }
+        for unit in &terminal.units {
+            small.string(&unit.center);
+            small.string(&unit.unit);
+        }
+        small.vec(&terminal.parents);
+        small.vec(&terminal.units);
+        small.vec(&terminal.airports);
     }
     out.push(("meta and cycle text", small));
     let m::StrTable { text, offsets } = strings;

@@ -10,6 +10,7 @@ use crate::source::{ArchiveInfo, Diagnostics};
 use oa_arinc424::Cifp;
 use oa_nasr::apt::{Airport, RunwayEnd};
 use oa_nasr::arb::{ArbBase, Boundary};
+use oa_nasr::atc::AtcSite;
 use oa_nasr::awy::Airway;
 use oa_nasr::cls::ClassAirspace;
 use oa_nasr::fix::Fix;
@@ -33,6 +34,8 @@ pub struct NasrData {
     pub dps: Vec<Procedure>,
     pub preferred_routes: Vec<PreferredRoute>,
     pub class_airspace: Vec<ClassAirspace>,
+    /// `ATC_BASE`, for a terminal facility; empty when the archive has none.
+    pub atc: Vec<AtcSite>,
 }
 
 /// Both archives, parsed. Cold container (A7.2).

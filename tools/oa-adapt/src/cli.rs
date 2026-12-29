@@ -4,6 +4,7 @@
 //! ```text
 //! oa-adapt build --nasr <zip> --cifp <zip> --artcc ZAU [--buffer-nm 50]
 //!                [--expect-sha256 <file>=<hex>]... --out <snapshot>
+//!                [--terminal <facility> --unit <center>:<unit>... [--parent <ARTCC>]...]
 //! oa-adapt diff <a> <b>
 //! oa-adapt package --snapshot <snapshot> --out-root <new-directory> --release <id>
 //!                   --facility <ARTCC> --change-ref <approved-record>
@@ -30,6 +31,8 @@ use oa_airspace::diff::{diff_models, render_diff};
 use oa_airspace::load::{parse_expectation, Expectation, LoadError};
 use oa_airspace::report::{render_report, ReportInput};
 use oa_airspace::snapshot::{decode, encode, MAX_SNAPSHOT_BYTES};
+use oa_airspace::terminal::Unit;
+use oa_airspace::terminal_build::{build_terminal, TerminalSpec};
 use oa_sha256::{sha256, to_hex};
 use std::fmt;
 use std::io::{Read, Write};
@@ -127,6 +130,8 @@ pub struct BuildArgs {
     pub nasr: PathBuf,
     pub cifp: PathBuf,
     pub artcc: String,
+    /// `--parent`, repeated: the further parent centers of a terminal facility.
+    pub more_artccs: Vec<String>,
     pub buffer_m: u32,
     pub expect: Vec<Expectation>,
     pub out: PathBuf,
@@ -135,6 +140,9 @@ pub struct BuildArgs {
     /// `--route-reference`: every NASR fix, navaid, airport and airway of the country
     /// (OA-FLT-073), procedures and volumes still those of the area.
     pub route_reference: bool,
+    /// `--terminal`: the model is of this terminal facility, its first parent `artcc`
+    /// (OA-ASP-084).
+    pub terminal: Option<TerminalSpec>,
 }
 
 /// A `--buffer-nm` value to whole metres; rejects non-finite, negative and over-limit values.
@@ -189,6 +197,9 @@ pub fn parse_build_args(args: &[String]) -> Result<BuildArgs, CliError> {
     let mut out = None;
     let mut allow_cycle_mismatch = false;
     let mut route_reference = false;
+    let mut facility = None;
+    let mut more_artccs = Vec::new();
+    let mut units = Vec::new();
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         // A value is the next argument; a missing, empty or flag-looking one is an error (a
@@ -222,10 +233,24 @@ pub fn parse_build_args(args: &[String]) -> Result<BuildArgs, CliError> {
             }
             "--allow-cycle-mismatch" => allow_cycle_mismatch = true,
             "--route-reference" => route_reference = true,
+            "--terminal" => {
+                set_once(&mut facility, "--terminal", value("--terminal")?)?;
+            }
+            "--parent" => more_artccs.push(parse_artcc(&value("--parent")?)?),
+            "--unit" => units.push(parse_unit(&value("--unit")?)?),
             "--out" => set_once(&mut out, "--out", PathBuf::from(value("--out")?))?,
             other => return Err(CliError::Usage(format!("unknown argument {other:?}"))),
         }
     }
+    let terminal = match facility {
+        Some(facility) => Some(TerminalSpec { facility, units }),
+        None if more_artccs.is_empty() && units.is_empty() => None,
+        None => {
+            return Err(CliError::Usage(
+                "--parent and --unit need --terminal".to_string(),
+            ))
+        }
+    };
     Ok(BuildArgs {
         nasr: need(nasr, "--nasr")?,
         cifp: need(cifp, "--cifp")?,
@@ -235,7 +260,22 @@ pub fn parse_build_args(args: &[String]) -> Result<BuildArgs, CliError> {
         out: need(out, "--out")?,
         allow_cycle_mismatch,
         route_reference,
+        terminal,
+        more_artccs,
     })
+}
+
+/// `<center>:<unit>`, a unit of a terminal facility as a center calls it.
+fn parse_unit(text: &str) -> Result<Unit, CliError> {
+    match text.split_once(':') {
+        Some((center, unit)) if !center.is_empty() && !unit.is_empty() => Ok(Unit {
+            center: center.to_string(),
+            unit: unit.to_string(),
+        }),
+        _ => Err(CliError::Usage(format!(
+            "--unit {text:?} is not <center>:<unit>"
+        ))),
+    }
 }
 
 /// `<snapshot>.report.txt`.
@@ -302,6 +342,7 @@ pub fn run_build(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
     let src = load_files(&a.nasr, &a.cifp, &a.expect).map_err(|e| failed("load", e))?;
     let params = BuildParams {
         artcc: a.artcc.clone(),
+        more_artccs: a.more_artccs.clone(),
         buffer_m: a.buffer_m,
         allow_cycle_mismatch: a.allow_cycle_mismatch,
     };
@@ -310,8 +351,11 @@ pub fn run_build(args: &[String], out: &mut dyn Write) -> Result<(), CliError> {
     } else {
         oa_airspace::shell::build::Scope::Area
     };
-    let built = oa_airspace::shell::build::build_model_scoped(&src, &params, scope)
-        .map_err(|e| failed("build", e))?;
+    let built = match &a.terminal {
+        Some(spec) => build_terminal(&src, &params, scope, spec),
+        None => oa_airspace::shell::build::build_model_scoped(&src, &params, scope),
+    }
+    .map_err(|e| failed("build", e))?;
     let bytes = encode(&built.model).map_err(|e| failed("snapshot encode", e))?;
     let digest = sha256(&bytes);
     let report = render_report(&ReportInput {

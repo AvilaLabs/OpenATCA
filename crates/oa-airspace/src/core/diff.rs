@@ -548,6 +548,7 @@ fn header_changes(a: &Model, b: &Model) -> Vec<FieldChange> {
         b.cycle_override.clone().unwrap_or_default(),
     );
     push("ARTCC", a.meta.artcc.clone(), b.meta.artcc.clone());
+    push("terminal facility", terminal_text(a), terminal_text(b));
     push(
         "buffer (m)",
         a.meta.buffer_m.to_string(),
@@ -697,4 +698,28 @@ pub fn render_diff(d: &Diff, a: &str, b: &str) -> String {
         }
     }
     o
+}
+
+/// A terminal facility's section as one text, its airports by name; empty for a center's model.
+fn terminal_text(m: &Model) -> String {
+    let Some(terminal) = &m.terminal else {
+        return String::new();
+    };
+    let units = terminal
+        .units
+        .iter()
+        .map(|u| format!("{}:{}", u.center, u.unit));
+    let airports = terminal.airports.iter().map(|ix| {
+        let ident = m.points.ident.get(ix.row());
+        ident
+            .map_or("", |ix| str_or_empty(&m.strings, *ix))
+            .to_string()
+    });
+    let words: Vec<String> = [terminal.facility.clone()]
+        .into_iter()
+        .chain(terminal.parents.iter().cloned())
+        .chain(units)
+        .chain(airports)
+        .collect();
+    words.join(" ")
 }

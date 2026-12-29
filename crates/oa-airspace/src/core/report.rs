@@ -270,6 +270,22 @@ fn schema_section(out: &mut String, diag: &Diagnostics) {
     out.push('\n');
 }
 
+/// The section of a terminal facility in words.
+fn terminal_line(terminal: &crate::core::terminal::Terminal) -> String {
+    let units: Vec<String> = terminal
+        .units
+        .iter()
+        .map(|u| format!("{}:{}", u.center, u.unit))
+        .collect();
+    format!(
+        "Terminal facility {}: parent centers {}; units {}; {} airports served",
+        terminal.facility,
+        terminal.parents.join(" "),
+        units.join(" "),
+        terminal.airports.len()
+    )
+}
+
 /// Renders the report. Pure: the same input gives the same text.
 pub fn render_report(r: &ReportInput<'_>) -> String {
     let m = r.model;
@@ -278,6 +294,9 @@ pub fn render_report(r: &ReportInput<'_>) -> String {
     let _ = writeln!(o, "OpenATCA adaptation build report");
     let _ = writeln!(o, "================================\n");
     let _ = writeln!(o, "ARTCC {} {}", m.meta.artcc, info.artcc_name);
+    if let Some(terminal) = &m.terminal {
+        let _ = writeln!(o, "{}", terminal_line(terminal));
+    }
     let _ = writeln!(
         o,
         "NASR effective date {} (latest EFF_DATE in the files used); CIFP cycle {}",

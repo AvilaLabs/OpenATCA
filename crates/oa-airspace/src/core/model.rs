@@ -698,7 +698,7 @@ pub fn at<T: Copy>(col: &[T], raw: u32) -> Option<T> {
 }
 
 /// Input identity and selection parameters; cold (A7.2: cold struct, size guard waived).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Meta {
     /// NASR effective date as `YYYYMMDD`.
     pub nasr_effective: u32,
@@ -988,6 +988,8 @@ pub struct Model {
     /// Set when the model was built from a NASR and a CIFP file of different AIRAC cycles with
     /// the mismatch allowed explicitly; says which cycles (OA-ASP-072). `None` otherwise.
     pub cycle_override: Option<String>,
+    /// The terminal facility the model is of; `None` for a center's (OA-ASP-084).
+    pub terminal: Option<crate::core::terminal::Terminal>,
 }
 
 /// Longest `cycle_override` text, bytes.
@@ -1037,6 +1039,7 @@ pub fn empty_model(meta: Meta) -> Model {
         unresolved: Unresolved::default(),
         disagreements: Disagreements::default(),
         cycle_override: None,
+        terminal: None,
     }
 }
 
@@ -1827,6 +1830,10 @@ pub fn validate_model(m: &Model) -> Result<(), ModelError> {
     point_ok("disagreements", "point", &d.point, n, false)?;
     for (lat, lon) in d.nasr_lat.iter().zip(&d.nasr_lon) {
         pos_ok("disagreements", *lat, *lon, false)?;
+    }
+    if let Some(terminal) = &m.terminal {
+        crate::core::terminal::check(terminal, &m.meta.artcc, &m.points)
+            .map_err(|what| bad("terminal", what))?;
     }
     Ok(())
 }

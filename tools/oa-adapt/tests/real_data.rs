@@ -65,6 +65,7 @@ fn build(
         &src,
         &BuildParams {
             artcc: "ZAU".into(),
+            more_artccs: Vec::new(),
             buffer_m: 92_600,
             allow_cycle_mismatch: false,
         },
@@ -204,6 +205,7 @@ fn zau_builds_from_the_2026_10_29_cycle() {
                 &src,
                 &BuildParams {
                     artcc: "ZAU".into(),
+                    more_artccs: Vec::new(),
                     buffer_m: 92_600,
                     allow_cycle_mismatch: false,
                 },

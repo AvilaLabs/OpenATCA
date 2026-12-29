@@ -118,6 +118,7 @@ pub fn sources_from(nasr: &[(String, Vec<u8>)], cifp: &[u8]) -> Sources {
 pub fn params(artcc: &str, buffer_m: u32) -> BuildParams {
     BuildParams {
         artcc: artcc.to_string(),
+        more_artccs: Vec::new(),
         buffer_m,
         allow_cycle_mismatch: false,
     }

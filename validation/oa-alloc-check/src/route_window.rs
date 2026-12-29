@@ -95,33 +95,14 @@ fn bit(bits: &mut model::BitSet, value: bool) {
 }
 
 fn fixture_model() -> Result<Model, &'static str> {
-    let mut model = Model {
-        meta: Meta {
-            nasr_effective: 20261101,
-            cifp_cycle: 2611,
-            artcc: "TEST".into(),
-            buffer_m: 0,
-            nasr_sha256: [0; 32],
-            cifp_sha256: [0; 32],
-        },
-        strings: model::StrTable::default(),
-        points: model::Points::default(),
-        vertices: Vec::new(),
-        boundaries: model::Boundaries::default(),
-        segments: model::Segments::default(),
-        airways: model::Airways::default(),
-        airway_legs: model::AirwayLegs::default(),
-        procs: model::Procs::default(),
-        routes: model::Routes::default(),
-        legs: model::Legs::default(),
-        preferred_route_state: model::preferred_route_state::UNAVAILABLE,
-        preferred_routes: model::PreferredRoutes::default(),
-        preferred_route_segments: model::PreferredRouteSegments::default(),
-        mora: model::Mora::default(),
-        unresolved: model::Unresolved::default(),
-        disagreements: model::Disagreements::default(),
-        cycle_override: None,
-    };
+    let mut model = model::empty_model(Meta {
+        nasr_effective: 20261101,
+        cifp_cycle: 2611,
+        artcc: "TEST".into(),
+        buffer_m: 0,
+        nasr_sha256: [0; 32],
+        cifp_sha256: [0; 32],
+    });
 
     // Point order follows the model's stable (ident, region, scope, class) key.
     add_point(&mut model, "A", model::point_kind::FIX, 100, 200)?;

@@ -294,8 +294,8 @@ fn damaged_headers_trailing_bytes_and_truncation_are_errors() {
     bad[0] ^= 1;
     assert_eq!(decode(&bad), Err(SnapshotError::BadMagic));
     let mut bad = good.clone();
-    bad[11] = 6;
-    assert_eq!(decode(&bad), Err(SnapshotError::BadVersion(6)));
+    bad[11] = 7;
+    assert_eq!(decode(&bad), Err(SnapshotError::BadVersion(7)));
     // The earlier formats (no special-use time code or level; no per-volume completeness) are
     // refused, not misread, and the message says what to do.
     bad[11] = 1;

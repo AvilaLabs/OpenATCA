@@ -11498,13 +11498,7 @@ mod tests {
             procs: model::Procs::default(),
             routes: model::Routes::default(),
             legs: model::Legs::default(),
-            preferred_route_state: model::preferred_route_state::UNAVAILABLE,
-            preferred_routes: model::PreferredRoutes::default(),
-            preferred_route_segments: model::PreferredRouteSegments::default(),
-            mora: model::Mora::default(),
-            unresolved: model::Unresolved::default(),
-            disagreements: model::Disagreements::default(),
-            cycle_override: None,
+            ..model::empty_model(Default::default())
         };
         for (name, lat, lon) in [
             ("FIXA", 410_000_000, -870_000_000),

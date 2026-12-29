@@ -1,0 +1,6 @@
+{
+  "id": "OA-ASP-084",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "Engineering safety candidate: a terminal facility's adaptation that lists a wrong parent, unit or airport would give its session the wrong flights, or none. The build and the reader refuse a section that does not agree with the model; a unit code cannot be checked and is the builder's."
+}

@@ -914,7 +914,7 @@ fn decode_verified(
         });
     }
     let model = decode(&snapshot_bytes).map_err(|e| VerifyError::SnapshotDecode(e.to_string()))?;
-    let snapshot_facility = model.meta.artcc.as_str();
+    let snapshot_facility = model.facility();
     if manifest.facility != snapshot_facility {
         return Err(VerifyError::FacilityMismatch {
             manifest: manifest.facility,
@@ -1226,10 +1226,10 @@ fn check_snapshot(snapshot_bytes: &[u8], facility: &str) -> Result<(), VerifyErr
     if encode(&decoded).map_err(|e| VerifyError::SnapshotDecode(e.to_string()))? != snapshot_bytes {
         return Err(VerifyError::NonCanonical);
     }
-    if facility != decoded.meta.artcc {
+    if facility != decoded.facility() {
         return Err(VerifyError::FacilityMismatch {
             manifest: facility.to_owned(),
-            snapshot: decoded.meta.artcc,
+            snapshot: decoded.facility().to_owned(),
         });
     }
     Ok(())

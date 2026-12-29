@@ -12,3 +12,4 @@ pub mod report;
 pub mod route;
 pub mod snapshot;
 pub mod source;
+pub mod terminal;

@@ -99,6 +99,7 @@
     "OA-ASP-081",
     "OA-ASP-082",
     "OA-ASP-083",
+    "OA-ASP-084",
     "OA-NASR-007",
     "OA-AUDIT-016"
   ],
@@ -117,6 +118,16 @@
     }
   ],
   "verification_refs": [
+    {
+      "requirement_id": "OA-ASP-084",
+      "file": "crates/oa-airspace/tests/terminal.rs",
+      "test_name": "a_terminal_build_takes_the_airports_that_name_it_and_leaves_a_centers_model_as_it_was"
+    },
+    {
+      "requirement_id": "OA-ASP-084",
+      "file": "crates/oa-airspace/tests/terminal.rs",
+      "test_name": "a_terminal_section_naming_an_unknown_airport_unit_or_center_is_refused"
+    },
     {
       "requirement_id": "OA-424-001",
       "file": "crates/oa-arinc424/tests/cifp_full.rs",

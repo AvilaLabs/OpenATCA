@@ -417,6 +417,16 @@ This check is a library. No product binary runs it yet, and it has been run only
 - **OA-ASP-083** Skipping edge pairs and vertices whose coordinate ranges cannot meet changes no finding, count or
   order: over seeded inputs of overlapping shapes and of tilings with a moved vertex, the report and list equal those
   of the check that tests every pair.
+- **OA-ASP-084** An adaptation may be of a terminal facility (row w5-03). Ours. `oa-adapt build --terminal <facility>`
+  selects the area of its parent centers (`--artcc`, then each `--parent`) and adds a section: the facility, the
+  parents, the codes each parent calls its units by (`--unit <center>:<unit>`, given by whoever builds it, for no source
+  we compile from holds them) and the airports it serves, those NASR `ATC_BASE` names it for as approach control, first
+  or second provider. The build is refused for a parent that is no center, a unit of no parent or ill formed, a facility
+  no airport names, and a served airport that is not an airport of the parents' area. A model with the section is written
+  as snapshot version 6; one without it as version 5, byte for byte as before, and a section read is checked as a built
+  one.
+  - **Limits.** Whether a unit code is the facility's cannot be checked. A session does not yet read the section: on such
+    a snapshot it is a session of the first parent center.
 
 ## Adaptation package integrity and activation
 
