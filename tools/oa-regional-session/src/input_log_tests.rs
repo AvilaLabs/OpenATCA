@@ -910,6 +910,8 @@ fn the_console_lends_its_runtime_only_to_the_logged_input_function() {
             // The altimeter folder's watcher is taken from the terrain warning service, which
             // changes no state of it: what the folder gave is applied as logged inputs.
             "for input in crate::msaw_bridge::altimeter::poll(&mut self.runtime, receipt_ns, log, wait) {",
+            // The notice folder's watcher, likewise, of the special use areas.
+            "for input in crate::notam_sua::poll(&mut self.runtime, receipt_ns, log, wait) {",
         ]
     );
     assert!(product.contains("regional_entry_preview(\n            &mut self.runtime,"));

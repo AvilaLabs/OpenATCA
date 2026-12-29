@@ -23,7 +23,7 @@ use crate::surveillance::tracks::{tracker_part_decode, tracker_part_encode};
 
 const MAGIC: [u8; 8] = *b"OASTATE1";
 /// Changed by hand with any change of the bytes a state is written in.
-pub(crate) const STATE_VERSION: u16 = 23;
+pub(crate) const STATE_VERSION: u16 = 24;
 /// The magic and the length of the whole, ahead of the rest.
 const FRONT: usize = 16;
 const DIGEST: usize = 32;
@@ -206,6 +206,7 @@ fn is_setup(input: &LogInput) -> bool {
         | LogInput::Power { .. }
         | LogInput::WeatherFile(_)
         | LogInput::Metar(_)
+        | LogInput::Notam(_)
         | LogInput::WeatherTrouble { .. }
         | LogInput::RecordEntry(_)
         | LogInput::NamLocal { .. }

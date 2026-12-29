@@ -74,7 +74,7 @@ pub(crate) use ca_rows::{surveillance_note_rvsm, surveillance_probe_marks, Probe
 mod strip_notices;
 use strip_notices::strip_notice_parts;
 pub(crate) use strip_notices::{
-    join_altimeter_notice, refused_input_notice_with_rows, set_flight_table_notice,
+    join_feed_notices, refused_input_notice_with_rows, set_flight_table_notice,
     set_refused_input_notice, surveillance_has_strip_notices, surveillance_msaw_mut,
     surveillance_strip_notices,
 };

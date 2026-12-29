@@ -59,6 +59,7 @@ fn shows_an_outcome(input: &LogInput) -> bool {
                 | LogInput::Power { .. }
                 | LogInput::WeatherFile(_)
                 | LogInput::Metar(_)
+                | LogInput::Notam(_)
                 | LogInput::WeatherTrouble { .. }
                 | LogInput::GoesOn
                 | LogInput::DisplayReport { .. }

@@ -1155,6 +1155,33 @@ pub fn decode_input_error(dec: &mut Dec<'_>) -> Result<InputError, CodecError> {
         .ok_or(CodecError::UnknownTag("input error", tag))
 }
 
+/// Writes a weather record and gives its kind; any other input writes nothing.
+pub(crate) fn encode_weather(input: &LogInput, enc: &mut Enc) -> u8 {
+    match input {
+        LogInput::WeatherSetup(setup) => {
+            enc.u8(match setup.mode {
+                oa_wx::Mode::EnRoute => 1,
+                oa_wx::Mode::Terminal => 2,
+            });
+            enc.u32(setup.stale_s);
+            enc.u32(setup.max_cells);
+            51
+        }
+        LogInput::WeatherFile(file) => {
+            enc.u64(file.size);
+            enc.raw(&file.sha256);
+            enc.u8(u8::from(file.stored));
+            52
+        }
+        LogInput::WeatherTrouble { trouble, on } => {
+            enc.u8(*trouble as u8);
+            enc.u8(u8::from(*on));
+            53
+        }
+        _ => 0,
+    }
+}
+
 /// The weather records (OA-WX-021): kind 51 the settings, kind 52 one file, kind 53 a trouble.
 pub(crate) fn decode_weather(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
     if kind == 51 {

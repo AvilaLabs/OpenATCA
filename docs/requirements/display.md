@@ -1487,6 +1487,49 @@ frame of their feed has been fed (as the ADS-B table is).
     apart from every data colour in every colour-vision type and from the alert and caution hues. An area wholly off
     the picture, or with a position the projection cannot place, is not drawn and is counted. The outline is no
     fill and carries no label.
+- **OA-DSP-204** An area file with a `NOTAM-DIR` line (an absolute folder) has the run take the FNS messages of that folder
+  while it goes: every new or changed `.xml` file of one AIXM message, watched, stored (`<log>.notam`), bounded and logged
+  as the altimeter folder is (OA-MSAW-094, OA-MSAW-095), so a replay, a restart and a standby need neither. Without the line
+  nothing is watched. A training session refuses them.
+  - **What is read.** The feed carries no airspace geometry and no structured area name. A message gives its number, its
+    time of issue, its start and end, a cancel or replace with the number it names, and its text. One wording of the text
+    names an area as active: `AIRSPACE [LGT OUT/NIGHT VISION GOGGLE TRAINING] <name> ACT <low>-<high>`, or with
+    `UP TO BUT NOT INCLUDING` in place of the hyphen. The name is the area's published name in the airspace data:
+    `R`, `P` or `W` and its number (`R2501E` for `R-2501E`, `R2204 HIGH`), or `<words> MOA`. In the 14 November 2026 day
+    it fitted 239 of 241 texts of that wording, each the name of an area of the October 2026 CIFP cycle.
+  - **Cancel and order.** A message marked cancelled ends the notice of its own number; a `C` or `R` that names a number
+    ends that one at its start. A cancel that names nothing ends nothing, and its notice runs to its end time. An ended
+    number about airspace is remembered for 90 days, so a cancel read before the notice it names still ends it, after a
+    restart that reads the folder again by name too. An older issue of a number never undoes a newer one.
+  - **Limits.** 16,384 numbers are held, the one that ended longest ago dropped for a new one; one file is at most
+    256 KiB. A permanent, estimated or unknown end holds until the notice is cancelled. No real message has been taken
+    from a folder by a session.
+  - **Source.** Ours.
+  - **Hazard.** HZ-DISPLAY-002.
+  - **Tests.** `tools/oa-regional-session/src/notam_sua_tests.rs` (`the_one_wording_names_an_area_and_nothing_else_does`,
+    `a_message_gives_its_number_times_and_name_or_none`, `the_area_file_names_the_folder`,
+    `a_restart_and_a_standby_have_the_notices_of_the_folder_without_it`,
+    `a_console_that_never_waits_uses_a_message_within_a_few_cutoffs`, `a_training_session_refuses_the_notices`).
+- **OA-DSP-205** A notice read for an area the run carries makes it active from its start to its end: the area's status,
+  outline and the conflict probe follow (OA-DSP-136). Its end, or its cancel, gives back what held before it, and changes
+  nothing if a controller has entered the area since its beginning. Each change is said on the console.
+  - **Source.** Ours.
+  - **Hazard.** HZ-DISPLAY-002.
+  - **Tests.** `tools/oa-regional-session/src/notam_sua_tests.rs`
+    (`a_notice_end_gives_back_what_held_unless_a_controller_has_entered_the_area`,
+    `a_cancel_and_an_older_version_hold_whatever_the_order_of_the_files`,
+    `the_records_and_the_state_come_back_as_they_went`,
+    `a_message_put_in_the_folder_is_shown_and_the_log_replays_without_the_folder`).
+- **OA-DSP-206** An airspace notice that is not read is never dropped: a temporary flight restriction, a schedule, a start
+  or end that cannot be read, or another wording is listed by its number as NOT DRAWN, on the console when it comes and on
+  the status strip (the first and how many more) until it ends. A notice whose limits reach above the area's ceiling or
+  below its floor, or cannot be compared with them (heights above ground against altitudes, a limit not held), makes the
+  area active and is listed as LIMITS NOT DRAWN. A notice naming an area this run does not carry is only counted, and the
+  count is said at the close. The strip also says a folder or file not read, a file refused (for an hour) and a full list.
+  - **Source.** Ours.
+  - **Hazard.** HZ-DISPLAY-002.
+  - **Tests.** `tools/oa-regional-session/src/notam_sua_tests.rs`
+    (`the_strip_lists_what_is_not_read_and_counts_the_areas_of_others`).
 - **OA-DSP-141** A data block shows the tag `PO` while a point-out is open between the position of the scope and
   another, on the scope of the sending position and of the receiving one and on no other. It is in the row of the state
   tags below the altitude (so a block with no state tag has a row of `PO`, and one with `CST` has `CST PO`), in the

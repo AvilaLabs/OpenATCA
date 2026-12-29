@@ -1,0 +1,6 @@
+{
+  "id": "OA-DSP-204",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-002",
+  "rationale": "A notice dropped or misread would leave restricted airspace drawn as inactive, or active when it is not."
+}

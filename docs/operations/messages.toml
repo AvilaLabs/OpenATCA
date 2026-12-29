@@ -9214,6 +9214,19 @@ held = false
 technician = false
 
 [[message]]
+id = "MSG-913"
+text = "SUA file line {n}: NOTAM-DIR is one folder, given from the root"
+condition = "the SUA file's NOTAM-DIR is given twice or is not an absolute path"
+next_action = "the text names the line: give one folder from the root"
+source = "tools/oa-regional-session/src/sua.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
 id = "MSG-540"
 text = "SUA file line {n}: SCHEDULE is HHMM-HHMM in UTC, two different times from 0000 to 2359"
 condition = "a SCHEDULE line in the SUA file is not two different UTC times"

@@ -5178,6 +5178,7 @@ fn close_steps(
     gate: &CloseGate,
 ) -> Result<(), String> {
     let logged = runner.finish_log_gated(gate);
+    crate::notam_sua::say_elsewhere(&runner.runtime);
     match identity {
         Some(identity) if logged.is_ok() => close_output(runner, identity, gate),
         _ => {
@@ -5221,9 +5222,8 @@ fn with_close_result(error: String, closed: Closed) -> String {
 }
 
 /// The close of a session that has no manifest to write: the archive writer is waited for, the
-/// journal is written. Each call is named to the gate first. What was left out (a file that did
-/// not answer, the items the archive writer did not write) is said on the terminal and is in the
-/// error, with a journal that could not be written.
+/// journal is written. Each call is named to the gate first. What was left out (a file or archive
+/// items) is said on the terminal and is in the error, with a journal that could not be written.
 fn close_records(runner: &mut SessionRunner, gate: &CloseGate) -> Result<(), String> {
     let unfinished = drain_archive(runner, gate)?;
     let written = gate.step("operator journal").and_then(|()| {

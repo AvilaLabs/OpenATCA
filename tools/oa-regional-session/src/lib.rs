@@ -199,6 +199,7 @@ pub mod step_io;
 #[cfg(test)]
 pub(crate) use oa_reference_display::strip_row;
 pub(crate) mod metar_watch;
+pub(crate) mod notam_sua;
 pub(crate) mod stopped_replay;
 pub mod sua;
 #[cfg(test)]

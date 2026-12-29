@@ -27,7 +27,8 @@ impl SessionRunner {
     }
 
     /// Gives the engine what the watched folders have at `receipt_ns`, through the log: the
-    /// weather directory (OA-WX-021) and the altimeter folder of the MSAW files (OA-MSAW-094).
+    /// weather directory (OA-WX-021), the altimeter folder of the MSAW files (OA-MSAW-094) and the
+    /// notice folder of the area file (OA-DSP-204).
     pub(super) fn feed_folders(&mut self, receipt_ns: i64) -> Result<(), String> {
         let weather = self.weather.as_mut();
         let found = weather.map(|watch| watch.before_cutoff(receipt_ns));
@@ -38,6 +39,10 @@ impl SessionRunner {
         let log = self.log_path.as_deref();
         let wait = self.folders_wait;
         for input in crate::msaw_bridge::altimeter::poll(&mut self.runtime, receipt_ns, log, wait) {
+            self.strict(&input)?;
+        }
+        let log = self.log_path.as_deref();
+        for input in crate::notam_sua::poll(&mut self.runtime, receipt_ns, log, wait) {
             self.strict(&input)?;
         }
         Ok(())

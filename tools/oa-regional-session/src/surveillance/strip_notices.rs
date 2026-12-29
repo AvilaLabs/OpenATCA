@@ -26,16 +26,20 @@ pub(crate) fn set_refused_input_notice(s: &mut Surveillance, text: Option<String
     s.notice_refused_inputs = text;
 }
 
-/// Adds to that line what is wrong with the altimeter reports (OA-MSAW-097).
-pub(crate) fn join_altimeter_notice(s: &mut Surveillance) {
+/// Adds to that line what is wrong with the altimeter reports (OA-MSAW-097) and with the NOTAM
+/// notices (OA-DSP-206).
+pub(crate) fn join_feed_notices(s: &mut Surveillance) {
     let altimeter = s
         .msaw
         .as_ref()
         .and_then(crate::msaw_bridge::altimeter::notice);
-    s.notice_refused_inputs = match (s.notice_refused_inputs.take(), altimeter) {
-        (Some(refused), Some(altimeter)) => Some(format!("{refused}, {altimeter}")),
-        (refused, altimeter) => refused.or(altimeter),
-    };
+    let notam = s.sua.as_ref().and_then(|sua| sua.notam.notice());
+    for notice in [altimeter, notam].into_iter().flatten() {
+        s.notice_refused_inputs = Some(match s.notice_refused_inputs.take() {
+            Some(before) => format!("{before}, {notice}"),
+            None => notice,
+        });
+    }
 }
 
 /// The terrain warning service, when the session has one.

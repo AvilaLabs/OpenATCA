@@ -182,6 +182,8 @@ pub enum LogInput {
     WeatherFile(crate::weather::WeatherFile),
     /// What the watched altimeter folder gave (OA-MSAW-095).
     Metar(crate::msaw_bridge::altimeter::MetarRecord),
+    /// A file of the area file's `NOTAM-DIR`, or a trouble with it (OA-DSP-204).
+    Notam(crate::notam_sua::NotamRecord),
     /// Something wrong with the weather input began (`on`) or ended.
     WeatherTrouble {
         trouble: oa_wx::Trouble,
@@ -640,27 +642,11 @@ fn encode_entry_flow(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> 
             enc.u32(*runtime_left_s);
             49
         }
-        LogInput::WeatherSetup(setup) => {
-            enc.u8(match setup.mode {
-                oa_wx::Mode::EnRoute => 1,
-                oa_wx::Mode::Terminal => 2,
-            });
-            enc.u32(setup.stale_s);
-            enc.u32(setup.max_cells);
-            51
-        }
-        LogInput::WeatherFile(file) => {
-            enc.u64(file.size);
-            enc.raw(&file.sha256);
-            enc.u8(u8::from(file.stored));
-            52
-        }
-        LogInput::WeatherTrouble { trouble, on } => {
-            enc.u8(*trouble as u8);
-            enc.u8(u8::from(*on));
-            53
+        LogInput::WeatherSetup(_) | LogInput::WeatherFile(_) | LogInput::WeatherTrouble { .. } => {
+            crate::input_log_codec_ext::encode_weather(input, enc)
         }
         LogInput::Metar(record) => crate::msaw_bridge::altimeter::encode(record, enc),
+        LogInput::Notam(record) => crate::notam_sua::encode(record, enc),
         LogInput::Training => crate::training::TRAINING_RECORD_KIND,
         LogInput::Node => NODE_RECORD_KIND,
         LogInput::GoesOn => crate::input_log_set::encode(enc),
@@ -861,6 +847,7 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
         },
         51..=53 => crate::input_log_codec_ext::decode_weather(dec, kind)?,
         crate::msaw_bridge::altimeter::RECORD_KIND => crate::msaw_bridge::altimeter::decode(dec)?,
+        crate::notam_sua::RECORD_KIND => crate::notam_sua::decode(dec)?,
         NODE_RECORD_KIND => LogInput::Node,
         45 => LogInput::DeferEntries,
         crate::training::TRAINING_RECORD_KIND => LogInput::Training,
@@ -1593,6 +1580,7 @@ pub fn apply_with(
         LogInput::Metar(record) => {
             done_evidence(crate::msaw_bridge::altimeter::apply(runtime, record))
         }
+        LogInput::Notam(record) => done_evidence(crate::notam_sua::apply(runtime, record)),
         LogInput::Track(command) => apply_track(runtime, command),
         LogInput::AcquisitionFile { sha256 } => done_evidence(
             crate::runtime::regional_check_acquisition_file(runtime, sha256)

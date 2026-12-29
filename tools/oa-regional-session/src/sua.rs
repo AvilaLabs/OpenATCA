@@ -35,8 +35,11 @@
 use crate::alert_control::{AlertControlAudit, AUDIT_NOT_RECORDED, AUDIT_QUEUED};
 use crate::entry_held::{Append, Landing, Pass, Record, Sink};
 use crate::holds::clean;
+use crate::notam_sua::widest;
 use crate::state_column::{option_decode, option_encode};
-use oa_airspace::core::model::{boundary_source, str_or_empty, stratum, time_code, Model};
+use oa_airspace::core::model::{
+    bit_get, boundary_source, str_or_empty, stratum, time_code, Model, ALT_NONE, ALT_UNKNOWN,
+};
 use oa_audit_core::{Action, Event};
 use oa_field_codec::{refuse_unless, CodecError, Dec, Enc};
 use std::collections::BTreeMap;
@@ -183,6 +186,8 @@ pub struct SuaSet {
     areas: Vec<SuaArea>,
     /// The file's `EXPIRE`, in minutes.
     expire_minutes: Option<u32>,
+    /// The NOTAM notices taken while the run goes, and the folder they come from.
+    pub(crate) notam: crate::notam_sua::Book,
 }
 
 /// An area file, checked.
@@ -200,6 +205,7 @@ enum Entry {
     Area(SuaId, Option<SuaStatus>),
     Schedule(SuaId, (u16, u16)),
     Expire(u32),
+    NotamDir(std::path::PathBuf),
 }
 
 impl SuaConfig {
@@ -241,6 +247,15 @@ fn parse_entries(text: &str) -> Result<Vec<Entry>, String> {
                     return Err(format!("SUA file line {n}: EXPIRE is given twice"));
                 }
                 out.push(Entry::Expire(minutes));
+            }
+            ["NOTAM-DIR", dir] => {
+                let dir = std::path::PathBuf::from(dir);
+                if !dir.is_absolute() || out.iter().any(|e| matches!(e, Entry::NotamDir(_))) {
+                    return Err(format!(
+                        "SUA file line {n}: NOTAM-DIR is one folder, given from the root"
+                    ));
+                }
+                out.push(Entry::NotamDir(dir));
             }
             [id, "SCHEDULE", window] => {
                 let id = parse_id(id).map_err(|e| format!("SUA file line {n}: {e}"))?;
@@ -412,6 +427,7 @@ impl SuaSet {
     pub fn build(model: &Model, config: &SuaConfig) -> Result<SuaSet, String> {
         let entries = config.entries()?;
         let mut found: BTreeMap<SuaId, SuaArea> = BTreeMap::new();
+        let mut limits = BTreeMap::new();
         for row in 0..model.boundaries.source.len() {
             if model.boundaries.source.get(row) != Some(&boundary_source::CIFP_UR) {
                 continue;
@@ -459,11 +475,24 @@ impl SuaSet {
                 }
                 Err(_) => area.volumes_left_out = area.volumes_left_out.saturating_add(1),
             }
+            let b = &model.boundaries;
+            let limit = |ft: &[i32], agl| {
+                let ft = ft.get(row).copied().filter(|&ft| ft != ALT_NONE);
+                (ft.unwrap_or(ALT_UNKNOWN), bit_get(agl, row))
+            };
+            let own = (
+                limit(&b.floor_ft, &b.floor_agl),
+                limit(&b.ceiling_ft, &b.ceiling_agl),
+            );
+            let wider = limits.get(&id).map_or(own, |&held| widest(held, own));
+            limits.insert(id, wider);
         }
         let mut carried: BTreeMap<SuaId, SuaArea> = BTreeMap::new();
         let mut expire_minutes = None;
+        let mut notam = crate::notam_sua::Book::of(limits);
         for entry in entries {
             match entry {
+                Entry::NotamDir(dir) => notam.dir = Some(dir),
                 Entry::Expire(minutes) => expire_minutes = Some(minutes),
                 Entry::Schedule(id, window) => {
                     let area = match carried.get_mut(&id) {
@@ -503,6 +532,7 @@ impl SuaSet {
         Ok(SuaSet {
             areas: carried.into_values().collect(),
             expire_minutes,
+            notam,
         })
     }
 
@@ -513,6 +543,7 @@ impl SuaSet {
         SuaSet {
             areas,
             expire_minutes: None,
+            notam: Default::default(),
         }
     }
 
@@ -548,14 +579,49 @@ impl SuaSet {
     pub fn advance(&mut self, time_ns: i64) -> Vec<SuaExpiry> {
         let mut expired = Vec::new();
         let minute = minute_of_day(time_ns);
+        let now_s = time_ns.div_euclid(1_000_000_000);
+        self.notam.prune(now_s);
+        let active = self.notam.active(now_s);
         for area in &mut self.areas {
-            let by_schedule = area.schedule.map(|window| {
+            let scheduled = area.schedule.map(|window| {
                 if in_window(window, minute) {
                     SuaStatus::Active
                 } else {
                     SuaStatus::Inactive
                 }
             });
+            let noticed = active.contains(&area.id);
+            // A notice that begins makes the area active; one that ends gives back what held,
+            // unless a controller has entered the area since.
+            if noticed && !self.notam.on.contains_key(&area.id) {
+                let before = crate::notam_sua::Before {
+                    status: area.status,
+                    explicit: area.explicit,
+                    from_schedule: area.from_schedule,
+                    hold: area.hold.take(),
+                    entered: false,
+                };
+                self.notam.on.insert(area.id, before);
+                (area.status, area.explicit, area.from_schedule) = (SuaStatus::Active, true, false);
+                let id = id_text(&area.id);
+                self.notam.say(format!("SUA {id} NOW ACTIVE BY NOTAM"));
+                continue;
+            }
+            if !noticed {
+                if let Some(before) = self.notam.on.remove(&area.id).filter(|b| !b.entered) {
+                    area.status = before.status;
+                    area.explicit = before.explicit;
+                    area.from_schedule = before.from_schedule;
+                    area.hold = before.hold;
+                    let (id, word) = (id_text(&area.id), area.status.word());
+                    self.notam.say(format!("SUA {id} NOW {word} BY NOTAM"));
+                }
+            }
+            let by_schedule = if noticed {
+                Some(SuaStatus::Active)
+            } else {
+                scheduled
+            };
             if let Some(hold) = area.hold {
                 if time_ns < hold.until_ns {
                     continue;
@@ -564,6 +630,12 @@ impl SuaSet {
                 area.status = by_schedule.unwrap_or(SuaStatus::Unknown);
                 area.explicit = by_schedule.is_some();
                 area.from_schedule = by_schedule.is_some();
+                // An INACTIVE that runs out under a notice leaves nothing to give back.
+                if let Some(before) = self.notam.on.get_mut(&area.id) {
+                    let base = scheduled.is_some();
+                    (before.status, before.explicit) = (area.start, base);
+                    (before.from_schedule, before.hold, before.entered) = (base, None, false);
+                }
                 expired.push(SuaExpiry {
                     id: area.id,
                     principal: hold.principal,
@@ -602,7 +674,9 @@ impl SuaSet {
         let SuaSet {
             areas,
             expire_minutes: _,
+            notam,
         } = self;
+        notam.encode(enc);
         enc.usize(areas.len());
         for area in areas {
             let SuaArea {
@@ -634,6 +708,7 @@ impl SuaSet {
 
     /// Reads what [`SuaSet::status_encode`] wrote into the same areas.
     pub(crate) fn status_decode(&mut self, dec: &mut Dec<'_>) -> Result<(), CodecError> {
+        self.notam.decode(dec)?;
         refuse_unless(dec.usize()? == self.areas.len(), "sua.areas")?;
         for area in &mut self.areas {
             refuse_unless(dec.arr()? == area.id, "sua.areas")?;
@@ -686,6 +761,9 @@ impl SuaSet {
             .ok_or_else(|| format!("{} is not an area this run carries", id_text(id)))?;
         area.from_schedule = false;
         area.hold = None;
+        if let Some(before) = self.notam.on.get_mut(id) {
+            before.entered = true;
+        }
         if status == SuaStatus::Inactive {
             let by_schedule = area.schedule.map(|window| next_change_ns(window, time_ns));
             let by_limit =

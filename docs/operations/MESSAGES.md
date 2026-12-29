@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-837 texts, 761 of them failures or refusals: 260 already named a next action, 440 changed to name one (281 of them say REPORT TO TECHNICIAN), 59 need none, 2 are held (their text is not changed yet, see the why of each row).
+838 texts, 762 of them failures or refusals: 261 already named a next action, 440 changed to name one (281 of them say REPORT TO TECHNICIAN), 59 need none, 2 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -666,6 +666,7 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-537 | `audit file cannot be read as a chain; REPORT TO TECHNICIAN` | the audit file the console would start on exists but cannot be read or does not begin as a chain (an empty file is a new chain) | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/entry_audit.rs` |
 | MSG-538 | `SUA file line {n}: EXPIRE is a whole number of minutes from 1 to {MAX_EXPIRE_MINUTES}` | an EXPIRE line in the SUA file is not a whole number of minutes from 1 to 10,080 | the text gives the form | `tools/oa-regional-session/src/sua.rs` |
 | MSG-539 | `SUA file line {n}: EXPIRE is given twice` | the SUA file has two EXPIRE lines | the text names the line: keep one | `tools/oa-regional-session/src/sua.rs` |
+| MSG-913 | `SUA file line {n}: NOTAM-DIR is one folder, given from the root` | the SUA file's NOTAM-DIR is given twice or is not an absolute path | the text names the line: give one folder from the root | `tools/oa-regional-session/src/sua.rs` |
 | MSG-540 | `SUA file line {n}: SCHEDULE is HHMM-HHMM in UTC, two different times from 0000 to 2359` | a SCHEDULE line in the SUA file is not two different UTC times | the text gives the form | `tools/oa-regional-session/src/sua.rs` |
 | MSG-541 | `SUA {id} INACTIVE EXPIRED, NOW {}; ENTER SUA {id} ACTIVE OR INACTIVE` | an INACTIVE set on an area reached its expiry (the end of the area's schedule window or the file's EXPIRE) and the area went back to its schedule's state or unknown | none: not a failure | `tools/oa-regional-session/src/sua.rs` |
 | MSG-542 | `SUA {} is part-time with no schedule and no EXPIRE: an INACTIVE set on it never expires` | at the start, a part-time area the SUA file gives neither a schedule nor an EXPIRE | none: not a failure | `tools/oa-regional-session/src/sua.rs` |

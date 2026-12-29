@@ -233,6 +233,9 @@ pub(crate) fn apply_unlogged(
         crate::input_log::LogInput::Metar(record) => {
             return crate::msaw_bridge::altimeter::apply(runtime, record).map(|_| ());
         }
+        crate::input_log::LogInput::Notam(record) => {
+            return crate::notam_sua::apply(runtime, record).map(|_| ());
+        }
         _ => apply(runtime, input),
     };
     match applied.evidence {
@@ -243,7 +246,8 @@ pub(crate) fn apply_unlogged(
 
 /// Gives the engine what the watched folders have at `receipt_ns`, before the cutoff whose frame
 /// shows it, through the input log when there is one: the weather directory (OA-WX-021) and the
-/// altimeter folder of the MSAW files (OA-MSAW-094). The run is a recorded one and waits for both.
+/// altimeter folder of the MSAW files (OA-MSAW-094) and the notice folder of the area file
+/// (OA-DSP-204). The run is a recorded one and waits for them.
 pub(crate) fn feed(
     watch: Option<&mut WeatherWatch>,
     runtime: &mut crate::runtime::RegionalRuntime,
@@ -260,6 +264,12 @@ pub(crate) fn feed(
         .as_deref()
         .and_then(|log| log.path().map(std::path::Path::to_owned));
     inputs.extend(crate::msaw_bridge::altimeter::poll(
+        runtime,
+        receipt_ns,
+        path.as_deref(),
+        true,
+    ));
+    inputs.extend(crate::notam_sua::poll(
         runtime,
         receipt_ns,
         path.as_deref(),

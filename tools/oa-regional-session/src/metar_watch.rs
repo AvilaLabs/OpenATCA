@@ -27,17 +27,49 @@ pub const TROUBLE_TOO_MANY: u8 = 8;
 
 #[derive(Clone, Debug, PartialEq)]
 // A7.2: cold enum, size guard waived; at most `MAX_FILES_A_LOOK` a cutoff.
-pub enum MetarEvent {
+pub enum FileEvent<T> {
     File {
         size: u64,
         sha256: [u8; 32],
         stored: bool,
-        found: FileReports,
+        found: T,
     },
     /// Something wrong with the input began (`true`) or ended.
     Trouble(u8, bool),
 }
 
+/// What a watched folder's files are read as: altimeter reports here, notices in
+/// [`crate::notam_sua`].
+pub trait Read: Clone + Send + Sized + 'static {
+    /// The endings of the names taken.
+    const ENDINGS: &'static [&'static str];
+    /// The longest file read.
+    const MAX_BYTES: usize;
+    /// What the file gave, and whether it parsed: one that did not may still be being written.
+    fn read(bytes: &[u8], at_s: i64) -> (Self, bool);
+    /// What a file too long to read gives.
+    fn too_long() -> Self;
+}
+
+impl Read for FileReports {
+    const ENDINGS: &'static [&'static str] = &[".xml", ".json"];
+    const MAX_BYTES: usize = MAX_FILE_BYTES;
+
+    fn read(bytes: &[u8], at_s: i64) -> (Self, bool) {
+        let found = decode::reports(bytes, at_s);
+        let parsed = found.parsed;
+        (found, parsed)
+    }
+
+    fn too_long() -> Self {
+        FileReports {
+            refused: 1,
+            ..FileReports::default()
+        }
+    }
+}
+
+pub type MetarEvent = FileEvent<FileReports>;
 pub type MetarWatch = Watch<MetarEvent>;
 
 /// The store directory of the log at `log`: `<log>.metar`.
@@ -49,9 +81,19 @@ pub fn store_of(log: &Path) -> PathBuf {
 
 /// Watches `dir`, putting what it takes into `store` when the run keeps a log.
 pub fn watch(dir: PathBuf, store: Option<PathBuf>, wait: bool) -> MetarWatch {
+    spawn("oa-metar-reader", dir, store, wait)
+}
+
+/// The same thread for the files of `T`.
+pub(crate) fn spawn<T: Read>(
+    name: &str,
+    dir: PathBuf,
+    store: Option<PathBuf>,
+    wait: bool,
+) -> Watch<FileEvent<T>> {
     let mut scanner = Scanner::new(dir, store);
-    let stopped = MetarEvent::Trouble(TROUBLE_STOPPED, true);
-    Watch::spawn("oa-metar-reader", move |at| scanner.scan(at), stopped, wait)
+    let stopped = FileEvent::Trouble(TROUBLE_STOPPED, true);
+    Watch::spawn(name, move |at| scanner.scan(at), stopped, wait)
 }
 
 /// How a file was when it was looked at, and what became of it.
@@ -84,7 +126,10 @@ impl Scanner {
     }
 
     /// The report files of the directory by name, with their length and time of change.
-    fn listed(&self) -> std::io::Result<BTreeMap<String, (u64, Option<SystemTime>)>> {
+    fn listed(
+        &self,
+        endings: &[&str],
+    ) -> std::io::Result<BTreeMap<String, (u64, Option<SystemTime>)>> {
         let mut names = BTreeMap::new();
         // seal-allow: lists the watched directory; a file is read through the guard
         for entry in std::fs::read_dir(&self.dir)? {
@@ -92,7 +137,7 @@ impl Scanner {
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
             };
-            if !name.ends_with(".xml") && !name.ends_with(".json") {
+            if !endings.iter().any(|end| name.ends_with(end)) {
                 continue;
             }
             // One gone since the listing is not there to be read.
@@ -107,17 +152,17 @@ impl Scanner {
         Ok(names)
     }
 
-    fn set(&mut self, trouble: u8, now: bool, events: &mut Vec<MetarEvent>) {
+    fn set<T>(&mut self, trouble: u8, now: bool, events: &mut Vec<FileEvent<T>>) {
         if (self.wrong & trouble != 0) != now {
             self.wrong ^= trouble;
-            events.push(MetarEvent::Trouble(trouble, now));
+            events.push(FileEvent::Trouble(trouble, now));
         }
     }
 
-    fn scan(&mut self, receipt_ns: i64) -> Vec<MetarEvent> {
+    fn scan<T: Read>(&mut self, receipt_ns: i64) -> Vec<FileEvent<T>> {
         let at_s = receipt_ns.div_euclid(1_000_000_000);
         let mut events = Vec::new();
-        let listed = self.listed();
+        let listed = self.listed(T::ENDINGS);
         self.set(TROUBLE_DIRECTORY, listed.is_err(), &mut events);
         let Ok(names) = listed else {
             return events;
@@ -136,14 +181,14 @@ impl Scanner {
                 Some(Err(looks)) => looks + 1,
                 None => 0,
             };
-            match self.take(&name, at_s, waited >= SETTLED_LOOKS) {
+            match self.take::<T>(&name, at_s, waited >= SETTLED_LOOKS) {
                 Some((size, sha256, stored, found)) => {
                     let taken = match found {
                         Some(found) => {
                             // The same bytes again are nothing new.
                             if before.is_none_or(|s| s.taken != Ok(sha256)) {
                                 files += 1;
-                                events.push(MetarEvent::File {
+                                events.push(FileEvent::File {
                                     size,
                                     sha256,
                                     stored,
@@ -171,26 +216,22 @@ impl Scanner {
     /// Reads one file: its size, digest, whether it was stored and what it gave, or nothing yet for
     /// one that does not parse and may still be being written. `None` when it cannot be read.
     #[allow(clippy::type_complexity)]
-    fn take(
+    fn take<T: Read>(
         &mut self,
         name: &str,
         at_s: i64,
         settled: bool,
-    ) -> Option<(u64, [u8; 32], bool, Option<FileReports>)> {
+    ) -> Option<(u64, [u8; 32], bool, Option<T>)> {
         let (file, size) = oa_sealed::open_regular(&self.dir.join(name)).ok()?;
-        let cap = u64::try_from(MAX_FILE_BYTES).unwrap_or(u64::MAX);
+        let cap = u64::try_from(T::MAX_BYTES).unwrap_or(u64::MAX);
         if size > cap {
-            let found = FileReports {
-                refused: 1,
-                ..FileReports::default()
-            };
-            return Some((size, [0; 32], true, Some(found)));
+            return Some((size, [0; 32], true, Some(T::too_long())));
         }
         let mut bytes = Vec::new();
         file.take(cap).read_to_end(&mut bytes).ok()?;
         let sha256 = oa_sha256::sha256(&bytes);
-        let found = decode::reports(&bytes, at_s);
-        if !found.parsed && !settled {
+        let (found, parsed) = T::read(&bytes, at_s);
+        if !parsed && !settled {
             return Some((size, sha256, true, None));
         }
         // With no log there is nothing to store beside.

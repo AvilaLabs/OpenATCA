@@ -449,6 +449,7 @@ dependencies = [
  "oa-msaw",
  "oa-mva",
  "oa-nam",
+ "oa-notam",
  "oa-pilot-sim",
  "oa-quarantine",
  "oa-reference-display",
@@ -467,6 +468,7 @@ dependencies = [
  "oa-track",
  "oa-track-core",
  "oa-wx",
+ "oa-xml",
  "oa-zip",
 ]
 

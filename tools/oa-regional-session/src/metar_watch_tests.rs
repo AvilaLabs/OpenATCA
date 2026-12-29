@@ -45,7 +45,7 @@ fn every_new_file_of_either_form_is_taken_once_and_stored_by_its_digest() {
     std::fs::write(dir.join("c.txt"), "not a report").unwrap();
     let store = dir.join("store");
     let mut scanner = Scanner::new(dir.clone(), Some(store.clone()));
-    let events = scanner.scan(NOW_S * SECOND_NS);
+    let events: Vec<MetarEvent> = scanner.scan(NOW_S * SECOND_NS);
     let found = files(&events);
     assert_eq!(found.len(), 2);
     let (iwxxm, json_file) = (found[0].reports[0], found[1].reports[0]);
@@ -60,10 +60,12 @@ fn every_new_file_of_either_form_is_taken_once_and_stored_by_its_digest() {
     assert!(!json_file.corrected);
     // seal-allow: counts the files of the store the test made
     assert_eq!(std::fs::read_dir(&store).unwrap().count(), 2);
-    assert!(scanner.scan((NOW_S + 1) * SECOND_NS).is_empty());
+    assert!(scanner
+        .scan::<FileReports>((NOW_S + 1) * SECOND_NS)
+        .is_empty());
     // A file written again with other bytes is taken again, its report now a correction.
     std::fs::write(dir.join("b.json"), json("COR ")).unwrap();
-    let events = scanner.scan((NOW_S + 2) * SECOND_NS);
+    let events: Vec<MetarEvent> = scanner.scan((NOW_S + 2) * SECOND_NS);
     assert!(files(&events)[0].reports[0].corrected);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -75,14 +77,18 @@ fn a_file_that_does_not_parse_is_refused_once_it_stands_and_a_lost_folder_is_sai
     std::fs::write(dir.join("half.json"), "[{").unwrap();
     let mut scanner = Scanner::new(dir.clone(), None);
     for second in 0..2 {
-        assert!(scanner.scan((NOW_S + second) * SECOND_NS).is_empty());
+        assert!(scanner
+            .scan::<FileReports>((NOW_S + second) * SECOND_NS)
+            .is_empty());
     }
-    let events = scanner.scan((NOW_S + 2) * SECOND_NS);
+    let events: Vec<MetarEvent> = scanner.scan((NOW_S + 2) * SECOND_NS);
     assert_eq!(files(&events)[0].refused, 1);
-    assert!(scanner.scan((NOW_S + 3) * SECOND_NS).is_empty());
+    assert!(scanner
+        .scan::<FileReports>((NOW_S + 3) * SECOND_NS)
+        .is_empty());
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(
-        scanner.scan((NOW_S + 4) * SECOND_NS),
+        scanner.scan::<FileReports>((NOW_S + 4) * SECOND_NS),
         [MetarEvent::Trouble(TROUBLE_DIRECTORY, true)]
     );
 }

@@ -1459,7 +1459,7 @@ pub struct RegionalFrame {
     /// The parallel-final monitor's result for this frame: `NotConfigured` when the issued
     /// adaptation names no pair, never an empty healthy result.
     pub final_monitor: crate::final_monitor::RegionalFinalMonitorFrame,
-    /// What the console says of each special use area INACTIVE that expired on this frame.
+    /// What the console says of each INACTIVE that expired on this frame, and of NOTAMs.
     pub sua_expired: Vec<String>,
     /// The ADS-B position check: its counts, the aircraft that carry the doubt mark and the
     /// interference areas (OA-REG-105 to 107). `Some` only in a run with radar fusion, and kept
@@ -4588,7 +4588,7 @@ fn advance_sua(runtime: &mut RegionalRuntime, time_ns: i64) -> Vec<String> {
     };
     let expired = set.advance(time_ns);
     apply_sua_statuses(runtime);
-    let mut lines = Vec::new();
+    let mut lines = crate::notam_sua::take_said(runtime);
     for expiry in &expired {
         if let Some(audit) = runtime.entry_audit.as_mut() {
             let mut sink = match runtime.pending_entries.as_mut() {
@@ -5923,7 +5923,7 @@ fn execute(
             runtime.pending_row_count,
         ),
     );
-    surveillance::join_altimeter_notice(&mut runtime.surveillance);
+    surveillance::join_feed_notices(&mut runtime.surveillance);
     runtime.pending_row_first = None;
     runtime.pending_row_count = 0;
     surveillance::set_log_stopped_notice(&mut runtime.surveillance, runtime.log_stopped);

@@ -68,6 +68,8 @@ oa-pilot-sim = { path = "../../crates/oa-pilot-sim" }
 # Existing MSAW configuration and METAR parser.
 oa-awc = { path = "../../crates/oa-awc" }
 oa-iwxxm = { path = "../../crates/oa-iwxxm" }
+oa-notam = { path = "../../crates/oa-notam" }
+oa-xml = { path = "../../crates/oa-xml" }
 # Existing obstacle, terrain, numeric and chart parsers used by the regional MSAW providers.
 oa-dof = { path = "../../crates/oa-dof" }
 oa-math = { path = "../../crates/oa-math" }
