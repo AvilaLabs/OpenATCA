@@ -1520,16 +1520,22 @@ frame of their feed has been fed (as the ADS-B table is).
     `a_cancel_and_an_older_version_hold_whatever_the_order_of_the_files`,
     `the_records_and_the_state_come_back_as_they_went`,
     `a_message_put_in_the_folder_is_shown_and_the_log_replays_without_the_folder`).
-- **OA-DSP-206** An airspace notice that is not read is never dropped: a temporary flight restriction, a schedule, a start
-  or end that cannot be read, or another wording is listed by its number as NOT DRAWN, on the console when it comes and on
-  the status strip (the first and how many more) until it ends. A notice whose limits reach above the area's ceiling or
-  below its floor, or cannot be compared with them (heights above ground against altitudes, a limit not held), makes the
-  area active and is listed as LIMITS NOT DRAWN. A notice naming an area this run does not carry is only counted, and the
-  count is said at the close. The strip also says a folder or file not read, a file refused (for an hour) and a full list.
+- **OA-DSP-206** An airspace notice that is not read is never dropped: a temporary flight restriction, a schedule, a
+  start or end that cannot be read, or another wording is listed by its number as NOT DRAWN, on the console when it
+  comes and on the status strip (the first and how many more) from 60 minutes before its start (at once when the start
+  is not read) until it ends, when its location is this facility's: a center whose boundaries the run's airspace model
+  carries (its own and its neighbours) or an airport of that model (`FDC` and `ZZZ` name no one center and are every
+  facility's own). A NOT DRAWN notice of any other location is printed on the console once, is not on the strip, and is
+  counted apart at the close. A notice whose limits reach above the area's ceiling or below its floor, or cannot be
+  compared with them (heights above ground against altitudes, a limit not held), makes the area active and is listed as
+  LIMITS NOT DRAWN. A notice naming an area this run does not carry is only counted, and the count is said at the close.
+  The strip also says a folder or file not read, a file refused (for an hour) and a full list.
   - **Source.** Ours.
   - **Hazard.** HZ-DISPLAY-002.
   - **Tests.** `tools/oa-regional-session/src/notam_sua_tests.rs`
-    (`the_strip_lists_what_is_not_read_and_counts_the_areas_of_others`).
+    (`the_strip_lists_what_is_not_read_and_counts_the_areas_of_others`,
+    `a_notice_of_another_facility_is_counted_and_not_on_the_strip`,
+    `what_is_not_drawn_is_on_the_strip_from_an_hour_before_its_start`).
 - **OA-DSP-141** A data block shows the tag `PO` while a point-out is open between the position of the scope and
   another, on the scope of the sending position and of the receiving one and on no other. It is in the row of the state
   tags below the altitude (so a block with no state tag has a row of `PO`, and one with `CST` has `CST PO`), in the

@@ -291,7 +291,8 @@ pub fn refusals_text(refused: &[Refusal]) -> String {
     )
 }
 
-/// The text of the refusal of `link` by a session in `mode`; empty if it takes it.
+/// The text of the refusal of `link` by a session in `mode`, for a caller that knows it is refused:
+/// for a link the mode takes it is not empty, so it answers no question (`LinkGuard::admit` does).
 pub(crate) fn refused_link(mode: SessionMode, link: &Link<'_>) -> String {
     let refused = LinkGuard::new(mode).admit(link).err();
     refusals_text(&refused.into_iter().collect::<Vec<_>>())
