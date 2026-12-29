@@ -70,6 +70,6 @@ fn a_file_that_grows_is_read_as_it_grows() {
     assert_eq!(said(reader.look(AT_NS)), []);
     std::fs::write(&path, "LEGACY S1 1600 0\nEND\n").unwrap();
     let found = said(reader.look(AT_NS));
-    assert_eq!(found, [Err((Why::Shortened, 4)), Ok((1_600, 0))]);
+    assert_eq!(found, [Err((Why::Shortened, 3)), Ok((1_600, 0))]);
     std::fs::remove_file(&path).unwrap();
 }

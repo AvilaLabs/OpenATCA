@@ -283,6 +283,28 @@ impl SessionRunner {
 
 #[cfg(test)]
 impl SessionRunner {
+    /// The line of a cutover that finds no difference it has not accepted: legacy states nothing
+    /// of the sector, and the order accepts each flight this system holds there.
+    pub(super) fn cutover_accepting_all(&mut self, line: &str) -> String {
+        let Some(sector) = line.strip_prefix("CUTOVER ") else {
+            return line.to_owned();
+        };
+        self.state_legacy(sector, Vec::new());
+        let request = crate::sectors::SectorRequest::Source {
+            sector: crate::sectors::parse_name(sector).unwrap_or_default(),
+            to: crate::sectors::Source::OpenAtca,
+            accept: Vec::new(),
+        };
+        match crate::runtime::regional_sector_plan(&self.runtime, &request) {
+            Ok(_) => line.to_owned(),
+            Err(found) => {
+                let names = found.lines().filter_map(|l| l.split(' ').next());
+                let names: Vec<&str> = names.collect();
+                format!("{line} ACCEPT {}", names.join(" "))
+            }
+        }
+    }
+
     /// Gives the session a legacy statement of `sector` that holds `rows`, at the frame's time.
     pub(super) fn state_legacy(&mut self, sector: &str, rows: Vec<crate::sectors::legacy::Row>) {
         let now_ns = self

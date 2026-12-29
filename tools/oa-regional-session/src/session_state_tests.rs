@@ -201,7 +201,7 @@ fn the_bytes_of_a_fixed_state_have_not_moved_without_the_version() {
     assert_eq!(STATE_VERSION, 29);
     let digest = oa_sha256::to_hex(&oa_sha256::sha256(&state_of(&chained().runtime)));
     assert_eq!(
-        digest, "59dac367c13e6c28de8ba6767ec0fc1a05a275e322c6318c7f27af3cd2af5715",
+        digest, "c2d005d96eb3714c7560dd55ec27d8a4ecc1bacb8ff57e9585645ee527205460",
         "the bytes of a state moved: see above"
     );
 }

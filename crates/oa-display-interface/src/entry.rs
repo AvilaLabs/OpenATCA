@@ -273,10 +273,12 @@ pub const fn schema(kind: u16) -> Option<Schema> {
             fixed: &[Name, Name],
             run: Some((Name, 0, 1)),
         },
-        SECTORS_CUTOVER | SECTORS_ROLLBACK => Schema {
+        // The sector; a cutover may go on with the callsigns it accepts.
+        SECTORS_CUTOVER => Schema {
             fixed: &[Name],
-            run: None,
+            run: Some((Name, 0, 128)),
         },
+        SECTORS_ROLLBACK => fixed(&[Name]),
         SECTORS_MOVE | SECTORS_PLAN => Schema {
             fixed: &[Name],
             run: Some((Name, 1, 128)),
