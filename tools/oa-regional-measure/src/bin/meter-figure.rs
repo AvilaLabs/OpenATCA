@@ -420,7 +420,10 @@ fn run(args: &[String]) -> Result<(), String> {
             Err(why) => what.push(format!("not judged, {why}")),
             Ok((crossed, frozen, last)) => {
                 let apart = usize::from(*fix != pair.scheduling_fix);
-                let judged = ["judged", "judged at a scheduling fix not the meter fix"][apart];
+                let judged = match apart {
+                    0 => "judged",
+                    _ => "judged at a scheduling fix not the meter fix",
+                };
                 if let Some(off) = off.get_mut(apart) {
                     off.push(crossed - frozen);
                 }
