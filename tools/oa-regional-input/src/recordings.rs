@@ -4101,7 +4101,7 @@ mod tests {
             .filter(|event| event.source == SourceKind::Flight)
             .collect();
         let rows = serialize_recorded_events(&flight_events).unwrap();
-        assert!(rows.contains("HO_FEED\tRETRACT\t-\t-"));
+        assert!(rows.contains("HO_FEED\tRETRACT\t-\t-\t-\t-"));
         let mut reparsed = Vec::new();
         for row in rows.split_terminator('\n').skip(1) {
             reparsed.push(crate::input::parse_event_line(row).unwrap());

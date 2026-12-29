@@ -6,7 +6,7 @@ use oa_flight::{
     OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE, OP_HO_RETRACT, OP_HO_TAKE, OP_HO_UPDATE,
 };
 
-use super::{ascii_trimmed, valid_handoff_unit, AdapterError};
+use super::{ascii_trimmed, split_unit_parts, valid_handoff_unit, AdapterError};
 use crate::input::{FlightOperation, HandoffOperation};
 
 /// The operation of an `OP_HO_FEED` of the step `step`; `None` when the unit the step needs is not
@@ -45,7 +45,8 @@ pub(super) fn feed_operation(
     })
 }
 
-/// Writes the words of the row after its identity: `HO_FEED <step> <from or -> <to or ->`.
+/// Writes the words of the row after its identity: `HO_FEED <step>` and then the offering unit and
+/// the unit of the step, each as its unit code and its sector code, `-` for none.
 pub(super) fn feed_text(
     out: &mut String,
     operation: HandoffOperation,
@@ -60,15 +61,19 @@ pub(super) fn feed_text(
         HandoffOperation::Retract => "RETRACT",
         HandoffOperation::Fail => "FAIL",
     };
-    let unit = |bytes: [u8; 8]| match bytes {
-        [0, 0, 0, 0, 0, 0, 0, 0] => Ok("-".to_owned()),
-        bytes => ascii_trimmed(&bytes),
+    let word = |code: [u8; 4]| match code {
+        [0, 0, 0, 0] => Ok("-".to_owned()),
+        code => ascii_trimmed(&code),
     };
+    // A code shorter than four letters leaves a zero before the sector, so the two are two words.
+    let unit = |bytes: [u8; 8]| {
+        let (code, sector) = split_unit_parts(&bytes).ok_or(AdapterError::InvalidField)?;
+        Ok::<_, AdapterError>((word(code)?, word(sector)?))
+    };
+    let ((from_code, from_sector), (to_code, to_sector)) = (unit(from)?, unit(to)?);
     Ok(write!(
         out,
-        "\tHO_FEED\t{name}\t{}\t{}",
-        unit(from)?,
-        unit(to)?
+        "\tHO_FEED\t{name}\t{from_code}\t{from_sector}\t{to_code}\t{to_sector}"
     ))
 }
 
@@ -93,4 +98,48 @@ pub(super) fn entry_text(
             write!(out, "\t{name}\t{}", ascii_trimmed(&unit)?)
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::super::{serialize_recorded_events, status::tests::events};
+    use crate::input::{parse_event_line, NormalizedEvent};
+
+    fn read(rows: &str) -> Vec<NormalizedEvent> {
+        rows.split_terminator('\n')
+            .skip(1)
+            .map(|row| parse_event_line(row).unwrap())
+            .collect()
+    }
+
+    // Derivation: a row of one word a unit holds `KZAU` with sector `05` as `KZAU05` and `ZYY` with
+    // none as `ZYY`; it reads as the same event as the row of two words a unit.
+    // REQ: OA-FLT-088
+    #[test]
+    fn a_feed_handoff_row_of_one_word_a_unit_is_read_as_before() {
+        let made = events(
+            "OH",
+            r#"<enRoute><boundaryCrossings><handoff event="INITIATION"><receivingUnit unitIdentifier="ZYY"/><transferringUnit unitIdentifier="KZAU" sectorIdentifier="05"/></handoff></boundaryCrossings></enRoute>"#,
+        );
+        let rows = serialize_recorded_events(&made).unwrap();
+        let two = "HO_FEED\tOFFER\tKZAU\t05\tZYY\t-";
+        assert!(rows.contains(two), "{rows}");
+        let old = rows.replace(two, "HO_FEED\tOFFER\tKZAU05\tZYY");
+        assert_eq!(read(&old), made);
+    }
+
+    // Derivation: an offer from sector 12 of ZXX to sector 1E of ZYY, centre codes of three
+    // letters, is written and read back as the same events.
+    // REQ: OA-FLT-088
+    #[test]
+    fn a_feed_handoff_of_units_with_sectors_is_written_and_read_back() {
+        let made = events(
+            "OH",
+            r#"<enRoute><boundaryCrossings><handoff event="INITIATION"><receivingUnit unitIdentifier="ZYY" sectorIdentifier="1E"/><transferringUnit unitIdentifier="ZXX" sectorIdentifier="12"/></handoff></boundaryCrossings></enRoute>"#,
+        );
+        let rows = serialize_recorded_events(&made).unwrap();
+        assert_eq!(read(&rows), made);
+    }
 }

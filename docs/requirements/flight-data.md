@@ -55,6 +55,8 @@
     entry that accepts an offer of the feed makes it an entry's.
   - **Count.** Each event applied where the entry rules would have refused it is counted by kind
     (`FEED_HANDOFF_BREAKS`, in the driver's report).
+  - **Text row.** `HO_FEED <step> <unit> <sector> <unit> <sector>`: the offering unit, then the unit of the step, `-`
+    for none. A row of one word a unit, as written before, is still read.
   - **Limit.** The record holds one handoff a flight, and an event it has no unit for (an offer, update, acceptance or take
     that names none, or names `???`) sets nothing and marks the handoff in doubt.
 - **OA-FLT-089** A plan status of the SFDPS feed says what has already happened, so it sets the status of that centre's view

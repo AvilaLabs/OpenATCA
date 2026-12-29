@@ -89,14 +89,14 @@ pub(super) fn feed_text(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::super::*;
     use crate::input::{EventKind, FlightOperation, HandoffOperation, NormalizedEvent};
 
     /// The events of one message of `source` with the elements `body`.
-    fn events(source: &str, body: &str) -> Vec<NormalizedEvent> {
+    pub(in crate::recordings) fn events(source: &str, body: &str) -> Vec<NormalizedEvent> {
         let xml = format!(
             r#"<ns5:MessageCollection xmlns:ns5="http://www.faa.aero/nas/3.0"><message xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="ns5:FlightMessageType"><flight xsi:type="ns5:NasFlightType" centre="ZXX" source="{source}" system="SLC" timestamp="2030-01-02T03:04:06.000Z"><gufi codeSpace="urn:uuid">11111111-2222-3333-4444-555555555555</gufi>{body}</flight></message></ns5:MessageCollection>"#
         );

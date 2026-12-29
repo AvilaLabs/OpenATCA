@@ -692,6 +692,16 @@
     },
     {
       "requirement_id": "OA-FLT-088",
+      "file": "tools/oa-regional-input/src/recordings/handoff.rs",
+      "test_name": "a_feed_handoff_of_units_with_sectors_is_written_and_read_back"
+    },
+    {
+      "requirement_id": "OA-FLT-088",
+      "file": "tools/oa-regional-input/src/recordings/handoff.rs",
+      "test_name": "a_feed_handoff_row_of_one_word_a_unit_is_read_as_before"
+    },
+    {
+      "requirement_id": "OA-FLT-088",
       "file": "crates/oa-flight/tests/feed_handoff.rs",
       "test_name": "an_offer_is_from_the_unit_named_else_the_owner_else_unknown_and_replaces_what_was_pending"
     },

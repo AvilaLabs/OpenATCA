@@ -394,8 +394,17 @@ mod tests {
         };
         folder.write(&record).unwrap();
         drop(folder);
-        let chair = Chair::open_idle(&dir, 2, &dir.join("no-engine"), &dir.join("no-witness"));
-        let chair = chair.unwrap();
+        // A program another test starts at this moment holds the folder's lock too, until it runs.
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        let chair = loop {
+            match Chair::open_idle(&dir, 2, &dir.join("no-engine"), &dir.join("no-witness")) {
+                Err(why) if why.contains("holds this folder") => {
+                    assert!(std::time::Instant::now() < until, "{why}");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                opened => break opened.unwrap(),
+            }
+        };
         for word in ["check 0", "go 0"] {
             let said = past(Some(&chair), word).unwrap();
             assert!(said.contains("has not listened"), "{said}");
