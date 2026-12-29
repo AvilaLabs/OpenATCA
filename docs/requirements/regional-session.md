@@ -1413,17 +1413,21 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     the recorded hour steps at 85.9 to 85.6 ms p50 and 93.6 to 114.6 ms p99 (89.0 to 97.8 ms in network namespaces of the same
     runner), a frame is served 139 to 151 ms after its second at p50 and p99 and 186 ms at worst, a write and sync of 200 KiB takes
     2 ms in the mean (8 ms in namespaces), and the host keeps 12.4 GB free. The three images are files on one disk of the runner.
-  - **The drill on the guests** (run 52531550378 on `d5f16f0`, the recorded hour): 115 switches, of them 30 ordered and 10 with one clock 200 ppm
+  - **The drill on the guests** (run 52567917360 on `2e753ed`, the recorded hour): 115 switches, of them 30 ordered and 10 with one clock 200 ppm
     fast, 15 by an engine killed, 25 by a guest cut off its power, 15 by a link cut, 10 by a disk that takes nothing and 10 by a guest paused 10 s.
-    The longest time without a frame was 4.9 s (the disk), 3.1 s (guest off, link cut, paused), 2.1 s (ordered) and 1.2 s (engine killed). Of 4,765
-    accepted entries none was lost, two engines never served, no frame had other alerts than the run nobody interrupts, and no alert still listed
-    was left without its sound (26 sounds were never given, of alerts no longer listed, and 1,257 were given twice). Eight cuts of one cable brought
-    no switch. A new engine on two machines has the log from the state it began at; the files before are on the other's disk. It is a standby again
-    only when it has replayed from that state, up to 105 s in these runs.
-  - **A stopped disk is not yet under 5 s.** In 40 further switches taken apart (run 52546350196 on `3007ffa`) the longest time without a frame
-    was 2.5 to 5.4 s, over 5 s in 3. From the last picture to the disk stopping up to 1.0 s; to the first call of the log that does not return up
-    to 1.0 s; 2.5 s until the engine gives up, which came before its supervisor's kill all 40 times; 0.01 to 0.47 s until the standby has the
-    session; 0.25 to 1.08 s until its first picture.
+    The longest time without a frame was 4.7 s (the disk), 3.0 s (guest off, link cut), 2.7 s (paused), 2.3 s (engine killed) and 1.9 s (ordered).
+    Of 3,308 accepted entries none was lost, two engines never served, no frame had other alerts than the run nobody interrupts, and no alert
+    still listed was left without its sound. Eight cuts of one cable brought no switch. A new engine on two machines has the log from the state
+    it began at; the files before are on the other's disk. It is a standby again only when it has replayed from that state.
+  - **An engine killed** as it writes a cutoff can leave the standby with a second the display never had: the record reached it and the
+    picture did not reach the display. It does not send that picture, which the display may have had, so the next cutoff's is its first: 2.0
+    to 2.1 s without a frame in place of about 1.0 s (3 of 15 switches in run 52578514982).
+  - **A stopped disk** has given no time without a frame over 5 s in 60 switches with the engine giving up after 2 s (runs 52560471205,
+    52563597395 and 52567917360; longest 4.7 s), and **the rules do not hold it under 5 s**. From the last picture to the first call of the
+    log that does not return, at most 2 s (1 s to the stop and 1 s to the next write). Then 2 s and one look of 20 ms until the engine gives
+    up, which came before its supervisor's kill every time. Then the witness's record and the standby's, which no rule bounds (0.47 s at most
+    measured). Then the cutoffs that have passed are stepped and kept back while a newer one is held, for at most 1 s and one step (0.37 s at
+    most measured), and the display takes the picture. The sum of the longest of each, the way to the display aside, is 5.9 s.
   - **Tests.** `tools/oa-serve-witness/src/seat.rs`, `src/rule.rs`, `src/folder.rs`, `src/chair.rs`, `tests/seat_world.rs`, `tests/chair.rs`,
     `tools/oa-regional-session/src/standby_tests.rs`, `tools/oa-regional-measure/tests/serving_seat.rs`,
     `tools/oa-regional-measure/tests/serving_seat/drill.rs` (`the_pair_drill`, run by `measure.yml`) and `guest.rs` beside it.
