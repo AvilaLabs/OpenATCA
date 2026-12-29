@@ -41,6 +41,14 @@ pub(super) fn session_registry(runtime: &RegionalRuntime) -> Vec<u8> {
     crate::entry_audit::supervised_registry_text(count, supervisor)
 }
 
+/// Whether the entry gives a sector back to legacy, which only the role, a sealed time and a
+/// display that does not hold the entries refuse (OA-MIG-503).
+pub(super) fn returns_to_legacy(action: &crate::sector_console::SectorAction) -> bool {
+    use crate::sector_console::SectorAction;
+    use crate::sectors::Source;
+    matches!(action, SectorAction::Source { to, .. } if *to == Source::Legacy)
+}
+
 impl SessionRunner {
     /// Makes this console the config's position of the actor's number; nothing without sectors.
     /// Never an error: a failure of the input is a note on the row.
@@ -82,13 +90,21 @@ impl SessionRunner {
     ) -> Result<(), String> {
         use crate::sector_console::SectorAction;
         use crate::sectors::{name_text, SectorCommand, SectorRequest, Source};
-        let Some(frame) = &self.current_frame else {
-            return self.refusal(
-                ordinal,
-                "SECTORS requires a completed current frame; enter NEXT",
-            );
+        // A rollback does not wait for a frame: before the first one of a session that goes on it
+        // is dated by the last time the session knows.
+        let now_ns = match &self.current_frame {
+            Some(frame) => frame.surveillance.time_ns,
+            None if returns_to_legacy(&action) => {
+                let last = crate::runtime::regional_clock_ns(&self.runtime);
+                last.unwrap_or(1).max(1)
+            }
+            None => {
+                return self.refusal(
+                    ordinal,
+                    "SECTORS requires a completed current frame; enter NEXT",
+                );
+            }
         };
-        let now_ns = frame.surveillance.time_ns;
         let version = crate::runtime::regional_sector_version(&self.runtime);
         let (text, request) = match action {
             SectorAction::List => return self.sector_list(ordinal, stamp),

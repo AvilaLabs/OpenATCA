@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-846 texts, 770 of them failures or refusals: 263 already named a next action, 444 changed to name one (282 of them say REPORT TO TECHNICIAN), 61 need none, 2 are held (their text is not changed yet, see the why of each row).
+850 texts, 772 of them failures or refusals: 263 already named a next action, 446 changed to name one (283 of them say REPORT TO TECHNICIAN), 61 need none, 2 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -855,3 +855,7 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-910 | `ACTOR must be 1 to {positions}` | ACTOR is given another value with a sector config | the text gives the values | `crates/oa-display/src/core/console.rs` |
 | MSG-911 | `handoff unit must be 1 to {sectors}` | a handoff names another unit with a sector config | the text gives the values | `crates/oa-display/src/core/console.rs` |
 | MSG-912 | `NO FLIGHT PLAN FOR {facility} FROM {parents} - CHECK THE FEED OF THESE CENTERS - REPORT TO TECHNICIAN` | a session of a terminal facility holds flight plans and has taken none of its parent centers', which are in the text: a feed of other facilities, or another facility's adaptation | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/runtime/rules.rs` |
+| MSG-922 | ` APPLIED FROM THE OLD CHAIN` | an engine that goes on from another gives a rollback that only the old entry chain held | none: not a failure | `tools/oa-regional-session/src/chain_rollbacks.rs` |
+| MSG-923 | ` NOT APPLIED; REPORT TO TECHNICIAN` | a rollback on the old entry chain is refused by the engine that goes on | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/chain_rollbacks.rs` |
+| MSG-924 | ` NOT APPLIED; ON LEGACY` | a cutover on the old entry chain that the input log does not hold is not given again | none: not a failure | `tools/oa-regional-session/src/chain_rollbacks.rs` |
+| MSG-925 | `OLD CHAIN NOT READ; CHECK SECTORS` | an engine that goes on from another cannot read the old entry chain | enter SECTORS and roll back a sector that legacy works | `tools/oa-regional-session/src/chain_rollbacks.rs` |

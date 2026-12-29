@@ -362,6 +362,7 @@ fn read_hex(path: &PathBuf) -> Vec<u8> {
 fn vectors() -> Vec<(&'static str, &'static str, EntryRequest)> {
     let mut all = base_vectors();
     all.extend(tag_vectors());
+    all.extend(sector_vectors());
     all
 }
 
@@ -489,6 +490,28 @@ fn base_vectors() -> Vec<(&'static str, &'static str, EntryRequest)> {
                 ],
                 ..select()
             },
+        ),
+    ]
+}
+
+/// The vectors of the switch-over orders.
+fn sector_vectors() -> Vec<(&'static str, &'static str, EntryRequest)> {
+    let order = |display_seq, kind| EntryRequest {
+        display_seq,
+        kind,
+        args: vec![Arg::Name(*b"ZAU25\0\0\0")],
+        ..select()
+    };
+    vec![
+        (
+            "sector_cutover",
+            "CUTOVER of a sector, display sequence 18",
+            order(18, k::SECTORS_CUTOVER),
+        ),
+        (
+            "sector_rollback",
+            "ROLLBACK of a sector, display sequence 19",
+            order(19, k::SECTORS_ROLLBACK),
         ),
     ]
 }

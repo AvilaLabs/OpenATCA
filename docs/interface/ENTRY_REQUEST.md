@@ -279,6 +279,8 @@ did.
 | `track_coast` | a track entry with a name, a point and two numbers |
 | `track_tag` | a track entry with a name and a key |
 | `track_tag_at` | a track entry with a name and a point |
+| `sector_cutover` | a sector's cutover, one name |
+| `sector_rollback` | a sector's rollback, one name |
 | `refused_bad_magic` | refused: `request_bad_magic` |
 | `refused_major_two` | refused: `request_version_not_supported` |
 | `refused_unknown_kind` | refused: `request_unknown_kind` |

@@ -1,0 +1,31 @@
+ROLLBACK of a sector, display sequence 19
+EntryRequest {
+    display_seq: 19,
+    kind: 65,
+    flags: 0,
+    position: 1,
+    principal: [
+        65,
+        76,
+        73,
+        67,
+        69,
+        0,
+        0,
+        0,
+    ],
+    args: [
+        Name(
+            [
+                90,
+                65,
+                85,
+                50,
+                53,
+                0,
+                0,
+                0,
+            ],
+        ),
+    ],
+}

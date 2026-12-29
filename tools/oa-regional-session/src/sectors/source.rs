@@ -113,6 +113,11 @@ impl SectorSession {
         }
     }
 
+    /// Whether the session is a switch-over, which has a source for each sector.
+    pub(crate) const fn switches_over(&self) -> bool {
+        self.state.openatca.is_some()
+    }
+
     /// The supervisor's position in a run started with `--cutover`, whose session logs the
     /// switch-over at its start.
     pub(crate) const fn supervisor(&self) -> Option<u32> {

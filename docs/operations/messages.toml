@@ -11923,3 +11923,56 @@ no_action = false
 held = false
 technician = true
 why = "which feed and adaptation a position is to have is a matter of its installation, and no facility procedure for it is known to us"
+
+[[message]]
+id = "MSG-922"
+text = " APPLIED FROM THE OLD CHAIN"
+condition = "an engine that goes on from another gives a rollback that only the old entry chain held"
+next_action = "none: not a failure"
+source = "tools/oa-regional-session/src/chain_rollbacks.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-923"
+text = " NOT APPLIED; REPORT TO TECHNICIAN"
+condition = "a rollback on the old entry chain is refused by the engine that goes on"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/chain_rollbacks.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-924"
+text = " NOT APPLIED; ON LEGACY"
+condition = "a cutover on the old entry chain that the input log does not hold is not given again"
+next_action = "none: not a failure"
+source = "tools/oa-regional-session/src/chain_rollbacks.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-925"
+text = "OLD CHAIN NOT READ; CHECK SECTORS"
+condition = "an engine that goes on from another cannot read the old entry chain"
+next_action = "enter SECTORS and roll back a sector that legacy works"
+source = "tools/oa-regional-session/src/chain_rollbacks.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = false

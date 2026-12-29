@@ -184,12 +184,19 @@
   <sector>` returns it, both from position N, which holds the configure role. Each order is an input of the log, part of
   the saved state and a `MigrationFlip` or `MigrationRollback` record on the entry chain, so a replay and a standby that
   takes over serve the same sources. A cutover takes effect only once its record is on the chain. A rollback is refused
-  for the role alone: it takes effect at once with the chain not answering, the input log stopped or the engine failed,
-  its row says what was not recorded, and the record follows if it can. `SECTORS` lists each sector's source.
+  only for the role, for a time in a sealed window, or from a display that does not hold the entries: it takes effect
+  at once with the chain not answering, the input log stopped, the engine failed, the journal full or, in a session that
+  has just gone on from another, before its first frame (dated by the last second the session knows). Its row says what
+  was not recorded, and the record follows if it can. An engine that goes on from another, by a takeover or a restart,
+  reads the old entry chain: a rollback that is the chain's last order for a sector, and that the input log did not
+  bring, is given again with the same position and time, and said on a console row. A cutover on the chain that the log
+  does not hold is not given, and said. `SECTORS` lists each sector's source.
   - **Source.** Ours (row w5-14: cutover and rollback per sector).
   - **Limits.** A display sends the same orders as entry requests 64 and 65. The position is named at
-    the start and not authenticated. A rollback given after the input log stopped is in no log, so a standby or a replay
-    does not have it. The session holds no list of the flights that legacy and this system differ on yet, and no frame
+    the start and not authenticated. A rollback that neither the chain nor the input log took, which needs both to fail
+    (the log stopped or its disk gone, and the chain not answering until the engine died), is in no file, and the engine
+    that goes on serves what the log says. So does one that cannot read the old chain, which it says. A replay of the log
+    alone does not have a rollback given after the log stopped. The session holds no list of the flights that legacy and this system differ on yet, and no frame
     names the sources.
   - **Hazard.** `HZ-CUTOVER-001`.
   - **Tests.** `tools/oa-regional-session/src/source_order_tests.rs`,

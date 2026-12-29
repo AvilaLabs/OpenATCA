@@ -11,6 +11,7 @@ pub mod neighbour;
 mod refusals;
 #[path = "operator_sectors.rs"]
 mod sector_entries;
+use sector_entries::returns_to_legacy;
 #[path = "operator_served.rs"]
 pub mod served;
 #[path = "operator_session.rs"]
@@ -2327,7 +2328,8 @@ impl SessionRunner {
     fn entry(&mut self, request: &EntryRequest, stamp: ClockStamp) -> Result<bool, String> {
         let validated = self.validate(request);
         let quit = matches!(validated, Ok(Action::Quit));
-        if let Some(limit) = self.entry_limit(quit) {
+        let rollback = matches!(&validated, Ok(Action::Sectors(s)) if returns_to_legacy(s));
+        if let Some(limit) = self.entry_limit(quit || rollback) {
             // The refusal is shown under the number the display gave this request.
             self.refuse_at_limit(limit, request.display_seq)?;
             return Ok(false);
@@ -2378,7 +2380,11 @@ impl SessionRunner {
                 stamp.wall_ms, stamp.monotonic_ns
             ),
         )?;
-        if self.current_frame.is_none() && !matches!(action, Action::Next | Action::Quit) {
+        // A session that goes on has stepped already: ACTOR and a rollback do not wait for a frame.
+        let early = (rollback || matches!(action, Action::Actor(_)))
+            && crate::runtime::regional_clock_ns(&self.runtime).is_some();
+        if self.current_frame.is_none() && !early && !matches!(action, Action::Next | Action::Quit)
+        {
             self.refusal(
                 ordinal,
                 "advance one recorded receipt before selecting or issuing actions",
@@ -4478,6 +4484,10 @@ impl SessionRunner {
     /// (counted, row drawn at the first and each doubling) and `false` is returned.
     fn echo_line(&mut self, line: &str, stamp: ClockStamp) -> Result<bool, String> {
         if self.entry_limit(false) == Some(Limit::Presentation) {
+            // A rollback is read without its echo rather than refused.
+            if line.starts_with("ROLLBACK ") {
+                return Ok(true);
+            }
             self.refuse_at_limit(Limit::Presentation, 0)?;
             return Ok(false);
         }

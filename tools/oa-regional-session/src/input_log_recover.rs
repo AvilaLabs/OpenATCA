@@ -692,7 +692,7 @@ fn go_on(
     log.end_rebuild();
     took.log = began.elapsed();
     at("restart-rebuilt");
-    let chain = carry_chain(old_chain, runtime);
+    let chain = carry_chain(old_chain, runtime, &mut log)?;
     runtime.carry_answers(answers.finish());
     let new_log_stop = log.stop().cloned();
     // One that stopped holds a part of the session: the next restart is from the old log again.
@@ -733,22 +733,31 @@ fn go_on(
 
 /// Has the rows that wait in the rebuilt session looked for on the old run's chain
 /// ([`crate::entry_chain_start::carry`]): the session's first input then takes those as recorded and
-/// the others as lost.
+/// the others as lost. Then the switch-over rollbacks that chain alone holds are given to the
+/// session, in `log` ([`crate::chain_rollbacks`]).
 pub(crate) fn carry_chain(
     old: Option<&Path>,
-    runtime: &crate::runtime::RegionalRuntime,
-) -> crate::entry_chain_start::Carried {
-    let (Some((path, at)), Some(pending)) = (
-        crate::runtime::regional_entry_chain(runtime),
-        crate::runtime::regional_pending_entries(runtime),
-    ) else {
-        return crate::entry_chain_start::Carried::default();
+    runtime: &mut crate::runtime::RegionalRuntime,
+    log: &mut FileLog,
+) -> Result<crate::entry_chain_start::Carried, String> {
+    let Some((path, at)) = crate::runtime::regional_entry_chain(runtime) else {
+        return Ok(crate::entry_chain_start::Carried::default());
     };
-    let rows: Vec<_> = pending
-        .rows_from(pending.flushed())
-        .map(|(abs, row)| (abs, row.clone(), None))
-        .collect();
-    crate::entry_chain_start::carry(old, &path, at, &rows)
+    let orders = old.map(|old| crate::chain_rollbacks::last_orders(old, at));
+    let carried = match crate::runtime::regional_pending_entries(runtime) {
+        Some(pending) => {
+            let rows: Vec<_> = pending
+                .rows_from(pending.flushed())
+                .map(|(abs, row)| (abs, row.clone(), None))
+                .collect();
+            crate::entry_chain_start::carry(old, &path, at, &rows)
+        }
+        None => crate::entry_chain_start::Carried::default(),
+    };
+    if let Some(orders) = orders {
+        crate::chain_rollbacks::carry(orders, runtime, log)?;
+    }
+    Ok(carried)
 }
 
 /// The reason the run that wrote `old` ended by a panic, if its hook left one beside the log.
