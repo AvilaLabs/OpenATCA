@@ -41,7 +41,9 @@ certified or independently developed system.
   position intervals) are closer than 5 NM horizontally and 1,000 ft vertically, both strictly; with
   an altitude missing on either track only the horizontal test applies, so a missing altitude never
   hides a conflict; a pair across a grid cell edge is found. A pair of which either can be at or above
-  41,300 ft within the horizon has twice the run's vertical minimum, 2,000 ft for 1,000 (SPEC.md DIS-30a); 2,000 ft for an
+  41,300 ft within the horizon has twice the run's vertical minimum, 2,000 ft for 1,000 and 100,000 ft at
+  the most (SPEC.md DIS-30a). The boxes hold the uncertainty of each altitude, so a pair up to 500 ft over the minimum can
+  be in conflict, 2,100 ft over with no vertical rate reported (DIS-30c). 2,000 ft for an
   aircraft not approved for RVSM is not applied, since the input states no approval (DIS-30b).
 - **OA-DIS-009** An alert is held for 120 s after the last cycle its pair was in conflict and then
   closes; the edge is exact. A pair that returns inside the hold is the same alert.

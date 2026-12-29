@@ -1442,6 +1442,42 @@ fn a_flight_not_approved_for_rvsm_alerts_1500_feet_from_another_above_fl290() {
     }
 }
 
+// The same pair, 25 km apart and closing at some 400 m/s: open by 5 s. When the plan of the flight that was
+// not approved then states nothing of RVSM (an amendment with no suffix), its track keeps nothing of the
+// first statement: at 20 s the two still close, 1,000 ft is the minimum again and the list shows no alert.
+// REQ: OA-CA-008
+#[test]
+fn a_plan_that_no_longer_states_rvsm_takes_the_2000_feet_from_its_track() {
+    let at = |spec: Spec, altitude_ft: i64| Spec {
+        altitude_ft,
+        assigned_ft: altitude_ft,
+        ..spec
+    };
+    let below = at(east_flight(1, 41.0, -86.15), 31_000);
+    let above = Spec {
+        no_rvsm: true,
+        ..at(west_flight(2, 41.0, -85.85), 32_500)
+    };
+    for amended in [false, true] {
+        let mut engine = runtime();
+        let mut feed = Feed::new(&[below, above]);
+        let mut shown = Vec::new();
+        for second in 1..=20 {
+            let mut batch = feed.batch(second);
+            if amended && second == 6 {
+                feed.flight_sequence += 1;
+                let (t, at) = (second * SECOND, feed.flight_sequence);
+                let row = Feed::event(t, at, "FLIGHT", &above, "FLIGHT\tRVSM\t-");
+                batch.events.push(row);
+            }
+            let frame = regional_step(&mut engine, &batch).unwrap();
+            shown.push(!frame.surveillance.ca_open.is_empty());
+        }
+        assert!(shown[4], "{shown:?}");
+        assert_eq!(shown[19], !amended, "{shown:?}");
+    }
+}
+
 // Head on at one level, 1 km apart, so conflict alert opens at once; 54 s later they are past each
 // other and 9.8 km apart. The probe predicts no loss from there, and conflict alert still holds the
 // alert: each flight's probe answer says the pair is open, by name, and not clear.

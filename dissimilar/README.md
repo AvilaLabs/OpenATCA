@@ -84,7 +84,9 @@ later in input time.
 - **Code 1200.** A pair of two aircraft on code 1200 raises no alert (DIS-37). The thread has no flight
   plan, so it cannot make the exception for a flight with a plan that the session makes.
 - **The minima of a run.** `--min-h-m` and `--min-v-ft` give the run the minima of the alert it is
-  compared with (DIS-38); the defaults are unchanged and the frozen vectors do not move.
+  compared with (DIS-38); the defaults are unchanged and the frozen vectors do not move. With the defaults
+  (5 NM, 1,000 ft) level aircraft held 1,000 ft apart alert, since the uncertainty of an altitude is inside
+  the test: up to 500 ft over the minimum with a vertical rate reported, 2,100 ft without (SPEC.md DIS-30c).
 - **The vertical interval was not narrowed.** At the session's minima, narrowing the rate intervals
   (known 100 to 50 ft/min, absent 500 to 100 ft/min) moved agreement from 15.86 % to 16.33 % and the
   takeover from 6 to 5, and lost 6 % of the pair-seconds both alerts agree on; widening the absent-rate

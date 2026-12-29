@@ -61,7 +61,8 @@ python3 dissimilar/spark/tests/test_vectors.py dissimilar/spark/bin/dis_spark di
 ```
 
 `bin/dis_spark --input FILE --out FILE [--min-h-m N] [--min-v-ft N] [--max-cycles N]` reads standard
-input and writes standard output without `--input` and `--out`, as the drill needs.
+input and writes standard output without `--input` and `--out`, as the drill needs. With the default
+minima (5 NM, 1,000 ft) level aircraft held 1,000 ft apart alert (`../SPEC.md` DIS-30c).
 
 ## What is proved
 

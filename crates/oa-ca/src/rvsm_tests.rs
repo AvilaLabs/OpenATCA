@@ -22,6 +22,12 @@ const S: i64 = 1_000_000_000;
 /// Whether conflict alert has an alert open after one cycle of two aircraft head on, 10 km apart,
 /// given as altitude, feet, vertical rate, feet per minute, and whether not approved for RVSM.
 fn alerts(pair: [(f32, f32, bool); 2]) -> bool {
+    alerts_aged(pair, 0)
+}
+
+/// The same with the first aircraft's altitude so many tenths of a second old, its rate known to within
+/// 2,000 ft a minute.
+fn alerts_aged(pair: [(f32, f32, bool); 2], age_ds: u16) -> bool {
     let mut cfg = config();
     cfg.default_volume.h_m = FIVE_NM_M;
     cfg.default_volume.v_ft = 1_000.0;
@@ -37,6 +43,8 @@ fn alerts(pair: [(f32, f32, bool); 2]) -> bool {
             vrate_fpm,
             ground: AIRBORNE,
             no_rvsm,
+            alt_age_ds: if at == 0 { age_ds } else { 0 },
+            bound_fpm: if at == 0 && age_ds != 0 { 2_000 } else { 0 },
             ..CaTrack::BARE
         }
     });
@@ -97,6 +105,17 @@ fn the_larger_minimum_is_looked_for_where_a_climb_will_be() {
     let above = (31_500.0, 0.0, false);
     assert!(!alerts([(28_000.0, 1_500.0, false), above]));
     assert!(alerts([(28_000.0, 1_500.0, true), above]));
+}
+
+// Derivation: 2,000 ft a minute over 15 s is 500 ft, so an altitude of 28,500 ft can be 29,000 ft by now,
+// 1,400 ft under the other: inside 2,000 ft and not inside 1,000. Fresh, it is 200 ft under the floor.
+// REQ: OA-CA-008
+#[test]
+fn an_aged_altitude_counts_as_moved_up_to_fl_290() {
+    let pair = |no_rvsm| [(28_500.0, 0.0, no_rvsm), (30_400.0, 0.0, false)];
+    assert!(alerts_aged(pair(true), 150));
+    assert!(!alerts_aged(pair(false), 150));
+    assert!(!alerts_aged(pair(true), 0));
 }
 
 /// The probe's first loss of two flights level one above the other for the whole horizon.

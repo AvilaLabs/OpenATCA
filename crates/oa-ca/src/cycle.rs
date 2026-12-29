@@ -308,8 +308,15 @@ fn pair_volume_minima(
         [place_of(a), place_of(b)],
         ineligible,
     );
-    let at = [a, b].map(|o| f64::from(o.alt_ft));
-    (h, rvsm_vertical(v, a.no_rvsm || b.no_rvsm, at))
+    if !(a.no_rvsm || b.no_rvsm) {
+        return (h, v);
+    }
+    let moved = pair_moved_ft(cfg.vrate_bound_fpm, (a, b));
+    let highest = [
+        f64::from(a.alt_ft) + moved[0],
+        f64::from(b.alt_ft) + moved[1],
+    ];
+    (h, rvsm_vertical(v, true, highest))
 }
 
 /// The widest horizontal minimum of a pair anywhere (`widest_minima`): a track that is not eligible, or
@@ -456,6 +463,19 @@ pub(crate) fn known_moved_ft(t: &CaTrack) -> f64 {
     } else {
         0.0
     }
+}
+
+/// How far above its altitude each track of a pair may be now for the age of that altitude, feet, as the
+/// test of the loss takes it ([`rate_range_bound`]): `default_fpm` bounds a rate nothing is known of.
+pub(crate) fn pair_moved_ft(default_fpm: f64, pair: (&CaTrack, &CaTrack)) -> [f64; 2] {
+    let unknown = track_ranges(default_fpm, pair);
+    [(pair.0, unknown.0), (pair.1, unknown.1)].map(|(t, (down, up))| {
+        if t.vrate_fpm.is_finite() {
+            known_moved_ft(t)
+        } else {
+            oa_math::max_f64(down.abs(), up.abs()) / 60.0 * f64::from(t.alt_age_ds) / 10.0
+        }
+    })
 }
 
 /// Whether the altitude of a track of known rate is aged for the pair test (OA-CA-065): the shell

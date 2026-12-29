@@ -11,7 +11,7 @@
 use oa_geo::aeqd::unproject;
 
 use crate::area_hide::Motion;
-use crate::cycle::{mid_lon, predict_pair, track_ranges, vertical_bound};
+use crate::cycle::{mid_lon, pair_moved_ft, predict_pair, track_ranges, vertical_bound};
 use crate::solve::{
     aged_vertical_span, combine_spans, horizontal_span, meet, Prediction, Span, Vertical,
 };
@@ -390,9 +390,15 @@ impl Pair<'_> {
         (h, self.rvsm(v, highest.map(|alt| alt as f64)))
     }
 
-    /// [`rvsm_vertical`] of the pair, `highest` the highest altitudes it is predicted at.
+    /// [`rvsm_vertical`] of the pair, `highest` the highest altitudes it is predicted at, to which the age
+    /// of each altitude is added here.
     fn rvsm(&self, v_ft: f64, highest: [f64; 2]) -> f64 {
-        rvsm_vertical(v_ft, self.tracks.iter().any(|o| o.no_rvsm), highest)
+        let [a, b] = self.tracks;
+        if !(a.no_rvsm || b.no_rvsm) {
+            return v_ft;
+        }
+        let moved = pair_moved_ft(self.st.cfg.vrate_bound_fpm, (a, b));
+        rvsm_vertical(v_ft, true, [highest[0] + moved[0], highest[1] + moved[1]])
     }
 
     /// Where the two aircraft and their midpoint are from `from_s` to `to_s`, and by how much their
@@ -473,21 +479,22 @@ pub(crate) fn tall_band(cfg: &CaConfig) -> (f64, f64) {
 
 /// Whether the pair can be held to [`RVSM_SEPARATION_FT`](crate::volume::RVSM_SEPARATION_FT)
 /// within the look-ahead: one is not approved for RVSM, and both are or can come to be at
-/// [`RVSM_FLOOR_FT`] or above, an unknown altitude counting as so. Only such a pair's widest minimum is
+/// [`RVSM_FLOOR_FT`] or above, an unknown altitude counting as so and an aged one as moved up by its age. Only such a pair's widest minimum is
 /// raised for it, so that no other pair costs more work.
 pub(crate) fn rvsm_in_reach(st: &CaState, (a, b): (&CaTrack, &CaTrack)) -> bool {
     if !(a.no_rvsm || b.no_rvsm) {
         return false;
     }
     let unknown = track_ranges(st.cfg.vrate_bound_fpm, (a, b));
-    let below = |o: &CaTrack, range: (f64, f64)| {
+    let moved = pair_moved_ft(st.cfg.vrate_bound_fpm, (a, b));
+    let below = |o: &CaTrack, range: (f64, f64), moved: f64| {
         let rate = f64::from(o.vrate_fpm);
         let up = if rate.is_finite() { rate } else { range.1 };
         let climb = oa_math::max_f64(up, 0.0) * st.look_ahead_s / 60.0;
         // A foot more for the whole feet a predicted altitude is rounded to.
-        f64::from(o.alt_ft) + climb + 1.0 < RVSM_FLOOR_FT
+        f64::from(o.alt_ft) + moved + climb + 1.0 < RVSM_FLOOR_FT
     };
-    !(below(a, unknown.0) || below(b, unknown.1))
+    !(below(a, unknown.0, moved[0]) || below(b, unknown.1, moved[1]))
 }
 
 /// An upper bound on the minima of the pair at any place it can be at in the look-ahead: `widest`, or with

@@ -93,9 +93,13 @@ product IDs (`OA-DIS-nnn`) and the tests that trace to them.
   is not applied: the input states no approval. An ADS payload record has bits 5 to 7 of its flags free,
   but a reader of this version drops a record that uses them (DIS-2), so one bit would need a new
   version of the payload, and nothing in an ADS-B report says it.
-* **DIS-30c** **Limit.** The intervals are inside the test, so with the minima of DIS-30 two level aircraft
-  that cross exactly 1,000 ft apart, or 2,000 ft above FL 410, are in conflict: each altitude carries 50 ft
-  and 100 ft a minute. A run beside a main alert is to be given that alert's minima (DIS-38).
+* **DIS-30c** **Limit.** The intervals are inside the test, so two level aircraft at the minimum are in
+  conflict, and so are some above it. Each altitude carries 50 ft and 100 ft a minute, 250 ft at 120 s,
+  so a pair that meets then is in conflict up to 500 ft over the minimum: with the minima of DIS-30
+  under 1,500 ft apart, or 2,500 ft above FL 410. With no vertical rate reported (500 ft a minute) it is
+  up to 2,100 ft over: 3,100 ft and 4,100 ft. Aircraft held at 1,000 ft therefore alert in a run with the
+  default minima. A run beside a main alert is to be given that alert's minima (DIS-38), which does not
+  take the intervals away.
 * **DIS-31** The horizon is 120 s. The reason: it is the look-ahead of the main alert and of the design
   page, which makes the open pairs of the two comparable; the operational value is for the safety
   authority.
