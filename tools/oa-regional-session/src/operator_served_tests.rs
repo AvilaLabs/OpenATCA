@@ -991,10 +991,10 @@ fn told_to(session: &mut Session, lines: &[&str]) {
     session.cutoff(&[]);
 }
 
-/// Ends the engine of `session`, which ran in `old`, and leaves its log and chain in `dir/died`.
-fn die(session: &mut Session, dir: &Path) -> PathBuf {
+/// Ends the engine `served`, which ran in `dir/old`, and leaves its log and chain in `dir/died`.
+fn die(served: Served<'static>, dir: &Path) -> PathBuf {
     // A session whose log stopped says so at its close.
-    let _ = session.served.close();
+    let _ = served.close();
     let died = dir.join("died");
     let log = oa_sealed::read(dir.join("old").join(LOG_FILE)).unwrap();
     let chain = oa_sealed::read(dir.join("old").join(ENTRY_AUDIT_FILE)).unwrap();
@@ -1053,7 +1053,7 @@ fn a_standby_that_takes_over_serves_the_same_sources() {
     told_to(&mut session, &["ACTOR 2", "CUTOVER SECTOR1"]);
     let runtime = &session.served.runner.runtime;
     assert_eq!(source_of_sector1(runtime), Some(Source::OpenAtca));
-    let died = die(&mut session, &dir);
+    let died = die(session.served, &dir);
     let served = served_after(&dir, &died, &mut session.feed);
     let sources: Vec<_> = served.iter().map(|(source, _)| *source).collect();
     assert_eq!(sources, vec![Some(Source::OpenAtca); 3]);
@@ -1074,7 +1074,7 @@ fn a_rollback_that_only_the_chain_holds_is_given_again_at_a_takeover() {
     let log = session.served.runner.log.as_mut().unwrap();
     log.stop_for_test("the disk did not answer");
     told_to(&mut session, &["ROLLBACK SECTOR1"]);
-    let died = die(&mut session, &dir);
+    let died = die(session.served, &dir);
     let served = served_after(&dir, &died, &mut session.feed);
     let sources: Vec<_> = served.iter().map(|(source, _)| *source).collect();
     assert_eq!(sources, vec![Some(Source::Legacy); 3]);
@@ -1097,7 +1097,7 @@ fn a_cutover_that_only_the_chain_holds_is_not_given_at_a_takeover() {
     let log = session.served.runner.log.as_mut().unwrap();
     log.stop_for_test("the disk did not answer");
     told_to(&mut session, &["CUTOVER SECTOR1"]);
-    let died = die(&mut session, &dir);
+    let died = die(session.served, &dir);
     let served = served_after(&dir, &died, &mut session.feed);
     let sources: Vec<_> = served.iter().map(|(source, _)| *source).collect();
     assert_eq!(sources, vec![Some(Source::Legacy); 3]);
@@ -1116,7 +1116,7 @@ fn a_rollback_is_taken_before_the_first_frame_of_a_restarted_session() {
     let mut session = Session::over(switching(), &dir.join("old"), None);
     session.cutoff(&[]);
     told_to(&mut session, &["ACTOR 2", "CUTOVER SECTOR1"]);
-    let died = die(&mut session, &dir);
+    let died = die(session.served, &dir);
 
     let mut rebuilt = switching();
     let mut take = |_: &mut Vec<FromDisplay>| {};
