@@ -7,7 +7,7 @@ use oa_regional_input::input::{EventKind, FlightOperation};
 use oa_regional_input::meter::Meter;
 use oa_regional_input::recordings_stream::{stream_normalized_events_days, StreamInput};
 use oa_regional_measure::scale_clip::Ticker;
-use oa_regional_measure::whole_nas::{keep_own_flight, whole_nas_runtime_with_pairs};
+use oa_regional_measure::whole_nas::{keep_own_flight, whole_nas_runtime_with_pairs, FRAME_SIZE};
 use oa_regional_measure::whole_nas_pace::RealAdaptation;
 use oa_regional_session::meter::{named_by, of_session};
 use oa_regional_session::runtime::regional_step_second;
@@ -68,7 +68,7 @@ pub fn run(
     asked: &[Asked],
     from_s: i64,
 ) -> Result<(), String> {
-    let (mut runtime, _, _) = whole_nas_runtime_with_pairs((640, 480), None, false, Some(real))?;
+    let (mut runtime, _, _) = whole_nas_runtime_with_pairs(FRAME_SIZE, None, false, Some(real))?;
     let mut watch = Watch::default();
     watch.seen.resize_with(asked.len(), Seen::default);
     watch.by_name = (0..)
