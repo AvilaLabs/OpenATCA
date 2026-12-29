@@ -1165,7 +1165,8 @@ fn accumulate_adapter_diagnostics(
                     .ok_or("ADS-B quality diagnostic overflow")?;
             }
         }
-        1 => {
+        // The metering publication (2) is of the flight source and counts in its words.
+        1 | 2 => {
             add!(sfdps_rows_decoded);
             add!(sfdps_rows_refused);
             add!(sfdps_rows_no_operations);
