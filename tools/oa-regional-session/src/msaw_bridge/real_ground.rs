@@ -42,14 +42,10 @@ fn over_terrain(
 pub(crate) fn regional_enable_msaw_over_terrain(
     runtime: &mut RegionalRuntime,
     dir: &Path,
+    (max_tracks, max_frames): (usize, usize),
 ) -> Result<TerrainPrep, String> {
     let allowance = crate::runtime::available_msaw_marker_rows(runtime)?;
-    let (service, prep) = over_terrain(
-        dir,
-        runtime.profile.surveillance.max_tracks,
-        allowance,
-        runtime.profile.surveillance.max_frames,
-    )?;
+    let (service, prep) = over_terrain(dir, max_tracks, allowance, max_frames)?;
     crate::runtime::regional_attach_msaw(runtime, service)?;
     Ok(prep)
 }

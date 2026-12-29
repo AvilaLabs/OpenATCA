@@ -409,11 +409,11 @@ pub fn set_terrain_dir(dir: Option<PathBuf>) {
 }
 
 /// The terrain warning of a runtime of the load: over the flat terrain, or the tiles this thread was given.
-fn enable_msaw(runtime: &mut RegionalRuntime) -> Result<(), String> {
+fn enable_msaw(runtime: &mut RegionalRuntime, sizes: (usize, usize)) -> Result<(), String> {
     let Some(dir) = TERRAIN.with(|held| held.borrow().clone()) else {
         return regional_enable_synthetic_msaw(runtime);
     };
-    let prep = crate::msaw_bridge::regional_enable_msaw_over_terrain(runtime, &dir)?;
+    let prep = crate::msaw_bridge::regional_enable_msaw_over_terrain(runtime, &dir, sizes)?;
     eprintln!(
         "terrain: {} tiles listed, {} read, {} refused",
         prep.listed, prep.loaded, prep.refused
@@ -429,6 +429,10 @@ pub fn new_runtime(
     msaw: bool,
 ) -> Result<RegionalRuntime, String> {
     let model = synthetic_model()?;
+    let sizes = (
+        profile.surveillance.max_tracks,
+        profile.surveillance.max_frames,
+    );
     let snapshot = oa_airspace::core::snapshot::encode(&model)
         .map_err(|error| format!("snapshot encode: {error:?}"))?;
     let mut runtime =
@@ -437,7 +441,7 @@ pub fn new_runtime(
         crate::runtime::regional_check_redraws(&mut runtime, true)?;
     }
     if msaw {
-        enable_msaw(&mut runtime)?;
+        enable_msaw(&mut runtime, sizes)?;
     }
     Ok(runtime)
 }
@@ -470,6 +474,10 @@ pub fn new_runtime_with_ca_preset(
     preset: &[u8],
 ) -> Result<RegionalRuntime, String> {
     let model = synthetic_model()?;
+    let sizes = (
+        profile.surveillance.max_tracks,
+        profile.surveillance.max_frames,
+    );
     let snapshot = oa_airspace::core::snapshot::encode(&model)
         .map_err(|error| format!("snapshot encode: {error:?}"))?;
     let mut runtime = crate::runtime::regional_new_with_ca_preset_and_profile(
@@ -481,7 +489,7 @@ pub fn new_runtime_with_ca_preset(
         preset,
     )?;
     if msaw {
-        enable_msaw(&mut runtime)?;
+        enable_msaw(&mut runtime, sizes)?;
     }
     Ok(runtime)
 }
