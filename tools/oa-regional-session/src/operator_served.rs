@@ -417,6 +417,23 @@ impl SessionRunner {
         Ok(applied)
     }
 
+    /// Publishes the frame's flights (OA-FIXM-029). The engine of a served session only keeps them
+    /// here: they go where its frame is given to the displays.
+    pub(super) fn publish_fixm(&mut self, frame: &RegionalFrame) -> Result<(), String> {
+        use crate::runtime::fixm_out;
+        fixm_out::hold(self.links.mode(), &self.runtime, frame);
+        if self.fed.is_none() {
+            fixm_out::send();
+        }
+        let Some(kind) = fixm_out::take_failure() else {
+            return Ok(());
+        };
+        let row = format!("FIXM OUTPUT NOT OPENED ({kind}); REPORT TO TECHNICIAN");
+        eprintln!("{row}");
+        self.journal_event(format!("FIXM\t{}\t{row}\n", self.next_action))?;
+        self.refusal_row_noted(&row, 0)
+    }
+
     /// Shows a command as queued. It is not in force before its cutoff, so a display is told that it waits: one
     /// that lost its engine here must not show it as accepted.
     pub(super) fn show_queued(

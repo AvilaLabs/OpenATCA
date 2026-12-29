@@ -157,12 +157,22 @@ pub(crate) const TRAINING_WEATHER: &str =
 
 /// A training session takes simulated input only and writes nothing a live session reads: any
 /// `--input` is a live source, so is `--weather`, whose files are real weather that would make the
-/// simulated traffic under it read as real, and `--preferences` is a file the live sessions share,
-/// each refused by the link check with a reason and counted (OA-TRN-005, OA-TRN-006).
+/// simulated traffic under it read as real, `--preferences` is a file the live sessions share, and
+/// the FIXM output is read as live, each refused by the link check with a reason and counted (OA-TRN-005, OA-TRN-006).
 pub(super) fn admit_training_start(
     input: Option<&Path>,
     weather: bool,
     preferences: Option<&Path>,
+) -> Result<(), String> {
+    let fixm = crate::runtime::fixm_out::named();
+    admit_training_links(input, weather, preferences, fixm)
+}
+
+pub(super) fn admit_training_links(
+    input: Option<&Path>,
+    weather: bool,
+    preferences: Option<&Path>,
+    fixm: bool,
 ) -> Result<(), String> {
     let preferences_name = preferences.map(|p| format!("--preferences {}", p.display()));
     let input_name = input.map(|p| format!("--input {}", p.display()));
@@ -188,6 +198,7 @@ pub(super) fn admit_training_start(
             name,
         });
     }
+    links.extend(fixm.then_some(crate::runtime::fixm_out::LINK));
     crate::training::LinkGuard::new(crate::training::SessionMode::Training)
         .admit_all(&links)
         .map_err(|refused| crate::training::refusals_text(&refused))

@@ -1,0 +1,6 @@
+{
+  "id": "OA-FIXM-029",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-001",
+  "rationale": "A system that takes our flights reads them as true: a flight stated wrongly, one that is gone and still stated, training traffic sent as live, or two engines publishing at once gives it a wrong picture of the traffic."
+}

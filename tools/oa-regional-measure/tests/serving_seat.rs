@@ -18,6 +18,7 @@ use oa_regional_session::input_log::InputSide;
 use oa_regional_session::input_log_file::{evidence_path, open_evidence, open_log, replay_check};
 use oa_regional_session::operator::served::{Console, FromDisplay};
 use oa_regional_session::scale_load::LoadVariant;
+use oa_regional_session::FIXM_OUT_ENV;
 use oa_serve_witness::wire::{Answer, Request, ANSWERS, ASKS};
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -787,6 +788,53 @@ fn with_displays(site: &mut Site) {
     let names: String = (0..200).map(|n| format!("controller C{n:03}\n")).collect();
     std::fs::write(site.dir.join("controllers"), names).unwrap();
     site.more = vec!["--controllers".into(), site.path("controllers")];
+}
+
+// Derivation: a stopped engine writes nothing, so the count of its documents is settled once it is
+// stopped, and it must not grow after it wakes without the seat. The standby is given a path of its own, with
+// a socket file that nothing listens on, as an engine that is gone leaves one.
+// REQ: OA-FIXM-029
+#[test]
+fn seat_only_the_engine_that_serves_publishes_fixm_and_the_next_begins_with_every_flight() {
+    let _one_at_a_time = alone();
+    let mut site = Site::new("fixm");
+    with_displays(&mut site);
+    let (own, other) = (site.dir.join("fixm-1.sock"), site.dir.join("fixm-2.sock"));
+    drop(UnixListener::bind(&other).unwrap());
+    std::env::set_var(FIXM_OUT_ENV, &own);
+    let mut one = site.serving();
+    until("a log to follow", || Path::new(&site.followed()).exists());
+    std::env::set_var(FIXM_OUT_ENV, &other);
+    let args = ["--standby", &site.followed(), &site.path("own")];
+    let mut two = site.start(&args, 2);
+    std::env::remove_var(FIXM_OUT_ENV);
+    site.in_step();
+    let mut subscriber = connect(&own);
+    let documents = Arc::new(AtomicU64::new(0));
+    let count = Arc::clone(&documents);
+    let reads = std::thread::spawn(move || {
+        while next_frame(&mut subscriber).is_some() {
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    until("documents", || documents.load(Ordering::SeqCst) > 2);
+    assert!(
+        UnixStream::connect(&other).is_err(),
+        "the standby opened it"
+    );
+    // It waits at the path before there is anything to take over, to be given the first document.
+    let next = std::thread::spawn(move || next_frame(&mut connect(&other)).unwrap());
+    let process = one.child.id().to_string();
+    assert!(signal("-STOP", &process));
+    std::thread::sleep(Duration::from_secs(3));
+    let settled = documents.load(Ordering::SeqCst);
+    assert!(signal("-CONT", &process));
+    rest(&mut one);
+    reads.join().unwrap();
+    assert_eq!(documents.load(Ordering::SeqCst), settled);
+    two.line("taken").unwrap();
+    let first = String::from_utf8(next.join().unwrap()).unwrap();
+    assert!(first.contains("\nfull-state: true\n"), "{first}");
 }
 
 /// The details of every record of the entry chain in `folder`.

@@ -60,7 +60,7 @@ pub(crate) use radar_reads::{
     regional_radar_unrecorded,
 };
 use read_frame::mark_links;
-// The presentation frame the runtime publishes with each update (row w2-73).
+pub(crate) mod fixm_out;
 #[path = "presentation.rs"]
 mod presentation;
 mod silent_plans;

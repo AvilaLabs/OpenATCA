@@ -23,11 +23,16 @@ fn repo() -> PathBuf {
 }
 
 /// The calls that remain, by file and number of lines that hold one, with why none reaches a hash.
-const ALLOWED: [(&str, usize, &str); 2] = [
+const ALLOWED: [(&str, usize, &str); 3] = [
     (
         "crates/oa-adsb/src/summary.rs",
         2,
         "the haversine of the oa-adsb command line's summary of a recording; no node program calls it",
+    ),
+    (
+        "crates/oa-display-kit/src/aural.rs",
+        2,
+        "`divergence`, by which the conformance kit judges a display's sounds; the session links the kit for the stream's socket and calls no judge",
     ),
     (
         "crates/oa-fixm/src/lib.rs",

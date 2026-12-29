@@ -14,7 +14,7 @@ use oa_flight::{
 
 use crate::input::{EventKind, FlightOperation, HandoffOperation, NormalizedEvent, SourceKind};
 
-mod aircraft;
+pub(crate) mod aircraft;
 mod feed_handoff;
 mod live;
 mod memory;

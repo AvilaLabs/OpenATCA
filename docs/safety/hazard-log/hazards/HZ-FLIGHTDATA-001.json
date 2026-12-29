@@ -34,6 +34,8 @@
     "OA-FIXM-025",
     "OA-FIXM-026",
     "OA-FIXM-027",
+    "OA-FIXM-029",
+    "OA-FIXM-030",
     "OA-NAM-036",
     "OA-NAM-037",
     "OA-NAM-038",
@@ -172,6 +174,14 @@
     {
       "document": "docs/requirements/flight-data.md",
       "locator": "OA-FLT-073"
+    },
+    {
+      "document": "docs/requirements/regional-session.md",
+      "locator": "OA-FIXM-029"
+    },
+    {
+      "document": "docs/requirements/regional-session.md",
+      "locator": "OA-FIXM-030"
     }
   ],
   "verification_refs": [
@@ -999,6 +1009,31 @@
       "requirement_id": "OA-REG-146",
       "file": "crates/oa-reference-display/src/controls.rs",
       "test_name": "a_row_with_the_flight_table_notice_is_cut_to_its_width"
+    },
+    {
+      "requirement_id": "OA-FIXM-029",
+      "file": "tools/oa-regional-session/src/runtime/fixm_out_tests.rs",
+      "test_name": "what_a_client_reads_back_is_the_session_state_on_a_synthetic_hour"
+    },
+    {
+      "requirement_id": "OA-FIXM-029",
+      "file": "tools/oa-regional-session/src/runtime/fixm_out_tests.rs",
+      "test_name": "a_flight_that_is_gone_is_told_as_dropped"
+    },
+    {
+      "requirement_id": "OA-FIXM-029",
+      "file": "tools/oa-regional-session/src/operator_served_tests.rs",
+      "test_name": "a_console_publishes_its_frame_and_a_training_one_is_refused_and_sends_nothing"
+    },
+    {
+      "requirement_id": "OA-FIXM-029",
+      "file": "tools/oa-regional-measure/tests/serving_seat.rs",
+      "test_name": "seat_only_the_engine_that_serves_publishes_fixm_and_the_next_begins_with_every_flight"
+    },
+    {
+      "requirement_id": "OA-FIXM-030",
+      "file": "tools/oa-regional-session/src/runtime/fixm_out_tests.rs",
+      "test_name": "a_subscriber_on_the_socket_is_given_the_full_state"
     }
   ],
   "proof_refs": []

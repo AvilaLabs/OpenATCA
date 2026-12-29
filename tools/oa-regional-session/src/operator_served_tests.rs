@@ -110,6 +110,71 @@ impl Session {
     }
 }
 
+/// The first document a subscriber at `path` is given.
+fn first_document(path: &Path) -> String {
+    let mut client = oa_display_stream::Client::connect(path, 1).unwrap();
+    loop {
+        use oa_display_stream::FromEngine::{Frame, Newest};
+        match client.receive().unwrap() {
+            Some(Frame { frame, .. } | Newest { frame, .. }) => {
+                return String::from_utf8(frame).unwrap()
+            }
+            Some(_) => {}
+            None => return String::new(),
+        }
+    }
+}
+
+// Derivation: the cutoff of a served session only keeps its flights, so nothing is opened until the
+// frame is given to the displays; a standby that follows applies no cutoff here and gives none. A path in
+// a folder that is not there cannot be opened: it is said at the next cutoff and tried again.
+// REQ: OA-FIXM-029
+#[test]
+fn a_served_session_publishes_only_where_its_frame_is_given_and_tries_its_socket_again() {
+    use crate::runtime::fixm_out::{publish_at, send};
+    let dir = new_dir("fixm-served");
+    let path = dir.join("out").join("fixm.sock");
+    publish_at(&path);
+    let mut session = Session::new(&dir, None);
+    session.cutoff(&[]);
+    send();
+    session.cutoff(&[]);
+    let journal = operator_journal_bytes(&session.served.runner.journal);
+    let journal = String::from_utf8_lossy(journal).into_owned();
+    assert!(journal.contains("FIXM OUTPUT NOT OPENED"), "{journal}");
+    std::fs::create_dir(dir.join("out")).unwrap();
+    session.cutoff(&[]);
+    assert!(!path.exists(), "a cutoff alone opened the socket");
+    send();
+    assert!(first_document(&path).contains("\nfull-state: true\n"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// Derivation: a console sends at its frame, with no displays to ask for; in training its traffic is made
+// up and nothing is opened, and at the start the option is refused with the text of a refused link.
+// REQ: OA-FIXM-029, OA-TRN-005
+#[test]
+fn a_console_publishes_its_frame_and_a_training_one_is_refused_and_sends_nothing() {
+    let refused = session::admit_training_links(None, false, None, true).unwrap_err();
+    let text = "TRAINING REFUSES OUTPUT TO A LIVE CONSUMER: FIXM OUTPUT (OPENATCA_FIXM_OUT)";
+    assert!(refused.starts_with(text), "{refused}");
+    let dir = new_dir("fixm-console");
+    let path = dir.join("fixm.sock");
+    crate::runtime::fixm_out::publish_at(&path);
+    let mut session = Session::new(&dir, None);
+    session.cutoff(&[]);
+    let runner = &mut session.served.runner;
+    let frame = runner.current_frame.take().unwrap();
+    runner.fed = None;
+    runner.links = crate::training::LinkGuard::new(crate::training::SessionMode::Training);
+    runner.publish_fixm(&frame).unwrap();
+    assert!(!path.exists(), "a training session opened the socket");
+    runner.links = crate::training::LinkGuard::new(crate::training::SessionMode::Live);
+    runner.publish_fixm(&frame).unwrap();
+    assert!(first_document(&path).contains("\nfull-state: true\n"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// The altitude assigned to ABC101 in the frame last made.
 fn assigned(runtime: &RegionalRuntime) -> Option<i32> {
     let frame = runtime.presentation_frame().unwrap();

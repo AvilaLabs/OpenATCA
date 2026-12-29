@@ -3689,3 +3689,40 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Tests.** `tools/oa-regional-session/src/field_counts_tests.rs`, `src/operator_session_tests.rs`
     (`the_console_writes_the_counts_at_the_start_and_at_the_close`), `tools/oa-dis-compare/src/compare.rs`
     (`the_summary_ends_with_the_counts_in_service`).
+
+## Flight and track state out as FIXM (oa-regional-session)
+
+- **OA-FIXM-029** When `OPENATCA_FIXM_OUT` names a socket path, the console publishes after each frame one document of the
+  flights that changed: a FAA NAS 3.0 `MessageCollection` of FIXM 3.0 as `oa-fixm` reads it, one `message` a flight.
+  - **A flight element** states the whole flight as the session holds it: GUFI, centre, callsign, departure, arrival,
+    plan identifier, status, assigned and interim altitude, beacon code, aircraft type and address, controlling unit,
+    handoff, and the position, altitude, speed and velocity of the track joined to it. A field held in doubt is left out,
+    and a field left out is not held. A flight that is gone is stated once as `DROPPED`.
+  - **Not carried:** a departed flight apart from an active one (both `ACTIVE`), the requested altitude, route text,
+    RVSM statement, field ages, coasting, vertical rate, and a track with no flight plan. The source is
+    `system="OpenATCA"` with no FDPS source code: nothing is a center's own message.
+  - **Who publishes.** A training session refuses the option at its start (OA-TRN-005) and sends nothing. Of a served
+    session only the engine that serves publishes: a frame's document goes where the frame is given to the displays,
+    after the seat has been asked again, so a standby and an engine that has lost its seat send none. An engine that
+    takes over opens the path over the socket file left there, and its first document holds every flight. A served
+    session with no displays publishes nothing. A socket that does not open is said on the console's row and tried
+    again with each frame.
+  - **Source.** Ours.
+  - **Tests.** `tools/oa-regional-session/src/runtime/fixm_out_tests.rs`
+    (`what_a_client_reads_back_is_the_session_state_on_a_synthetic_hour`, `a_flight_that_is_gone_is_told_as_dropped`);
+    `src/operator_served_tests.rs`
+    (`a_served_session_publishes_only_where_its_frame_is_given_and_tries_its_socket_again`,
+    `a_console_publishes_its_frame_and_a_training_one_is_refused_and_sends_nothing`);
+    `tools/oa-regional-measure/tests/serving_seat.rs`
+    (`seat_only_the_engine_that_serves_publishes_fixm_and_the_next_begins_with_every_flight`).
+- **OA-FIXM-030** The socket is the local stream of the display interface (OA-DIF-023), stream version 2: each document is one
+  frame message, after the count of documents that subscriber missed. It begins with `name: value` lines (`content-type`,
+  `source`, `timestamp`, `flights`, `full-state`, `frames-not-sent`) and an empty line. The session never waits: a thread
+  of its own writes, a frame it has no room for is counted and its changes go with the next, and a subscriber that has
+  just connected is sent the full state, at most 1,000 flights a document.
+  - **Limits.** The names of the header lines are ours; the message properties of SWIM's flight service are not held
+    here. A subscriber that misses documents learns how many, and connects again for the full state. A run over a
+    recording publishes nothing.
+  - **Source.** Ours.
+  - **Tests.** `tools/oa-regional-session/src/runtime/fixm_out_tests.rs`
+    (`a_subscriber_on_the_socket_is_given_the_full_state`).

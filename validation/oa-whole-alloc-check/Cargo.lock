@@ -434,6 +434,7 @@ dependencies = [
  "oa-display",
  "oa-display-interface",
  "oa-display-present",
+ "oa-display-stream",
  "oa-dof",
  "oa-feed",
  "oa-field-codec",
