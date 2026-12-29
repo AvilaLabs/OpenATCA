@@ -3735,12 +3735,20 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   feed's four without the K); else to the one with its callsign. A row that names none, or two or more, or names one by
   one name and contradicts it by callsign or an airport, applies to none and is counted. No nearest guess is made. A
   `METER` row is no word of the flight feed: the feed is not read as heard because the publication was.
+  A recording of the publication is imported beside the flight feed's, under the flight source in the order of receipt,
+  so that a session run over a recording takes the rows a live one is given. A row stamped after its receipt is refused
+  and counted, and a message that cannot be read is quarantined.
   - **Source.** Ours; the publication's names are read in `docs/TBFM_SURVEY.md`.
   - **Limits.** A row that comes before the session has heard of its flight applies to none, and since the publication
     sends changes, that time is not held until it is said again. How often this happens is not counted.
-  - **Figure.** `meter-figure` counts, on a recording, how many flights crossed their meter fix within 1 minute of the
-    last frozen STA. It is TBFM's own plan against what the aircraft did, not an error of this software.
-  - **Tests.** `meter_tests.rs`, `session_state_meter_tests.rs`.
+  - **Figure.** `meter-figure` counts, on a recording, how many flights crossed their scheduling fix, which the time
+    is at, within 1 minute of the last frozen STA; those whose scheduling fix is not the meter fix are counted apart.
+    It is TBFM's own plan against what the aircraft did, not an error of this software.
+  - **Limit of the figure.** The place of a scheduling fix is read from the navigation data by its name. Most that are
+    not the meter fix are named nowhere in it and are not judged. For `PINNG` of ZAB the publication's own estimate,
+    made shortly before the crossing, puts the arrival about two minutes after the aircraft is over the point of that
+    name: the two are not the same point, and pairs judged there say nothing of the plan.
+  - **Tests.** `meter_tests.rs`, `session_state_meter_tests.rs`, `recordings/sources.rs`, `feed_gap.rs`.
 - **OA-REG-160** The session holds, for each flight, meter fix and centre: the scheduled time (STA), the estimated time
   (ETA), the freeze word and the route's scheduling fix, each as last said, with the source time it was said. A row
   changes only what it says; one older than what is held changes nothing; an empty time takes the value back; a centre

@@ -393,6 +393,7 @@ dependencies = [
  "oa-ca",
  "oa-deflate",
  "oa-display",
+ "oa-display-interface",
  "oa-display-stream",
  "oa-feed",
  "oa-fixm",
