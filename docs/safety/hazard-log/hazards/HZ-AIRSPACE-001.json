@@ -8,6 +8,7 @@
   "severity_rationale": "Incorrect navigation or airspace information can contribute to unsafe routing or terrain exposure; facility adaptation is not approved here.",
   "mitigation_requirement_ids": [
     "OA-MIG-501",
+    "OA-MIG-502",
     "OA-424-001",
     "OA-424-002",
     "OA-424-003",
@@ -128,6 +129,16 @@
       "requirement_id": "OA-MIG-501",
       "file": ".github/scripts/test_check_facility_code.py",
       "test_name": "test_an_allowed_line_is_counted"
+    },
+    {
+      "requirement_id": "OA-MIG-502",
+      "file": "tools/oa-regional-session/src/start_view_tests.rs",
+      "test_name": "each_facility_starts_over_its_own_boundary_with_all_of_it_in_view"
+    },
+    {
+      "requirement_id": "OA-MIG-502",
+      "file": "tools/oa-regional-session/src/start_view_tests.rs",
+      "test_name": "a_package_with_no_boundary_of_its_own_is_refused_and_a_terminal_is_over_its_airports"
     },
     {
       "requirement_id": "OA-ASP-084",
