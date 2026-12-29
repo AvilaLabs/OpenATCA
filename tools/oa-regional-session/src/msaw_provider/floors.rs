@@ -1594,7 +1594,7 @@ impl Floors {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(
         clippy::unwrap_used,
         clippy::expect_used,
@@ -1892,7 +1892,7 @@ OAS#      V CO ST CITY             DEG MIN SEC  DEG MIN SEC   TYPE              
 
     /// A directory holding the one tile of the 1-degree cell 30 to 31 N, 89 to 88 W, a 41 by 41
     /// patch of 100 m terrain about (30.5, -88.5) with `sentinel` in one corner sample.
-    fn tile_dir(name: &str, sentinel: f32, nodata: Option<&str>) -> PathBuf {
+    pub(crate) fn tile_dir(name: &str, sentinel: f32, nodata: Option<&str>) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("oa-floors-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut data = vec![100.0f32; 41 * 41];

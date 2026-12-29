@@ -1,7 +1,7 @@
 //! Measured simultaneous-track scale test (CAP gate J1c). Shell (B1/B3/B7).
 //!
 //! `regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N]
-//! [--seed N] [--render] [--msaw] [--memory] [--heap] [--stages] [--default-profile] [--clip FILE ...] [--recovery DIR]` runs a deterministic synthetic ADS-B load through the real
+//! [--seed N] [--render] [--msaw [--terrain DIR]] [--memory] [--heap] [--stages] [--default-profile] [--clip FILE ...] [--recovery DIR]` runs a deterministic synthetic ADS-B load through the real
 //! regional runtime, one receipt cutoff per simulated second, and prints the measurement table.
 //! The load and every product are deterministic; wall-clock time and memory are printed, never
 //! hashed (RULESET B6). Build and run in release.
@@ -29,7 +29,7 @@ use oa_regional_session::stage_clock;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--state-at CUTOFF] [--spare-rebuild LOG [--live] [--lines FILE] [--render]] [--supervise DIR [--seat FOLDER,1|2,OTHER_SOCKET,WITNESS_SOCKET --log-link PROGRAM --to-other SOCKET --from-other SOCKET [--begin]] --feed-from UNIX_S [--feed-fast MS CUTOFFS] [--feed-clip FILE FROM_S] [--displays SOCKET [--controllers FILE]] [--render]] [--serve LOG --feed-from UNIX_S [--feed-fast MS CUTOFFS] [--feed-clip FILE FROM_S] [--displays SOCKET [--controllers FILE]] [--render]] [--standby LOG DIR [--feed-from UNIX_S [--feed-fast MS CUTOFFS] [--feed-clip FILE FROM_S] [--displays SOCKET [--controllers FILE]]] [--render]] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO | --inject-tracker-drop FROM,TO,EVERY | --inject-output-failure FROM,TO] [--tag-audit | --tag-audit-strict] [--report-display] [--alert-dump DIR [--alert-rates]] [--ca-preset FILE|synthetic]] | regional-scale-load --whole-nas --clip FILE [--gate] [--memory] [--keep-background-cache] [--msaw-inputs MANIFEST] [--frames-dir DIR [--frames-every N] [--frames-view operational|post]] [--pace] [--snapshot FILE [--center ID [--cut-to-center]]] [--record DIR [--commands DIR [--command-seed N]]] [--safety-digest] [--grade-files [--open-alerts]] [--then FILE ...] [--receive-window START,END] [--memory-series] [--source-interval-ms N] [--daily] [--out DIR] [--from S] [--to S] [--size WxH] [--progress]";
+const USAGE: &str = "usage: regional-scale-load [--variant conus|dense|both] [--aircraft N] [--seconds N] [--warmup N] [--seed N] [--render] [--msaw [--terrain DIR]] [--ca-reference] [--progress] [--memory] [--heap] [--stages] [--phases] [--default-profile] [--recovery DIR [--keep]] [--recovery-replay LOG] [--state-at CUTOFF] [--spare-rebuild LOG [--live] [--lines FILE] [--render]] [--supervise DIR [--seat FOLDER,1|2,OTHER_SOCKET,WITNESS_SOCKET --log-link PROGRAM --to-other SOCKET --from-other SOCKET [--begin]] --feed-from UNIX_S [--feed-fast MS CUTOFFS] [--feed-clip FILE FROM_S] [--displays SOCKET [--controllers FILE]] [--render]] [--serve LOG --feed-from UNIX_S [--feed-fast MS CUTOFFS] [--feed-clip FILE FROM_S] [--displays SOCKET [--controllers FILE]] [--render]] [--standby LOG DIR [--feed-from UNIX_S [--feed-fast MS CUTOFFS] [--feed-clip FILE FROM_S] [--displays SOCKET [--controllers FILE]]] [--render]] [--input-response DIR --hold-efc-warn-s N --hold-max-efc-ahead-s N [--period-ms N] [--keep]] [--clip FILE [--out DIR] [--from S] [--to S] [--snap S,S] [--view conus|chicago] [--range NM] [--size WxH] [--mci-config FILE] [--inject-tracker-failure FROM,TO | --inject-tracker-drop FROM,TO,EVERY | --inject-output-failure FROM,TO] [--tag-audit | --tag-audit-strict] [--report-display] [--alert-dump DIR [--alert-rates]] [--ca-preset FILE|synthetic]] | regional-scale-load --whole-nas --clip FILE [--gate] [--memory] [--keep-background-cache] [--msaw-inputs MANIFEST] [--frames-dir DIR [--frames-every N] [--frames-view operational|post]] [--pace] [--snapshot FILE [--center ID [--cut-to-center]]] [--record DIR [--commands DIR [--command-seed N]]] [--safety-digest] [--grade-files [--open-alerts]] [--then FILE ...] [--receive-window START,END] [--memory-series] [--source-interval-ms N] [--daily] [--out DIR] [--from S] [--to S] [--size WxH] [--progress]";
 
 struct Args {
     variants: Vec<LoadVariant>,
@@ -39,6 +39,8 @@ struct Args {
     seed: u64,
     render: bool,
     msaw: bool,
+    /// The terrain warning of the load reads the 3DEP tiles of this directory.
+    terrain: Option<PathBuf>,
     ca_reference: bool,
     progress: bool,
     clip: ClipArgs,
@@ -172,6 +174,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         seed: 20_261_201,
         render: false,
         msaw: false,
+        terrain: None,
         ca_reference: false,
         progress: false,
         clip: ClipArgs::default(),
@@ -233,6 +236,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--seed" => out.seed = number(args.next())?,
             "--render" => out.render = true,
             "--msaw" => out.msaw = true,
+            "--terrain" => out.terrain = Some(path(args.next())?),
             "--ca-reference" => out.ca_reference = true,
             "--progress" => out.progress = true,
             "--keep" => out.keep = true,
@@ -291,6 +295,14 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         }
     }
     check_options(&out)?;
+    // The replay child of a recovery is not given the directory, and a whole-NAS run has --msaw-inputs.
+    let elsewhere = out.whole_nas || out.recovery.is_some() || out.recovery_replay.is_some();
+    if out.terrain.is_some() && (!out.msaw || elsewhere) {
+        return Err(
+            "regional-scale-load: --terrain DIR needs --msaw, and no --whole-nas or recovery"
+                .to_string(),
+        );
+    }
     if out.center.is_some() && out.snapshot.is_none() {
         return Err("regional-scale-load: --center needs --snapshot FILE".to_string());
     }
@@ -712,6 +724,7 @@ fn main() -> ExitCode {
     }
     println!("machine: {cpu}, {cores} logical cores, single-threaded run");
     println!("sha256 rounds\t{}", oa_sha256_ni::path().name());
+    oa_regional_session::scale_run::set_terrain_dir(args.terrain.clone());
     if args.check_redraws {
         oa_regional_session::scale_run::set_check_redraws(true);
         println!("redraw check\ton: every redraw is compared with the whole draw");

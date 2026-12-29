@@ -85,9 +85,11 @@ pub enum Stage {
     ScopeStore,
     /// The copy of each tracker output row into the frame's snapshot (row w2-13).
     RowCopy,
+    /// The floor lookups of the terrain warning, left out of its own stage (row w2-65).
+    TerrainLookup,
 }
 
-pub const STAGE_COUNT: usize = 34;
+pub const STAGE_COUNT: usize = 35;
 
 /// The row name of each stage in the stage table, indexed by [`stage_index`].
 pub const STAGE_NAMES: [&str; STAGE_COUNT] = [
@@ -125,6 +127,7 @@ pub const STAGE_NAMES: [&str; STAGE_COUNT] = [
     "scope build, measurement times",
     "scope build, row store",
     "tracker output row copy",
+    "MSAW terrain lookups",
 ];
 
 pub fn stage_index(stage: Stage) -> usize {

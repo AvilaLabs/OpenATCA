@@ -16,6 +16,7 @@ use crate::scale_memory::{MemoryReport, MemorySampler};
 use crate::session::ReceiptBatch;
 use crate::stage_clock::{self, STAGE_COUNT};
 use crate::surveillance::SurveillanceConfig;
+use std::path::PathBuf;
 use std::time::Instant;
 
 const SECOND_NS: i64 = 1_000_000_000;
@@ -397,6 +398,29 @@ pub fn set_check_redraws(on: bool) {
     CHECK_REDRAWS.with(|flag| flag.set(on));
 }
 
+thread_local! {
+    static TERRAIN: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Has the terrain warning of every runtime this thread makes read the 3DEP tiles of `dir` in place of
+/// the flat synthetic terrain (the `--terrain` option); none gives the flat one back.
+pub fn set_terrain_dir(dir: Option<PathBuf>) {
+    TERRAIN.with(|held| held.replace(dir));
+}
+
+/// The terrain warning of a runtime of the load: over the flat terrain, or the tiles this thread was given.
+fn enable_msaw(runtime: &mut RegionalRuntime) -> Result<(), String> {
+    let Some(dir) = TERRAIN.with(|held| held.borrow().clone()) else {
+        return regional_enable_synthetic_msaw(runtime);
+    };
+    let prep = crate::msaw_bridge::regional_enable_msaw_over_terrain(runtime, &dir)?;
+    eprintln!(
+        "terrain: {} tiles listed, {} read, {} refused",
+        prep.listed, prep.loaded, prep.refused
+    );
+    Ok(())
+}
+
 /// A runtime of the scale test's synthetic adaptation under `view`, with the synthetic terrain
 /// warning attached when asked.
 pub fn new_runtime(
@@ -413,7 +437,7 @@ pub fn new_runtime(
         crate::runtime::regional_check_redraws(&mut runtime, true)?;
     }
     if msaw {
-        regional_enable_synthetic_msaw(&mut runtime)?;
+        enable_msaw(&mut runtime)?;
     }
     Ok(runtime)
 }
@@ -457,7 +481,7 @@ pub fn new_runtime_with_ca_preset(
         preset,
     )?;
     if msaw {
-        regional_enable_synthetic_msaw(&mut runtime)?;
+        enable_msaw(&mut runtime)?;
     }
     Ok(runtime)
 }

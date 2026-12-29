@@ -138,6 +138,20 @@ pub struct RegionalDataLimits {
     pub max_gtm_polygon_vertices: usize,
 }
 
+impl RegionalDataLimits {
+    /// The part of these that bounds the terrain tiles.
+    pub(crate) fn terrain(&self) -> TerrainServiceLimits {
+        TerrainServiceLimits {
+            max_tiles: self.max_terrain_tiles,
+            max_file_bytes: self.max_terrain_file_bytes,
+            max_grid_bytes: self.max_terrain_grid_bytes,
+            max_working_bytes: self.max_terrain_working_bytes,
+            max_resident_bytes: self.max_terrain_resident_bytes,
+            max_query_cells: self.max_terrain_query_cells,
+        }
+    }
+}
+
 impl Default for RegionalDataLimits {
     fn default() -> Self {
         Self {
@@ -597,14 +611,7 @@ pub fn load_regional_data(
         None => (None, None),
     };
     let mut floors = Floors::new(paths.terrain_dir.clone(), obstacles, chart_model);
-    floors.set_terrain_limits(TerrainServiceLimits {
-        max_tiles: limits.max_terrain_tiles,
-        max_file_bytes: limits.max_terrain_file_bytes,
-        max_grid_bytes: limits.max_terrain_grid_bytes,
-        max_working_bytes: limits.max_terrain_working_bytes,
-        max_resident_bytes: limits.max_terrain_resident_bytes,
-        max_query_cells: limits.max_terrain_query_cells,
-    });
+    floors.set_terrain_limits(limits.terrain());
     let gtm_areas_refused = floors.set_areas(areas);
     floors.set_airports(cifp_build.airports);
     floors.set_corridors(&settings.msaw);

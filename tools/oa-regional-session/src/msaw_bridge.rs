@@ -144,6 +144,8 @@ pub fn load_msaw_manifest(path: &Path, cutoff_ms: i64) -> Result<(RegionalData, 
     Ok((data, oa_sha256::sha256(&bytes)))
 }
 
+mod real_ground;
+pub(crate) use real_ground::regional_enable_msaw_over_terrain;
 mod state;
 pub(crate) use state::{
     regional_msaw_note_lost_input, regional_msaw_rename_key, regional_msaw_start_of,
@@ -834,22 +836,12 @@ fn evaluate_cycle(
         .floors
         .as_ref()
         .map_or(0, |floors| floors.stats.chart_absent);
-    for point in points {
-        let sample = if service.synthetic {
-            synthetic_floor(point)
-        } else {
-            service
-                .floors
-                .as_mut()
-                .ok_or((
-                    CycleErrorKind::Floor,
-                    "MSAW floor service absent".to_owned(),
-                ))?
-                .floor_at(point)
-                .map_err(|error| (CycleErrorKind::Floor, error))?
-        };
-        service.samples.push(sample);
-    }
+    real_ground::floor_samples(
+        points,
+        service.synthetic,
+        &mut service.floors,
+        &mut service.samples,
+    )?;
     let cycle = msaw_evaluate(
         &mut service.state,
         &service.samples,

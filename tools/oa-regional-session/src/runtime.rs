@@ -8578,7 +8578,7 @@ pub(crate) fn regional_set_scope_view(
     )
 }
 
-fn available_msaw_marker_rows(runtime: &RegionalRuntime) -> Result<usize, String> {
+pub(crate) fn available_msaw_marker_rows(runtime: &RegionalRuntime) -> Result<usize, String> {
     let profile = runtime.profile.surveillance;
     let final_rows = runtime.final_monitor.marker_budget();
     let remaining = profile
