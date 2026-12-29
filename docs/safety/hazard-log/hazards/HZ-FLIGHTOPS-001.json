@@ -914,6 +914,16 @@
       "requirement_id": "OA-FLT-096",
       "file": "tools/oa-regional-input/src/recordings/status.rs",
       "test_name": "a_track_message_with_no_plan_status_is_the_tracked_operation_and_its_row"
+    },
+    {
+      "requirement_id": "OA-FLT-096",
+      "file": "tools/oa-regional-input/src/recordings/status.rs",
+      "test_name": "a_handoff_offered_or_accepted_with_no_plan_status_starts_the_flight_first"
+    },
+    {
+      "requirement_id": "OA-FLT-096",
+      "file": "tools/oa-regional-session/src/flight/memory.rs",
+      "test_name": "a_handoff_is_recorded_on_the_flight_its_message_starts"
     }
   ],
   "proof_refs": []

@@ -223,7 +223,7 @@ pub enum FlightOperation {
         status: u8,
         plan_id: [u8; 12],
     },
-    /// A track message of the feed with a controlling unit and no plan status (OA-FLT-096).
+    /// A message of the feed with no plan status that starts a flight not held (OA-FLT-096).
     TrackedFromFeed,
     SetOwnerByKey {
         key: FlightKey,

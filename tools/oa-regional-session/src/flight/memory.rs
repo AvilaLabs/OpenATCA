@@ -1,6 +1,6 @@
-//! What the driver keeps past the flight table: the flights that ended this session, which a track
-//! message never starts again (OA-FLT-096), and the code a plan was assigned before its newest,
-//! which an aircraft may still report (OA-FLT-095).
+//! What the driver keeps past the flight table: the flights that ended this session, which a
+//! message with no plan status never starts again (OA-FLT-096), and the code a plan was assigned
+//! before its newest, which an aircraft may still report (OA-FLT-095).
 
 use oa_field_codec::{CodecError, Dec, Enc};
 use oa_flight::{Flight, FlightKey, Op, Outcome, ST_ACTIVE};
@@ -81,9 +81,9 @@ pub(super) fn code_before(driver: &FlightDriver, gufi: u128, now_ms: i64) -> u16
     driver.memory.code_before(gufi, now_ms)
 }
 
-/// A track message with no plan status (OA-FLT-096) as what it does: the start of an active flight
-/// for one not held that may start, else only that the source still reports the flight. Any other
-/// operation is itself.
+/// A track or handoff message with no plan status (OA-FLT-096) as what it does: the start of an
+/// active flight for one not held that may start, else only that the source still reports the
+/// flight. Any other operation is itself.
 pub(super) fn tracked(
     driver: &FlightDriver,
     existing: Option<&Flight>,
@@ -122,8 +122,10 @@ mod tests {
 
     use super::*;
     use crate::flight::{flight_apply_event, flight_driver_new, plan_gufi, FlightDriverConfig};
-    use crate::input::{EventKind, Identity, NormalizedEvent, SourceKind};
-    use oa_flight::{flight_get, flight_is_live, flights_len, key_gufi, ST_COMPLETED};
+    use crate::input::{EventKind, HandoffOperation, Identity, NormalizedEvent, SourceKind};
+    use oa_flight::{
+        flight_get, flight_is_live, flights_len, key_gufi, HO_ACCEPTED, HO_OFFERED, ST_COMPLETED,
+    };
 
     fn driver() -> FlightDriver {
         flight_driver_new(FlightDriverConfig {
@@ -182,5 +184,37 @@ mod tests {
         let mut read = Memory::default();
         read.decode(&mut Dec::new(&enc.bytes)).unwrap();
         assert!(!read.may_start(1) && !read.may_start(2) && read.may_start(3));
+    }
+
+    // Derivation: the offer of flight 1 and the acceptance of flight 2 come before anything else of
+    // them, each behind the start its row makes. Flight 1 holds the offer; flight 2 is accepted by
+    // the unit named. Flight 3 ended before it was held: its handoff message starts nothing.
+    // REQ: OA-FLT-096
+    #[test]
+    fn a_handoff_is_recorded_on_the_flight_its_message_starts() {
+        let unit = *b"ZYY\x001E\0\0";
+        let handoff = |operation| FlightOperation::HandoffFromFeed {
+            operation,
+            from: [0; 8],
+            to: unit,
+        };
+        let mut d = driver();
+        apply(&mut d, 3, 500, status(ST_COMPLETED));
+        for (gufi, step) in [
+            (1u128, HandoffOperation::Offer),
+            (2, HandoffOperation::Accept),
+            (3, HandoffOperation::Offer),
+        ] {
+            let ms = i64::try_from(gufi).unwrap() * 1_000;
+            apply(&mut d, gufi, ms, FlightOperation::TrackedFromFeed);
+            apply(&mut d, gufi, ms + 1, handoff(step));
+        }
+        let held = |gufi| flight_get(&d.table, &key_gufi(gufi)).unwrap();
+        assert_eq!((held(1).ho_state, held(1).ho_to), (HO_OFFERED, unit));
+        assert_eq!(
+            (held(2).ho_state, held(2).ho_accepted_by),
+            (HO_ACCEPTED, unit)
+        );
+        assert_eq!(flights_len(&d.table), 2);
     }
 }

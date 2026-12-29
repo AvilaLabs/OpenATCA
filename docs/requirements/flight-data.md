@@ -1041,14 +1041,18 @@ wording therefore stay ours, and a source found in one of those documents replac
   - **Limits.** Only one earlier code is kept. Where two plans state the address and one is refused, the track keeps the other's claim. ERAM's own ADS-B address is
     not read. Named in the log as session rules 17: a replay of an earlier log joins no such address and says so.
   - **Tests.** `plan_join_tests.rs`, `runtime/transaction_tests/refused_address_tests.rs`.
-- **OA-FLT-096** A track message of the flight feed (source `TH`) with a known controlling unit and no plan status starts
-  an active flight when the table holds none of its GUFI (row w5-03): the centre works it, and the message that stated
-  its status was not received (`oa-flight-sfdps/src/feed.rs`, `flight/memory.rs`). A flight that ended in the session
-  (completed, cancelled or dropped, held at the time or not) is never started this way. For a flight held, such a message
-  says only that the source still reports it.
+- **OA-FLT-096** A message of the flight feed with no plan status starts an active flight when the table holds none of
+  its GUFI (row w5-03), if it is a track message (source `TH`) with a known controlling unit, or carries a handoff
+  event of INITIATION with a known receiving unit or of ACCEPTANCE with a known accepting unit: the centre works it,
+  and the message that stated its status was not received (`oa-flight-sfdps/src/feed.rs`, `flight/memory.rs`). The start
+  goes before the message's other operations, so the offer or the acceptance is recorded on the flight it starts
+  (OA-FLT-088). A flight that ended in the session (completed, cancelled or dropped, held at the time or not) is never
+  started this way. For a flight held, such a message's start says only that the source still reports it.
   - **Limits.** The session keeps 65,536 ended flights; with the list full none is started. A message with a status that
-    cannot be read starts none. The flight has no plan identifier until a status states one.
-  - **Tests.** `flight/memory.rs`, `oa-regional-input` `recordings.rs`.
+    cannot be read starts none, and neither does a retraction, an update, a failure or a take of control, or a track
+    message with no controlling unit and no such handoff. The flight has no plan identifier until a status states one,
+    and one started by a handoff has no owner until a message states one.
+  - **Tests.** `flight/memory.rs`, `oa-regional-input` `recordings/status.rs`.
 
 - **OA-FLT-097** An unconfirmed code join is not offered where the track says another flight's callsign (row w5-03). Ours.
   The presentation interface gives such a plan as not joined to a track, with no key. Another flight's callsign is as in

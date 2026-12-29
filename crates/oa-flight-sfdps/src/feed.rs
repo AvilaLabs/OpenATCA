@@ -1,12 +1,12 @@
 //! The handoff event (OA-FLT-088) and the plan status (OA-FLT-089) of a row as operations of the
 //! feed, which the record takes as having happened. [`crate::row_ops`] gives those of the entry
 //! rules; these turn them, and an initiation that names no transferring unit, into the feed's.
-//! A track message with a controlling unit and no plan status is a plan of state `ST_NONE`
-//! (OA-FLT-096).
+//! A track message with a controlling unit, or a handoff offered or accepted, with no plan status
+//! is also a plan of state `ST_NONE` (OA-FLT-096).
 
 use oa_fixm::{field_error, has_field, unit_code, Events, Field, HANDOFF_INITIATION};
 use oa_flight::{
-    op_new, Op, DOUBT_HANDOFF, OP_CANCEL, OP_COMPLETE, OP_DOUBT, OP_DROP, OP_HO_FEED,
+    op_new, Op, DOUBT_HANDOFF, OP_CANCEL, OP_COMPLETE, OP_DOUBT, OP_DROP, OP_HO_ACCEPT, OP_HO_FEED,
     OP_HO_INITIATE, OP_HO_TAKE, OP_OWNER, OP_SET_PLAN, ST_NONE,
 };
 
@@ -29,25 +29,30 @@ pub fn feed_ops(ev: &Events, row: usize, ops: &mut Vec<Op>) {
     feed_tracked_ops(ev, row, ops);
 }
 
-/// Puts before the row's `ops`, when it is a track message with a known controlling unit and no
-/// plan status, the plan of no stated status, which the record takes as the start of a flight it
-/// does not hold (OA-FLT-096).
+/// Puts before the row's `ops` the plan of no stated status, which the record takes as the start of
+/// a flight it does not hold, when the row states no plan status and is a track message with a known
+/// controlling unit, or a handoff offered to or accepted by a known unit (OA-FLT-096). It goes
+/// first, so that the handoff is recorded on the flight it starts.
 fn feed_tracked_ops(ev: &Events, row: usize, ops: &mut Vec<Op>) {
     let track = has_field(ev, row, Field::Source) && ev.source.get(row) == Some(&TRACK_SOURCE);
     let stated = has_field(ev, row, Field::Status) || field_error(ev, row, Field::Status);
-    if !track || stated {
+    if stated {
         return;
     }
-    let Some(unit) = ops.iter().find(|op| op.kind == OP_OWNER) else {
+    let starts = |op: &&Op| {
+        (track && op.kind == OP_OWNER)
+            || (op.kind == OP_HO_FEED && matches!(op.state, OP_HO_INITIATE | OP_HO_ACCEPT))
+    };
+    let Some(from) = ops.iter().find(starts) else {
         return;
     };
     let mut op = op_new(
         OP_SET_PLAN,
-        unit.key,
-        unit.centre,
-        unit.ts_ms,
-        unit.seen_ms,
-        unit.msg,
+        from.key,
+        from.centre,
+        from.ts_ms,
+        from.seen_ms,
+        from.msg,
     );
     op.state = ST_NONE;
     op.feed = true;

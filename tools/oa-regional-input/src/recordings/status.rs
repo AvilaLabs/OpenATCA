@@ -93,55 +93,123 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::super::*;
-    use crate::input::{EventKind, FlightOperation, NormalizedEvent};
+    use crate::input::{EventKind, FlightOperation, HandoffOperation, NormalizedEvent};
+
+    /// The events of one message of `source` with the elements `body`.
+    fn events(source: &str, body: &str) -> Vec<NormalizedEvent> {
+        let xml = format!(
+            r#"<ns5:MessageCollection xmlns:ns5="http://www.faa.aero/nas/3.0"><message xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="ns5:FlightMessageType"><flight xsi:type="ns5:NasFlightType" centre="ZXX" source="{source}" system="SLC" timestamp="2030-01-02T03:04:06.000Z"><gufi codeSpace="urn:uuid">11111111-2222-3333-4444-555555555555</gufi>{body}</flight></message></ns5:MessageCollection>"#
+        );
+        let receipt_ms = oa_fixm::parse_iso_ms(b"2030-01-02T03:04:07.250Z").unwrap();
+        let frame = RecordedFrame {
+            source: RecordingSource::Sfdps,
+            stream_index: 0,
+            receipt_ns: receipt_ms * 1_000_000,
+            sequence: 1,
+            jms_timestamp_ms: receipt_ms,
+            mono_ns: None,
+            oaf_flags: 0,
+            byte_offset: 0,
+            skipped_before: 0,
+            kind: oa_feed::Kind::Message,
+            payload: xml.into_bytes(),
+        };
+        let bytes = u64::try_from(frame.payload.len()).unwrap();
+        let counts = RecordingCounts {
+            total_frames: 1,
+            total_bytes: bytes,
+            total_decoded_bytes: bytes,
+            ..RecordingCounts::default()
+        };
+        adapt_recorded_frames(&[frame], counts, 16, *b"ZAU1")
+            .unwrap()
+            .events
+    }
+
+    fn flight_ops(events: &[NormalizedEvent]) -> Vec<FlightOperation> {
+        events
+            .iter()
+            .filter_map(|event| match event.kind {
+                EventKind::Flight(operation) => Some(operation),
+                _ => None,
+            })
+            .collect()
+    }
 
     // Derivation: a track message (source `TH`) with a controlling unit and no plan status is the
     // start of a flight the record may not hold, before its other operations; a message that states
-    // its status is not, nor is one of another source.
+    // its status is not, nor is one of another source or with no unit.
     // REQ: OA-FLT-096
     #[test]
     fn a_track_message_with_no_plan_status_is_the_tracked_operation_and_its_row() {
-        let tracked = |source: &str, status: &str| {
-            let xml = format!(
-                r#"<ns5:MessageCollection xmlns:ns5="http://www.faa.aero/nas/3.0"><message xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="ns5:FlightMessageType"><flight xsi:type="ns5:NasFlightType" centre="ZXX" source="{source}" system="SLC" timestamp="2030-01-02T03:04:06.000Z"><gufi codeSpace="urn:uuid">11111111-2222-3333-4444-555555555555</gufi>{status}<controllingUnit unitIdentifier="ZXX" sectorIdentifier="03"/></flight></message></ns5:MessageCollection>"#
-            );
-            let receipt_ms = oa_fixm::parse_iso_ms(b"2030-01-02T03:04:07.250Z").unwrap();
-            let frame = RecordedFrame {
-                source: RecordingSource::Sfdps,
-                stream_index: 0,
-                receipt_ns: receipt_ms * 1_000_000,
-                sequence: 1,
-                jms_timestamp_ms: receipt_ms,
-                mono_ns: None,
-                oaf_flags: 0,
-                byte_offset: 0,
-                skipped_before: 0,
-                kind: oa_feed::Kind::Message,
-                payload: xml.into_bytes(),
-            };
-            let bytes = u64::try_from(frame.payload.len()).unwrap();
-            let counts = RecordingCounts {
-                total_frames: 1,
-                total_bytes: bytes,
-                total_decoded_bytes: bytes,
-                ..RecordingCounts::default()
-            };
-            let adapted = adapt_recorded_frames(&[frame], counts, 16, *b"ZAU1").unwrap();
-            let rows = serialize_recorded_events(&adapted.events).unwrap();
+        let unit = r#"<controllingUnit unitIdentifier="ZXX" sectorIdentifier="03"/>"#;
+        let active = format!(r#"<flightStatus fdpsFlightStatus="ACTIVE"/>{unit}"#);
+        let tracked = |source: &str, body: &str| {
+            let adapted = events(source, body);
+            let rows = serialize_recorded_events(&adapted).unwrap();
             let read: Vec<NormalizedEvent> = rows
                 .split_terminator('\n')
                 .skip(1)
                 .map(|row| crate::input::parse_event_line(row).unwrap())
                 .collect();
-            assert_eq!(read, adapted.events);
-            let first = adapted.events.first().map(|event| event.kind);
-            first == Some(EventKind::Flight(FlightOperation::TrackedFromFeed))
+            assert_eq!(read, adapted);
+            flight_ops(&adapted).first() == Some(&FlightOperation::TrackedFromFeed)
         };
-        assert!(tracked("TH", ""));
-        assert!(!tracked("HZ", ""));
+        assert!(tracked("TH", unit));
+        assert!(!tracked("HZ", unit));
+        assert!(!tracked("TH", &active));
         assert!(!tracked(
             "TH",
-            r#"<flightStatus fdpsFlightStatus="ACTIVE"/>"#
+            r#"<flightIdentification aircraftIdentification="TST1"/>"#
         ));
+    }
+
+    // Derivation: an offer to a named unit and an acceptance by one, with no plan status, each put
+    // the start before the handoff, whether or not the offer names who offers it. A retraction, an
+    // update, a take of control, an unknown unit, a stated status and one that cannot be read
+    // start nothing.
+    // REQ: OA-FLT-096
+    #[test]
+    fn a_handoff_offered_or_accepted_with_no_plan_status_starts_the_flight_first() {
+        let handoff = |event: &str, units: &[(&str, &str)]| {
+            let units: String = units
+                .iter()
+                .map(|(role, unit)| {
+                    format!(r#"<{role} unitIdentifier="{unit}" sectorIdentifier="1E"/>"#)
+                })
+                .collect();
+            format!(
+                r#"<enRoute><boundaryCrossings><handoff event="{event}">{units}</handoff></boundaryCrossings></enRoute>"#
+            )
+        };
+        let to = ("receivingUnit", "ZYY");
+        let from = ("transferringUnit", "ZXX");
+        let by = ("acceptingUnit", "ZYY");
+        let offer = handoff("INITIATION", &[to, from]);
+        for (body, step) in [
+            (offer.clone(), HandoffOperation::Offer),
+            (handoff("INITIATION", &[to]), HandoffOperation::Offer),
+            (handoff("ACCEPTANCE", &[by]), HandoffOperation::Accept),
+        ] {
+            let ops = flight_ops(&events("OH", &body));
+            assert_eq!(ops.first(), Some(&FlightOperation::TrackedFromFeed));
+            assert!(
+                matches!(ops.get(1), Some(FlightOperation::HandoffFromFeed { operation, .. }) if *operation == step),
+                "{ops:?}"
+            );
+        }
+        let stated = |status| format!(r#"<flightStatus fdpsFlightStatus="{status}"/>{offer}"#);
+        for body in [
+            handoff("RETRACTION", &[]),
+            handoff("UPDATE", &[to]),
+            handoff("TAKE_CONTROL", &[by]),
+            handoff("INITIATION", &[("receivingUnit", "???"), from]),
+            handoff("ACCEPTANCE", &[("acceptingUnit", "???")]),
+            stated("ACTIVE"),
+            stated("NOT_A_STATUS"),
+        ] {
+            let ops = flight_ops(&events("OH", &body));
+            assert!(!ops.contains(&FlightOperation::TrackedFromFeed), "{body}");
+        }
     }
 }
