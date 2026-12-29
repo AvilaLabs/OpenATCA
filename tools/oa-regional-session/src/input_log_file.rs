@@ -1670,7 +1670,7 @@ pub fn log_files(log: &Path) -> Vec<PathBuf> {
     }
     // A later file has a state or none, whatever the ones before it have.
     files.extend(numbers().map(|n| state_path(log, n)).filter(|p| p.exists()));
-    files
+    crate::input_log_state_between::with_inside(files)
 }
 
 /// The durable line: the records and cutoffs on disk, the cutoffs handed over, the

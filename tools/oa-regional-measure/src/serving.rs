@@ -106,6 +106,9 @@ pub struct ServingArgs {
     other_copy: Option<PathBuf>,
     /// What a supervisor of one of two machines needs beside the seat.
     pair: PairArgs,
+    /// The seconds between two states inside a file of the log; none are taken when not given, so
+    /// that a measurement or a drill writes no more than its log.
+    state_every: Option<u32>,
     /// For the tests of a supervisor: the engine stops at a frame once this file is there.
     hang_if: Option<PathBuf>,
 }
@@ -120,6 +123,12 @@ struct PairArgs {
 }
 
 impl ServingArgs {
+    /// Says once, for every log of this run, how often a state is taken inside a file: none unless
+    /// `--state-every` asked, in the live console's own programs it is the library's default.
+    pub fn settle_states(&self) {
+        oa_regional_session::input_log_set::states_every(self.state_every.unwrap_or(0));
+    }
+
     /// Takes `flag` and what it needs from `rest`, if it is one of these options.
     pub fn accept(
         &mut self,
@@ -148,6 +157,11 @@ impl ServingArgs {
             "--hang-if" => self.hang_if = Some(path()?),
             "--supervise" => self.supervise = Some(path()?),
             "--standby" => self.standby = Some((path()?, path()?)),
+            // Not in the usage text: the seconds between states inside a file, none without it.
+            "--state-every" => {
+                let seconds = rest.next().and_then(|text| text.parse().ok());
+                self.state_every = Some(seconds.ok_or("--state-every needs seconds")?);
+            }
             // Not in the usage text: for the tests of a machine that joins late.
             "--files-every" => {
                 let seconds = rest.next().and_then(|text| text.parse().ok());
@@ -538,6 +552,9 @@ impl ServingArgs {
                 ms.to_string(),
                 cutoffs.to_string(),
             ]);
+        }
+        if let Some(seconds) = self.state_every {
+            options.extend(["--state-every".to_owned(), seconds.to_string()]);
         }
         options.push("--supervised".to_owned());
         options.extend(render.then(|| "--render".to_owned()));

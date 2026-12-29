@@ -4,7 +4,9 @@
 use super::*;
 use crate::input_log::InputSide;
 use crate::input_log_recover::{resume, resume_from_state, NewLog, Resumed};
+use crate::input_log_state_between::between;
 use crate::log_lock::successor_path;
+use crate::runtime::state::session::decode;
 
 /// Restarts from `old` into a new log in the new directory `own`, from the newest state.
 fn from_state(old: &Path, own: &Path) -> Result<(FileLog, Resumed), String> {
@@ -63,9 +65,8 @@ fn a_restart_from_a_state_is_the_restart_from_the_first_record() {
         let old = gone(&dir, 30);
         if torn {
             let last = FileSet::of(&old).unwrap().file(2);
-            // seal-allow: test cuts the end of a file it wrote in its temp dir
-            let file = std::fs::OpenOptions::new().write(true).open(last).unwrap();
-            file.set_len(file.metadata().unwrap().len() - 17).unwrap();
+            let length = oa_sealed::read(&last).unwrap().len() as u64;
+            cut(&last, length - 17);
         }
         let (log, state) = from_state(&old, &dir.join("state")).unwrap();
         assert_eq!(state.from.map(|from| from.0), Some(2), "{:?}", state.said);
@@ -238,5 +239,168 @@ fn a_restart_from_a_state_does_not_read_the_files_before_it() {
     let whole = resume(&old, None, log, &mut runtime);
     let records = whole.as_ref().map(|(_, resumed)| resumed.records);
     assert!(!records.is_ok_and(|records| records >= resumed.records));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A log in three files with states between them too, of which the one taken at second 633 has 32 s
+/// of cutoffs behind it and the one at second 663 only 2 s; its engine gone. With the path of the
+/// first of the two.
+fn gone_with_states_between(dir: &Path) -> (Live, PathBuf) {
+    let mut live = in_three_files(dir, None);
+    live.log.states_each_for_test(30);
+    for second in 603..=665 {
+        live.step(second);
+        live.log.frame_out(&mut live.runtime);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !live.log.states_for_test().0 {
+            assert!(std::time::Instant::now() < until, "the state thread");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    let file = FileSet::of(&live.path).unwrap().file(2);
+    let taken = between(&file);
+    assert_eq!(taken.len(), 2, "the newest two are kept");
+    let older = taken[1].1.clone();
+    (live, older)
+}
+
+// Derivation: the state at second 663 has too little behind it, so the one at second 633 is taken:
+// the restart applies the records from there on only, and comes to what a restart from the first
+// record comes to. Its log, which holds the records and evidence before the state as the old one
+// had them, replays from its first record.
+// REQ: OA-REG-156, OA-REG-109
+#[test]
+fn a_restart_from_a_state_between_files_is_the_restart_from_the_first_record() {
+    let (dir, _) = written("standby-restart-between");
+    let (live, taken) = gone_with_states_between(&dir);
+    live.log.finish();
+    let old = live.path;
+    let (log, state) = from_state(&old, &dir.join("state")).unwrap();
+    let (file, first) = state.from.unwrap();
+    assert_eq!(file, 2, "{:?}", state.said);
+    assert!(taken
+        .to_str()
+        .unwrap()
+        .contains(&format!(".at{first:012}.")));
+    assert!(
+        state.said.len() == 1 && state.said[0].contains("less than 20 s"),
+        "{:?}",
+        state.said
+    );
+    assert!(log.finish().stop.is_none());
+    std::fs::remove_file(successor_path(&old)).unwrap();
+    let (log, start) = from_the_start(&old, &dir.join("start"));
+    assert!(log.finish().stop.is_none());
+    assert_eq!(came_to(&state), came_to(&start));
+    replays_from_its_first_file(&dir.join("state").join(LOG_FILE), &dir.join("again"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Cuts the file at `path` to its first `bytes`.
+fn cut(path: &Path, bytes: u64) {
+    // seal-allow: test cuts a file it wrote in its temp dir
+    let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_len(bytes).unwrap();
+}
+
+/// What can be wrong with a state between files, and what is said of it.
+#[derive(Clone, Copy, Debug)]
+enum Harm {
+    CutShort,
+    OneByteChanged,
+    /// The log was cut back behind the state's place, as a lost write leaves it.
+    NewerThanTheLog,
+}
+
+// Derivation: the state at second 633 is cut off, has a byte changed, or is of records the log no
+// longer holds. It is passed over, said, and the state the file begins with is taken; the restart
+// comes to the records the log holds.
+// REQ: OA-REG-156
+#[test]
+fn a_state_between_files_that_cannot_be_taken_is_passed_over_for_the_one_before() {
+    for harm in [Harm::CutShort, Harm::OneByteChanged, Harm::NewerThanTheLog] {
+        let (dir, _) = written(&format!("standby-restart-harm-{harm:?}"));
+        let (live, taken) = gone_with_states_between(&dir);
+        live.log.finish();
+        let old = live.path;
+        let mut bytes = oa_sealed::read(&taken).unwrap();
+        let why = match harm {
+            Harm::CutShort => {
+                cut(&taken, bytes.len() as u64 / 2);
+                "Torn"
+            }
+            Harm::OneByteChanged => {
+                let at = bytes.len() / 2;
+                bytes[at] ^= 1;
+                std::fs::write(&taken, &bytes).unwrap();
+                "Altered"
+            }
+            Harm::NewerThanTheLog => {
+                let file = FileSet::of(&old).unwrap().file(2);
+                let held = oa_sealed::read(&taken).unwrap();
+                let mut side = InputSide::none();
+                let at = decode(&held, &mut runtime(LoadVariant::Conus), &mut side, &|_| {
+                    true
+                });
+                let place = at.unwrap().1.offset;
+                cut(&file, place - 10);
+                "newer than the last whole record"
+            }
+        };
+        let (log, resumed) = from_state(&old, &dir.join("own")).unwrap();
+        let said = resumed.said.join("; ");
+        assert!(said.contains(why), "{harm:?}: {said}");
+        assert_eq!(resumed.from.map(|from| from.0), Some(2), "{harm:?}: {said}");
+        assert!(log.finish().stop.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+// Derivation: a standby of that log begins at the state at second 663, the newest there is, takes
+// over by order and goes on. Its log, which holds the records before the state as the live one had
+// them, replays from its first record.
+// REQ: OA-REG-156, OA-REG-138
+#[test]
+fn a_standby_from_a_state_between_files_holds_the_whole_log() {
+    let (dir, _) = written("standby-between");
+    let (live, _) = gone_with_states_between(&dir);
+    live.log.finish();
+    let (followed, _) = switched(&dir, &live.path, &live.load, (1..=665).chain([670, 671]));
+    let (file, first) = followed.from.unwrap();
+    let newest = between(&FileSet::of(&live.path).unwrap().file(2))[0].0;
+    assert_eq!((file, first), (2, newest));
+    replays_from_its_first_file(&dir.join("standby").join(LOG_FILE), &dir.join("again"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: a standby follows the log from the state of file 2 and takes its own states between
+// files, of its own log. It takes over at second 665 and its engine is gone 5 s later. The restart
+// takes a state the standby took while it followed, which has more than 20 s behind it, and not the
+// one its file begins with.
+// REQ: OA-REG-156, OA-REG-109
+#[test]
+fn a_restart_just_after_a_switch_takes_a_state_the_standby_took_while_it_followed() {
+    let (dir, _) = written("standby-between-killed");
+    let mut live = in_three_files(&dir, None);
+    for second in 603..=665 {
+        live.step(second);
+        live.log.frame_out(&mut live.runtime);
+    }
+    live.log.finish();
+    let (followed, _) = switched(&dir, &live.path, &live.load, 1..=670);
+    assert_eq!(followed.from.map(|from| from.0), Some(2));
+    let own = dir.join("standby").join(LOG_FILE);
+    let taken = between(&FileSet::of(&own).unwrap().file(2));
+    assert!(!taken.is_empty() && taken.len() <= 2, "{}", taken.len());
+    let (log, resumed) = from_state(&own, &dir.join("restarted")).unwrap();
+    let (file, first) = resumed.from.unwrap();
+    assert_eq!(file, 2, "{:?}", resumed.said);
+    assert!(
+        taken.iter().any(|held| held.0 == first),
+        "{first}: {:?}",
+        resumed.said
+    );
+    assert!(log.finish().stop.is_none());
+    replays_from_its_first_file(&dir.join("restarted").join(LOG_FILE), &dir.join("again"));
     let _ = std::fs::remove_dir_all(&dir);
 }

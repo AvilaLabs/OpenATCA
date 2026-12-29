@@ -106,6 +106,7 @@ mod input_log_recover_tests;
 mod input_log_resume_tests;
 pub mod input_log_set;
 mod input_log_state;
+mod input_log_state_between;
 #[cfg(test)]
 mod input_log_state_tests;
 #[cfg(test)]

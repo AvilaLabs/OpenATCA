@@ -453,7 +453,7 @@ fn a_log_begun_from_a_state_counts_its_places_from_its_own_first_file() {
     assert!(header.sequence > 1);
     let own = dir.join("own");
     std::fs::create_dir(&own).unwrap();
-    let mut log = FileLog::create_later(&own.join(LOG_FILE), adaptation, &header).unwrap();
+    let mut log = FileLog::create_later(&own.join(LOG_FILE), adaptation, &header, None).unwrap();
     let other = log.other_copy();
     let begun = log.position();
     assert_eq!(begun, head.len() as u64);

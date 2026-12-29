@@ -453,6 +453,15 @@ fn the_names_sent_are_the_session_s_own() {
         Some(Name::State(2))
     );
     assert_eq!(Name::of(LOG, "live.oalog.before"), Some(Name::Before));
+    // A state inside a file is of no kind that is sent: it is removed while the session goes on.
+    for inside in [
+        "live.oalog.at000000000123.state",
+        "live.oalog.000002.at000000000123.state",
+    ] {
+        assert_eq!(Name::of(LOG, inside), None, "{inside}");
+        assert!(names::is_between(LOG, inside), "{inside}");
+    }
+    assert!(!names::is_between(LOG, "live.oalog.000002.state"));
     let no_first = "live.oalog.state";
     for other in [
         "",

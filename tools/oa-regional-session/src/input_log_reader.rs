@@ -281,6 +281,55 @@ impl<R: LogSource> StreamReader<R> {
     /// The next verified record of the file being read, or `None` at its clean end.
     fn read_record(&mut self) -> Result<Option<(u64, LogInput)>, LogFault> {
         let at = self.next_sequence;
+        let Some((kind, body_end, digest)) = self.read_frame()? else {
+            return Ok(None);
+        };
+        let body = self.buffer.get(RECORD_HEAD_BYTES..body_end).unwrap_or(&[]);
+        let input = decode_input(kind, body).map_err(|error| {
+            let why = error.text();
+            fault(at, format!("{RECORD_NOT_KNOWN} (kind {kind}: {why})"))
+        })?;
+        // The mode of a training session is the first record of its log or it is nowhere
+        // (OA-TRN-001): every reader of a log comes through here, so none takes one later.
+        if at != 0 && matches!(input, LogInput::Training) {
+            return Err(fault(at, TRAINING_NOT_FIRST));
+        }
+        // What is shed first is fixed before the first frame (OA-REG-131).
+        if self.stepped && matches!(input, LogInput::Node) {
+            return Err(fault(at, NODE_AFTER_START));
+        }
+        self.stepped |= matches!(input, LogInput::Step { .. });
+        self.training |= matches!(input, LogInput::Training);
+        self.passed(body_end, digest);
+        Ok(Some((at, input)))
+    }
+
+    /// Passes the records before `sequence`, all of them in the file being read, without reading
+    /// what they hold: the frame, digest and place of each are checked (OA-REG-156).
+    pub(crate) fn skip_to(&mut self, sequence: u64) -> Result<(), LogFault> {
+        while self.next_sequence < sequence {
+            let Some((_, body_end, digest)) = self.read_frame()? else {
+                let why = "truncated: the log ends before the state's place";
+                return Err(fault(self.next_sequence, why));
+            };
+            self.stepped = true;
+            self.passed(body_end, digest);
+        }
+        Ok(())
+    }
+
+    /// The record just read is behind the reader.
+    fn passed(&mut self, body_end: usize, digest: [u8; 32]) {
+        self.next_sequence += 1;
+        self.tail = digest;
+        let used = body_end - RECORD_HEAD_BYTES + RECORD_FRAME_BYTES;
+        self.consumed = self.consumed.saturating_add(used as u64);
+    }
+
+    /// Reads the next record of the file into the buffer and checks it: its kind, where its body
+    /// ends and its digest; `None` at the file's clean end.
+    fn read_frame(&mut self) -> Result<Option<(u8, usize, [u8; 32])>, LogFault> {
+        let at = self.next_sequence;
         let read_fault = |error: std::io::Error| fault(at, format!("log read failed: {error}"));
         let Some(head) = self.buffer.get_mut(..RECORD_HEAD_BYTES) else {
             return Err(fault(at, "record buffer"));
@@ -339,26 +388,7 @@ impl<R: LogSource> StreamReader<R> {
         if previous != self.tail {
             return Err(fault(at, "previous-record digest does not match the chain"));
         }
-        let body = record.get(RECORD_HEAD_BYTES..body_end).unwrap_or(&[]);
-        let input = decode_input(kind, body).map_err(|error| {
-            let why = error.text();
-            fault(at, format!("{RECORD_NOT_KNOWN} (kind {kind}: {why})"))
-        })?;
-        // The mode of a training session is the first record of its log or it is nowhere
-        // (OA-TRN-001): every reader of a log comes through here, so none takes one later.
-        if at != 0 && matches!(input, LogInput::Training) {
-            return Err(fault(at, TRAINING_NOT_FIRST));
-        }
-        // What is shed first is fixed before the first frame (OA-REG-131).
-        if self.stepped && matches!(input, LogInput::Node) {
-            return Err(fault(at, NODE_AFTER_START));
-        }
-        self.stepped |= matches!(input, LogInput::Step { .. });
-        self.training |= matches!(input, LogInput::Training);
-        self.next_sequence += 1;
-        self.tail = digest;
-        self.consumed = self.consumed.saturating_add(used as u64);
-        Ok(Some((at, input)))
+        Ok(Some((kind, body_end, digest)))
     }
 
     pub fn tail(&self) -> [u8; 32] {

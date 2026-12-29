@@ -26,6 +26,10 @@ pub const WEATHER: &str = ".weather";
 const EVIDENCE: &str = ".evidence";
 /// The end of the name of the state a file of a log begins with (OA-REG-156).
 const STATE: &str = ".state";
+/// What is between the name of a file and the record of a state inside it, which is never sent: it
+/// is a working copy, removed while the session goes on, and the other machine begins from the
+/// state a file begins with.
+const AT: &str = ".at";
 /// The end of the name of the list beside a log of the files before its own.
 pub const BEFORE: &str = ".before";
 /// The ends of the names of the end marks, the mark of an ordered switch among them. They are looked at in
@@ -38,6 +42,14 @@ pub const SUCCESSOR: &str = ".successor";
 pub const HEADER_BYTES: u64 = 85;
 /// The longest name of a log.
 const LOG_NAME_MOST: usize = 128;
+
+/// Whether `name` is a state inside a file of the log `log`, which is not sent and not said.
+pub fn is_between(log: &str, name: &str) -> bool {
+    let inside = name
+        .strip_prefix(log)
+        .and_then(|rest| rest.strip_suffix(STATE));
+    inside.is_some_and(|rest| rest.contains(AT))
+}
 
 /// A file that is sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

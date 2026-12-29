@@ -34,6 +34,29 @@ impl<W: Write> SessionLog<W> {
 }
 
 impl<W: Durable> SessionLog<W> {
+    /// Tests: the seconds of the session the writer has not yet on disk.
+    #[cfg(test)]
+    pub(crate) fn behind_s(&self) -> u64 {
+        self.writer.as_ref().map_or(0, |writer| writer.lag())
+    }
+
+    /// Tests: what the writer is doing now, for a failure that has to say it.
+    #[cfg(test)]
+    pub(crate) fn writer_now(&self) -> String {
+        self.writer.as_ref().map_or_else(
+            || "no writer".to_owned(),
+            |writer| {
+                format!(
+                    "call running {:?}, {} bytes queued, {} seconds not on disk, {:?}",
+                    writer.call_running_for(),
+                    writer.queued_bytes(),
+                    writer.lag(),
+                    writer.pacing()
+                )
+            },
+        )
+    }
+
     /// As [`SessionLog::durable`], for a log whose first file here is a later one of its set
     /// (OA-REG-156): it begins with `head`, the header of that file, and its records go on from
     /// `(sequence, tail)`, those of the files before it.

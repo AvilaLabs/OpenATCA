@@ -172,6 +172,15 @@ impl Run {
         before.elapsed()
     }
 
+    /// Waits until the disk has every cutoff made so far: cutoffs made faster than a slow disk takes
+    /// them raise "log behind", which a run compared byte for byte must not.
+    fn caught_up(&self) {
+        let until = Instant::now() + Duration::from_secs(10);
+        while self.log.behind_s_for_test() > 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     fn stopped(&self) -> Option<LogStop> {
         self.log.session.stop().cloned()
     }
@@ -648,6 +657,7 @@ fn without_a_stall_the_bytes_are_the_same_whatever_the_limit() {
         let mut run = Run::start("same-bytes", limit, &[]);
         for second in 2..=6 {
             run.apply(&step(second));
+            run.caught_up();
             run.apply(&pair_command(second));
             run.apply(&LogInput::Console(format!("ZZ {second}")));
         }
@@ -788,6 +798,7 @@ fn healthy_close_files(name: &str) -> Option<[String; 4]> {
     let mut run = Run::start(name, None, &[]);
     for second in 2..=6 {
         run.apply(&step(second));
+        run.caught_up();
         run.apply(&pair_command(second));
         run.apply(&LogInput::Console(format!("ZZ {second}")));
     }

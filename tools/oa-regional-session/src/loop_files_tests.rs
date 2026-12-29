@@ -386,6 +386,27 @@ const ALLOWED: &[(&str, &str, usize, When, &str)] = &[
         When::Elsewhere,
         "the ring's synchronous removal, taken only by a ring made without the archive writer",
     ),
+    (
+        "input_log_next.rs",
+        "create_later",
+        2,
+        When::Start,
+        "the evidence of the records before a state inside a file, written to the new log's and synced before it is begun",
+    ),
+    (
+        "input_log_state_file.rs",
+        "keep_two",
+        1,
+        When::Helper,
+        "a state inside a file that two newer have replaced, removed on the state's own thread",
+    ),
+    (
+        "input_log_state_file.rs",
+        "write",
+        1,
+        When::Helper,
+        "the evidence behind a state inside a file, synced on the state's own thread before the state has its name",
+    ),
 ];
 
 /// The text of a line that reaches a file.

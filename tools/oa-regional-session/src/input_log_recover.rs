@@ -346,6 +346,7 @@ pub(crate) fn apply_records<R: LogSource>(
         if let Some(frame) = applied.frame {
             crate::runtime::regional_reclaim(runtime, *frame);
         }
+        log.state_followed(runtime, &input);
         each(carried, log.stop().is_some());
     }
 }
@@ -521,15 +522,17 @@ pub(crate) fn resume_from_state_when(
                 side,
                 beside,
                 header,
+                held,
                 state,
             } = *begun;
             *runtime = *at_state;
-            let mut log = FileLog::create_later(new.path, adaptation, &header)?;
+            let mut log = FileLog::create_later(new.path, adaptation, &header, held.as_ref())?;
             *log.side_mut() = side;
             let start = Start {
                 carried: beside.carried,
                 recovery,
                 header: Some(header),
+                inside: held.map(|held| held.at.0),
                 state: Some(state),
                 said: Vec::new(),
                 took,
@@ -551,6 +554,7 @@ pub(crate) fn resume_from_state_when(
     // As a standby does, it has the states of the files that begin in the rebuild.
     log.go_on_in_new_files();
     log.go_on_at_frame_out();
+    log.states_between_files();
     go_on(old, old_chain, log, runtime, (start, may))
 }
 
@@ -560,6 +564,8 @@ struct Start {
     recovery: LogRecovery,
     /// The header of the file of the state, and where the state was read.
     header: Option<NextHeader>,
+    /// The sequence the state is before, when it was taken inside that file.
+    inside: Option<u64>,
     state: Option<PathBuf>,
     said: Vec<String>,
     took: Took,
@@ -572,6 +578,7 @@ impl Start {
             carried: Carried::default(),
             recovery,
             header: None,
+            inside: None,
             state: None,
             said: Vec::new(),
             took: Took::default(),
@@ -611,7 +618,10 @@ fn reader_from(
     let failed = |error: std::io::Error| format!("guarded input: {error}");
     let source = LogFiles::open_from(files.clone(), header.file).map_err(failed)?;
     let total = source.total_bytes().map_err(failed)?;
-    let reader = StreamReader::from_file(source, adaptation, header);
+    let reader = match header.file {
+        0 => StreamReader::new(source, adaptation),
+        _ => StreamReader::from_file(source, adaptation, header),
+    };
     Ok((reader.map_err(|fault| fault_text(&fault))?, total))
 }
 
@@ -638,6 +648,7 @@ fn go_on(
         mut carried,
         recovery,
         header,
+        inside,
         state,
         mut said,
         mut took,
@@ -656,6 +667,11 @@ fn go_on(
             StreamReader::new(source, &adaptation).map_err(|fault| fault_text(&fault))?
         }
     };
+    if let Some(sequence) = inside {
+        reader
+            .skip_to(sequence)
+            .map_err(|fault| fault_text(&fault))?;
+    }
     // Nobody is at a session that is being rebuilt: its new log waits for the disk, and is whole.
     log.begin_rebuild();
     let mut answers = Answers::default();
@@ -685,7 +701,14 @@ fn go_on(
         crate::log_lock::succeed(old, &own)?;
         at("restart-named");
         if let Some((header, state)) = header.zip(state) {
-            log.bring_state(state, header.file);
+            // What a later standby needs is the state the file begins with, not one inside it.
+            let first = match inside {
+                Some(_) => Some(files.state(header.file)).filter(|p| header.file > 0 && p.exists()),
+                None => Some(state),
+            };
+            if let Some(first) = first {
+                log.bring_state(first, header.file);
+            }
         }
     }
     Ok((
@@ -700,7 +723,7 @@ fn go_on(
             new_log_stop,
             chain,
             panic: panic_reason(old),
-            from: header.map(|header| (header.file, header.sequence)),
+            from: header.map(|header| (header.file, inside.unwrap_or(header.sequence))),
             said,
             took,
             console: carried.console,

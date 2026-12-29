@@ -23,7 +23,7 @@ use crate::surveillance::tracks::{tracker_part_decode, tracker_part_encode};
 
 const MAGIC: [u8; 8] = *b"OASTATE1";
 /// Changed by hand with any change of the bytes a state is written in.
-pub(crate) const STATE_VERSION: u16 = 17;
+pub(crate) const STATE_VERSION: u16 = 18;
 /// The magic and the length of the whole, ahead of the rest.
 const FRONT: usize = 16;
 const DIGEST: usize = 32;
@@ -39,6 +39,8 @@ pub(crate) struct Position {
     pub(crate) next_sequence: u64,
     /// The chain digest of the record before it.
     pub(crate) tail: [u8; 32],
+    /// The bytes of that file before the next record, 0 for a state its file begins with.
+    pub(crate) offset: u64,
 }
 
 /// What a session holds beside its runtime.
@@ -327,10 +329,12 @@ pub(crate) fn encode_into(
         file,
         next_sequence,
         tail,
+        offset,
     } = position;
     enc.u64(file);
     enc.u64(next_sequence);
     enc.raw(&tail);
+    enc.u64(offset);
     let Beside {
         carried,
         setup,
@@ -446,6 +450,7 @@ fn head(dec: &mut Dec<'_>, runtime: &RegionalRuntime) -> Result<(bool, Position)
         file: dec.u64().map_err(short)?,
         next_sequence: dec.u64().map_err(short)?,
         tail: dec.arr().map_err(short)?,
+        offset: dec.u64().map_err(short)?,
     };
     Ok((training, position))
 }

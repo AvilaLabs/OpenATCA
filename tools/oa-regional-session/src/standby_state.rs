@@ -1,6 +1,7 @@
 //! Where a standby and a restart begin (OA-REG-137, OA-REG-109, OA-REG-156): at the newest state of
-//! the log that verifies and is of that log's file, or at the log's first record. The files before
-//! that one stay in that log's folder and are listed beside the new one, so that it is still whole.
+//! the log that verifies and is of that log's place, between two files or at the start of one, or at
+//! the log's first record. The files before that one stay in that log's folder and are listed beside
+//! the new one, so that it is still whole.
 //! Shell (B1, B3, B7).
 
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -9,6 +10,7 @@ use std::path::{Path, PathBuf};
 use crate::input_log::InputSide;
 use crate::input_log_file::create_new;
 use crate::input_log_set::{head_in, FileSet, NextHeader};
+use crate::input_log_state_between::{between, first_header, prefix, Prefix};
 use crate::runtime::state::session::{decode, Beside, Position};
 use crate::runtime::{regional_adaptation_sha256, RegionalRuntime};
 
@@ -35,6 +37,8 @@ pub(crate) struct Begun {
     pub(crate) side: InputSide,
     pub(crate) beside: Beside,
     pub(crate) header: NextHeader,
+    /// For a state inside the file, what the new log takes from that file before it.
+    pub(crate) held: Option<Prefix>,
     /// Where the state was read.
     pub(crate) state: PathBuf,
 }
@@ -70,16 +74,22 @@ pub(crate) fn newest(
     if last >= files.own_from() && files.state(past).exists() {
         say(said, format!("refused\t{past}\tits file is not there"));
     }
-    for number in (1..=last).rev() {
-        if !files.state(number).exists() {
-            continue;
-        }
-        match take(wanted, files, number, fits)? {
-            Ok(begun) => {
-                eprintln!("beginning from the state of file {number}");
-                return Ok(Some(begun));
+    for number in (0..=last).rev() {
+        // Inside a file the states are newer than the one it begins with. The first file of a log
+        // begins with none.
+        let inside = between(&files.file(number));
+        let inside = inside
+            .into_iter()
+            .map(|(at, path)| (format!("{number} at {at}"), path));
+        let start = (number > 0).then(|| (number.to_string(), files.state(number)));
+        for (name, path) in inside.chain(start.filter(|(_, path)| path.exists())) {
+            match take(wanted, files, (number, &path), fits)? {
+                Ok(begun) => {
+                    eprintln!("beginning from the state of file {name}");
+                    return Ok(Some(begun));
+                }
+                Err(why) => say(said, format!("refused\t{name}\t{why}")),
             }
-            Err(why) => say(said, format!("refused\t{number}\t{why}")),
         }
     }
     say(
@@ -89,19 +99,21 @@ pub(crate) fn newest(
     Ok(None)
 }
 
-/// The session at the state of file `number`, or why it is not taken.
+/// The session at the state at `state`, of file `number`, or why it is not taken.
 fn take(
     wanted: &Wanted<'_>,
     files: &FileSet,
-    number: u32,
+    (number, state): (u32, &Path),
     fits: Fits<'_>,
 ) -> Result<Result<Box<Begun>, String>, String> {
     let mut runtime = (wanted.fresh)()?;
     let adaptation = regional_adaptation_sha256(&runtime);
-    let head = head_in(files, number).map_err(|e| e.to_string());
-    let header = match head {
-        Ok(head) => head.and_then(|head| NextHeader::parse(&head, &adaptation)),
-        Err(why) => return Ok(Err(why)),
+    let header = match number {
+        0 => Some(first_header(&adaptation)),
+        _ => match head_in(files, number) {
+            Ok(head) => head.and_then(|head| NextHeader::parse(&head, &adaptation)),
+            Err(why) => return Ok(Err(why.to_string())),
+        },
     };
     let Some(header) = header else {
         return Ok(Err("its file has no header of this log".to_owned()));
@@ -115,32 +127,43 @@ fn take(
             },
         ));
     }
-    let state = files.state(number);
-    let bytes = match oa_sealed::read(&state) {
+    let bytes = match oa_sealed::read(state) {
         Ok(bytes) => bytes,
         Err(error) => return Ok(Err(error.to_string())),
     };
     let mut side = (wanted.side)();
-    // Its place is what the header of its file says it follows: a state of another log at the same
-    // name is not at that place.
+    // The place of a state a file begins with is what that file's header says it follows: a state of
+    // another log at the same name is not at that place. One inside the file is looked for in it.
     let has = |at: &Position| {
         at.file == u64::from(number)
-            && at.next_sequence == header.sequence
-            && at.tail == header.previous
+            && match at.offset {
+                0 => at.next_sequence == header.sequence && at.tail == header.previous,
+                _ => at.next_sequence >= header.sequence,
+            }
     };
-    let (beside, _) = match decode(&bytes, &mut runtime, &mut side, &has) {
+    let (beside, at) = match decode(&bytes, &mut runtime, &mut side, &has) {
         Ok(read) => read,
         Err(fault) => return Ok(Err(format!("{fault:?}"))),
     };
-    if beside.carried.records != header.sequence {
+    if beside.carried.records != at.next_sequence {
         return Ok(Err("its count of records is not the log's".to_owned()));
     }
+    let place = (at.offset, at.next_sequence, at.tail);
+    let file = files.file(number);
+    let held = match at.offset {
+        0 => None,
+        _ => match prefix(&file, &adaptation, &header, place) {
+            Ok(held) => Some(held),
+            Err(why) => return Ok(Err(why)),
+        },
+    };
     let begun = Begun {
         runtime,
         side,
         beside,
         header,
-        state,
+        held,
+        state: state.to_owned(),
     };
     if let Err(why) = fits(&begun) {
         return Ok(Err(why));
@@ -148,6 +171,10 @@ fn take(
     (wanted.dir)()?;
     let mut made = Vec::new();
     let ready = own_files(wanted, (&begun.runtime, &begun.side), &mut made).and_then(|()| {
+        // A state inside the first file has no file before its own.
+        if number == 0 {
+            return Ok(());
+        }
         let listed = files.list_for(wanted.own, number, header.previous);
         listed.map_err(|why| format!("the list of the files before {number}: {why}"))
     });

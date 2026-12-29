@@ -1680,10 +1680,24 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     written has none, and is counted. Nothing of a state goes into the log. A write that fails leaves no file of it, is
     counted and said on the error stream, and the next file has its own. A file that could not be made, and one begun
     at once for want of a frame, has no state.
+  - **Inside a file.** A session that is served (the console and a restarted log) and a standby, while it follows and
+    after it takes over, take a state at their first frame or cutoff and then every 30 s of their session between those
+    their files begin with (`STATE_EVERY_S`, `input_log_set::states_every`; 0 for none, for all of them):
+    `<log>.000007.at000000012345.state` is the session just before record 12345, and its position also says how many
+    bytes of file 7 are before that record. It is taken after a frame has left, or behind a cutoff that is followed, and
+    not while a file is due, not yet known or a restart is rebuilding. The thread that writes the log hands it on behind
+    the evidence of the records before it; the state's thread syncs that evidence, writes the state and reads it back by
+    its digest. Only the newest two such states are kept: an older one is removed when two newer are written, so they
+    hold about 50 MB and do not add up. One that cannot be removed is counted, said and left. One due while another of its
+    kind is being written is left out and counted (the state a file begins with has its own turn); no frame and no record of the log waits for any of it. They are working
+    copies and not part of the record: the log link does not send them, so the other machine begins from the states
+    files begin with. A standby takes them of its own log, so that when it takes over the older of its two has an
+    interval behind it. `regional-scale-load` takes none unless `--state-every SECONDS` asks.
   - **A standby that follows** writes states too, in its own folder, since it may be the engine that serves: at the record that the followed
     log goes on, the state of the file that begins there. It takes none while a state is still being written, or while what came of its file
     before is not yet known, so that no state has another file's number; those skipped while it catches up are counted and said once, when it
-    ends. It costs a follower one state each 300 s of the session, encoded between two records, and the disk that holds it.
+    ends. It costs a follower one state each 300 s of the session and one each 30 s inside a file, encoded between two records,
+    and the disk that holds them.
   - **An old state.** When the newest is older than two file intervals (600 s of the session), a host notice of class
     11 in the log puts `SESSION STATE n MIN OLD - A RESTART WILL BE SLOW - REPORT TO TECHNICIAN` (kind 24, subject 10,
     message 885) on the strip, again as the minutes change, and takes it off when there is a newer one.
@@ -1703,7 +1717,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **The folder of the engine before is part of the record** for as long as the record is kept: without it the log cannot be replayed from
     its start.
   - **Two machines.** A copy made by the log link begins at a state, with a `.before` of its own (OA-REG-151).
-  - **Kept.** The engine deletes no state and no log file, so a day of a session stays on its disk whole. At the
+  - **Kept.** The engine deletes no log file and no state that a file begins with, so a day of a session stays on its disk whole. At the
     synthetic load a day is 288 states of 17 MB at 7,000 aircraft and 24 MB at 10,000 (5 GB and 7 GB), beside a log
     of about 29 GB and 41 GB.
   - **The last frame.** Which plans each track was joined to, and the flight each track carried, are a part too: a
@@ -2955,8 +2969,12 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     only hangs included, and no two restarts of one log run at once (OA-REG-138). A log with no lock file is not restarted from.
   - **From a state.** A restart begins at the newest usable state of the old log (OA-REG-156), as a standby does (`resume_from_state`): a
     state refused is said, the one before it is tried, then the first record. A state with less than 20 s of cutoffs behind it is passed
-    over, so that the answers carried to the displays are those of a restart from the first record. Only the files from the state's own
-    on are read and applied; the counts of records and of cut bytes are those of the session, and the line in `.recovery` says from which
+    over, so that the answers carried to the displays are those of a restart from the first record. A state inside a file is
+    tried before the one the file begins with, and is passed over when it is cut off or damaged, when it is of a place the
+    file does not hold (a log that lost its last records), or when the evidence of the records before it is not whole. The new
+    log's file then begins with the records and the evidence lines the old one had before the state, copied as they are
+    and not computed again, so only a replay verifies them. Only what is from the state on is applied; only the files from
+    the state's own on are read; the counts of records and of cut bytes are those of the session, and the line in `.recovery` says from which
     file the reading began. The files before are not read, so a restart does not verify them: only a replay does.
   - **Weather files.** A restart and a standby put the file of each weather record they read into the store of the log they write, so the
     store beside a log has the files of its own records, those rebuilt included, up to half a store's bound. A replay, a restart and a

@@ -1,7 +1,7 @@
 //! The state a new file of a log begins with is written beside the session (OA-REG-156).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -10,6 +10,7 @@ use super::state_path;
 use crate::input_log::{InputSide, LogInput};
 use crate::input_log_file::{evidence_path, open_evidence};
 use crate::input_log_set::NextHeader;
+use crate::input_log_state_between::between;
 use crate::runtime::regional_adaptation_sha256;
 use crate::runtime::state::session::{decode, Position};
 
@@ -49,14 +50,22 @@ fn read(path: &Path) -> Position {
 
 /// The names in `dir` that hold `part`.
 fn named(dir: &Path, part: &str) -> usize {
-    // seal-allow: lists the test's own temp folder
-    std::fs::read_dir(dir)
-        .unwrap()
-        .filter(|entry| {
-            let name = entry.as_ref().unwrap().file_name();
-            name.to_string_lossy().contains(part)
-        })
+    held(dir)
+        .iter()
+        .filter(|held| held.0.contains(part))
         .count()
+}
+
+/// The files in `dir` and their sizes.
+fn held(dir: &Path) -> Vec<(String, u64)> {
+    // seal-allow: lists the test's own temp folder
+    let entries = std::fs::read_dir(dir).unwrap().map(Result::unwrap);
+    entries
+        .map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            (name, entry.metadata().map_or(0, |held| held.len()))
+        })
+        .collect()
 }
 
 /// The values of the "state is old" notices in the evidence of the log at `log`, in all its files.
@@ -102,8 +111,9 @@ fn the_state_beside_a_file_is_the_session_just_before_its_first_record() {
 // Derivation: the write of the state is stalled until the test lets it go. The cutoffs behind it, and the
 // next file of the log, are not held by it: each takes under a second. The file due while it is still
 // stalled has no state, and one is counted as skipped. File 2 is begun at the first cutoff from second
-// 601 that knows what came of file 1, which a slow disk may not have said by then: a cutoff a second
-// goes on until it is there.
+// 601 that knows what came of file 1, which a slow disk may not have said by then: cutoffs go on until
+// it is there, each only once the disk has all but a few seconds of the session, since a paced log ten
+// seconds behind its disk stops and goes on in no file.
 // REQ: OA-REG-156
 #[test]
 fn a_stalled_write_of_a_state_holds_no_cutoff_and_the_next_is_skipped() {
@@ -124,11 +134,20 @@ fn a_stalled_write_of_a_state_holds_no_cutoff_and_the_next_is_skipped() {
         timed(&mut run, second);
     }
     let mut second = 600;
-    wait_for("file 2", || {
-        second += 1;
-        timed(&mut run, second);
-        run.file(2).exists()
-    });
+    let until = Instant::now() + Duration::from_secs(120);
+    while !run.file(2).exists() {
+        assert!(
+            Instant::now() < until,
+            "file 2 at second {second}: {}; files {:?}",
+            run.log.why_no_file_for_test(),
+            held(&dir)
+        );
+        if run.log.behind_s_for_test() < 5 {
+            second += 1;
+            timed(&mut run, second);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert_eq!(run.log.states_for_test(), (false, 1, 0));
     stalled.release();
     idle(&run);
@@ -245,5 +264,121 @@ fn a_session_with_a_part_that_is_not_written_takes_no_state() {
     assert!(run.file(1).exists());
     let _ = run.log.finish();
     assert_eq!(ages(&run.path), [] as [i64; 0]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The states there are inside file 0 of the run, the newest first, by the second they are of.
+fn inside(run: &Run) -> Vec<PathBuf> {
+    between(&run.file(0))
+        .into_iter()
+        .map(|held| held.1)
+        .collect()
+}
+
+/// A run that takes a state every 2 s of its session.
+fn taking_between(dir: &Path) -> Run {
+    let mut run = taking(dir);
+    run.log.set_behind_after_for_test(u64::MAX);
+    run.log.states_each_for_test(2);
+    run
+}
+
+// Derivation: a state is taken every 2 s inside the first file. Only the newest two are there, each
+// whole and of its place in the file; the state a file begins with stays.
+// REQ: OA-REG-156
+#[test]
+fn only_the_newest_two_states_inside_a_file_are_kept() {
+    let dir = scratch("state-between-kept");
+    let mut run = taking_between(&dir);
+    run.log.sync_beside_step();
+    for second in 1..=9 {
+        shown(&mut run, second);
+        idle(&run);
+    }
+    let kept = inside(&run);
+    assert_eq!(kept.len(), 2);
+    let places = kept.iter().map(|path| read(path)).collect::<Vec<_>>();
+    assert!(places[0].next_sequence > places[1].next_sequence);
+    assert!(places.iter().all(|at| at.file == 0 && at.offset > 0));
+    assert_eq!(run.log.states_for_test(), (true, 0, 0));
+    for second in [301, 303, 305, 307] {
+        shown(&mut run, second);
+        idle(&run);
+    }
+    assert!(state_path(&run.path, 1).exists());
+    let summary = run.log.finish();
+    replays_whole(&run.path, &summary);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: the log of an engine that has come to serve takes its first state at its first frame,
+// without waiting out the interval, and the next one the interval later.
+// REQ: OA-REG-156
+#[test]
+fn a_served_log_takes_its_first_state_at_its_first_frame() {
+    let dir = scratch("state-between-first");
+    let mut run = taking(&dir);
+    run.log.sync_beside_step();
+    run.log.states_between_files();
+    for (second, there) in [(1, 1), (2, 1), (31, 2)] {
+        shown(&mut run, second);
+        idle(&run);
+        assert_eq!(inside(&run).len(), there, "{second}");
+    }
+    let _ = run.log.finish();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: a folder is put where the oldest state was, which no removal of a file takes away. It
+// is counted once, left, and the states after it are written and removed as before.
+// REQ: OA-REG-156
+#[test]
+fn a_state_that_cannot_be_removed_is_counted_and_left() {
+    let dir = scratch("state-unremoved");
+    let mut run = taking_between(&dir);
+    run.log.sync_beside_step();
+    for second in 1..=5 {
+        shown(&mut run, second);
+        idle(&run);
+    }
+    let oldest = inside(&run).pop().unwrap();
+    std::fs::remove_file(&oldest).unwrap();
+    std::fs::create_dir(&oldest).unwrap();
+    for second in 6..=11 {
+        shown(&mut run, second);
+        idle(&run);
+    }
+    assert_eq!(run.log.unremoved_for_test(), 1);
+    assert!(oldest.is_dir());
+    assert_eq!(inside(&run).len(), 3);
+    let _ = run.log.finish();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: the write of the first state is stalled until the test lets it go. The cutoffs behind
+// it are not held by it, the states due meanwhile are left out and counted, and the one stalled is
+// written whole when let go.
+// REQ: OA-REG-156
+#[test]
+fn a_state_due_while_one_is_being_written_is_left_out_and_counted() {
+    let dir = scratch("state-between-stall");
+    let mut run = taking_between(&dir);
+    let stalled = crate::step_io::arm_held_after(&dir, "state-piece", 0);
+    for second in 1..=9 {
+        let began = Instant::now();
+        shown(&mut run, second);
+        assert!(began.elapsed() < Duration::from_secs(1), "{second}");
+    }
+    let (idle_now, skipped, failed) = run.log.states_for_test();
+    assert!(
+        !idle_now && skipped > 0 && failed == 0,
+        "{skipped} {failed}"
+    );
+    stalled.release();
+    idle(&run);
+    assert_eq!(inside(&run).len(), 1);
+    let summary = run.log.finish();
+    assert_eq!((&summary.stop, summary.unlogged), (&None, 0));
+    replays_whole(&run.path, &summary);
     let _ = std::fs::remove_dir_all(&dir);
 }

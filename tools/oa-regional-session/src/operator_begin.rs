@@ -147,6 +147,7 @@ pub(super) fn console_log(
     log.go_on_in_new_files();
     if person {
         log.go_on_at_frame_out();
+        log.states_between_files();
     }
     drive_log(&mut log, person)?;
     Ok(log)

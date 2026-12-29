@@ -17,6 +17,7 @@ use crate::input_log::{Applied, InputSide, LogInput, StreamReader};
 use crate::input_log_file::{durable_path, fault_text, FileLog, LogSummary};
 use crate::input_log_recover::{apply_records, begin_own_run, carry_chain, Carried};
 use crate::input_log_set::{head_in, FileSet, LogSource, NextHeader};
+use crate::input_log_state_between::Prefix;
 use crate::log_lock::{succeed, successor_path, Watch};
 use crate::log_stop::{known, stop_path, StopNote};
 use crate::operator::served::Console;
@@ -484,7 +485,7 @@ fn follow_out(
     runtime: &mut RegionalRuntime,
     log: &Path,
     wanted: Option<&Wanted<'_>>,
-    copy: impl FnOnce([u8; 32], Option<NextHeader>) -> Result<FileLog, String>,
+    copy: impl FnOnce([u8; 32], Option<NextHeader>, Option<&Prefix>) -> Result<FileLog, String>,
     held: Option<&mut Held<'_>>,
     seat: Option<&Seated<'_>>,
 ) -> Result<(FileLog, Reached), String> {
@@ -494,23 +495,30 @@ fn follow_out(
     if let Some(wanted) = wanted {
         begun = state::newest(wanted, &files, &mut said, &|_| Ok(()))?;
     }
-    let (mut number, mut start, mut state) = (0, None, None);
+    let (mut number, mut start, mut state, mut held_before) = (0, None, None, None);
     if let Some(begun) = begun {
         let Begun {
             runtime: read,
             side,
             beside,
             header,
+            held: inside,
             state: read_from,
         } = *begun;
         *runtime = *read;
         number = header.file;
         start = Some((header, side, beside));
-        state = Some(read_from);
+        // What a later standby needs is the state the file begins with, not one inside it.
+        let first = || Some(files.state(number)).filter(|path| number > 0 && path.exists());
+        state = match inside {
+            Some(_) => first(),
+            None => Some(read_from),
+        };
+        held_before = inside;
     }
     let file = opened(&files, number).map_err(|e| format!("guarded input: {e}"))?;
     // A state is of the session's mode, or it is not taken.
-    if start.is_none() {
+    if start.is_none() || (number == 0 && held_before.is_some()) {
         refuse_training(&file, log, Mode::Live)?;
     }
     let mut live = match seat {
@@ -537,16 +545,26 @@ fn follow_out(
     let tail = BufReader::with_capacity(1 << 16, tail);
     let header = start.as_ref().map(|(header, ..)| *header);
     let reader = match header {
-        Some(header) => StreamReader::from_file(tail, &adaptation, &header),
-        None => StreamReader::new(tail, &adaptation),
+        Some(header) if header.file > 0 => StreamReader::from_file(tail, &adaptation, &header),
+        _ => StreamReader::new(tail, &adaptation),
     };
     let mut reader = reader.map_err(|fault| named(&fault, log, runtime))?;
-    let mut copy = copy(adaptation, header)?;
+    let mut copy = copy(adaptation, header, held_before.as_ref())?;
     // As long as it follows it goes on where the live log does, and from then on when it is due.
     copy.go_on_in_new_files();
     copy.go_on_at_frame_out();
+    copy.states_while_following();
     let (mut carried, mut answers) = (Carried::default(), Answers::default());
-    let from = header.map(|header| (header.file, header.sequence));
+    let from = header.map(|header| {
+        let first = held_before
+            .as_ref()
+            .map_or(header.sequence, |held| held.at.0);
+        (header.file, first)
+    });
+    if let Some(held) = &held_before {
+        let passed = reader.skip_to(held.at.0);
+        passed.map_err(|fault| named(&fault, log, runtime))?;
+    }
     if let Some((_, side, beside)) = start {
         *copy.side_mut() = side;
         carried = beside.carried;
@@ -601,6 +619,7 @@ impl Reached {
         copy: &mut FileLog,
         lacking: bool,
     ) -> Result<crate::entry_chain_start::Carried, String> {
+        copy.states_between_files();
         copy.begin_rebuild();
         begin_own_run(copy, runtime, &self.carried)?;
         copy.end_rebuild();
@@ -760,9 +779,9 @@ fn stand_by_for(
         side: &side,
         chain: &chain,
     });
-    let copy = |adaptation, header: Option<NextHeader>| -> Result<FileLog, String> {
+    let copy = |adaptation, header: Option<NextHeader>, held: Option<&Prefix>| {
         if let Some(header) = header {
-            return FileLog::create_later(&own_log, adaptation, &header);
+            return FileLog::create_later(&own_log, adaptation, &header, held);
         }
         made()?;
         let mut copy = FileLog::create(&own_log, adaptation)?;

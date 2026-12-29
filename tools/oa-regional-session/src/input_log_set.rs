@@ -51,6 +51,23 @@ pub fn files_every(seconds: u32) {
     let _ = EVERY_NS.set(i64::from(seconds).saturating_mul(1_000_000_000));
 }
 
+/// What [`states_every`] was told.
+static STATES_NS: OnceLock<i64> = OnceLock::new();
+/// The seconds between two states inside a file where nothing was said.
+pub const STATE_EVERY_S: u32 = 30;
+
+/// Has each served log of this process take a state each `seconds` of its session between the
+/// states its files begin with (OA-REG-156), 0 for none. Said once, before the first log.
+pub fn states_every(seconds: u32) {
+    let _ = STATES_NS.set(i64::from(seconds).saturating_mul(1_000_000_000));
+}
+
+/// The nanoseconds between two states inside a file, 0 for none.
+pub(crate) fn states_every_ns() -> i64 {
+    let unsaid = i64::from(STATE_EVERY_S).saturating_mul(1_000_000_000);
+    STATES_NS.get().copied().unwrap_or(unsaid)
+}
+
 /// The nanoseconds [`files_every`] was told, if it was.
 pub(crate) fn every_ns() -> Option<i64> {
     EVERY_NS.get().copied()

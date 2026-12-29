@@ -15,6 +15,7 @@ use crate::durable_sync::CallClock;
 use crate::host_faults::{HostNotice, CLASS_NEXT_FILE};
 use crate::input_log::{second_of, Evidence, LogInput, SessionLog};
 use crate::input_log_set::{goes_on_record, is_training_record, numbered, NextHeader};
+use crate::input_log_state_between::Prefix;
 use crate::runtime::state::session::Beside;
 use crate::runtime::RegionalRuntime;
 use std::fs::File;
@@ -231,18 +232,20 @@ impl FileLog {
     }
 
     /// As [`FileLog::create`], for a log whose files before `header`'s are already at `path`: it
-    /// begins in the file that header is of (OA-REG-156).
+    /// begins in the file that header is of (OA-REG-156). With `held`, from a state inside that
+    /// file, it begins with the records and evidence the file had before the state.
     pub(crate) fn create_later(
         path: &Path,
         adaptation: [u8; 32],
         header: &NextHeader,
+        held: Option<&Prefix>,
     ) -> Result<Self, String> {
         crate::log_stop::refuse_stale(&stop_path(path))?;
-        let held = crate::log_lock::hold(path)?;
+        let lock = crate::log_lock::hold(path)?;
         let number = numbered(path, header.file);
         let file = create_new(&number)?;
         crate::host_faults::note_panic_path(crate::host_faults::panic_path(path));
-        let evidence = create_new(&evidence_path(&number))?;
+        let mut evidence = create_new(&evidence_path(&number))?;
         let sink = LogFile::Plain(PlainFile::later(
             file,
             path,
@@ -250,14 +253,25 @@ impl FileLog {
             header.file,
             header.training,
         ));
-        let at = (header.sequence, header.previous);
-        let head = header.bytes(&adaptation);
+        let mut head = match header.file {
+            0 => crate::input_log::header(&adaptation).to_vec(),
+            _ => header.bytes(&adaptation),
+        };
+        let mut at = (header.sequence, header.previous);
+        if let Some(held) = held {
+            head.extend_from_slice(&held.records);
+            at = held.at;
+            let written = evidence.write_all(&held.evidence);
+            written
+                .and_then(|()| evidence.sync_data())
+                .map_err(|error| format!("write the evidence before the state: {error}"))?;
+        }
         let session = SessionLog::later(Sink::new(sink), &head, at, limits())
             .map_err(|error| error.text())?;
         let evidence = EvidenceSink::Plain(evidence, evidence_path(&number));
         let beside = (durable_path(path), stop_path(path));
         let mut log = Self::over(session, evidence, beside);
-        log.held = Some(held);
+        log.held = Some(lock);
         log.files.number = header.file;
         Ok(log)
     }
@@ -287,6 +301,8 @@ impl FileLog {
             let state = self.take_state(runtime, self.files.number.saturating_add(1));
             self.file_begins(state);
             self.session.end_input(began);
+        } else {
+            self.state_between(runtime);
         }
     }
 

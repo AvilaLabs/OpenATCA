@@ -931,7 +931,12 @@ fn a_standby_refuses_a_log_with_a_fault_and_one_of_a_training_session() {
     let refused = |bytes: &[u8]| {
         std::fs::write(&log, bytes).unwrap();
         let reason = follow(runtime(LoadVariant::Conus), &log, &own).unwrap_err();
-        std::fs::remove_dir_all(&own).unwrap();
+        // The thread that writes its states is not waited for, and may still put one there.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while std::fs::remove_dir_all(&own).is_err() {
+            assert!(std::time::Instant::now() < until, "its folder stays");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         reason
     };
     let bytes = bytes_of(&log).unwrap();

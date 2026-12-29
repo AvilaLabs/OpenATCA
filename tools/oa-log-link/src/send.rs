@@ -521,7 +521,8 @@ fn say_unsent(folder: &Path, log: &str, said: &mut BTreeSet<String>) {
     let mut names = names_in(folder).unwrap_or_default();
     // A state or a list still being written has a name of its writer's.
     names.retain(|name| {
-        !beside.contains(name) && Name::of(log, name).is_none() && !name.contains(".new-")
+        let not_said = beside.contains(name) || names::is_between(log, name);
+        !not_said && Name::of(log, name).is_none() && !name.contains(".new-")
     });
     for name in names_in(&folder.join(&weather)).unwrap_or_default() {
         if Name::of(log, &name) != Some(Name::Weather) {
