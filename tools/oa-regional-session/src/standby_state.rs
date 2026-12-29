@@ -153,7 +153,10 @@ fn take(
     let held = match at.offset {
         0 => None,
         _ => match prefix(&file, &adaptation, &header, place) {
-            Ok(held) => Some(held),
+            Ok(held) => Some(Prefix {
+                state: bytes,
+                ..held
+            }),
             Err(why) => return Ok(Err(why)),
         },
     };

@@ -171,12 +171,24 @@ enum Job {
     Write(Taken),
     /// The state at the first path, in another log's folder, to be beside this one at the second.
     Bring(PathBuf, PathBuf),
+    /// The state inside a file that this log began from, to be one of its own at this path.
+    Keep(PathBuf, Vec<u8>),
 }
 
 impl Job {
     fn done(self, shared: &Shared) {
         match self {
             Self::Write(taken) => write(taken),
+            Self::Keep(to, bytes) => {
+                let kept = put(&to, &bytes, shared).and_then(|()| read_back(&to, &bytes));
+                match kept {
+                    Ok(()) => keep_two(shared, to),
+                    Err(why) => eprintln!(
+                        "session state {} not copied: {why}; REPORT TO TECHNICIAN",
+                        to.display()
+                    ),
+                }
+            }
             Self::Bring(from, to) => {
                 let brought = oa_sealed::read(&from).map_err(|error| error.to_string());
                 if let Err(why) = brought.and_then(|bytes| put(&to, &bytes, shared)) {
@@ -465,6 +477,19 @@ impl FileLog {
     pub(crate) fn states_while_following(&mut self) {
         self.files.states.every_ns = states_every_ns();
         self.files.states.follows = true;
+    }
+
+    /// The log begins from a state inside a file, whose records it holds as the old log did: the
+    /// state is at the same place in this one, and is kept as the oldest of its own, so that a restart
+    /// soon after finds one with enough behind it (OA-REG-156).
+    pub(super) fn keep_brought(&mut self, path: PathBuf, bytes: Vec<u8>) {
+        if states_every_ns() == 0 {
+            return;
+        }
+        if let Some(thread) = self.files.states.thread() {
+            // A thread that has ended takes nothing, and a restart reads from the file's start.
+            let _ = thread.send(Job::Keep(path, bytes));
+        }
     }
 
     /// Behind a cutoff applied from another log, whose frame goes to nobody.

@@ -1692,7 +1692,13 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     kind is being written is left out and counted (the state a file begins with has its own turn); no frame and no record of the log waits for any of it. They are working
     copies and not part of the record: the log link does not send them, so the other machine begins from the states
     files begin with. A standby takes them of its own log, so that when it takes over the older of its two has an
-    interval behind it. `regional-scale-load` takes none unless `--state-every SECONDS` asks.
+    interval behind it. `regional-scale-load` takes none unless `--state-every SECONDS` asks. None
+    are taken while the evidence is in rolling chunks, and a restart then reads from the start of a file.
+  - **The state a log began from.** A restart, and a standby, that begins from a state inside a file gives its new log that
+    state under the same name beside its own file, which holds the same records before it: the state is at the same place
+    there. It is kept as the oldest of the two, written, read back and removed like the others, so that a restart soon after
+    another has a state with 20 s of cutoffs behind it. A kill before it is written leaves a restart to read from the start
+    of the file.
   - **A standby that follows** writes states too, in its own folder, since it may be the engine that serves: at the record that the followed
     log goes on, the state of the file that begins there. It takes none while a state is still being written, or while what came of its file
     before is not yet known, so that no state has another file's number; those skipped while it catches up are counted and said once, when it

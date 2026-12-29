@@ -74,6 +74,8 @@ pub(crate) struct Prefix {
     pub(crate) evidence: Vec<u8>,
     /// The sequence of the record after them, and the digest of the last.
     pub(crate) at: (u64, [u8; 32]),
+    /// The bytes of the state, which the new log keeps as its own.
+    pub(crate) state: Vec<u8>,
 }
 
 /// Where a state says that it is in its file: the bytes before the next record, that record's
@@ -115,6 +117,7 @@ pub(crate) fn prefix(
         records,
         evidence,
         at: (sequence, tail),
+        state: Vec::new(),
     })
 }
 

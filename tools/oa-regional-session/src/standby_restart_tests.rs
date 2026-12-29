@@ -4,12 +4,21 @@
 use super::*;
 use crate::input_log::InputSide;
 use crate::input_log_recover::{resume, resume_from_state, NewLog, Resumed};
-use crate::input_log_state_between::between;
+use crate::input_log_state_between::{between, between_path};
 use crate::log_lock::successor_path;
 use crate::runtime::state::session::decode;
 
 /// Restarts from `old` into a new log in the new directory `own`, from the newest state.
 fn from_state(old: &Path, own: &Path) -> Result<(FileLog, Resumed), String> {
+    going_on_from_state(old, own, &mut runtime(LoadVariant::Conus))
+}
+
+/// The same into `into`, which goes on with the log.
+fn going_on_from_state(
+    old: &Path,
+    own: &Path,
+    into: &mut RegionalRuntime,
+) -> Result<(FileLog, Resumed), String> {
     std::fs::create_dir(own).unwrap();
     let side = || InputSide::in_dir(own);
     let fresh = || Ok(runtime(LoadVariant::Conus));
@@ -18,7 +27,7 @@ fn from_state(old: &Path, own: &Path) -> Result<(FileLog, Resumed), String> {
         side: &side,
         fresh: &fresh,
     };
-    resume_from_state(old, None, &new, &mut runtime(LoadVariant::Conus))
+    resume_from_state(old, None, &new, into)
 }
 
 /// The same from the first record.
@@ -402,5 +411,72 @@ fn a_restart_just_after_a_switch_takes_a_state_the_standby_took_while_it_followe
     );
     assert!(log.finish().stop.is_none());
     replays_from_its_first_file(&dir.join("restarted").join(LOG_FILE), &dir.join("again"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A restart from the state between files of the log `gone_with_states_between` leaves, that goes on
+/// with the cutoffs of `seconds`, each with its frame and its states, and is then killed. With the
+/// sequence of the state it began from and where its own folder has that state.
+fn restarted_and_killed(
+    dir: &Path,
+    seconds: std::ops::RangeInclusive<u32>,
+) -> (PathBuf, u64, PathBuf) {
+    let (live, _) = gone_with_states_between(dir);
+    live.log.finish();
+    let own = dir.join("once");
+    let mut runtime = runtime(LoadVariant::Conus);
+    let (mut log, resumed) = going_on_from_state(&live.path, &own, &mut runtime).unwrap();
+    let (file, first) = resumed.from.unwrap();
+    assert_eq!(file, 2, "{:?}", resumed.said);
+    let path = own.join(LOG_FILE);
+    let brought = between_path(&FileSet::of(&path).unwrap().file(2), first);
+    there(&brought);
+    log.states_each_for_test(30);
+    for second in seconds {
+        let input = LogInput::Step {
+            batch: fed(&live.load, second),
+            stamp: second_stamp(second),
+        };
+        log.apply(&mut runtime, &input);
+        log.frame_out(&mut runtime);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !log.states_for_test().0 {
+            assert!(std::time::Instant::now() < until, "the state thread");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    assert!(log.finish().stop.is_none());
+    (path, first, brought)
+}
+
+// Derivation: a restarted engine is killed 5 s after its first frame. Its own newest state has too
+// little behind it, so the second restart takes the one the first began from, which the new log was
+// given: it comes to what a restart from the first record comes to, and its log replays from its
+// first file.
+// REQ: OA-REG-156, OA-REG-109
+#[test]
+fn a_restart_soon_after_a_restart_takes_the_state_that_one_began_from() {
+    let (dir, _) = written("standby-restart-twice");
+    let (old, first, _) = restarted_and_killed(&dir, 666..=671);
+    let (log, state) = from_state(&old, &dir.join("state")).unwrap();
+    assert_eq!(state.from, Some((2, first)), "{:?}", state.said);
+    assert!(log.finish().stop.is_none());
+    std::fs::remove_file(successor_path(&old)).unwrap();
+    let (log, start) = from_the_start(&old, &dir.join("start"));
+    assert!(log.finish().stop.is_none());
+    assert_eq!(came_to(&state), came_to(&start));
+    replays_from_its_first_file(&dir.join("state").join(LOG_FILE), &dir.join("again"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Derivation: the restarted engine goes on for 35 s and takes states at its first frame and 30 s
+// later. The one it was given is then the third, and is removed.
+// REQ: OA-REG-156
+#[test]
+fn the_state_a_restart_began_from_goes_when_two_newer_are_there() {
+    let (dir, _) = written("standby-restart-brought-gone");
+    let (path, _, brought) = restarted_and_killed(&dir, 666..=701);
+    assert!(!brought.exists());
+    assert_eq!(between(&FileSet::of(&path).unwrap().file(2)).len(), 2);
     let _ = std::fs::remove_dir_all(&dir);
 }

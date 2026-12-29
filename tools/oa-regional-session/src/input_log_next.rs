@@ -15,7 +15,7 @@ use crate::durable_sync::CallClock;
 use crate::host_faults::{HostNotice, CLASS_NEXT_FILE};
 use crate::input_log::{second_of, Evidence, LogInput, SessionLog};
 use crate::input_log_set::{goes_on_record, is_training_record, numbered, NextHeader};
-use crate::input_log_state_between::Prefix;
+use crate::input_log_state_between::{between_path, Prefix};
 use crate::runtime::state::session::Beside;
 use crate::runtime::RegionalRuntime;
 use std::fs::File;
@@ -273,6 +273,9 @@ impl FileLog {
         let mut log = Self::over(session, evidence, beside);
         log.held = Some(lock);
         log.files.number = header.file;
+        if let Some(held) = held {
+            log.keep_brought(between_path(&number, held.at.0), held.state.clone());
+        }
         Ok(log)
     }
 
