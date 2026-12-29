@@ -672,3 +672,21 @@ fn undo_after_the_controllers_own_acceptance_is_refused_and_reverses_nothing_ear
     assert!(!journal.contains("UNDO LAST ENTRY UNDONE"), "{journal}");
     let _ = fs::remove_file(snap);
 }
+
+// REQ: OA-REG-159
+#[test]
+fn the_lines_typed_for_the_key_times_measurement_are_all_taken() {
+    let snap = snapshot();
+    let run = training(
+        "NEXT\nNEXT\nSELECT ABC101\nACTOR 1\nHEADING 180\nASSIGNED 15000\nNEXT\nHOLDS\nNEXT\nQUIT\n",
+        &snap,
+    );
+    let journal = run.file("operator.tsv");
+    for refused in ["ACTION_REJECTED\t", "REFUSAL\t"] {
+        assert!(
+            !journal.lines().any(|line| line.starts_with(refused)),
+            "{journal}"
+        );
+    }
+    let _ = fs::remove_file(snap);
+}
