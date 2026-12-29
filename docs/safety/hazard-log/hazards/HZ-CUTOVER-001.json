@@ -15,6 +15,7 @@
     "OA-MIG-206",
     "OA-MIG-207",
     "OA-MIG-208",
+    "OA-MIG-503",
     "OA-AUDIT-001",
     "OA-AUDIT-002",
     "OA-AUDIT-003",
@@ -32,6 +33,36 @@
     }
   ],
   "verification_refs": [
+    {
+      "requirement_id": "OA-MIG-503",
+      "file": "tools/oa-regional-session/src/source_order_tests.rs",
+      "test_name": "a_cutover_is_the_supervisors_and_is_on_the_chain_before_it_takes_effect"
+    },
+    {
+      "requirement_id": "OA-MIG-503",
+      "file": "tools/oa-regional-session/src/source_order_tests.rs",
+      "test_name": "a_session_with_no_switch_over_refuses_the_orders_and_names_no_source"
+    },
+    {
+      "requirement_id": "OA-MIG-503",
+      "file": "tools/oa-regional-session/src/source_order_tests.rs",
+      "test_name": "a_rollback_takes_effect_while_the_audit_chain_does_not_answer"
+    },
+    {
+      "requirement_id": "OA-MIG-503",
+      "file": "tools/oa-regional-session/src/source_order_tests.rs",
+      "test_name": "a_rollback_takes_effect_with_the_input_log_stopped"
+    },
+    {
+      "requirement_id": "OA-MIG-503",
+      "file": "tools/oa-regional-session/src/source_order_tests.rs",
+      "test_name": "a_rollback_takes_effect_in_a_failed_engine"
+    },
+    {
+      "requirement_id": "OA-MIG-503",
+      "file": "tools/oa-regional-session/src/operator_served_tests.rs",
+      "test_name": "a_standby_that_takes_over_serves_the_same_sources"
+    },
     {
       "requirement_id": "OA-MIG-101",
       "file": "crates/oa-migration/src/lib.rs",

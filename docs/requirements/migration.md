@@ -176,3 +176,21 @@
     replay of a log of rules before 23 on a package says that its picture differs.
   - **Hazard.** `HZ-AIRSPACE-001`.
   - **Tests.** `tools/oa-regional-session/src/start_view_tests.rs`.
+
+### The switch-over of a session
+
+- **OA-MIG-503** A console session started with `--cutover N` and a sector config is a switch-over: each sector has one
+  source, legacy or this system, and starts on legacy. `CUTOVER <sector>` gives a sector to this system and `ROLLBACK
+  <sector>` returns it, both from position N, which holds the configure role. Each order is an input of the log, part of
+  the saved state and a `MigrationFlip` or `MigrationRollback` record on the entry chain, so a replay and a standby that
+  takes over serve the same sources. A cutover takes effect only once its record is on the chain. A rollback is refused
+  for the role alone: it takes effect at once with the chain not answering, the input log stopped or the engine failed,
+  its row says what was not recorded, and the record follows if it can. `SECTORS` lists each sector's source.
+  - **Source.** Ours (row w5-14: cutover and rollback per sector).
+  - **Limits.** The orders are typed at the console; a served display has no form for them. The position is named at
+    the start and not authenticated. A rollback given after the input log stopped is in no log, so a standby or a replay
+    does not have it. The session holds no list of the flights that legacy and this system differ on yet, and no frame
+    names the sources.
+  - **Hazard.** `HZ-CUTOVER-001`.
+  - **Tests.** `tools/oa-regional-session/src/source_order_tests.rs`,
+    `tools/oa-regional-session/src/operator_served_tests.rs`.
