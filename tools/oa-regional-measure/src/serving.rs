@@ -275,7 +275,7 @@ impl ServingArgs {
             seated.begin()?;
         }
         let mut offer = Offer::start(displays)?;
-        self.mirrored(seated, &told, &mut offer);
+        self.mirrored(seated, path, &told, &mut offer);
         let mut runtime = served_runtime(load.variant, render)?;
         let may = || seated.is_none_or(Seated::may_serve);
         let mut take = |to: &mut Vec<FromDisplay>| said_while(&offer, to, &may);
@@ -333,7 +333,7 @@ impl ServingArgs {
         let seated = seated.as_ref();
         // With a seat the engine of the other may hold the path: it is opened once this one may serve.
         let mut offer = Offer::start(displays.filter(|_| seated.is_none()))?;
-        self.mirrored(seated, &told, &mut offer);
+        self.mirrored(seated, path, &told, &mut offer);
         let may = || seated.is_none_or(Seated::may_serve);
         let mut take = |to: &mut Vec<FromDisplay>| said_while(&offer, to, &may);
         let mut first = served_runtime(load.variant, render)?;
@@ -415,7 +415,12 @@ impl ServingArgs {
         if seated.is_some() && feed.is_none() {
             return Err("--seat needs --feed-from".into());
         }
-        self.mirrored(seated, &told, &mut offer);
+        self.mirrored(
+            seated,
+            &own_dir.join(oa_regional_session::standby::LOG_FILE),
+            &told,
+            &mut offer,
+        );
         let may = || seated.is_none_or(Seated::may_serve);
         let mut take = |to: &mut Vec<FromDisplay>| said_while(&offer, to, &may);
         // One with no feed follows the entries, so it needs the same controllers.
@@ -491,7 +496,13 @@ impl ServingArgs {
 
     /// With a seat, has the displays told its term, and the seat and the frames of this process wait for the
     /// copy of its log, if it was given one. Called before any log is made.
-    fn mirrored(&self, seated: Option<&Seated<'_>>, told: &Arc<Told>, offer: &mut Offer) {
+    fn mirrored(
+        &self,
+        seated: Option<&Seated<'_>>,
+        log: &Path,
+        told: &Arc<Told>,
+        offer: &mut Offer,
+    ) {
         let Some(seated) = seated else {
             return;
         };
@@ -506,7 +517,9 @@ impl ServingArgs {
             held = Some(mirror);
         }
         let told = Arc::clone(told);
-        serving_seat::watch_disk(Arc::clone(&seated.chair), held, move || {
+        let folder = log.parent().filter(|folder| !folder.as_os_str().is_empty());
+        let folder = folder.unwrap_or(Path::new("."));
+        serving_seat::watch_disk(Arc::clone(&seated.chair), folder, held, move || {
             told.hand_over.swap(false, Ordering::AcqRel)
         });
     }

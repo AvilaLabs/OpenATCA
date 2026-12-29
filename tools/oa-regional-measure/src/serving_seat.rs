@@ -4,7 +4,7 @@
 
 use crate::mirror::Mirror;
 use oa_regional_session::commands::read_stamp;
-use oa_regional_session::durable_sync::{longest_call, longest_running_call};
+use oa_regional_session::durable_sync::{longest_call, longest_running_call, DiskTry};
 use oa_regional_session::standby::{leave_unmarked, mark_served, Seat};
 use oa_serve_witness::chair::Chair;
 use oa_serve_witness::rule::{generation, order_of, order_time, utc};
@@ -43,16 +43,33 @@ pub(crate) fn disk_stuck_for_an_order() -> bool {
     longest_running_call().is_some_and(|ran| ran >= STUCK_FOR_AN_ORDER)
 }
 
-/// Watches, for as long as the process runs, the calls its log makes on the disk. One that has run
+/// Tries the disk of `folder` between the writes of its log, while this engine serves and the standby could
+/// take its session: only then can [`watch_disk`] act on what a try shows (OA-REG-157).
+fn try_disk(chair: Arc<Chair>, folder: &Path) {
+    let mut trial = DiskTry::new(folder);
+    std::thread::spawn(move || loop {
+        let could = chair.hand_over_refused().is_none();
+        let wait = if could {
+            trial.look()
+        } else {
+            LOOKS_AT_DISK_EVERY
+        };
+        std::thread::sleep(wait);
+    });
+}
+
+/// Watches, for as long as the process runs, the calls its log and the tries in `folder` make on the disk. One that has run
 /// [`GIVES_UP_AFTER`] while this engine serves has the engine give its right up
 /// and end (OA-REG-157), when the standby could take the session. When it could not the engine stays, and
 /// its frames wait for no copy in `held`. An order to hand over that finds the disk stuck, which `ordered`
 /// says and takes, is carried out the same way or refused with the engine left as it is.
 pub(crate) fn watch_disk(
     chair: Arc<Chair>,
+    folder: &Path,
     held: Option<Arc<Mirror>>,
     ordered: impl Fn() -> bool + Send + 'static,
 ) {
+    try_disk(Arc::clone(&chair), folder);
     std::thread::spawn(move || {
         let (mut said, mut most) = (None, Duration::ZERO);
         loop {

@@ -648,3 +648,36 @@ fn a_writer_is_hung_until_its_call_returns_and_not_after() {
     }
     assert!(writer.abandoned());
 }
+
+// Derivation: a try that has written nothing for TRIED_EVERY is due, unless a call is under way, which
+// shows the disk itself. One that returned 100 ms ago is due in the 150 ms that are left.
+// REQ: OA-REG-157
+#[test]
+fn the_disk_is_tried_when_no_call_runs_and_none_has_returned_lately() {
+    let ms = Duration::from_millis;
+    assert_eq!(wait_to_try(None, false), None);
+    assert_eq!(wait_to_try(Some(ms(250)), false), None);
+    assert_eq!(wait_to_try(Some(ms(100)), false), Some(ms(150)));
+    assert_eq!(wait_to_try(Some(ms(400)), true), Some(LOOKED_AGAIN));
+}
+
+// Derivation: a try is held at its write for 300 ms. It has then run that long, as a call of the log would
+// have, and it leaves no file in the folder.
+// REQ: OA-REG-157
+#[test]
+fn a_try_of_a_disk_that_does_not_answer_counts_as_a_call_that_runs() {
+    let folder = std::env::temp_dir().join(format!("oa-disk-try-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let held = crate::step_io::arm_held_after(&folder, "disk-try", 0);
+    let mut trial = DiskTry::new(&folder);
+    let tried = std::thread::spawn(move || trial.try_once());
+    while !held.held() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(longest_running_call().is_some_and(|ran| ran >= Duration::from_millis(300)));
+    held.release();
+    tried.join().unwrap();
+    // A folder with a file in it is not removed.
+    std::fs::remove_dir(&folder).unwrap();
+}

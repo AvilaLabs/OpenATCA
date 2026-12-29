@@ -36,7 +36,10 @@
 //! changes nothing: no later item runs and no counter moves (see [`Shared::abandon`]). The
 //! thread is not killed (std has no way to), and `finish` does not join it for ever.
 
+use std::fs::File;
 use std::io;
+use std::os::unix::fs::FileExt;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
@@ -271,6 +274,9 @@ impl Shared {
             Err(_) => Err("the sync worker panicked".into()),
         };
         self.running_since.store(0, Ordering::SeqCst);
+        if matches!(work, Work::Cutoff { .. }) && outcome.is_ok() {
+            took_a_write();
+        }
         LONGEST_CALL_NS.fetch_max(crate::wait_split::since_ns(started), Ordering::Relaxed);
         // What a call that returns after the writer was given up did is on disk and nowhere else.
         let mut gate = self.failure.lock().unwrap_or_else(PoisonError::into_inner);
@@ -471,12 +477,113 @@ pub fn longest_call() -> Duration {
 /// The writers this process has started, for [`longest_running_call`].
 static WRITERS: Mutex<Vec<Weak<Shared>>> = Mutex::new(Vec::new());
 
-/// How long the call on the disk that has run longest, of any writer of this process, has run; none while
-/// none of them runs one. A writer given up counts while its call has not returned.
+/// How long the call on the disk that has run longest, of any writer or [`DiskTry`] of this process, has
+/// run; none while none of them runs one. A writer given up counts while its call has not returned.
 pub fn longest_running_call() -> Option<Duration> {
     let writers = WRITERS.lock().unwrap_or_else(PoisonError::into_inner);
     let running = writers.iter().filter_map(Weak::upgrade);
-    running.filter_map(|writer| writer.running_for()).max()
+    let writing = running.filter_map(|writer| writer.running_for()).max();
+    drop(writers);
+    let tries = TRIES.lock().unwrap_or_else(PoisonError::into_inner);
+    let under_way = tries.iter().filter_map(Weak::upgrade);
+    let trying = under_way.filter_map(|began| Some(since(&began)?.elapsed()));
+    writing.max(trying.max())
+}
+
+/// How long after the last synced write that returned the disk is tried (OA-REG-157).
+pub const TRIED_EVERY: Duration = Duration::from_millis(250);
+/// How soon a try that was not made for a call under way is looked at again.
+const LOOKED_AGAIN: Duration = Duration::from_millis(20);
+/// The bytes a try overwrites.
+const TRIED_BYTES: [u8; 4096] = [0; 4096];
+
+/// When a cutoff of a log of this process, or a try of the disk, was last synced.
+static LAST_SYNCED: Mutex<Option<Instant>> = Mutex::new(None);
+/// When the try under way began, of each [`DiskTry`], for [`longest_running_call`].
+static TRIES: Mutex<Vec<Weak<Mutex<Option<Instant>>>>> = Mutex::new(Vec::new());
+
+fn since(at: &Mutex<Option<Instant>>) -> Option<Instant> {
+    *at.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn took_a_write() {
+    *LAST_SYNCED.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+}
+
+/// How long until the disk is to be tried, none when now: the last synced write returned `last` ago, and
+/// `running` says that a call is under way, which the disk is then seen by.
+fn wait_to_try(last: Option<Duration>, running: bool) -> Option<Duration> {
+    let fresh = last.and_then(|last| TRIED_EVERY.checked_sub(last));
+    fresh
+        .filter(|left| !left.is_zero())
+        .or(running.then_some(LOOKED_AGAIN))
+}
+
+/// Tries the disk of a log's folder between the writes of the log, so that one that takes nothing is seen
+/// without waiting for the next (OA-REG-157). One block of the process's own file is overwritten and synced.
+/// The file is out of its folder as soon as it is made: nothing reads, copies or replays it, and it goes
+/// with the process, however that ends.
+pub struct DiskTry {
+    folder: PathBuf,
+    file: Option<File>,
+    began: Arc<Mutex<Option<Instant>>>,
+}
+
+impl DiskTry {
+    /// Touches the disk at its first try.
+    pub fn new(folder: &Path) -> Self {
+        let began = Arc::new(Mutex::new(None));
+        let mut tries = TRIES.lock().unwrap_or_else(PoisonError::into_inner);
+        tries.retain(|try_| try_.strong_count() > 0);
+        tries.push(Arc::downgrade(&began));
+        Self {
+            folder: folder.to_path_buf(),
+            file: None,
+            began,
+        }
+    }
+
+    /// Tries the disk if it is time, and gives how long until this is to be called again. It does not
+    /// return while the disk does not.
+    pub fn look(&mut self) -> Duration {
+        let last = since(&LAST_SYNCED).map(|at| at.elapsed());
+        if let Some(wait) = wait_to_try(last, longest_running_call().is_some()) {
+            return wait;
+        }
+        self.try_once();
+        TRIED_EVERY
+    }
+
+    /// One try, which counts as a call under way until it returns. One that fails says nothing: the
+    /// log's own writes are what a disk that refuses is found by.
+    fn try_once(&mut self) {
+        *self.began.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+        let done = self.write();
+        *self.began.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        if done.is_ok() {
+            took_a_write();
+        }
+    }
+
+    fn write(&mut self) -> io::Result<()> {
+        crate::step_io::stall_point(&self.folder, "disk-try");
+        let file = match &mut self.file {
+            Some(file) => file,
+            none => none.insert(one_block(&self.folder)?),
+        };
+        file.write_all_at(&TRIED_BYTES, 0)?;
+        file.sync_data()
+    }
+}
+
+/// A file of one written block that is in no folder any more, so that a try changes no size and no name.
+fn one_block(folder: &Path) -> io::Result<File> {
+    let path = folder.join(format!("disk-try.{}", std::process::id()));
+    let file = File::create(&path)?;
+    std::fs::remove_file(&path)?;
+    file.write_all_at(&TRIED_BYTES, 0)?;
+    file.sync_all()?;
+    Ok(file)
 }
 
 impl SyncWriter {
