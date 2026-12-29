@@ -26,6 +26,11 @@ impl SessionRunner {
         Ok(())
     }
 
+    /// Watches the file of legacy statements (OA-MIG-505); nothing without the option.
+    pub(super) fn start_legacy(&mut self, path: Option<&Path>, wait: bool) {
+        self.legacy = path.map(|path| crate::legacy_feed::watch(path.to_path_buf(), wait));
+    }
+
     /// Gives the engine what the watched folders have at `receipt_ns`, through the log: the
     /// weather directory (OA-WX-021), the altimeter folder of the MSAW files (OA-MSAW-094) and the
     /// notice folder of the area file (OA-DSP-204).
@@ -45,6 +50,7 @@ impl SessionRunner {
         for input in crate::notam_sua::poll(&mut self.runtime, receipt_ns, log, wait) {
             self.strict(&input)?;
         }
+        self.feed_legacy(receipt_ns)?;
         Ok(())
     }
 }

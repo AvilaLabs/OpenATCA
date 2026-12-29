@@ -196,7 +196,7 @@
     the start and not authenticated. A rollback that neither the chain nor the input log took, which needs both to fail
     (the log stopped or its disk gone, and the chain not answering until the engine died), is in no file, and the engine
     that goes on serves what the log says. So does one that cannot read the old chain, which it says. A replay of the log
-    alone does not have a rollback given after the log stopped. The session holds no list of the flights that legacy and this system differ on yet.
+    alone does not have a rollback given after the log stopped.
   - **Hazard.** `HZ-CUTOVER-001`.
   - **Tests.** `tools/oa-regional-session/src/source_order_tests.rs`,
     `tools/oa-regional-session/src/operator_served_tests.rs`.
@@ -214,3 +214,23 @@
   - **Tests.** `tools/oa-regional-session/src/operator_served_tests.rs`,
     `crates/oa-reference-display/src/source_marks.rs`, `crates/oa-reference-display/tests/source_marks.rs`, the kit
     scenario `switch_over`.
+- **OA-MIG-505** A cutover of a sector on legacy is refused unless legacy's newest statement of it is at most 30 s old by
+  its own second against the session's clock, and holds what this system does. With `--legacy FILE` the console reads the
+  file as it grows: a statement is a line `LEGACY <sector> <second> <rows>`, that many lines
+  `<callsign> <code|-> <owner> <handoff to|-> <altitude|->` (a four-digit octal code; feet, `<low>B<high>`, `VFR` or
+  `VFR/<feet>`), and a line `END`. It is taken whole or not at all: one cut short, with a row that does not parse, over
+  256 rows or 96 bytes a line, out of order or from ahead of the clock is refused, counted and said, and the one before it
+  stands and ages. What is taken is logged, so a replay does not open the file. Flights are matched by callsign and code
+  both; one of the two matching alone is a difference of its own, and so is another owner, handoff or assigned altitude.
+  A refused cutover says each flight and what differs. `CUTOVER <sector> ACCEPT <callsign>...` takes the differences of
+  those flights (by the code, for one with no callsign), and its audit record names them. A flight legacy holds and this
+  system does not is never accepted, nor are two flights of one callsign, which cannot be told apart. A rollback is never
+  refused by any of this.
+  - **Source.** Ours (row w5-14). The 30 s, the 256 rows and the 96 bytes are this system's own numbers; no standard
+    gives them.
+  - **Limits.** The statement is one file's word: nothing authenticates it, and nothing here reads legacy's own feeds into
+    it. A flight whose plan is over in every view is not compared. A flight's owner is compared with legacy's by the sector
+    config's names. An entry request carries the accepted callsigns after the sector's name.
+  - **Hazard.** `HZ-CUTOVER-001`.
+  - **Tests.** `tools/oa-regional-session/src/sectors/legacy_tests.rs`, `tools/oa-regional-session/src/legacy_feed_tests.rs`,
+    `tools/oa-regional-session/src/source_order_tests.rs`.

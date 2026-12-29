@@ -510,3 +510,24 @@ impl SessionRunner {
             .map(|_| ())
     }
 }
+
+pub(super) fn needs_controllers(
+    preferences: Option<&Path>,
+    registry: Option<&Path>,
+) -> Result<(), String> {
+    if preferences.is_some() && registry.is_none() {
+        return Err("--preferences needs --controllers".into());
+    }
+    Ok(())
+}
+
+/// The native idle limit in seconds, 1 to 300.
+pub(super) fn parse_idle(text: &str) -> Result<u64, String> {
+    let idle = text
+        .parse::<u64>()
+        .map_err(|_| "idle limit must be seconds")?;
+    if idle == 0 || idle > NATIVE_IDLE_LIMIT_SECONDS {
+        return Err("idle limit must be 1..=300 seconds".into());
+    }
+    Ok(idle)
+}

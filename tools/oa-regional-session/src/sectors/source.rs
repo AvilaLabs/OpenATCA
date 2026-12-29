@@ -5,7 +5,8 @@ use oa_audit_core::Action;
 use oa_sector_plan::SectorId;
 
 use super::{
-    name_text, Applied, ChangeSummary, SectorConfig, SectorRequest, SectorSession, SectorState,
+    name_text, Applied, ChangeSummary, FlightFact, SectorConfig, SectorRequest, SectorSession,
+    SectorState,
 };
 
 /// The system a sector is worked from.
@@ -30,6 +31,7 @@ impl SectorRequest {
     pub(crate) const fn log_kind(&self) -> u8 {
         match self {
             Self::Source { .. } | Self::Cutover => 64,
+            Self::Legacy(_) | Self::LegacyRefused { .. } => 65,
             Self::Move { .. } | Self::Undo { .. } | Self::Scope { .. } | Self::Config { .. } => 26,
         }
     }
@@ -52,7 +54,11 @@ impl SectorRequest {
     pub(crate) const fn is_setting(&self) -> bool {
         matches!(
             self,
-            Self::Scope { .. } | Self::Config { .. } | Self::Cutover
+            Self::Scope { .. }
+                | Self::Config { .. }
+                | Self::Cutover
+                | Self::Legacy(_)
+                | Self::LegacyRefused { .. }
         )
     }
 
@@ -74,6 +80,7 @@ impl SectorRequest {
             Self::Source {
                 sector,
                 to: Source::Legacy,
+                ..
             } => Some(format!(
                 "ROLLBACK {} TAKEN EFFECT, {}",
                 name_text(sector),
@@ -107,10 +114,47 @@ impl SectorSession {
                 self.state.openatca.get_or_insert_with(Vec::new);
                 Ok(())
             }
+            SectorRequest::Legacy(statement) => {
+                if !self.declared.contains(&statement.sector) {
+                    self.legacy.refused = self.legacy.refused.saturating_add(1);
+                    let sector = name_text(&statement.sector);
+                    return Err(format!(
+                        "LEGACY STATEMENT OF {sector}, NOT A SECTOR IN THE CONFIG"
+                    ));
+                }
+                self.legacy.take(statement);
+                Ok(())
+            }
+            SectorRequest::LegacyRefused { why, line } => {
+                self.legacy.refused = self.legacy.refused.saturating_add(1);
+                Err(why.text(*line))
+            }
             SectorRequest::Move { .. }
             | SectorRequest::Undo { .. }
             | SectorRequest::Source { .. } => Ok(()),
         }
+    }
+
+    /// Why legacy's statement refuses `request`: a cutover of a sector that is on legacy, which
+    /// no comparison, an old one or one that differs stands against (OA-MIG-505).
+    pub(super) fn stands_against(
+        &self,
+        request: &SectorRequest,
+        facts: &[FlightFact],
+        time_ns: i64,
+    ) -> Option<String> {
+        let SectorRequest::Source {
+            sector,
+            to: Source::OpenAtca,
+            accept,
+        } = request
+        else {
+            return None;
+        };
+        if self.source(sector) != Some(Source::Legacy) {
+            return None;
+        }
+        self.legacy.stands_against(sector, facts, accept, time_ns)
     }
 
     /// Whether the session is a switch-over, which has a source for each sector.

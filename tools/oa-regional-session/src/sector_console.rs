@@ -90,13 +90,26 @@ pub fn parse_sectors(fields: &[&str]) -> Option<Result<SectorAction, String>> {
 }
 
 fn parse_source(rest: &[&str], to: Source) -> Result<SectorAction, String> {
-    match rest {
-        [name] => Ok(SectorAction::Source {
-            sector: parse_name(name)?,
-            to,
-        }),
-        _ => Err("CUTOVER and ROLLBACK take one sector".to_owned()),
-    }
+    let mut accept = SectorNames::empty();
+    let name =
+        match (rest, to) {
+            ([name], _) => name,
+            ([name, "ACCEPT", names @ ..], Source::OpenAtca) if !names.is_empty() => {
+                for name in names {
+                    accept.push(parse_name(name)?)?;
+                }
+                name
+            }
+            _ => return Err(
+                "CUTOVER takes a sector and may take ACCEPT callsign...; ROLLBACK takes a sector"
+                    .to_owned(),
+            ),
+        };
+    Ok(SectorAction::Source {
+        sector: parse_name(name)?,
+        to,
+        accept,
+    })
 }
 
 fn parse_rest(rest: &[&str]) -> Result<SectorAction, String> {
@@ -146,6 +159,18 @@ mod tests {
             *slot = **name;
         }
         out
+    }
+
+    // REQ: OA-MIG-505
+    #[test]
+    fn accept_names_the_flights_and_only_a_cutover_takes_it() {
+        let parsed = parse("CUTOVER ZAU25 ACCEPT AAL1 UAL2").unwrap();
+        let SectorAction::Source { accept, .. } = parsed else {
+            panic!("{parsed:?}");
+        };
+        assert_eq!(accept.as_slice(), [*b"AAL1\0\0\0\0", *b"UAL2\0\0\0\0"]);
+        assert!(parse("ROLLBACK ZAU25 ACCEPT AAL1").is_err());
+        assert!(parse("CUTOVER ZAU25 ACCEPT").is_err());
     }
 
     // REQ: OA-FLT-063

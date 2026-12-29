@@ -49,7 +49,11 @@ fn take(orders: &mut Orders, event: &oa_audit_core::Event) {
     let order = SectorCommand {
         principal: event.principal,
         time_ns,
-        request: SectorRequest::Source { sector, to },
+        request: SectorRequest::Source {
+            sector,
+            to,
+            accept: Vec::new(),
+        },
     };
     let held = orders.entry(sector).or_default();
     if field("result") == Some("accepted") {
@@ -91,7 +95,7 @@ fn apply(
 ) -> Result<Vec<String>, String> {
     let mut rows = Vec::new();
     for order in orders {
-        let SectorRequest::Source { sector, to } = order.request else {
+        let SectorRequest::Source { sector, to, .. } = order.request else {
             continue;
         };
         let Some(source) = source_of(runtime, &sector) else {

@@ -22,6 +22,7 @@ fn main() {
         let files = oa_regional_session::operator::ConsoleFiles {
             sector_config: options.sector_config.as_deref(),
             cutover: options.cutover,
+            legacy: options.legacy.as_deref(),
             code_bank: options.code_bank.as_deref(),
             sua_file: options.sua_file.as_deref(),
             weather: options

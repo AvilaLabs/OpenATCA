@@ -985,7 +985,12 @@ fn switching() -> RegionalRuntime {
 /// Enters `lines` at the console and waits out their records on two cutoffs.
 fn told_to(session: &mut Session, lines: &[&str]) {
     for line in lines {
-        super::super::log_limit_tests::run_line(&mut session.served.runner, line);
+        let runner = &mut session.served.runner;
+        // Legacy holds nothing of the sector, so a cutover finds no difference.
+        if let Some(sector) = line.strip_prefix("CUTOVER ") {
+            runner.state_legacy(sector, Vec::new());
+        }
+        super::super::log_limit_tests::run_line(runner, line);
     }
     session.cutoff(&[]);
     session.cutoff(&[]);

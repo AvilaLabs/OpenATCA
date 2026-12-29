@@ -1,7 +1,9 @@
 //! What the sectors need of the flight table (shell, OA-FLT-063).
 
 use super::{drawable_unit, flight_ident, FlightDriver};
-use oa_flight::{DOUBT_HANDOFF, DOUBT_OWNER, HO_ACCEPTED, HO_OFFERED};
+use oa_flight::{
+    DOUBT_HANDOFF, DOUBT_OWNER, HO_ACCEPTED, HO_OFFERED, ST_CANCELLED, ST_COMPLETED, ST_DROPPED,
+};
 
 /// What the sectors need of every flight in the table, in slot order: the key, the name the data
 /// block shows, the owner and the handoff, read as the ownership line reads them. A freed slot is
@@ -45,7 +47,27 @@ pub fn flight_sector_facts(driver: &FlightDriver, joined: bool) -> Vec<crate::se
                 ident: flight_ident(flight),
                 owner,
                 handoff,
+                callsign: callsign_alone(flight_ident(flight), flight.callsign),
+                code: flight.beacon,
+                assigned: flight.assigned,
+                ended: flight.n_views > 0
+                    && flight
+                        .views
+                        .iter()
+                        .take(usize::from(flight.n_views))
+                        .all(|view| matches!(view.state, ST_COMPLETED | ST_CANCELLED | ST_DROPPED)),
             }
         })
         .collect()
+}
+
+/// `ident` where it is the flight's callsign, else all zero: an address is nothing legacy names.
+fn callsign_alone(ident: [u8; 8], callsign: [u8; 8]) -> [u8; 8] {
+    let used = ident.iter().position(|c| *c == 0).unwrap_or(ident.len());
+    let named = used > 0 && ident.get(..used) == callsign.get(..used);
+    if named {
+        ident
+    } else {
+        [0; 8]
+    }
 }

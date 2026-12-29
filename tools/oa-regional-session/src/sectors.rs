@@ -37,6 +37,7 @@ use std::fmt::Write as _;
 
 mod state;
 pub(crate) use state::{sector_session_decode, sector_session_encode};
+pub(crate) mod legacy;
 mod source;
 pub use source::Source;
 
@@ -237,6 +238,12 @@ pub struct FlightFact {
     pub ident: [u8; 8],
     pub owner: OwnerFact,
     pub handoff: HandoffFact,
+    /// What a cutover compares with legacy (OA-MIG-505): the callsign alone, the code, the
+    /// assigned altitude, and whether every plan of the flight is over.
+    pub callsign: [u8; 8],
+    pub code: u16,
+    pub assigned: oa_flight::Alt,
+    pub ended: bool,
 }
 
 /// What a command asks for. `version` is the version the controller believes is current.
@@ -264,10 +271,19 @@ pub enum SectorRequest {
     /// The session is a switch-over: every sector is on legacy from here. Logged once at the
     /// start, after the config. Not an entry and not audited.
     Cutover,
-    /// The order `CUTOVER` (to this system) or `ROLLBACK` (to legacy) for one sector.
+    /// The order `CUTOVER` (to this system) or `ROLLBACK` (to legacy) for one sector, and the
+    /// differences from legacy the order accepts, by callsign.
     Source {
         sector: SectorId,
         to: Source,
+        accept: Vec<[u8; 8]>,
+    },
+    /// A statement the legacy feed gave, and one it did not (OA-MIG-505). Not entries and not
+    /// audited.
+    Legacy(legacy::Statement),
+    LegacyRefused {
+        why: legacy::Why,
+        line: u32,
     },
 }
 
@@ -418,6 +434,8 @@ pub struct SectorSession {
     scope: Option<PositionId>,
     sha256: [u8; 32],
     supervisor: Option<u32>,
+    /// What legacy last said it holds of each sector.
+    legacy: legacy::Held,
 }
 
 /// The sector a flight's open handoff goes to now, or `None` when it has none or the flight is not
@@ -447,6 +465,7 @@ impl SectorSession {
             scope: None,
             sha256: config.sha256,
             supervisor: config.cutover,
+            legacy: legacy::Held::default(),
         }))
     }
 
@@ -529,6 +548,19 @@ impl SectorSession {
         request: &SectorRequest,
         facts: &[FlightFact],
     ) -> Result<ChangeSummary, String> {
+        // A cutover's plan is what it would be refused for: each flight that differs from legacy,
+        // a line each.
+        if let SectorRequest::Source {
+            sector,
+            to: Source::OpenAtca,
+            ..
+        } = request
+        {
+            let lines = self.legacy.lines(sector, facts);
+            if !lines.is_empty() {
+                return Err(lines.join("\n"));
+            }
+        }
         let mut trial = self.state.clone();
         apply(&mut trial, facts, request, 1, 1).map(|applied| applied.summary)
     }
@@ -657,9 +689,10 @@ struct Applied {
 /// assignment before the last change.
 fn target_of(plan: &SectorPlan, request: &SectorRequest) -> Result<Vec<Assignment>, String> {
     match request {
-        SectorRequest::Cutover | SectorRequest::Source { .. } => {
-            Err("a setting is not a change".into())
-        }
+        SectorRequest::Cutover
+        | SectorRequest::Source { .. }
+        | SectorRequest::Legacy(_)
+        | SectorRequest::LegacyRefused { .. } => Err("a setting is not a change".into()),
         SectorRequest::Move { sectors, to, .. } => {
             for (i, sector) in sectors.iter().enumerate() {
                 if sectors.iter().take(i).any(|earlier| earlier == sector) {
@@ -713,7 +746,7 @@ fn apply(
     principal: u64,
     time_ns: u64,
 ) -> Result<Applied, String> {
-    if let SectorRequest::Source { sector, to } = request {
+    if let SectorRequest::Source { sector, to, .. } = request {
         return source::order(state, *sector, *to);
     }
     let expected_version = match request {
@@ -721,7 +754,9 @@ fn apply(
         SectorRequest::Scope { .. }
         | SectorRequest::Config { .. }
         | SectorRequest::Cutover
-        | SectorRequest::Source { .. } => return Err("a setting is not a change".into()),
+        | SectorRequest::Source { .. }
+        | SectorRequest::Legacy(_)
+        | SectorRequest::LegacyRefused { .. } => return Err("a setting is not a change".into()),
     };
     let target = target_of(&state.plan, request)?;
     let eval = evaluate(&state.plan, facts)?;
@@ -828,10 +863,18 @@ fn audit_event(
         SectorRequest::Undo { version } => {
             let _ = writeln!(details, "version\t{version}");
         }
-        SectorRequest::Source { sector, .. } => {
+        SectorRequest::Source { sector, accept, .. } => {
             let _ = writeln!(details, "sector\t{}", name_text(sector));
+            if !accept.is_empty() {
+                let names: Vec<String> = accept.iter().map(name_text).collect();
+                let _ = writeln!(details, "accept\t{}", names.join(","));
+            }
         }
-        SectorRequest::Scope { .. } | SectorRequest::Config { .. } | SectorRequest::Cutover => {}
+        SectorRequest::Scope { .. }
+        | SectorRequest::Config { .. }
+        | SectorRequest::Cutover
+        | SectorRequest::Legacy(_)
+        | SectorRequest::LegacyRefused { .. } => {}
     }
     match outcome {
         Ok(applied) => {
@@ -950,7 +993,10 @@ pub(crate) fn run_with(
         }
         Some(live) => {
             let mut trial = live.state.clone();
-            let applied = apply(&mut trial, facts, &cmd.request, cmd.principal, time_ns);
+            let applied = match live.stands_against(&cmd.request, facts, cmd.time_ns) {
+                Some(reason) => Err(reason),
+                None => apply(&mut trial, facts, &cmd.request, cmd.principal, time_ns),
+            };
             Ok((trial, applied))
         }
     };

@@ -1,0 +1,6 @@
+{
+  "id": "OA-MIG-505",
+  "function": "migration_selector_and_rollback",
+  "hazard_id": "HZ-CUTOVER-001",
+  "rationale": "A sector cut over while this system holds other flights than legacy, or other data of them, is worked from a wrong picture."
+}

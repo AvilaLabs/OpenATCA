@@ -55,6 +55,10 @@ fn fact(n: u128, ident: &str, owner: OwnerFact, handoff: HandoffFact) -> FlightF
         ident: name(ident),
         owner,
         handoff,
+        callsign: name(ident),
+        code: 0,
+        assigned: oa_flight::Alt::default(),
+        ended: false,
     }
 }
 

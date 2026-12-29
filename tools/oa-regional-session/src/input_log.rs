@@ -765,7 +765,7 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
         23 => LogInput::Hold(decode_hold_command(dec)?),
         54 => decode_separation(dec)?,
         crate::session_rules::KIND => crate::session_rules::decode(dec)?,
-        26 | 64 => LogInput::Sector(decode_sector_command(dec)?),
+        26 | 64 | 65 => LogInput::Sector(decode_sector_command(dec)?),
         27 => LogInput::CrdaConfig { sha256: dec.arr()? },
         28 => LogInput::CodeBank { sha256: dec.arr()? },
         36 => LogInput::WakeConfig {

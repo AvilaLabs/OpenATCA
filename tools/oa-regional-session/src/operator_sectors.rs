@@ -17,6 +17,9 @@ pub(super) fn position_number(word: &str) -> Result<u32, String> {
 pub(super) fn load_sector_config(
     files: &ConsoleFiles<'_>,
 ) -> Result<Option<crate::sectors::SectorConfig>, String> {
+    if files.legacy.is_some() && files.cutover.is_none() {
+        return Err("--legacy needs --cutover".to_owned());
+    }
     let Some(path) = files.sector_config else {
         return match files.cutover {
             Some(_) => Err("--cutover needs --sector-config".to_owned()),
@@ -116,12 +119,13 @@ impl SessionRunner {
                 };
                 return self.sector_plan(&request, ordinal, stamp);
             }
-            SectorAction::Source { sector, to } => {
+            SectorAction::Source { sector, to, accept } => {
                 let verb = match to {
                     Source::OpenAtca => "CUTOVER",
                     Source::Legacy => "ROLLBACK",
                 };
-                let request = SectorRequest::Source { sector, to };
+                let accept = accept.as_slice().to_vec();
+                let request = SectorRequest::Source { sector, to, accept };
                 (format!("{verb} {}", name_text(&sector)), request)
             }
             SectorAction::Move { sectors, to } => (
@@ -144,6 +148,7 @@ impl SessionRunner {
             SectorRequest::Source { to, .. } => Some(*to),
             _ => None,
         };
+        let ordered = (source == Some(Source::OpenAtca)).then(|| request.clone());
         let command = SectorCommand {
             principal: u64::from(unit),
             time_ns: now_ns,
@@ -204,9 +209,51 @@ impl SessionRunner {
                         stamp.wall_ms, stamp.monotonic_ns
                     ),
                 )?;
-                self.update_overlay(&line, ordinal, stamp)
+                match ordered {
+                    Some(request) => self.say_mismatch(&request, &line, ordinal, stamp),
+                    None => self.update_overlay(&line, ordinal, stamp),
+                }
             }
         }
+    }
+
+    /// Shows a refused cutover with each flight that differs from legacy and what differs, a row
+    /// each (OA-MIG-505).
+    fn say_mismatch(
+        &mut self,
+        request: &crate::sectors::SectorRequest,
+        refused: &str,
+        ordinal: u64,
+        stamp: ClockStamp,
+    ) -> Result<(), String> {
+        let Err(found) = crate::runtime::regional_sector_plan(&self.runtime, request) else {
+            return self.update_overlay(refused, ordinal, stamp);
+        };
+        let lines: Vec<String> = found.lines().map(str::to_owned).collect();
+        self.show_hold_lines(refused, &lines, "SECTORDIFF", ordinal, stamp)
+    }
+
+    /// Gives the session what the legacy file has gained by the cutoff at `receipt_ns`, through
+    /// the log. What is not taken is said.
+    pub(super) fn feed_legacy(&mut self, receipt_ns: i64) -> Result<(), String> {
+        let watch = self.legacy.as_mut();
+        let found = watch.map(|watch| watch.before_cutoff(receipt_ns));
+        for request in found.into_iter().flatten() {
+            let command = crate::sectors::SectorCommand {
+                principal: 0,
+                time_ns: receipt_ns,
+                request,
+            };
+            let applied = self.input(&LogInput::Sector(command))?;
+            if let Outcome::Sector(outcome) = applied.outcome {
+                if let Err(refusal) = *outcome {
+                    eprintln!("{}", refusal.reason);
+                    let state = oa_display_interface::ENTRY_REFUSED;
+                    self.runtime.note_console_answer(0, state, &refusal.reason);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// `SECTORS`: each sector with its position, and the handoffs needing action.
@@ -231,6 +278,29 @@ impl SessionRunner {
             }
             Err(reason) => self.refusal(ordinal, &format!("SECTORS PLAN REFUSED: {reason}")),
         }
+    }
+}
+
+#[cfg(test)]
+impl SessionRunner {
+    /// Gives the session a legacy statement of `sector` that holds `rows`, at the frame's time.
+    pub(super) fn state_legacy(&mut self, sector: &str, rows: Vec<crate::sectors::legacy::Row>) {
+        let now_ns = self
+            .current_frame
+            .as_ref()
+            .map_or(0, |f| f.surveillance.time_ns);
+        let statement = crate::sectors::legacy::Statement {
+            sector: crate::sectors::parse_name(sector).unwrap_or_default(),
+            second: now_ns / 1_000_000_000,
+            rows,
+        };
+        let command = crate::sectors::SectorCommand {
+            principal: 0,
+            time_ns: now_ns,
+            request: crate::sectors::SectorRequest::Legacy(statement),
+        };
+        let applied = self.input(&LogInput::Sector(command));
+        assert!(applied.is_ok());
     }
 }
 

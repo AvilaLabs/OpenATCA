@@ -6,6 +6,7 @@ use oa_field_codec::{refuse_unless, CodecError, Dec, Enc};
 use oa_flight::{flight_key_decode, flight_key_encode};
 use oa_sector_plan::{sector_plan_decode, sector_plan_encode, MAX_FLIGHTS, MAX_SECTORS};
 
+use super::legacy::{held_decode, held_encode};
 use super::{SectorSession, SectorState, Watch};
 use crate::state_column::{column_decode, option_decode, option_encode};
 
@@ -26,6 +27,7 @@ pub(crate) fn sector_session_encode(session: &SectorSession, enc: &mut Enc) {
         scope,
         sha256,
         supervisor: _,
+        legacy,
     } = session;
     let SectorState {
         plan,
@@ -46,6 +48,7 @@ pub(crate) fn sector_session_encode(session: &SectorSession, enc: &mut Enc) {
         e.usize(openatca.len());
         openatca.iter().for_each(|sector| e.raw(sector));
     });
+    held_encode(legacy, enc);
 }
 
 /// Reads into `session`, made from the run's config, what [`sector_session_encode`] wrote. After a
@@ -82,5 +85,6 @@ pub(crate) fn sector_session_decode(
         .all(|sector| session.declared.contains(sector));
     refuse_unless(ordered && known, "sectors.source")?;
     session.state.openatca = openatca;
+    session.legacy = held_decode(dec)?;
     Ok(())
 }

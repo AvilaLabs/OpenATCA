@@ -17,6 +17,7 @@
     "OA-MIG-208",
     "OA-MIG-503",
     "OA-MIG-504",
+    "OA-MIG-505",
     "OA-AUDIT-001",
     "OA-AUDIT-002",
     "OA-AUDIT-003",
@@ -78,6 +79,21 @@
       "requirement_id": "OA-MIG-504",
       "file": "crates/oa-reference-display/tests/source_marks.rs",
       "test_name": "the_picture_marks_a_legacy_flight_and_says_a_source_not_stated"
+    },
+    {
+      "requirement_id": "OA-MIG-505",
+      "file": "tools/oa-regional-session/src/sectors/legacy_tests.rs",
+      "test_name": "each_flight_that_differs_is_named_with_what_differs"
+    },
+    {
+      "requirement_id": "OA-MIG-505",
+      "file": "tools/oa-regional-session/src/legacy_feed_tests.rs",
+      "test_name": "a_statement_is_whole_or_it_is_not_used"
+    },
+    {
+      "requirement_id": "OA-MIG-505",
+      "file": "tools/oa-regional-session/src/source_order_tests.rs",
+      "test_name": "a_cutover_waits_for_a_legacy_picture_that_holds_what_this_system_does"
     },
     {
       "requirement_id": "OA-MIG-101",

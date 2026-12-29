@@ -1901,7 +1901,7 @@ id = "MSG-138"
 text = "--preferences needs --controllers"
 condition = "--preferences is given without --controllers"
 next_action = "the text names the missing option"
-source = "tools/oa-regional-session/src/operator.rs"
+source = "tools/oa-regional-session/src/operator_session.rs"
 failure = true
 in_text = true
 changed = false
@@ -2532,7 +2532,7 @@ id = "MSG-187"
 text = "idle limit must be 1..=300 seconds"
 condition = "the idle limit option is outside 1 to 300"
 next_action = "the text gives the range"
-source = "tools/oa-regional-session/src/operator.rs"
+source = "tools/oa-regional-session/src/operator_session.rs"
 failure = true
 in_text = true
 changed = false
@@ -8685,9 +8685,9 @@ technician = false
 
 [[message]]
 id = "MSG-916"
-text = "CUTOVER and ROLLBACK take one sector"
-condition = "CUTOVER or ROLLBACK is entered with no sector or more than one"
-next_action = "enter the order with one sector"
+text = "CUTOVER takes a sector and may take ACCEPT callsign...; ROLLBACK takes a sector"
+condition = "CUTOVER or ROLLBACK is entered with no sector, more than one, or ACCEPT with no callsign or on a ROLLBACK"
+next_action = "enter the order with one sector; ACCEPT only on CUTOVER, with callsigns"
 source = "tools/oa-regional-session/src/sector_console.rs"
 failure = true
 in_text = false
@@ -12024,6 +12024,32 @@ template = "SOURCE NOT STATED - DO NOT WORK: {names}"
 condition = "the frame of a switch-over session states no source for a sector the display draws"
 next_action = "none: not a failure"
 source = "crates/oa-reference-display/src/source_marks.rs"
+failure = false
+in_text = false
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-930"
+text = "--legacy needs --cutover"
+condition = "--legacy is given without --cutover"
+next_action = "the text names the missing option"
+source = "tools/oa-regional-session/src/operator_sectors.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-931"
+text = "LEGACY STATEMENT OF {sector}, NOT A SECTOR IN THE CONFIG"
+condition = "the legacy file states a sector the sector config does not have"
+next_action = "none: not a failure"
+source = "tools/oa-regional-session/src/sectors/source.rs"
 failure = false
 in_text = false
 changed = false

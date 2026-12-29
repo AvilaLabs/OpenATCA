@@ -18,6 +18,7 @@ mod block_marks;
 pub(crate) mod bounded_call;
 mod callsign;
 mod chain_rollbacks;
+mod legacy_feed;
 pub(crate) use oa_reference_display::block_grid;
 pub mod bundle;
 pub mod bundle_program;

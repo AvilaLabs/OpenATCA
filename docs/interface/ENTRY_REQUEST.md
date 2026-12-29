@@ -115,7 +115,7 @@ monitor, 2 operate, 3 configure) and `reason` a text of 1 to 32 bytes.
 | 61 | sectors move | position name, then 1 to 128 sector names |
 | 62 | sectors undo | none |
 | 63 | sectors plan | as 61: what the move would do, changing nothing |
-| 64 | sector cutover | sector name; in a switch-over session, from the supervisor position |
+| 64 | sector cutover | sector name, then the callsigns whose differences from legacy are accepted, none or more; in a switch-over session, from the supervisor position |
 | 65 | sector rollback | sector name; as 64 |
 | 70 | hold enter | hold fields (below) |
 | 71 | hold amend | hold fields |

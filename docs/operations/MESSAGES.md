@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-854 texts, 772 of them failures or refusals: 263 already named a next action, 446 changed to name one (283 of them say REPORT TO TECHNICIAN), 61 need none, 2 are held (their text is not changed yet, see the why of each row).
+856 texts, 773 of them failures or refusals: 264 already named a next action, 446 changed to name one (283 of them say REPORT TO TECHNICIAN), 61 need none, 2 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -148,7 +148,7 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-135 | `--issued-manifest-sha256 is required` | start without --issued-manifest-sha256 | the text names the option to give | `tools/oa-regional-session/src/operator.rs` |
 | MSG-136 | `--issued-package is required` | start without --issued-package | the text names the option to give | `tools/oa-regional-session/src/operator.rs` |
 | MSG-137 | `--out is required` | start without --out | the text names the option to give | `tools/oa-regional-session/src/operator.rs` |
-| MSG-138 | `--preferences needs --controllers` | --preferences is given without --controllers | the text names the missing option | `tools/oa-regional-session/src/operator.rs` |
+| MSG-138 | `--preferences needs --controllers` | --preferences is given without --controllers | the text names the missing option | `tools/oa-regional-session/src/operator_session.rs` |
 | MSG-139 | `--processor-id is required` | start without --processor-id | the text names the option to give | `tools/oa-regional-session/src/operator.rs` |
 | MSG-140 | `--replay-log takes only a model source and --check-evidence` | --replay-log is given with other options | the text names the options that may go with it | `tools/oa-regional-session/src/operator.rs` |
 | MSG-141 | `--scope-size is WxH pixels, {}x{} to {MAX_SCOPE_SIDE} a side` | --scope-size is not WxH within the limits | the text gives the form and the limits | `tools/oa-regional-session/src/operator.rs` |
@@ -196,7 +196,7 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-184 | `device mode requires --tty` | device mode without --tty | the text names the option | `tools/oa-regional-session/src/operator.rs` |
 | MSG-185 | `empty staged event; REPORT TO TECHNICIAN` | an input event arrives empty (an internal fault) | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
 | MSG-186 | `expected OA-RS header; check that the file is a recording` | a recording does not start with the OA-RS header | check that the file is a recording | `tools/oa-regional-session/src/operator.rs` |
-| MSG-187 | `idle limit must be 1..=300 seconds` | the idle limit option is outside 1 to 300 | the text gives the range | `tools/oa-regional-session/src/operator.rs` |
+| MSG-187 | `idle limit must be 1..=300 seconds` | the idle limit option is outside 1 to 300 | the text gives the range | `tools/oa-regional-session/src/operator_session.rs` |
 | MSG-188 | `input: {kind:?}; REPORT TO TECHNICIAN` | the input log refuses an event of this kind | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
 | MSG-189 | `local command queue exceeds eight; REPORT TO TECHNICIAN` | the queue grows past its eight rows (an internal fault) | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
 | MSG-190 | `missing option; give the option a value and start again` | an option value is missing | give the option a value and start again | `tools/oa-regional-session/src/operator.rs` |
@@ -656,7 +656,7 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-901 | `ACCEPTED BEFORE THE SWITCH - THE TEXT WAS NOT KEPT` | an engine that took a session over answers for a request the one before accepted, and the log does not say for certain what it said | none: not a failure | `tools/oa-regional-session/src/switch_answers.rs` |
 | MSG-914 | ` NOT IN THE INPUT LOG; REPORT TO TECHNICIAN` | a rollback takes effect after the input log has stopped | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator_sectors.rs` |
 | MSG-915 | `--cutover needs --sector-config` | a console is started with --cutover and no sector config | start with a sector config | `tools/oa-regional-session/src/operator_sectors.rs` |
-| MSG-916 | `CUTOVER and ROLLBACK take one sector` | CUTOVER or ROLLBACK is entered with no sector or more than one | enter the order with one sector | `tools/oa-regional-session/src/sector_console.rs` |
+| MSG-916 | `CUTOVER takes a sector and may take ACCEPT callsign...; ROLLBACK takes a sector` | CUTOVER or ROLLBACK is entered with no sector, more than one, or ACCEPT with no callsign or on a ROLLBACK | enter the order with one sector; ACCEPT only on CUTOVER, with callsigns | `tools/oa-regional-session/src/sector_console.rs` |
 | MSG-917 | `--cutover {supervisor}: the supervisor's position is a number from 1 to {count}` | --cutover names a position the session does not have | the text gives the numbers | `tools/oa-regional-session/src/sectors/source.rs` |
 | MSG-918 | `ROLLBACK {} TAKEN EFFECT, {}` | the record of a rollback that took effect is lost | the text ends with it | `tools/oa-regional-session/src/sectors/source.rs` |
 | MSG-919 | `this session was not started with --cutover` | CUTOVER or ROLLBACK is entered in a session that is no switch-over | none: the order has nothing to act on | `tools/oa-regional-session/src/sectors/source.rs` |
@@ -863,3 +863,5 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-927 | `LEGACY` | a target is of a flight of a sector on legacy | none: not a failure | `crates/oa-reference-display/src/source_marks.rs` |
 | MSG-928 | `NO SOURCE` | a target is of a flight of a sector whose source the frame does not state | none: not a failure | `crates/oa-reference-display/src/source_marks.rs` |
 | MSG-929 | `SOURCE NOT STATED - DO NOT WORK: {names}` | the frame of a switch-over session states no source for a sector the display draws | none: not a failure | `crates/oa-reference-display/src/source_marks.rs` |
+| MSG-930 | `--legacy needs --cutover` | --legacy is given without --cutover | the text names the missing option | `tools/oa-regional-session/src/operator_sectors.rs` |
+| MSG-931 | `LEGACY STATEMENT OF {sector}, NOT A SECTOR IN THE CONFIG` | the legacy file states a sector the sector config does not have | none: not a failure | `tools/oa-regional-session/src/sectors/source.rs` |

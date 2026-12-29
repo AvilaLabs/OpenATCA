@@ -570,12 +570,12 @@ fn sector_parts(action: &SectorAction) -> (u16, Vec<Arg>) {
         SectorAction::Undo => (k::SECTORS_UNDO, vec![]),
         SectorAction::Move { sectors, to } => moved(k::SECTORS_MOVE, sectors, to),
         SectorAction::Plan { sectors, to } => moved(k::SECTORS_PLAN, sectors, to),
-        SectorAction::Source { sector, to } => {
+        SectorAction::Source { sector, to, accept } => {
             let kind = match to {
                 Source::OpenAtca => k::SECTORS_CUTOVER,
                 Source::Legacy => k::SECTORS_ROLLBACK,
             };
-            (kind, vec![Arg::Name(*sector)])
+            moved(kind, accept, sector)
         }
     }
 }
@@ -849,7 +849,11 @@ fn console_action(kind: u16, a: &mut Args<'_>, positions: u32) -> Result<Action,
             } else {
                 Source::Legacy
             };
-            Action::Sectors(SectorAction::Source { sector, to })
+            let mut accept = SectorNames::empty();
+            while to == Source::OpenAtca && !a.rest.is_empty() {
+                accept.push(crate::sectors::parse_name(&name_str(&a.name()?))?)?;
+            }
+            Action::Sectors(SectorAction::Source { sector, to, accept })
         }
         k::HOLD_ENTER => Action::Hold(HoldAction::Enter(hold_entry(a)?)),
         k::HOLD_AMEND => Action::Hold(HoldAction::Amend(hold_entry(a)?)),

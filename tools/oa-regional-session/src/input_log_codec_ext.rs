@@ -663,10 +663,21 @@ pub fn encode_sector_command(enc: &mut Enc, command: &SectorCommand) -> Result<(
             enc.raw(sha256);
         }
         SectorRequest::Cutover => enc.u8(5),
-        SectorRequest::Source { sector, to } => {
+        SectorRequest::Source { sector, to, accept } => {
             enc.u8(6);
             enc.raw(sector);
             enc.bool(*to == Source::OpenAtca);
+            enc.usize(accept.len());
+            accept.iter().for_each(|name| enc.raw(name));
+        }
+        SectorRequest::Legacy(statement) => {
+            enc.u8(7);
+            statement_encode(statement, enc);
+        }
+        SectorRequest::LegacyRefused { why, line } => {
+            enc.u8(8);
+            enc.u8(why_code(*why));
+            enc.u32(*line);
         }
     }
     Ok(())
@@ -702,12 +713,23 @@ pub fn decode_sector_command(dec: &mut Dec<'_>) -> Result<SectorCommand, CodecEr
         3 => SectorRequest::Scope { position: None },
         4 => SectorRequest::Config { sha256: dec.arr()? },
         5 => SectorRequest::Cutover,
-        6 => SectorRequest::Source {
-            sector: dec.arr()?,
-            to: match dec.bool()? {
+        6 => {
+            let sector = dec.arr()?;
+            let to = match dec.bool()? {
                 true => Source::OpenAtca,
                 false => Source::Legacy,
-            },
+            };
+            let count = dec.usize()?;
+            if count > MAX_SECTORS {
+                return Err(CodecError::BadValue("accept count"));
+            }
+            let accept = (0..count).map(|_| dec.arr()).collect::<Result<_, _>>()?;
+            SectorRequest::Source { sector, to, accept }
+        }
+        7 => SectorRequest::Legacy(statement_decode(dec)?),
+        8 => SectorRequest::LegacyRefused {
+            why: why_of(dec.u8()?)?,
+            line: dec.u32()?,
         },
         tag => return Err(CodecError::UnknownTag("sector request", tag)),
     };

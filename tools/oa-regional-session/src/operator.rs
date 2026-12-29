@@ -226,6 +226,8 @@ pub struct ConsoleOptions {
     pub sector_config: Option<PathBuf>,
     /// `--cutover N`: a switch-over session whose orders come from position N (OA-MIG-503).
     pub cutover: Option<u32>,
+    /// `--legacy FILE`: what legacy holds, read as it grows (OA-MIG-505).
+    pub legacy: Option<PathBuf>,
     /// The facility's beacon code bank file (OA-FLT-065); without it no flight is given a code.
     pub code_bank: Option<PathBuf>,
     /// The special use area file (OA-DSP-136); without it no area is drawn and `SUA` is refused.
@@ -266,6 +268,7 @@ pub struct ConsoleOptions {
 pub struct ConsoleFiles<'a> {
     pub sector_config: Option<&'a Path>,
     pub cutover: Option<u32>,
+    pub legacy: Option<&'a Path>,
     pub code_bank: Option<&'a Path>,
     pub sua_file: Option<&'a Path>,
     /// The watched directory of weather files and the layer's settings (OA-WX-021). A replay
@@ -303,13 +306,6 @@ const CONTROL_FOR_ANOTHER: &str =
 const MISSING_OPTION: &str = "missing option; give the option a value and start again";
 const ARGUMENT_OVERFLOW: &str = "argument index overflow; REPORT TO TECHNICIAN";
 
-fn needs_controllers(preferences: Option<&Path>, registry: Option<&Path>) -> Result<(), String> {
-    if preferences.is_some() && registry.is_none() {
-        return Err("--preferences needs --controllers".into());
-    }
-    Ok(())
-}
-
 /// Parse the minimal explicit console CLI. Exactly one model and one operating mode are required.
 pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
     let (mut input, mut output) = (None, None);
@@ -321,7 +317,8 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
     let (mut drm, mut tty, mut connector, mut input_device) = (None, None, None, None);
     let mut idle = DEFAULT_IDLE_LIMIT_SECONDS;
     let (mut hold_warn_ns, mut hold_ahead_ns, mut sector_config) = (None, None, None);
-    let (mut code_bank, mut sua_file, mut terrain_volumes, mut cutover) = (None, None, None, None);
+    let (mut code_bank, mut sua_file, mut terrain_volumes) = (None, None, None);
+    let (mut cutover, mut legacy) = (None, None);
     let (mut weather_dir, mut weather_mode) = (None, None);
     let (mut acquisition_file, mut power_status, mut scope) = (None, None, None);
     let (mut controllers, mut preferences) = (None, None);
@@ -379,6 +376,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
             }
             "--sector-config" if sector_config.is_none() => sector_config = Some(path(&mut index)?),
             "--cutover" if cutover.is_none() => cutover = Some(sector_entries::position_number(value(&mut index)?)?),
+            "--legacy" if legacy.is_none() => legacy = Some(path(&mut index)?),
             "--code-bank" if code_bank.is_none() => code_bank = Some(path(&mut index)?),
             "--sua-file" if sua_file.is_none() => sua_file = Some(path(&mut index)?),
             "--weather" if weather_dir.is_none() => weather_dir = Some(path(&mut index)?),
@@ -403,7 +401,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
             "--scope-size" if scope.is_none() => {
                 scope = Some(parse_scope_size(value(&mut index)?)?)
             }
-            "--idle" => idle = parse_idle(value(&mut index)?)?,
+            "--idle" => idle = session::parse_idle(value(&mut index)?)?,
             _ => return Err(format!("unknown, duplicated or misplaced option: {key}; correct the option and start again")),
         }
         index += 1;
@@ -436,7 +434,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
         (drm, tty, connector, input_device),
         idle,
     )?;
-    needs_controllers(preferences.as_deref(), controllers.as_deref())?;
+    session::needs_controllers(preferences.as_deref(), controllers.as_deref())?;
     let options = ConsoleOptions {
         input,
         output,
@@ -446,6 +444,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
         holds,
         sector_config,
         cutover,
+        legacy,
         code_bank,
         sua_file,
         weather: crate::weather::chosen(weather_dir, weather_mode)?,
@@ -588,17 +587,6 @@ pub fn console_scope_size(
         );
     }
     Ok(want)
-}
-
-/// The native idle limit in seconds, 1 to 300.
-fn parse_idle(text: &str) -> Result<u64, String> {
-    let idle = text
-        .parse::<u64>()
-        .map_err(|_| "idle limit must be seconds")?;
-    if idle == 0 || idle > NATIVE_IDLE_LIMIT_SECONDS {
-        return Err("idle limit must be 1..=300 seconds".into());
-    }
-    Ok(idle)
 }
 
 /// The hold limits, both or neither, checked by the library's own rules.
@@ -1431,6 +1419,7 @@ struct SessionRunner {
     power: Option<crate::power_status::PowerWatch>,
     /// The watched directory of weather files (OA-WX-021).
     weather: Option<crate::weather::WeatherWatch>,
+    legacy: Option<crate::legacy_feed::LegacyWatch>,
     /// Whether a look at a watched folder is waited for; a live console never does.
     folders_wait: bool,
     input_loss_unresolved: bool,
@@ -5686,9 +5675,7 @@ fn read_preferences(
 /// preference file's path, or none. A preference file with no registry is refused.
 fn load_signin(files: &ConsoleFiles<'_>) -> Result<Option<SignInSetup>, String> {
     let Some(path) = files.controllers else {
-        if files.preferences.is_some() {
-            return Err("--preferences needs --controllers".into());
-        }
+        session::needs_controllers(files.preferences, None)?;
         return Ok(None);
     };
     let bytes = crate::cli::read_guarded(path, crate::signin::MAX_REGISTRY_BYTES)?;
@@ -5830,6 +5817,7 @@ pub fn run_script_session_with_files(
     runner.trainer = started.trainer;
     runner.start_neighbour(files.neighbour)?;
     runner.start_weather(files.weather, true)?;
+    runner.start_legacy(files.legacy, true);
     runner.power = files
         .power_status
         .map(|dir| crate::power_status::PowerWatch::new(dir.to_path_buf()));
@@ -6183,6 +6171,7 @@ pub fn run_device_session(
     runner.start_neighbour(files.neighbour)?;
     // A live console never waits for the reading thread.
     runner.start_weather(files.weather, false)?;
+    runner.start_legacy(files.legacy, false);
     runner.power = Some(crate::power_status::PowerWatch::new(
         files.power_status.map_or_else(
             || PathBuf::from(crate::power_status::DEFAULT_DIR),
