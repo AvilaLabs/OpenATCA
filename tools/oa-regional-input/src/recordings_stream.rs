@@ -5,7 +5,7 @@
 //! retained per input file while a deterministic k-way merge feeds the caller.
 
 use crate::feed_gap::{FeedGate, GateError};
-use crate::recordings_reader::{RecordedFrame, RecordingSource};
+use crate::recordings_reader::{recording_source_rank, RecordedFrame, RecordingSource};
 use oa_feed::{FrameError, FrameReader, FrameWorkBudget, FrameWorkStats, Kind, MAX_FRAME_LEN};
 use oa_zip::{GzipReader, InflateLimits};
 use std::cmp::{Ordering, Reverse};
@@ -84,7 +84,7 @@ pub struct NormalizedStreamSummary {
     pub manual_handling_required: u64,
     pub unprocessed_frames: u64,
     /// Per-input-source diagnostics for adapter refusals, including oversized receipt groups.
-    pub source_counts: [NormalizedInputCounts; 2],
+    pub source_counts: [NormalizedInputCounts; 3],
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -949,10 +949,7 @@ fn sort_key(frame: &RecordedFrame) -> (i64, u8, u64, u8, u64) {
         frame.receipt_ns,
         frame.stream_index,
         frame.sequence,
-        match frame.source {
-            RecordingSource::Adsb => 0,
-            RecordingSource::Sfdps => 1,
-        },
+        recording_source_rank(frame.source),
         frame.byte_offset,
     )
 }
@@ -1238,7 +1235,7 @@ struct NormalizedAdapterCounts {
     quarantine_rows: u64,
     manual_handling_required: u64,
     unprocessed_frames: u64,
-    source_counts: [NormalizedInputCounts; 2],
+    source_counts: [NormalizedInputCounts; 3],
 }
 
 struct NormalizedStreamState<F> {
@@ -1401,10 +1398,7 @@ where
                     quality_cache,
                 )
                 .map_err(|error| format!("normalized adapter refused message: {error:?}"))?;
-            let source_index = match frame.source {
-                RecordingSource::Adsb => 0,
-                RecordingSource::Sfdps => 1,
-            };
+            let source_index = usize::from(recording_source_rank(frame.source));
             self.accumulate_adaptation_counts(source_index, &adapted, adapted.counts, true)?;
             self.queue_adapted_events(
                 &frame,
@@ -1564,10 +1558,7 @@ where
             ),
         >,
     ) -> Result<(), String> {
-        let source_index = match frame.source {
-            RecordingSource::Adsb => 0,
-            RecordingSource::Sfdps => 1,
-        };
+        let source_index = usize::from(recording_source_rank(frame.source));
         let archive_adsb_window = frame.source == RecordingSource::Adsb && frame.mono_ns.is_none();
         self.queue_events(source_index, archive_adsb_window, texts, events)
     }

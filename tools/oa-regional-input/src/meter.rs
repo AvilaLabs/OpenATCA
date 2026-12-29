@@ -166,6 +166,16 @@ pub fn meter_line(
     sequence: u64,
     centre: &str,
 ) -> String {
+    let mut line = format!(
+        "v1\t{receipt_ns}\t{source_ns}\t{sequence}\tFLIGHT\t{:032}\t000000\t{centre}\tMETER",
+        0
+    );
+    append_words(&mut line, meter);
+    line
+}
+
+/// The words of a `METER` row that are its own, each after a tab.
+pub(crate) fn append_words(line: &mut String, meter: &Meter) {
     let name = |bytes: &[u8]| match name_str(bytes) {
         "" => "-".to_string(),
         name => name.to_string(),
@@ -185,11 +195,9 @@ pub fn meter_line(
         Frozen::No => "NO",
         Frozen::Yes => "YES",
     };
-    format!(
-        "v1\t{receipt_ns}\t{source_ns}\t{sequence}\tFLIGHT\t{:032}\t000000\t{centre}\tMETER\t{}\t{change}\t\
-         {}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{frozen}",
-        0,
+    let words = [
         name(&meter.source),
+        change.to_string(),
         name(&meter.plan_id),
         name(&meter.callsign),
         name(&meter.departure),
@@ -198,7 +206,12 @@ pub fn meter_line(
         name(&meter.scheduling_fix),
         time(meter.sta_s),
         time(meter.eta_s),
-    )
+        frozen.to_string(),
+    ];
+    for word in words {
+        line.push('\t');
+        line.push_str(&word);
+    }
 }
 
 #[cfg(test)]

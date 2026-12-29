@@ -35,6 +35,12 @@ pub(crate) fn feed_slot(source: SourceKind) -> Option<usize> {
     }
 }
 
+/// The feed an event is a sign of life of. A meter row is none: the metering publication is
+/// another feed, and it must not hide an outage of the flight data.
+fn heard_slot(event: &NormalizedEvent) -> Option<usize> {
+    feed_slot(event.source).filter(|_| !matches!(event.kind, EventKind::Meter(_)))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FeedClock {
     Unseen,
@@ -129,7 +135,7 @@ impl FeedGate {
         let at = self
             .held
             .iter()
-            .rposition(|(event, _, synthetic)| !synthetic && feed_slot(event.source) == Some(slot))
+            .rposition(|(event, _, synthetic)| !synthetic && heard_slot(event) == Some(slot))
             .ok_or(GateError::Invariant)?;
         let (template, origin) = self
             .held
@@ -167,7 +173,7 @@ impl FeedGate {
             self.close_silent_feed(slot, receipt_ns)?;
             let first = group
                 .iter()
-                .position(|(event, _)| feed_slot(event.source) == Some(slot));
+                .position(|(event, _)| heard_slot(event) == Some(slot));
             let Some(first) = first else {
                 continue;
             };
@@ -381,6 +387,43 @@ mod tests {
             ]
         );
         assert_eq!(outages, [1, 0]);
+    }
+
+    // Derivation: flight data at 0 s and 100 s with a meter row at 30 s and at 70 s: the flight
+    // feed was silent 100 s, past the limit, though no 60 s went without a flight-source row.
+    // REQ: OA-REG-035
+    #[test]
+    fn a_meter_row_does_not_hide_an_outage_of_the_flight_data() {
+        let line = "v1\t1\t1\t0\tFLIGHT\t0\t000000\tZAU\tMETER\tZAU\tSET\t-\tTST123\t-\t-\tFIXAA\t\
+                    -\t5000\t-\t-";
+        let meter = crate::input::parse_event_line(line).unwrap().kind;
+        let mut gate = FeedGate::new(CENTRE);
+        let mut rows = Vec::new();
+        let mut emit = |event: NormalizedEvent, _: EventProvenance, _: bool| {
+            rows.push((event.receipt_ns / 1_000_000_000, event.kind));
+            Ok::<(), ()>(())
+        };
+        for (at_s, kind) in [
+            (0, EventKind::Ground),
+            (30, meter),
+            (70, meter),
+            (100, EventKind::Ground),
+        ] {
+            let mut one = event(SourceKind::Flight, at_s * 1_000_000_000, 0);
+            one.kind = kind;
+            gate.push_group(&mut vec![(one, origin())], &mut emit)
+                .unwrap();
+        }
+        gate.finish(&mut emit).unwrap();
+        assert_eq!(gate.outages(), [0, 1]);
+        let marks: Vec<(i64, bool)> = rows
+            .iter()
+            .filter_map(|(at, kind)| match kind {
+                EventKind::FeedState { available, .. } => Some((*at, *available)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(marks, vec![(0, false), (100, true)]);
     }
 
     // Derivation: the surveillance outage is reported once; a second long silence after the

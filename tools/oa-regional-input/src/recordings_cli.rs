@@ -6,7 +6,7 @@ use crate::recordings::{
     AdapterError, RecordedAdaptation,
 };
 use crate::recordings_reader::{
-    read_oaf_inputs, RecordingFrames, RecordingInput, RecordingReadError, RecordingSource,
+    read_oaf_inputs, RecordingFrames, RecordingInput, RecordingReadError,
     RecordingStreamProvenance, MAX_RECORDING_FRAMES,
 };
 use crate::recordings_stream::{stream_normalized_events, NormalizedStreamSummary, StreamInput};
@@ -96,10 +96,7 @@ fn provenance_stream_prefix(summary: &NormalizedStreamSummary) -> Result<String,
     use core::fmt::Write;
     let mut prefix = String::from("OA-RS-PROVENANCE\t1\n");
     for stream in &summary.recording.streams {
-        let source = match stream.source {
-            RecordingSource::Adsb => "ADSB",
-            RecordingSource::Sfdps => "SFDPS",
-        };
+        let source = stream.source.name();
         writeln!(
             prefix,
             "STREAM\t{}\t{}\t{}\t{}\t{}\t{}",

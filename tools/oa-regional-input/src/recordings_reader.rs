@@ -18,6 +18,19 @@ pub const MAX_RECORDING_STREAMS: usize = 8;
 pub enum RecordingSource {
     Sfdps,
     Adsb,
+    /// The metering publication (TBFM), whose rows are of the flight source.
+    Tbfm,
+}
+
+impl RecordingSource {
+    /// The source as the reports of an import name it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Adsb => "ADSB",
+            Self::Sfdps => "SFDPS",
+            Self::Tbfm => "TBFM",
+        }
+    }
 }
 
 pub const fn recording_source_rank(source: RecordingSource) -> u8 {
@@ -25,6 +38,7 @@ pub const fn recording_source_rank(source: RecordingSource) -> u8 {
     match source {
         RecordingSource::Adsb => 0,
         RecordingSource::Sfdps => 1,
+        RecordingSource::Tbfm => 2,
     }
 }
 
@@ -81,6 +95,7 @@ pub struct StreamCounts {
 pub struct RecordingCounts {
     pub sfdps: StreamCounts,
     pub adsb: StreamCounts,
+    pub tbfm: StreamCounts,
     pub total_bytes: u64,
     pub total_decoded_bytes: u64,
     pub total_frames: u64,
@@ -142,6 +157,7 @@ fn counts_mut(counts: &mut RecordingCounts, source: RecordingSource) -> &mut Str
     match source {
         RecordingSource::Sfdps => &mut counts.sfdps,
         RecordingSource::Adsb => &mut counts.adsb,
+        RecordingSource::Tbfm => &mut counts.tbfm,
     }
 }
 

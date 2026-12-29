@@ -167,8 +167,8 @@ fn parse_arguments() -> Result<Arguments, String> {
                 ));
             }
             Some("--no-adsb") if !no_adsb => no_adsb = true,
-            Some("--adsb") | Some("--sfdps") => {
-                let source = match flag.to_str() { Some("--adsb") => RecordingSource::Adsb, _ => RecordingSource::Sfdps };
+            Some("--adsb") | Some("--sfdps") | Some("--tbfm") => {
+                let source = match flag.to_str() { Some("--adsb") => RecordingSource::Adsb, Some("--tbfm") => RecordingSource::Tbfm, _ => RecordingSource::Sfdps };
                 let path = args.next().map(PathBuf::from).ok_or("missing path after source option")?;
                 if inputs.len() >= MAX_H2_INPUT_STREAMS { return Err("source stream limit exceeded".into()); }
                 inputs.push(RecordingInput { source, path });
@@ -198,7 +198,7 @@ fn parse_arguments() -> Result<Arguments, String> {
                 )?);
             }
             Some("--out") if output.is_none() => output = Some(PathBuf::from(args.next().ok_or("missing path after --out")?)),
-            _ => return Err("usage: regional-recording-import (--adsb FILE | --sfdps FILE)+ [--start EPOCH_NS --end EPOCH_NS] --centre ARTCC [--flight-centre ARTCC] [--radar-sites sites.tsv (--radar-cat048 FILE)+ [--no-adsb]] --out NEW_DIR".into()),
+            _ => return Err("usage: regional-recording-import (--adsb FILE | --sfdps FILE | --tbfm FILE)+ [--start EPOCH_NS --end EPOCH_NS] --centre ARTCC [--flight-centre ARTCC] [--radar-sites sites.tsv (--radar-cat048 FILE)+ [--no-adsb]] --out NEW_DIR".into()),
         }
     }
     if inputs.is_empty() {
@@ -460,10 +460,7 @@ fn append_stream_metadata(
 ) -> Result<(), String> {
     use std::fmt::Write as FmtWrite;
     for stream in &summary.recording.streams {
-        let source = match stream.source {
-            RecordingSource::Adsb => "ADSB",
-            RecordingSource::Sfdps => "SFDPS",
-        };
+        let source = stream.source.name();
         writeln!(
             output,
             "{row_tag}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
@@ -761,6 +758,11 @@ fn serialize_window_report(output: &WindowRecordingCliOutput) -> Result<String, 
     ] {
         append_window_source_report(&mut report, label, source)?;
         report.push_str(&source.feed_loss(adsb).report_lines(label));
+    }
+    // Only of an import that was given the metering publication.
+    let metering = &summary.source_counts[2];
+    if metering.message_frames > 0 {
+        append_window_source_report(&mut report, "tbfm", metering)?;
     }
     report.push_str(&import_status(&summary.incomplete_reasons()));
     writeln!(report, "frames\t{}", counts.frames).map_err(|_| "hour report formatting failed")?;
@@ -1129,10 +1131,7 @@ fn run() -> Result<Vec<String>, String> {
         .map_err(|_| "report formatting failed")?;
     }
     for stream in &output.streams {
-        let source = match stream.source {
-            RecordingSource::Adsb => "ADSB",
-            RecordingSource::Sfdps => "SFDPS",
-        };
+        let source = stream.source.name();
         writeln!(
             report,
             "input_stream\t{}\t{}\t{}\t{}\t{}\t{}",
@@ -1187,10 +1186,7 @@ fn run() -> Result<Vec<String>, String> {
         manifest.push_str(&radar_manifest_lines(bundle));
     }
     for stream in &output.streams {
-        let source = match stream.source {
-            RecordingSource::Adsb => "ADSB",
-            RecordingSource::Sfdps => "SFDPS",
-        };
+        let source = stream.source.name();
         writeln!(
             manifest,
             "input_stream\t{}\t{}\t{}\t{}\t{}\t{}",

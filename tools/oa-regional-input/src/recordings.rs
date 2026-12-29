@@ -29,7 +29,9 @@ use oa_xml::{Limits as XmlLimits, Parser};
 use std::time::Instant;
 
 mod handoff;
+mod sources;
 mod status;
+use sources::{provenance_row_locator, quarantine_source};
 
 /// Stable source-order key supplied by the recording reader. It is preserved verbatim.
 // A7.2: cold shell decoded row, retained only within bounded offline adaptation.
@@ -570,13 +572,6 @@ fn zero_quarantine_stats() -> [SourceStats; oa_quarantine::INPUT_SOURCE_COUNT] {
     }; oa_quarantine::INPUT_SOURCE_COUNT]
 }
 
-fn quarantine_source(source: RecordingSource) -> InputSource {
-    match source {
-        RecordingSource::Adsb => InputSource::Surveillance,
-        RecordingSource::Sfdps => InputSource::FlightData,
-    }
-}
-
 /// Account one source item after bounded decoding/validation. This classifies completed work; it
 /// does not interrupt a parser or provide a wall-time preemption guarantee.
 // The source locator, bounded queue, work accounting, and offline clock fields form one decision.
@@ -657,16 +652,6 @@ fn quarantine_item(
             Ok(false)
         }
     }
-}
-
-fn provenance_row_locator(origin: EventProvenance) -> Result<u32, AdapterError> {
-    let row = match origin.source {
-        RecordingSource::Adsb => origin.emitted_item_ordinal,
-        RecordingSource::Sfdps => origin.emitted_item_ordinal / (MAX_OPS_PER_MESSAGE as u32),
-    };
-    row.checked_add(1)
-        .filter(|value| *value < QUARANTINE_FRAME_ROW_LOCATOR)
-        .ok_or(AdapterError::WorkBudget)
 }
 
 fn quarantine_origin(
@@ -1417,6 +1402,7 @@ impl<'a> RecordedFrameAdapter<'a> {
         frame_started: Instant,
     ) -> Result<(), AdapterError> {
         match frame.source {
+            RecordingSource::Tbfm => self.adapt_tbfm_frame(frame, issue_receipt_ns, frame_started),
             RecordingSource::Adsb => {
                 self.out.counts.frames_adsb = self.out.counts.frames_adsb.saturating_add(1);
                 let mut quarantine = std::mem::take(&mut self.out.quarantine);
@@ -3408,6 +3394,7 @@ fn serialize_recorded_event_row(
             ("SURVEILLANCE", "EMERGENCY")
         }
         (SourceKind::Flight, EventKind::Flight(_)) => ("FLIGHT", "FLIGHT"),
+        (SourceKind::Flight, EventKind::Meter(_)) => ("FLIGHT", "METER"),
         (SourceKind::Route, EventKind::FiledRoute { .. }) => ("ROUTE", "FILED_ROUTE"),
         (SourceKind::Surveillance, EventKind::FeedState { .. }) => ("SURVEILLANCE", "FEED"),
         (SourceKind::Flight, EventKind::FeedState { .. }) => ("FLIGHT", "FEED"),
@@ -3518,6 +3505,7 @@ fn append_recorded_event_payload(
     use crate::input::FlightOperation;
     use core::fmt::Write;
     match event.kind {
+        EventKind::Meter(meter) => crate::meter::append_words(out, &meter),
         EventKind::Position { .. } => {
             if event.source != SourceKind::Surveillance {
                 return Err(AdapterError::UnsupportedEvent);
@@ -3687,10 +3675,7 @@ pub fn serialize_provenance(
     }
     let mut out = String::from("OA-RS-PROVENANCE\t1\n");
     for stream in streams {
-        let feed = match stream.source {
-            RecordingSource::Adsb => "ADSB",
-            RecordingSource::Sfdps => "SFDPS",
-        };
+        let feed = stream.source.name();
         let mut digest = [0u8; 64];
         oa_sha256::to_hex_into(&stream.sha256, &mut digest);
         let digest = core::str::from_utf8(&digest).map_err(|_| AdapterError::InvalidField)?;
@@ -3727,10 +3712,7 @@ pub(crate) fn append_provenance_event_row(
         SourceKind::Weather => "WEATHER",
         SourceKind::Adaptation => "ADAPTATION",
     };
-    let feed = match origin.source {
-        RecordingSource::Adsb => "ADSB",
-        RecordingSource::Sfdps => "SFDPS",
-    };
+    let feed = origin.source.name();
     writeln!(
         out,
         "EVENT\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:02X}\t{}\t{}\t{:08X}\t{:02X}{:02X}",
