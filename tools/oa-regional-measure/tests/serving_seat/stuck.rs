@@ -73,7 +73,7 @@ fn seat_supervisors_a_command_entered_on_a_stuck_disk() {
 }
 
 // Derivation: the disk sticks, and an operator orders the switch when the call on it has run over a second
-// and under the 2.5 s after which the engine goes by itself. The order is carried out by giving the right up:
+// and under the 2 s after which the engine goes by itself. The order is carried out by giving the right up:
 // the other serves, the screen is without a frame under 5 s, and no two engines served.
 // REQ: OA-REG-157
 #[test]

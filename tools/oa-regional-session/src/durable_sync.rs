@@ -271,6 +271,7 @@ impl Shared {
             Err(_) => Err("the sync worker panicked".into()),
         };
         self.running_since.store(0, Ordering::SeqCst);
+        LONGEST_CALL_NS.fetch_max(crate::wait_split::since_ns(started), Ordering::Relaxed);
         // What a call that returns after the writer was given up did is on disk and nowhere else.
         let mut gate = self.failure.lock().unwrap_or_else(PoisonError::into_inner);
         if self.abandoned.load(Ordering::Acquire) {
@@ -456,6 +457,15 @@ pub struct SyncWriter {
     /// The second of the clock a paced run last waited in, and what it waited in it (see
     /// [`STEP_WAIT`]).
     waited: (u64, Duration),
+}
+
+/// The longest a call of a writer of this process has taken, of those that returned, in ns.
+static LONGEST_CALL_NS: AtomicU64 = AtomicU64::new(0);
+
+/// The longest a call on the disk has taken, of any writer of this process: what a healthy disk takes,
+/// to be set against the time a stuck one is given.
+pub fn longest_call() -> Duration {
+    Duration::from_nanos(LONGEST_CALL_NS.load(Ordering::Relaxed))
 }
 
 /// The writers this process has started, for [`longest_running_call`].

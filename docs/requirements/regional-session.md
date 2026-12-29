@@ -1413,13 +1413,21 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     the recorded hour steps at 85.9 to 85.6 ms p50 and 93.6 to 114.6 ms p99 (89.0 to 97.8 ms in network namespaces of the same
     runner), a frame is served 139 to 151 ms after its second at p50 and p99 and 186 ms at worst, a write and sync of 200 KiB takes
     2 ms in the mean (8 ms in namespaces), and the host keeps 12.4 GB free. The three images are files on one disk of the runner.
-  - **The drill on the guests** (run 52531550378 on `d5f16f0`, the recorded hour): 115 switches, of them 30 ordered and 10 with one clock 200 ppm
+  - **The drill on the guests** (run 52567917360 on `2e753ed`, the recorded hour): 115 switches, of them 30 ordered and 10 with one clock 200 ppm
     fast, 15 by an engine killed, 25 by a guest cut off its power, 15 by a link cut, 10 by a disk that takes nothing and 10 by a guest paused 10 s.
-    The longest time without a frame was 4.9 s (the disk), 3.1 s (guest off, link cut, paused), 2.1 s (ordered) and 1.2 s (engine killed). Of 4,765
-    accepted entries none was lost, two engines never served, no frame had other alerts than the run nobody interrupts, and no alert still listed
-    was left without its sound (26 sounds were never given, of alerts no longer listed, and 1,257 were given twice). Eight cuts of one cable brought
-    no switch. A new engine on two machines has the log from the state it began at; the files before are on the other's disk. It is a standby again
-    only when it has replayed from that state, up to 105 s in these runs.
+    The longest time without a frame was 4.7 s (the disk), 3.0 s (guest off, link cut), 2.7 s (paused), 2.3 s (engine killed) and 1.9 s (ordered).
+    Of 3,308 accepted entries none was lost, two engines never served, no frame had other alerts than the run nobody interrupts, and no alert
+    still listed was left without its sound. Eight cuts of one cable brought no switch. A new engine on two machines has the log from the state
+    it began at; the files before are on the other's disk. It is a standby again only when it has replayed from that state.
+  - **An engine killed** as it writes a cutoff can leave the standby with a second the display never had: the record reached it and the
+    picture did not reach the display. It does not send that picture, which the display may have had, so the next cutoff's is its first: 2.0
+    to 2.1 s without a frame in place of about 1.0 s (3 of 15 switches in run 52578514982).
+  - **A stopped disk** has given no time without a frame over 5 s in 60 switches with the engine giving up after 2 s (runs 52560471205,
+    52563597395 and 52567917360; longest 4.7 s), and **the rules do not hold it under 5 s**. From the last picture to the first call of the
+    log that does not return, at most 2 s (1 s to the stop and 1 s to the next write). Then 2 s and one look of 20 ms until the engine gives
+    up, which came before its supervisor's kill every time. Then the witness's record and the standby's, which no rule bounds (0.47 s at most
+    measured). Then the cutoffs that have passed are stepped and kept back while a newer one is held, for at most 1 s and one step (0.37 s at
+    most measured), and the display takes the picture. The sum of the longest of each, the way to the display aside, is 5.9 s.
   - **Tests.** `tools/oa-serve-witness/src/seat.rs`, `src/rule.rs`, `src/folder.rs`, `src/chair.rs`, `tests/seat_world.rs`, `tests/chair.rs`,
     `tools/oa-regional-session/src/standby_tests.rs`, `tools/oa-regional-measure/tests/serving_seat.rs`,
     `tools/oa-regional-measure/tests/serving_seat/drill.rs` (`the_pair_drill`, run by `measure.yml`) and `guest.rs` beside it.
@@ -1811,7 +1819,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     A frame is held 1.5 s at the most; past that the engine sends no frame until the other has what is needed or it is alone, and says so on a
     line, since it does not know whether it may serve. An outcome that a stopped log did not take is never had by the other, so nothing is shown
     after it unless the engine is alone.
-  - **A disk that takes nothing** (`serving_seat::watch_disk`). When a call of the log on the disk has run 2.5 s while the engine serves, the engine gives
+  - **A disk that takes nothing** (`serving_seat::watch_disk`). When a call of the log on the disk has run 2 s while the engine serves, the engine gives
     its right to serve up for good and ends, closing nothing, if a hand over would not be refused (OA-REG-144): it does not serve ALONE, and the standby
     answered in the last 1 s and is in step with a disk that took a write in the last 1 s. It says to the standby and the witness that its run has ended, goes on
     answering until 2 s after the standby has the session, 5 s at the most before that, and its yes is what the standby takes it by: the witness is not
@@ -1822,7 +1830,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     on one disk, the engine says when a call has run 1 s and its supervisor refuses the order before it tells either engine (OA-REG-140). A call of a
     writer the log has given up counts until it returns.
   - **Limits of that.** The disk is looked at, on one machine, once a cutoff, so an order in the first second or two of a stuck disk is judged as before.
-    An order given when the call has run under 1 s begins as an ordinary switch; with a seat the engine then gives its right up at 2.5 s. A stop mark
+    An order given when the call has run under 1 s begins as an ordinary switch; with a seat the engine then gives its right up at 2 s. A stop mark
     of a writer given up at 10 s still ends the standby of an engine that stayed. Without a seat nothing else is done. With the witness unheard for about 1 s the engine serves ALONE, and an engine that is ALONE stays.
     The standby's place is as it last judged it at a new cutoff of the live log, so a feed of its own that died after the disk stuck is not seen. A standby
     tries its disk in its seat's folder, not in the log's. An engine writes its yes to its seat folder first: with that folder on the stuck disk no yes goes

@@ -3,9 +3,8 @@
 //! seat says at that moment that it may serve. Shell (B1, B3, B7).
 
 use crate::mirror::Mirror;
-use crate::supervisor::SILENT;
 use oa_regional_session::commands::read_stamp;
-use oa_regional_session::durable_sync::longest_running_call;
+use oa_regional_session::durable_sync::{longest_call, longest_running_call};
 use oa_regional_session::standby::{leave_unmarked, mark_served, Seat};
 use oa_serve_witness::chair::Chair;
 use oa_serve_witness::rule::{generation, order_of, order_time, utc};
@@ -31,6 +30,10 @@ const ANSWERS_ON: Duration = Duration::from_secs(2);
 const LOOKS_AT_DISK_EVERY: Duration = Duration::from_millis(20);
 /// How long a call of the log on the disk has run when an order to hand over finds the disk stuck.
 const STUCK_FOR_AN_ORDER: Duration = Duration::from_secs(1);
+/// How long a call of the log on the disk has run when the engine that serves gives up by itself: less
+/// than the 2.5 s a hang is waited for, since the other's first picture follows and a switch is to take
+/// under 5 s.
+const GIVES_UP_AFTER: Duration = Duration::from_millis(2_000);
 /// The longest an engine that has given up answers before the other has the session.
 const GIVEN_UP_WITHIN: Duration = Duration::from_secs(5);
 
@@ -41,7 +44,7 @@ pub(crate) fn disk_stuck_for_an_order() -> bool {
 }
 
 /// Watches, for as long as the process runs, the calls its log makes on the disk. One that has run
-/// [`SILENT`] while this engine serves, as long as a hang is waited for, has the engine give its right up
+/// [`GIVES_UP_AFTER`] while this engine serves has the engine give its right up
 /// and end (OA-REG-157), when the standby could take the session. When it could not the engine stays, and
 /// its frames wait for no copy in `held`. An order to hand over that finds the disk stuck, which `ordered`
 /// says and takes, is carried out the same way or refused with the engine left as it is.
@@ -51,9 +54,15 @@ pub(crate) fn watch_disk(
     ordered: impl Fn() -> bool + Send + 'static,
 ) {
     std::thread::spawn(move || {
-        let mut said = None;
+        let (mut said, mut most) = (None, Duration::ZERO);
         loop {
             std::thread::sleep(LOOKS_AT_DISK_EVERY);
+            let longest = longest_call();
+            if longest >= most + Duration::from_millis(10) {
+                most = longest;
+                let longest = longest.as_millis();
+                let _ = writeln!(std::io::stdout(), "calls\tlongest {longest} ms");
+            }
             // Answered whether it serves or not: `give_up` says why not.
             if disk_stuck_for_an_order() && ordered() {
                 let done = chair
@@ -63,8 +72,15 @@ pub(crate) fn watch_disk(
                     let _ = writeln!(std::io::stdout(), "SWITCH REFUSED: {why}");
                 }
             }
-            let stuck = longest_running_call().is_some_and(|ran| ran >= SILENT) && chair.serves();
-            let stays = stuck.then(|| chair.give_up().map(|()| end_given_up(&chair, "DISK STUCK")));
+            let ran = longest_running_call().filter(|ran| *ran >= GIVES_UP_AFTER);
+            let stuck = ran.filter(|_| chair.serves());
+            let stays = stuck.map(|ran| {
+                chair.give_up().map(|()| {
+                    let ran = ran.as_millis();
+                    let _ = writeln!(std::io::stdout(), "disk\ta call has run {ran} ms");
+                    end_given_up(&chair, "DISK STUCK")
+                })
+            });
             let stays = stays.and_then(Result::err);
             if let Some(held) = &held {
                 held.wait_for_none(stays.is_some());
