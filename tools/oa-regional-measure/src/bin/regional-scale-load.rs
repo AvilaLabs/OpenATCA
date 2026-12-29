@@ -399,6 +399,8 @@ fn recovery(args: &Args, dir: &Path) -> ExitCode {
     match scale_recovery::measure(&config, dir, false, &mut spawn) {
         Ok(report) => {
             println!("{}", report.text());
+            let longest = oa_regional_session::durable_sync::longest_call().as_millis();
+            println!("longest log call {longest} ms");
             if report.matches() && !args.keep {
                 for file in log_files(&dir.join("session.oalog")) {
                     let _ = std::fs::remove_file(file);

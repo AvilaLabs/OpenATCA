@@ -1815,7 +1815,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     A frame is held 1.5 s at the most; past that the engine sends no frame until the other has what is needed or it is alone, and says so on a
     line, since it does not know whether it may serve. An outcome that a stopped log did not take is never had by the other, so nothing is shown
     after it unless the engine is alone.
-  - **A disk that takes nothing** (`serving_seat::watch_disk`). When a call of the log on the disk has run 2.5 s while the engine serves, the engine gives
+  - **A disk that takes nothing** (`serving_seat::watch_disk`). When a call of the log on the disk has run 2 s while the engine serves, the engine gives
     its right to serve up for good and ends, closing nothing, if a hand over would not be refused (OA-REG-144): it does not serve ALONE, and the standby
     answered in the last 1 s and is in step with a disk that took a write in the last 1 s. It says to the standby and the witness that its run has ended, goes on
     answering until 2 s after the standby has the session, 5 s at the most before that, and its yes is what the standby takes it by: the witness is not
@@ -1826,7 +1826,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     on one disk, the engine says when a call has run 1 s and its supervisor refuses the order before it tells either engine (OA-REG-140). A call of a
     writer the log has given up counts until it returns.
   - **Limits of that.** The disk is looked at, on one machine, once a cutoff, so an order in the first second or two of a stuck disk is judged as before.
-    An order given when the call has run under 1 s begins as an ordinary switch; with a seat the engine then gives its right up at 2.5 s. A stop mark
+    An order given when the call has run under 1 s begins as an ordinary switch; with a seat the engine then gives its right up at 2 s. A stop mark
     of a writer given up at 10 s still ends the standby of an engine that stayed. Without a seat nothing else is done. With the witness unheard for about 1 s the engine serves ALONE, and an engine that is ALONE stays.
     The standby's place is as it last judged it at a new cutoff of the live log, so a feed of its own that died after the disk stuck is not seen. A standby
     tries its disk in its seat's folder, not in the log's. An engine writes its yes to its seat folder first: with that folder on the stuck disk no yes goes

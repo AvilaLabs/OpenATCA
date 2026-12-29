@@ -550,6 +550,36 @@ impl Run {
             (None, Some(_)) => "the supervisor's kill",
             (None, None) => "neither",
         };
+        // The seconds of the session: of the last picture the display had, of the last the old engine made,
+        // of the last cutoff the standby had applied from the log when it took, and of the first picture.
+        let frames = [serving, 3 - serving].map(|m| self.two.node(m).lines());
+        let cell = |line: &String, word: &str, at: usize| {
+            let mut cells = line.split('\t').skip_while(|cell| *cell != word).skip(1);
+            cells.nth(at)?.parse::<i64>().ok()
+        };
+        let second = |of: usize, number: u64| {
+            let made = |line: &&String| cell(line, "frame", 0) == i64::try_from(number).ok();
+            cell(frames[of].iter().find(made)?, "frame", 1)
+        };
+        let shown = second(0, old.0);
+        let after = |second: Option<i64>| second.zip(shown).map(|(second, shown)| second - shown);
+        let made = frames[0]
+            .iter()
+            .rev()
+            .find_map(|line| cell(line, "frame", 1));
+        let takes = said[1].0.iter().position(|line| line.contains("\ttaken\t"));
+        let before = &said[1].0[..takes.unwrap_or(0)];
+        let applied = before
+            .iter()
+            .rev()
+            .find_map(|line| cell(line, "follows", 0));
+        say(format!(
+            "pair-drill\tSECONDS\tafter the last picture's: the old engine made up to {:?}, the standby had \
+             applied {:?}, its first picture is of {:?}",
+            after(made),
+            after(applied),
+            after(second(1, new.0))
+        ));
         let gave = gave.map(|gave| gave.1);
         let began = gave.zip(ran).map(|(gave, ran)| gave - ran);
         say(format!(

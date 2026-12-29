@@ -313,6 +313,10 @@ impl Two {
         let theirs = Arc::clone(&said);
         std::thread::spawn(move || {
             for line in lines.map_while(Result::ok) {
+                // The longest call of its log, whenever it grows: it is read in the runs' output.
+                if line.contains("\tcalls\tlongest ") {
+                    say(format!("pair-drill\tCALL\tmachine {machine}: {line}"));
+                }
                 theirs.lock().unwrap().push(line);
             }
         });

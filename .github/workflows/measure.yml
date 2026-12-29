@@ -640,7 +640,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: ${{ fromJSON(inputs.view_ranges == 'vm-drill-round' && '["round"]' || inputs.view_ranges == 'vm-drill-frozen' && '["frozen"]' || inputs.view_ranges == 'vm-drill-stick' && '["stick"]' || inputs.view_ranges == 'vm-drill-frozen-4' && '["frozen-1","frozen-2","frozen-3","frozen-4"]' || inputs.view_ranges == 'vm-drill-short' && '["short"]' || inputs.view_ranges == 'vm-drill-rest' && '["order","killed","lost","cut","paused","clock","cables"]' || '["order","killed","lost","cut","frozen","paused","clock","cables"]') }}
+        kind: ${{ fromJSON(inputs.view_ranges == 'vm-drill-round' && '["round"]' || inputs.view_ranges == 'vm-drill-frozen' && '["frozen"]' || inputs.view_ranges == 'vm-drill-stick' && '["stick"]' || inputs.view_ranges == 'vm-drill-frozen-4' && '["frozen-1","frozen-2","frozen-3","frozen-4"]' || inputs.view_ranges == 'vm-drill-load' && '["load"]' || inputs.view_ranges == 'vm-drill-short' && '["short"]' || inputs.view_ranges == 'vm-drill-rest' && '["order","killed","lost","cut","paused","clock","cables"]' || '["order","killed","lost","cut","frozen","paused","clock","cables"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -674,7 +674,14 @@ jobs:
           set -euo pipefail
           python3 .github/scripts/real_hour.py fetch "$RUNNER_TEMP/real-hour" > "$RUNNER_TEMP/real-hour.path"
           echo "clip=$(cat "$RUNNER_TEMP/real-hour.path")" >> "$GITHUB_OUTPUT"
+      - name: The longest log call of the load tool at 10,000 aircraft
+        if: ${{ matrix.kind == 'load' }}
+        run: |
+          set -euo pipefail
+          cargo +1.89.0 run --release --locked -p oa-regional-measure --bin regional-scale-load -- \
+            --variant conus --aircraft 10000 --seconds 600 --recovery "$RUNNER_TEMP/load-log" 2>&1 | tee drill.txt
       - name: The pair in three guests
+        if: ${{ matrix.kind != 'load' }}
         env:
           OA_DRILL_CLIP: ${{ steps.real-hour.outputs.clip }}
           OA_PAIR_KIND: ${{ matrix.kind }}
@@ -695,7 +702,7 @@ jobs:
           {
             echo '### ${{ matrix.kind }}'
             echo '```'
-            grep -E '^(pair-drill|test )' drill.txt
+            grep -E '^(pair-drill|test )|longest' drill.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
