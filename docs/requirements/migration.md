@@ -163,6 +163,16 @@
   - **Source.** Ours (row w5-14: a second facility loads with no code change).
   - **Limits.** Tests, the measurement and grading tools, and the demonstration are not read. It does not see a bare
     three-letter airport name, a TRACON name that is a word of another meaning (`SCT`, `D10`), `KIND`, or a facility's
-    coordinates: the scope a run starts with is still centred at 41 N, 87 W whatever the adaptation.
+    coordinates.
   - **Hazard.** `HZ-AIRSPACE-001`.
   - **Tests.** `.github/scripts/test_check_facility_code.py`.
+- **OA-MIG-502** A session on an adaptation package starts its scope at the middle of the box around its own center's
+  boundary, or around a terminal facility's airports, with a range that holds all of it, not under 60 NM nor over the
+  scope's 20,000 NM. A package with no such boundary starts no session, and the refusal says so. An overview or detailed
+  review view has the same centre and its own 180 NM; an airport view is at its airport.
+  - **Source.** Ours (row w5-14: a second facility loads with no code change).
+  - **Limits.** The box is over the center's low and high boundaries: its flight information region, oceanic control
+    areas among it, is not taken in. A run on a model snapshot or the built-in made-up model starts where it did. A
+    replay of a log of rules before 23 on a package says that its picture differs.
+  - **Hazard.** `HZ-AIRSPACE-001`.
+  - **Tests.** `tools/oa-regional-session/src/start_view_tests.rs`.

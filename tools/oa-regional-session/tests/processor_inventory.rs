@@ -10,7 +10,10 @@ use oa_adapt::manifest::{
     issue_new_package, verify_current, write_new_package, ChangeClass, IssueComponents,
     IssueRequest,
 };
-use oa_airspace::model::{empty_model, Meta};
+use oa_airspace::model::{
+    bit_push, boundary_source, edge_interp, empty_model, level, stratum, time_code, Meta, PosE7,
+    SegIx, Span, StrIx, VertexIx, ALT_NONE,
+};
 use oa_airspace::snapshot::encode;
 use oa_regional_session::cli::{
     run_session_with_profile_options, ModelSource, MsawSource, RegionalCliProfile,
@@ -34,16 +37,47 @@ fn fresh(label: &str) -> PathBuf {
     ))
 }
 
+/// A model of nothing but its center's boundary, a square about 44 N, 93 W.
 fn snapshot(buffer_m: u32) -> Vec<u8> {
-    encode(&empty_model(Meta {
+    let mut model = empty_model(Meta {
         nasr_effective: 20_261_029,
         cifp_cycle: 2611,
         artcc: "ZAU".to_owned(),
         buffer_m,
         nasr_sha256: [0x11; 32],
         cifp_sha256: [0x22; 32],
-    }))
-    .expect("synthetic model snapshot")
+    });
+    for (lat, lon) in [(46, -95), (46, -91), (42, -91), (42, -95)] {
+        model.vertices.push(PosE7 {
+            lat: lat * 10_000_000,
+            lon: lon * 10_000_000,
+        });
+    }
+    model.strings.text.push_str("ZAU");
+    model.strings.offsets.push(3);
+    let b = &mut model.boundaries;
+    b.source.push(boundary_source::NASR_ARB);
+    b.stratum.push(stratum::ARTCC_LOW);
+    b.edge_interp.push(edge_interp::UNKNOWN);
+    b.multiple.push(0);
+    b.facility.push(StrIx::new(0));
+    b.name.push(StrIx::new(0));
+    b.floor_ft.push(ALT_NONE);
+    b.ceiling_ft.push(ALT_NONE);
+    b.vertices.push(Span {
+        start: VertexIx::new(0),
+        len: 4,
+    });
+    b.segs.push(Span {
+        start: SegIx::new(0),
+        len: 0,
+    });
+    bit_push(&mut b.floor_agl, false);
+    bit_push(&mut b.ceiling_agl, false);
+    b.time_code.push(time_code::UNKNOWN);
+    b.level.push(level::UNKNOWN);
+    bit_push(&mut b.incomplete, false);
+    encode(&model).expect("synthetic model snapshot")
 }
 
 fn normalized_input() -> Vec<u8> {
@@ -117,7 +151,7 @@ fn run_issued(
     )
 }
 
-// REQ: OA-ADAPT-003, OA-TECHOPS-001, OA-TECHOPS-002
+// REQ: OA-ADAPT-003, OA-TECHOPS-001, OA-TECHOPS-002, OA-MIG-502
 #[test]
 fn actual_cli_startup_and_runtime_emit_timestamped_processor_report() {
     let output = fresh("cli-output");
@@ -138,6 +172,12 @@ fn actual_cli_startup_and_runtime_emit_timestamped_processor_report() {
     assert!(report.contains("processor_identity\tUNAVAILABLE\t"));
     assert!(report.contains("model_snapshot_status\tOBSERVED\tMatch"));
     assert!(output.join("COMPLETE").exists());
+
+    // The scope started over the package's own center, not where an unpackaged run does
+    // (OA-MIG-502): without the rule these lines name 41 N, 87 W.
+    let settings = fs::read_to_string(output.join("settings.tsv")).expect("run settings");
+    assert!(settings.contains("\ncentre_lat_e7\t440000000\n"));
+    assert!(settings.contains("\ncentre_lon_e7\t-930000000\n"));
 
     // The run settings show what conflict alert ran with: the preset's 5556 m and 1000 ft, the
     // 120 s look-ahead, the preset source and the digest of the exact preset bytes.

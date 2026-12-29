@@ -1588,9 +1588,8 @@ fn construct_session_runtime(
                     )?);
                 }
             };
-            if let Some(view) = request.options.review_view {
-                cfg = resolve_regional_review_view(package.model(), view, cfg)?;
-            }
+            cfg =
+                crate::start_view::package_view(package.model(), request.options.review_view, cfg)?;
             let centre = if request.options.profile == RegionalCliProfile::RecordedHourRendered {
                 crate::session_rules::facility_code(&package.identity().facility)?
             } else {

@@ -194,6 +194,7 @@ mod signin_tests;
 pub mod spare_rebuild;
 pub mod standby;
 mod standby_seat;
+mod start_view;
 mod state_column;
 pub use oa_reference_display::stage_clock;
 pub mod step_io;

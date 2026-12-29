@@ -26,8 +26,8 @@ use crate::input_log_file::FileLog;
 use crate::input_log_more::{EntryLog, EntryLogResult};
 use crate::positions::{Positions, MAX_NUMBER};
 use crate::runtime::{
-    regional_adaptation_sha256, regional_frame_spec, regional_new_from_issued_package,
-    regional_new_with_profile, regional_pixels, RegionalFrame, RegionalRuntime,
+    regional_adaptation_sha256, regional_frame_spec, regional_new_with_profile, regional_pixels,
+    RegionalFrame, RegionalRuntime,
 };
 use crate::session::{flush_receipt_group, session_cursor_new, ReceiptBatch};
 use crate::surveillance::{FRAME_HEIGHT, FRAME_WIDTH, MAX_FRAMES};
@@ -4902,7 +4902,7 @@ fn start_runtime(
                     );
                 }
             };
-            let runtime = match regional_new_from_issued_package(package, CENTRE, cfg, profile) {
+            let runtime = match crate::start_view::regional_on_package(package, CENTRE, profile) {
                 Ok(runtime) => runtime,
                 Err(reason) => {
                     fs::create_dir(output).map_err(|e| e.to_string())?;
@@ -6662,7 +6662,7 @@ fn replay_runtime_unheld(
             *processor_id,
         )
         .map_err(|_| "issued adaptation startup verification refused".to_owned())?;
-        return regional_new_from_issued_package(package, CENTRE, cfg, profile);
+        return crate::start_view::regional_on_package(package, CENTRE, profile);
     }
     let (model, model_sha, _) = load_model(model_source)?;
     regional_new_with_profile(model, model_sha, CENTRE, cfg, profile)
