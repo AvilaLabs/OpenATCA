@@ -1,0 +1,6 @@
+{
+  "id": "OA-TRK-494",
+  "function": "surveillance_track_state_and_numeric_integrity",
+  "hazard_id": "HZ-SURV-STATE-001",
+  "rationale": "A report that came after a gap far from where the track expected it moved the track's speed by the miss, to a speed the aircraft never had, and the alerts and a controller read it. Where the update itself moved the speed far from the predicted one and left it far from the speed the report states, the track takes the report's velocity."
+}

@@ -278,6 +278,12 @@ pub(crate) fn tracks_differ_before_12(s: &Surveillance) -> bool {
     s.ground_transitions_applied > 0 || oa_track::tracker_stats(s.trk()).velocity_gated > 0
 }
 
+/// Whether any track was updated with a report, which the rules before 19 can have done otherwise
+/// (OA-REG-136).
+pub(crate) fn tracks_updated(s: &Surveillance) -> bool {
+    oa_track::tracker_stats(s.trk()).applied > 0
+}
+
 pub(super) fn apply_ground_event(s: &mut Surveillance, event: &NormalizedEvent) {
     let address = event.identity.aircraft_address;
     if !is_live(s, address) {

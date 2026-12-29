@@ -64,7 +64,8 @@
     "OA-TRK-457",
     "OA-TRK-458",
     "OA-TRK-459",
-    "OA-TRK-493"
+    "OA-TRK-493",
+    "OA-TRK-494"
   ],
   "source_refs": [
     {
@@ -977,6 +978,31 @@
       "requirement_id": "OA-TRK-493",
       "file": "tools/oa-regional-session/src/presentation_tests.rs",
       "test_name": "a_coasting_turn_is_published_as_held_while_the_row_the_alerts_read_turns_on"
+    },
+    {
+      "requirement_id": "OA-TRK-494",
+      "file": "crates/oa-track/tests/gap_speed.rs",
+      "test_name": "a_report_far_off_after_a_gap_does_not_move_the_speed"
+    },
+    {
+      "requirement_id": "OA-TRK-494",
+      "file": "crates/oa-track-core/src/hfilter/gap_tests.rs",
+      "test_name": "a_report_that_alone_states_another_speed_after_a_gap_is_weighed_as_any_other"
+    },
+    {
+      "requirement_id": "OA-TRK-494",
+      "file": "crates/oa-track-core/src/hfilter/gap_tests.rs",
+      "test_name": "the_rule_leaves_the_reports_velocity_alone_in_both_models"
+    },
+    {
+      "requirement_id": "OA-TRK-494",
+      "file": "crates/oa-track-core/src/hfilter/gap_tests.rs",
+      "test_name": "a_step_of_three_seconds_is_the_plain_update"
+    },
+    {
+      "requirement_id": "OA-TRK-494",
+      "file": "crates/oa-track/tests/gap_speed.rs",
+      "test_name": "a_late_report_across_a_gap_comes_to_the_filter_of_the_reports_in_order"
     }
   ],
   "proof_refs": [

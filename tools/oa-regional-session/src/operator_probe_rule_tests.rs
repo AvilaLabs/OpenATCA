@@ -157,27 +157,29 @@ fn a_log_of_rules_1_says_the_probe_rule_changed_and_what_the_evidence_leaves_out
     );
     let differs = replay(&old_no_work, &two, false).unwrap_err();
     assert!(differs.contains("(frame 5) differs"), "{differs}");
-    // Three notices are true of a log of rules 1 here: the probe rule, the conflict alert rule (before
-    // rules 7) and the callsign and flight rule (before rules 10, the full block at any center).
+    // Four notices are true of a log of rules 1 here: the probe rule, the conflict alert rule (before
+    // rules 7), the callsign and flight rule (before rules 10, the full block at any center) and the
+    // speed after a gap (before rules 19, said of any session that updated a track).
     for said in [&matched, &differs] {
         assert!(said.starts_with(CHANGED), "{said}");
         for notice in [
             CHANGED,
             "CONFLICT ALERT RULE CHANGED: ",
             "CALLSIGN AND FLIGHT RULE CHANGED: ",
+            "TRACK GAP SPEED RULE CHANGED: ",
         ] {
             assert_eq!(said.matches(notice).count(), 1, "{notice}: {said}");
         }
-        assert_eq!(said.matches("RULE CHANGED").count(), 3, "{said}");
+        assert_eq!(said.matches("RULE CHANGED").count(), 4, "{said}");
     }
-    // With one minimum everywhere the old log hears only of the callsign and flight rule; a log of the
-    // present rules hears of none.
-    for (log, preset, notices) in [(&old, &flat, 1), (&new, &two, 0)] {
+    // With one minimum everywhere the old log hears only of the callsign and flight rule and of the
+    // speed after a gap; a log of the present rules hears of none.
+    for (log, preset, notices) in [(&old, &flat, 2), (&new, &two, 0)] {
         let said = replay(log, preset, true).unwrap();
         assert!(said.contains("replay matches live evidence"), "{said}");
         assert_eq!(said.matches("RULE CHANGED").count(), notices, "{said}");
         let named = said.matches("CALLSIGN AND FLIGHT RULE CHANGED: ").count();
-        assert_eq!(named, notices, "{said}");
+        assert_eq!(named, notices / 2, "{said}");
     }
     let _ = fs::remove_dir_all(&dir);
 }

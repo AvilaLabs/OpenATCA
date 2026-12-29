@@ -598,7 +598,7 @@ fn five_minutes_of_real_adsb_traffic_track_with_every_loss_counted() {
     assert_eq!(a.hash, b.hash);
     assert_eq!(a.errors, b.errors);
     assert_eq!(
-        a.hash, "e9418150126cf43accb34ef8ccb0080ed1f0e66e17b3954158934d587dfaf26e",
+        a.hash, "e43d3a60b1d1c2f659c036b0817606978f695e0029cab75a54410a0fb17317fe",
         // Changed from e1662f9e... for the gate's timing term (OA-TRK-341, approved 5 Dec 2026).
         // Changed from 4fc49b57... because resync_consistent_k is now 2 in DEFAULT_CONFIG, and again
         // (7c41f0b7... to dffc770f...) because a resync now carries a vertical channel that agrees,
@@ -608,7 +608,8 @@ fn five_minutes_of_real_adsb_traffic_track_with_every_loss_counted() {
         // tick. Confirmed by dumping every output row of the old (ICAO window 1 ns) and new runs:
         // 192,052 rows each, the same rows in the same 16,932 ticks, 226 ticks in a different order
         // and none with different content. The counts are those above (no window extended, no
-        // speed repaired, no restart).
+        // speed repaired, no restart). Changed from e9418150... for the velocity taken after a gap
+        // (OA-TRK-494): no count, error or share above moves, only what rows state.
         "digest of every tracker output row"
     );
 }

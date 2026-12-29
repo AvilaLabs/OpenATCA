@@ -31,8 +31,9 @@ use crate::linalg::{ident, matvec, mul, sandwich, symmetrise, transpose, M5, N, 
 use oa_geo::small::sin_cos_near_zero;
 
 use crate::params::{
-    cv_only_q, CT_OMEGA_STD_FLOOR, H_MU0_CV, H_PRIOR_VEL_STD, H_Q_CT, H_Q_CV, H_Q_OMEGA,
-    H_TAU_CT_S, H_TAU_CV_S, MU_FLOOR, OMEGA_MAX, V_TAU_CLIMB_S, V_TAU_LEVEL_S,
+    cv_only_q, ACCEL_MAX_GAP_S, CT_OMEGA_STD_FLOOR, GAP_SPEED_MPS, H_MU0_CV, H_PRIOR_VEL_STD,
+    H_Q_CT, H_Q_CV, H_Q_OMEGA, H_TAU_CT_S, H_TAU_CV_S, MU_FLOOR, OMEGA_MAX, V_TAU_CLIMB_S,
+    V_TAU_LEVEL_S,
 };
 
 /// One model's state and covariance. Hot (A7): 5 + 25 doubles.
@@ -1147,6 +1148,54 @@ pub(crate) fn h_update(
     out
 }
 
+/// [`h_update`] for a step of `dt` seconds, and then [`h_after_gap`].
+pub(crate) fn h_step(
+    pred: &HFilter,
+    z: &[f64; 2],
+    r: &[f64; 3],
+    vel: Option<VelMeas>,
+    mode: u8,
+    dt: f64,
+) -> HFilter {
+    h_after_gap(h_update(pred, z, r, vel, mode), pred, vel, dt)
+}
+
+/// `h`, the filter updated from `pred` `dt` seconds after the step before, or, after a gap, with the
+/// velocity of the report where the update moved the speed far from the predicted one and left it far
+/// from the report's (OA-TRK-494): the position's miss is read through the covariance as a speed the
+/// aircraft never flew, and a report's loose velocity cannot pull it back. A speed the filter kept is
+/// not replaced: there the report is the odd one. Position and turn rate stay; the velocity takes the
+/// report's covariance and loses its correlation with them, which leaves a valid covariance.
+fn h_after_gap(mut h: HFilter, pred: &HFilter, vel: Option<VelMeas>, dt: f64) -> HFilter {
+    let Some(([ve, vn], [ee, en, nn], _)) = vel else {
+        return h;
+    };
+    let speed = |f: &HFilter| {
+        let ([_, _, east, north, _], _) = h_combine(f);
+        oa_math::hypot(east, north)
+    };
+    let new = speed(&h);
+    let far = |from: f64| (new - from).abs() > GAP_SPEED_MPS;
+    if dt <= ACCEL_MAX_GAP_S || !far(speed(pred)) || !far(oa_math::hypot(ve, vn)) {
+        return h;
+    }
+    for m in h.m.iter_mut() {
+        let [_, _, x2, x3, _] = &mut m.x;
+        (*x2, *x3) = (ve, vn);
+        for i in 0..5 {
+            for k in [2, 3] {
+                set(&mut m.p, i, k, 0.0);
+                set(&mut m.p, k, i, 0.0);
+            }
+        }
+        set(&mut m.p, 2, 2, ee);
+        set(&mut m.p, 2, 3, en);
+        set(&mut m.p, 3, 2, en);
+        set(&mut m.p, 3, 3, nn);
+    }
+    h
+}
+
 /// A frame change at the mean position: every model's state and covariance are carried to the
 /// new frame. Positions go to `to + d (q - from)`, velocities to `d v`, and the covariance to
 /// `T P T^T` with `T = diag(d, d, 1)`, so the position and velocity blocks and their cross terms
@@ -1912,3 +1961,7 @@ mod tests {
         assert_eq!(h_predict_with(&h, dt, u, 0, 0.0), h_predict(&h, dt, u, 0));
     }
 }
+
+#[cfg(test)]
+#[path = "hfilter/gap_tests.rs"]
+mod gap_tests;

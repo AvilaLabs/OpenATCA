@@ -138,6 +138,26 @@
   excerpt, at most 5 % of applied reports on confirmed tracks lie outside the 95 % radius of the
   predicted position covariance plus the measurement covariance, overall, per age bin and per
   source type.
+- **OA-TRK-494** A report after a gap over `ACCEL_MAX_GAP_S` (3 s), whose update moves the speed by over `GAP_SPEED_MPS`
+  (20.6 m/s, 40 kt) from the predicted one to over that from the speed of the report's own velocity, leaves the track with
+  the report's velocity
+  (`h_step`): both models take it with its covariance, and it loses its correlation with position and turn rate.
+  Position, turn rate, altitude and the marking of moves (OA-TRK-349) are what they were.
+  - **Why.** The position's miss went into the velocity through the covariance, and a report's loose velocity (10 m/s
+    where its accuracy is unknown) was accepted and could not pull it back. On the 17 December 2026 hour at five centres,
+    117 updates after a gap moved a speed by over 40 kt to one over 40 kt from the report's; 48 conflict alerts named the
+    aircraft within 30 s of such an update, one of them right by the aircraft's own positions.
+  - **Limits.** A velocity the gate drops changes nothing, and neither does a report without one. A speed the update kept
+    is left as weighed, however far the report's is from it. A velocity far enough from both to move the speed by 40 kt
+    itself, and still be 40 kt off, is taken whole. Only the speed is compared. So a report with the right speed and a
+    wrong heading, or with an old velocity, that comes with a far position after a gap is taken whole, where the filter
+    alone would have come nearer. Worked out on a made-up case, not measured (one axis, 30 m position, 10 m/s velocity):
+    at 200 m/s after 12 s, a position 800 m ahead with a velocity 60 degrees off gives the filter alone about 229 m/s, 3
+    degrees off, and the rule 200 m/s, 60 degrees off; an aircraft that slowed from 200 m/s over 30 s, 900 m short, its
+    report still stating 200, gives the filter alone 168 m/s and the rule 200. A source that states velocity less often
+    than every 3 s meets the rule at every report.
+  - **Tests.** `oa-track` `gap_speed.rs`; `oa-track-core` `hfilter/gap_tests.rs`.
+
 - **OA-TRK-415** CAT048 bytes become radar plots for the radar whose SAC/SIC is in the site table,
   and every record is either a plot or counted under exactly one refusal: unknown source, no
   position, no time, a value out of range, a time outside the session window, or a full output.

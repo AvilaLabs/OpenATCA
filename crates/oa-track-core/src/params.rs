@@ -178,6 +178,10 @@ pub const ACCEL_NIS_CHI2: f64 = 9.210_340_371_976_184;
 /// change over a long gap is not an acceleration the next report can test, and a forged velocity
 /// would earn most there. The same bound as the gate's allowance in a coast has no use for.
 pub const ACCEL_MAX_GAP_S: f64 = 3.0;
+/// After a gap over [`ACCEL_MAX_GAP_S`], where the update moved the speed this far, m/s (40 kt), from
+/// the predicted one and left it this far from the report's, the report's velocity is taken
+/// (OA-TRK-494).
+pub const GAP_SPEED_MPS: f64 = 20.6;
 /// A report that passes the position gate but lies farther than this, metres, from the track's
 /// predicted position is applied but marked unconfirmed, with the state from before it kept for a
 /// rollback, until the track's next report decides it (RT-239). A fixed distance: it does not

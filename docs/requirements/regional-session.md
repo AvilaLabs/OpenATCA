@@ -3538,7 +3538,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     aircraft that had no confirmed track gets the line needlessly. For the positions of number 13 (OA-FLT-094): when the
     session had a sector config, whether or not an entry was made. For the published velocity of number 15 (OA-TRK-493):
     when a coasting track was published with another velocity than its row's; not said for a log that names no rules,
-    since the programs that measure and drill write such logs under the present rules. Each
+    since the programs that measure and drill write such logs under the present rules. For the speed after a gap of number
+    19 (OA-TRK-494): when the session updated a track, needlessly where no gap met the rule; not said for a log that names
+    no rules. Each
     change has a line of its own. A log
     that names no rules is of an earlier number than 3.
   - **A resumed session.** Its new log is judged as it is written, under the present rules, and names them.

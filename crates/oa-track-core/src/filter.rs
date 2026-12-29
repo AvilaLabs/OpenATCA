@@ -31,7 +31,7 @@ use oa_geo::aeqd::{
 use crate::confirm::move_is_large;
 use crate::hfilter::{
     dwell_decay, h_change_frame, h_combine, h_gate_d2, h_init, h_pos_moments, h_pos_nis, h_predict,
-    h_predict_pos_moments, h_predict_with, h_reach_m, h_update, h_vel_gate_d2, HFilter, VelMeas,
+    h_predict_pos_moments, h_predict_with, h_reach_m, h_step, h_vel_gate_d2, HFilter, VelMeas,
 };
 use crate::linalg::{sym_pack, Sym5, V5};
 use crate::params::{
@@ -848,7 +848,7 @@ fn apply(
             }
         }
     }
-    let mut h = h_update(&pred, &[zx, zy], &r, vel, f.h_mode);
+    let mut h = h_step(&pred, &[zx, zy], &r, vel, f.h_mode, dt);
     // A speed no aircraft has, read from a displacement through a covariance that grew with a
     // coast, is replaced; a replay decides the same and the first application counts it.
     let fixed = repair_speed(&mut h, &pred, f, [zx, zy], &r, dt, cfg.max_speed_mps);

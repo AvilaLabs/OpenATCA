@@ -42,6 +42,11 @@ pub(crate) fn regional_tracks_differ_before_12(runtime: &RegionalRuntime) -> boo
 }
 
 impl RegionalRuntime {
+    /// A track was updated, to which the rules before 19 can have given another speed.
+    pub(crate) fn tracks_updated(&self) -> bool {
+        surveillance::ground_records::tracks_updated(&self.surveillance)
+    }
+
     /// A take-over or a restart has stepped the frame numbers.
     pub(crate) fn frame_numbers_stepped(&self) -> bool {
         self.host_faults.number_past() > 0
