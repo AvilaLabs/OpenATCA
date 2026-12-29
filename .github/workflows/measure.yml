@@ -678,8 +678,12 @@ jobs:
         if: ${{ matrix.kind == 'load' }}
         run: |
           set -euo pipefail
-          cargo +1.89.0 run --release --locked -p oa-regional-measure --bin regional-scale-load -- \
-            --variant conus --aircraft 10000 --seconds 600 --recovery "$RUNNER_TEMP/load-log" 2>&1 | tee drill.txt
+          mkdir "$RUNNER_TEMP/load-log"
+          cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load
+          target/release/regional-scale-load --variant conus --aircraft 10000 --seconds 600 \
+            --state-every 30 --feed-from "$(date +%s)" \
+            --serve "$RUNNER_TEMP/load-log/session.oalog" > said.txt 2>&1
+          { grep -c '^frame' said.txt; grep -v -E '^frame' said.txt | tail -8; ls -l "$RUNNER_TEMP/load-log"; } | tee drill.txt
       - name: The pair in three guests
         if: ${{ matrix.kind != 'load' }}
         env:

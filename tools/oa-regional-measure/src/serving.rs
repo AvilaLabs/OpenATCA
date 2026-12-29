@@ -311,6 +311,9 @@ impl ServingArgs {
         // they say so.
         let displays = offer.end();
         let code = leave(seated, &told, u8::from(summary.stop.is_some()));
+        // A process with a seat says it as it grows (`serving_seat::watch_disk`).
+        let longest = oa_regional_session::durable_sync::longest_call().as_millis();
+        says.line(format!("calls\tlongest {longest} ms"));
         says.end(format!("{displays}\n{}", summary.line()));
         Ok(code)
     }
