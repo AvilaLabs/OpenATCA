@@ -6317,7 +6317,7 @@ pub fn run_device_session(
     let operation = (|| {
         let mut evdev = oa_display_present::open_evdev(input_device)
             .map_err(|e| format!("evdev open: {e:?}"))?;
-        key_times.same_clock(&mut evdev, &display)?;
+        key_times.same_clock(&mut evdev)?;
         let start = Instant::now();
         let initial_input = evdev
             .resynchronize(1024, 1000)

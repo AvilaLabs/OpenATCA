@@ -192,7 +192,6 @@ impl KeyTimes {
     pub(super) fn same_clock(
         &self,
         keys: &mut oa_display_present::EvdevInput,
-        display: &oa_display_present::KmsDisplay,
     ) -> Result<(), String> {
         if self.0.is_none() {
             return Ok(());
@@ -200,9 +199,6 @@ impl KeyTimes {
         keys.use_monotonic_clock().map_err(|e| {
             format!("--key-times: the input device refused the monotonic clock ({e:?}); start without --key-times")
         })?;
-        if !matches!(display.flip_times_are_monotonic(), Ok(true)) {
-            return Err("--key-times: the display's flip times are not of the monotonic clock; start without --key-times".into());
-        }
         Ok(())
     }
 

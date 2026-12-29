@@ -1802,8 +1802,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 - **OA-REG-159** `regional-console --key-times FILE`, in a device session only and off by default, times each key press
   to the picture that shows it and writes the times to the new file FILE as the session ends.
   - **One clock.** The keyboard's event device is set to the monotonic clock (`EVIOCSCLOCKID`), the clock of the
-    display's flip complete. Where the device refuses, or the display's flip times are not of that clock, the session
-    does not start. Without the option nothing is asked of either device.
+    display's flip complete. Where the device refuses, the session does not start. Without the option nothing is asked
+    of it.
   - **A press** is a key press that changes the console row: a character or a backspace that leaves a line (`echo`),
     or Enter (`entry`). A shift key, a key the console does not use, a backspace that leaves no line and Escape are not.
   - **Shown.** The time is from the kernel's time of the press to the flip complete of the first picture composed after

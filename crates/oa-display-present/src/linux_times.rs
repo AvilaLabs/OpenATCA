@@ -6,19 +6,9 @@ use super::*;
 /// `EVIOCSCLOCKID`, `_IOW('E', 0xa0, int)`: the clock the device stamps its events with.
 const EVIOCSCLOCKID: c_ulong = ioc_for(IOC_WRITE, b'E' as u32, 0xa0, 4);
 const CLOCK_MONOTONIC: i32 = 1;
-/// `DRM_IOCTL_GET_CAP`, and the capability that says flip times are of the monotonic clock.
-const GET_CAP: c_ulong = drm_iowr(0x0c, size_of::<GetCap>());
-const CAP_TIMESTAMP_MONOTONIC: u64 = 6;
 
-#[repr(C)]
-#[derive(Default)]
-struct GetCap {
-    capability: u64,
-    value: u64,
-}
-const _: () = assert!(size_of::<GetCap>() == 16);
-
-/// The time a flip-complete event carries: `tv_sec` at byte 16 and `tv_usec` at byte 20.
+/// The time a flip-complete event carries, of the monotonic clock: `tv_sec` at byte 16 and
+/// `tv_usec` at byte 20.
 pub(super) fn flip_time_us(event: &[u8]) -> Result<u64, KmsError> {
     let word = |at: usize| {
         event
@@ -47,16 +37,6 @@ impl EvdevInput {
 }
 
 impl KmsDisplay {
-    /// Whether the device stamps its flip completes with the monotonic clock.
-    pub fn flip_times_are_monotonic(&self) -> Result<bool, KmsError> {
-        let mut cap = GetCap {
-            capability: CAP_TIMESTAMP_MONOTONIC,
-            value: 0,
-        };
-        call(self.drm.as_raw_fd(), GET_CAP, &mut cap)?;
-        Ok(cap.value == 1)
-    }
-
     /// The kernel's time of the newest flip complete since the last call, in microseconds.
     pub fn take_flip_us(&mut self) -> Option<u64> {
         self.flip_us.take()
@@ -88,9 +68,8 @@ mod tests {
 
     // REQ: OA-REG-159
     #[test]
-    fn the_clock_requests_are_the_kernels_and_a_refusal_is_told() {
+    fn the_clock_request_is_the_kernels_and_a_refusal_is_told() {
         assert_eq!(EVIOCSCLOCKID, 0x400445a0);
-        assert_eq!(GET_CAP, 0xC010640C);
         // Not an input device: the kernel refuses the request.
         let file = std::fs::File::open("/dev/null").unwrap();
         let mut input = EvdevInput {
