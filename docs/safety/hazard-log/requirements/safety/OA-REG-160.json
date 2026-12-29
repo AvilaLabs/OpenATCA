@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-160",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-001",
+  "rationale": "A scheduled time held after it was taken back, moved to another fix or gone old would be read as the current plan, and one not frozen read as fixed."
+}

@@ -59,7 +59,7 @@ const ROUTE_POINT_ROOM: usize = 8192;
 /// Alerts whose start time the engine does not hold, remembered between frames.
 const START_ROOM: usize = 1024;
 /// Overlays a frame is given room for: the marks and areas at their most, and a config's lists.
-const OVERLAY_ROOM: usize = 512;
+const OVERLAY_ROOM: usize = 513 + crate::meter::LISTED_MAX;
 
 /// The numbered texts of `messages.toml`. The texts are one string and the rows its spans, two
 /// buffers.

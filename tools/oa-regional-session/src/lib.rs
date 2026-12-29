@@ -131,6 +131,7 @@ mod mci_session_tests;
 #[cfg(feature = "measure")]
 pub mod measure_access;
 pub mod memory_guard;
+pub mod meter;
 pub mod msaw_bridge;
 mod msaw_provider;
 pub mod nam_flight;

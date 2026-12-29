@@ -3726,3 +3726,45 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Source.** Ours.
   - **Tests.** `tools/oa-regional-session/src/runtime/fixm_out_tests.rs`
     (`a_subscriber_on_the_socket_is_given_the_full_state`).
+
+## Meter times of the metering publication
+
+- **OA-REG-159** The metering publication (TBFM) reaches a session as `METER` rows of the normalized input, under the
+  flight source. A row names its flight as the publication does, and applies to the one flight of the session that has
+  its plan identifier; else to the one with its callsign and both airports (the publication's three letters are the
+  feed's four without the K); else to the one with its callsign. A row that names none, or two or more, or names one by
+  one name and contradicts it by callsign or an airport, applies to none and is counted. No nearest guess is made. A
+  `METER` row is no word of the flight feed: the feed is not read as heard because the publication was.
+  - **Source.** Ours; the publication's names are read in `docs/TBFM_SURVEY.md`.
+  - **Limits.** A row that comes before the session has heard of its flight applies to none, and since the publication
+    sends changes, that time is not held until it is said again. How often this happens is not counted.
+  - **Figure.** `meter-figure` counts, on a recording, how many flights crossed their meter fix within 1 minute of the
+    last frozen STA. It is TBFM's own plan against what the aircraft did, not an error of this software.
+  - **Tests.** `meter_tests.rs`, `session_state_meter_tests.rs`.
+- **OA-REG-160** The session holds, for each flight, meter fix and centre: the scheduled time (STA), the estimated time
+  (ETA), the freeze word and the route's scheduling fix, each as last said, with the source time it was said. A row
+  changes only what it says; one older than what is held changes nothing; an empty time takes the value back; a centre
+  takes back its own; times are dropped when the scheduling fix changes, and all of a flight's in the cutoff in which it
+  is over, whether or not the cutoff has a `METER` row. A new
+  flight and fix past the room (one for each flight the session holds) is counted and overwrites nothing.
+  - **Why it differs from the replay.** The public publication gives no scheduled time at the meter fix: the one it gives
+    is at the route's scheduling fix, which in most routes has the meter fix's name. OA-RPL-007 does not put it in the
+    meter fix's place, and the replay is unchanged. The session holds both times at the scheduling fix, so that one point
+    is compared with itself, shows it under its own name and says whether it is the meter fix. A time at the delay fix
+    is not taken for it.
+  - **Tests.** `meter_tests.rs`, `session_state_meter_tests.rs`.
+- **OA-REG-161** A frame tells a display the meter times (overlays of kinds 18 and 19,
+  `docs/interface/PRESENTATION_FRAME.md`): for each flight and meter fix with a scheduled time, that time, it less the
+  estimate, the freeze word, whether the point is the meter fix, and whether the centre's publication has been silent for
+  more than 5 minutes (the times are then stale); in the order of the fix and then the time. At most 2,048 are listed and the rest
+  counted. With them it tells the age of the newest `METER` row heard, which a display must show: it is all that tells
+  of a publication gone silent.
+  - **Source.** The estimate shown is the publication's and is not our route prediction. The difference of the two times
+    is the delay to absorb; that it is given as scheduled less estimated, in seconds, is our choice.
+  - **Limits.** The reference display does not draw them. A time's age is not a mark of staleness: the publication sends
+    changes, and over four recorded hours a standing STA stood more than 30 minutes after it was last said for 31 % of
+    its time. On the recorded day no centre's publication was silent for more than 96 s but once, for 485 s.
+  - **Tests.** `meter_tests.rs`.
+- **OA-REG-162** The rows are in the log with the cutoff's other rows, and the table is a part of the session's state, so
+  that a restart and a standby hold what the engine held.
+  - **Tests.** `session_state_meter_tests.rs`.

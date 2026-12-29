@@ -52,6 +52,9 @@ pub(crate) mod state;
 pub use state::regional_checkpoint_clone;
 pub(crate) mod package_approval;
 mod radar_reads;
+#[path = "runtime/refused.rs"]
+mod refused;
+use refused::{refused_item_name, refused_reason_word};
 pub(crate) mod read_frame;
 #[cfg(test)]
 pub(crate) use radar_reads::regional_radar_drill;
@@ -471,6 +474,8 @@ pub struct RegionalRuntime {
     neighbours: Option<Box<crate::interfacility::Neighbours>>,
     /// The table of holds; present only when the run gave both limits (OA-FLT-061).
     holds: Option<Box<crate::holds::HoldSession>>,
+    /// The meter times of the flights (OA-REG-159).
+    pub(crate) meter: crate::meter::MeterTable,
     /// The sectors and which position holds each; present only when the run gave a sector config
     /// (OA-FLT-063).
     sectors: Option<Box<crate::sectors::SectorSession>>,
@@ -868,6 +873,7 @@ impl RegionalRuntime {
             // The links are the session's own: no copy of it speaks to a neighbour.
             neighbours: None,
             holds: self.holds.clone(),
+            meter: self.meter.clone(),
             sectors: self.sectors.clone(),
             signin: self.signin.clone(),
             crda: self.crda.clone(),
@@ -1611,7 +1617,7 @@ fn transaction_item(event: &crate::input::NormalizedEvent) -> bool {
                 | crate::input::SourceKind::Flight
                 | crate::input::SourceKind::Route
         ),
-        crate::input::EventKind::Operator(_) => false,
+        crate::input::EventKind::Operator(_) | crate::input::EventKind::Meter(_) => false,
         crate::input::EventKind::Route { .. } => false,
     }
 }
@@ -1834,41 +1840,6 @@ fn runtime_item_outcome(
         work_units: MAX_RUNTIME_ITEM_WORK,
         work_limit: MAX_RUNTIME_ITEM_WORK,
     })
-}
-
-/// The name the strip gives a set-aside item: the plan id of a filed route, else the aircraft.
-fn refused_item_name(event: &crate::input::NormalizedEvent) -> String {
-    if let crate::input::EventKind::FiledRoute { plan_id, .. } = event.kind {
-        let end = plan_id
-            .iter()
-            .position(|b| *b == 0)
-            .unwrap_or(plan_id.len());
-        let name: String = plan_id
-            .get(..end)
-            .unwrap_or(&[])
-            .iter()
-            .filter(|b| b.is_ascii_graphic())
-            .map(|b| char::from(*b))
-            .collect();
-        if !name.is_empty() {
-            return name;
-        }
-    }
-    format!("{:06X}", event.identity.aircraft_address & 0x00ff_ffff)
-}
-
-fn refused_reason_word(reasons: u16) -> &'static str {
-    if reasons & oa_quarantine::REASON_WAYPOINT_NAME_AMBIGUOUS != 0 {
-        "AMBIGUOUS FIX"
-    } else if reasons & oa_quarantine::REASON_ALTITUDE_ROUTE_INVALID != 0 {
-        "ROUTE REFUSED"
-    } else if reasons & oa_quarantine::REASON_RESOURCE_LIMIT != 0 {
-        "TABLE FULL"
-    } else if reasons & oa_quarantine::REASON_IDENTITY_OR_LOCATION_CONFLICT != 0 {
-        "CONFLICT"
-    } else {
-        "INPUT INVALID"
-    }
 }
 
 fn refused_item_line(event: &crate::input::NormalizedEvent, reasons: u16) -> String {
@@ -5378,6 +5349,7 @@ fn regional_new_with_source_identity_and_checkpoint(
         pending_entries: None,
         neighbours: None,
         holds: None,
+        meter: crate::meter::MeterTable::default(),
         sectors: None,
         signin: None,
         crda: None,
@@ -5899,6 +5871,15 @@ fn execute(
         flight::flight_commit_order(&mut order_cursor, event);
     }
     stage_clock::leave(apply_mark);
+    // After the rest of the cutoff, so that a row finds a plan the same cutoff made.
+    let room = runtime.profile.max_flights;
+    crate::meter::meter_cutoff(
+        &mut runtime.meter,
+        &runtime.flights,
+        runtime.centre,
+        room,
+        batch,
+    );
     work_admit(runtime, crate::frame_work::FrameWork::FrameSetup);
     let setup_mark = stage_clock::enter(Stage::FrameSetup);
     prepared

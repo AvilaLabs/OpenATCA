@@ -741,6 +741,30 @@ pub const OVERLAY_POSITION: u8 = 16;
 /// as an entry names it, `id` its name, `other` the name of the position that holds it now, all
 /// zero when none does. Only with a sector config.
 pub const OVERLAY_SECTOR: u8 = 17;
+/// The meter times as a whole, before their records: `a` the flights and meter fixes with a
+/// scheduled time, `b` those of them the frame does not list, `c`, `d` and `e` the rows of the
+/// metering publication that named no flight, named two, or contradicted the one they named, `id`
+/// the age in seconds of the newest row heard, an i64 with its low byte first. A display shows the
+/// age: it is all that tells of a publication gone silent.
+pub const OVERLAY_METER_STATE: u8 = 18;
+/// One flight at one meter fix, in the order of the fix and then of the scheduled time: `id` the
+/// callsign, `e` the address, `other` the meter fix, the text the scheduling fix, `a` the scheduled
+/// time there (STA) in Unix seconds, `b` it less the estimate (ETA) at the same point in seconds
+/// (above zero is time to lose, [`METER_NO_ESTIMATE`] none), `c` and `d` the ages in seconds of the
+/// scheduled time and of the estimate (-1 none), `state` the `METER_*` bits.
+pub const OVERLAY_METER_TIME: u8 = 19;
+/// `OVERLAY_METER_TIME` low two bits of `state`: whether the publication says the time is frozen.
+pub const METER_FROZEN_NOT_STATED: u8 = 0;
+pub const METER_NOT_FROZEN: u8 = 1;
+pub const METER_FROZEN: u8 = 2;
+/// The next two bits: whether the scheduling fix the times are at is the meter fix.
+pub const METER_POINT_NOT_HEARD: u8 = 0;
+pub const METER_POINT_IS_METER_FIX: u8 = 4;
+pub const METER_POINT_IS_NOT_METER_FIX: u8 = 8;
+/// The centre's metering publication has been silent longer than the engine's limit.
+pub const METER_STALE: u8 = 16;
+/// `OVERLAY_METER_TIME` `b` with no estimate.
+pub const METER_NO_ESTIMATE: i32 = i32::MIN;
 /// `OVERLAY_WX_LAYER` low two bits of `state`: none to show. None has been received, or, when the
 /// header has an age, the file held cannot be drawn at this view; no rectangles follow.
 pub const WX_NONE: u8 = 0;

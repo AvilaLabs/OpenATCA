@@ -140,7 +140,11 @@
     "OA-NAM-041",
     "OA-FLT-048",
     "OA-FLT-073",
-    "OA-REG-146"
+    "OA-REG-146",
+    "OA-REG-159",
+    "OA-REG-160",
+    "OA-REG-161",
+    "OA-REG-162"
   ],
   "source_refs": [
     {
@@ -182,6 +186,10 @@
     {
       "document": "docs/requirements/regional-session.md",
       "locator": "OA-FIXM-030"
+    },
+    {
+      "document": "docs/requirements/regional-session.md",
+      "locator": "OA-REG-159 to OA-REG-162"
     }
   ],
   "verification_refs": [
@@ -1034,6 +1042,41 @@
       "requirement_id": "OA-FIXM-030",
       "file": "tools/oa-regional-session/src/runtime/fixm_out_tests.rs",
       "test_name": "a_subscriber_on_the_socket_is_given_the_full_state"
+    },
+    {
+      "requirement_id": "OA-REG-159",
+      "file": "tools/oa-regional-session/src/meter_tests.rs",
+      "test_name": "a_row_names_a_flight_by_plan_then_pair_then_callsign_and_never_the_nearest"
+    },
+    {
+      "requirement_id": "OA-REG-159",
+      "file": "tools/oa-regional-session/src/session_state_meter_tests.rs",
+      "test_name": "a_meter_row_alone_is_counted_and_is_no_word_of_the_flight_feed"
+    },
+    {
+      "requirement_id": "OA-REG-160",
+      "file": "tools/oa-regional-session/src/meter_tests.rs",
+      "test_name": "a_row_changes_what_it_says_and_nothing_else"
+    },
+    {
+      "requirement_id": "OA-REG-160",
+      "file": "tools/oa-regional-session/src/meter_tests.rs",
+      "test_name": "a_delete_takes_one_centres_times_and_a_flight_that_ends_takes_all"
+    },
+    {
+      "requirement_id": "OA-REG-161",
+      "file": "tools/oa-regional-session/src/meter_tests.rs",
+      "test_name": "the_frame_lists_each_fix_in_scheduled_order_and_says_what_it_does_not_know"
+    },
+    {
+      "requirement_id": "OA-REG-162",
+      "file": "tools/oa-regional-session/src/session_state_meter_tests.rs",
+      "test_name": "a_meter_row_reaches_the_frame_the_log_and_the_state"
+    },
+    {
+      "requirement_id": "OA-REG-160",
+      "file": "tools/oa-regional-session/src/session_state_meter_tests.rs",
+      "test_name": "a_flight_that_is_over_leaves_the_list_with_no_meter_row"
     }
   ],
   "proof_refs": []

@@ -87,3 +87,64 @@ pub fn address_flight_active(driver: &FlightDriver, address: u32) -> Option<bool
         })
     })
 }
+
+/// A live flight of `centre` as the meter times name it (`crate::meter`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct NamedFlight {
+    pub(crate) key: oa_flight::FlightKey,
+    pub(crate) plan_id: [u8; 12],
+    pub(crate) callsign: [u8; 8],
+    pub(crate) departure: [u8; 12],
+    pub(crate) arrival: [u8; 12],
+    pub(crate) address: u32,
+}
+
+/// What `centre` holds of a flight that is not over.
+fn named_view(
+    driver: &FlightDriver,
+    flight: &oa_flight::Flight,
+    centre: [u8; 4],
+) -> Option<oa_flight::View> {
+    driver.view_at(flight, centre).filter(|view| {
+        !matches!(
+            view.state,
+            oa_flight::ST_COMPLETED | oa_flight::ST_CANCELLED | oa_flight::ST_DROPPED
+        )
+    })
+}
+
+/// Whether [`named_flights_into`] would list the flight of `key`.
+pub(crate) fn flight_is_named(
+    driver: &FlightDriver,
+    centre: [u8; 4],
+    key: &oa_flight::FlightKey,
+) -> bool {
+    oa_flight::flight_get(&driver.table, key)
+        .is_some_and(|flight| named_view(driver, &flight, centre).is_some())
+}
+
+/// Fills `out`, emptied first, with the flights of `centre` that are not over, up to its room.
+/// One walk of the table; nothing is counted.
+pub(crate) fn named_flights_into(
+    driver: &FlightDriver,
+    centre: [u8; 4],
+    out: &mut Vec<NamedFlight>,
+) {
+    out.clear();
+    for flight in &driver.table.flights {
+        if flight.key.kind == oa_flight::KEY_FREE || out.len() == out.capacity() {
+            continue;
+        }
+        let Some(view) = named_view(driver, flight, centre) else {
+            continue;
+        };
+        out.push(NamedFlight {
+            key: flight.key,
+            plan_id: view.plan_id,
+            callsign: flight.callsign,
+            departure: flight.dep,
+            arrival: flight.arr,
+            address: flight.address,
+        });
+    }
+}

@@ -11,6 +11,11 @@ pub(super) fn overlays(p: &mut Presentation, rt: &RegionalRuntime) {
         return;
     }
     sector_list(rt, &mut p.frame.overlays);
+    crate::meter::overlays(
+        &rt.meter,
+        p.frame.header.engine_time_ns,
+        &mut p.frame.overlays,
+    );
     if !rt.final_monitor.is_configured() {
         return;
     }

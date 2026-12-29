@@ -1,0 +1,6 @@
+{
+  "id": "OA-REG-159",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-001",
+  "rationale": "A row of the metering publication applied to the wrong flight puts another aircraft's scheduled time on it, and a controller who meters to it delays or speeds up the wrong aircraft."
+}

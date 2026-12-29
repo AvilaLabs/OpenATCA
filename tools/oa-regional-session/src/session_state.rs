@@ -23,7 +23,7 @@ use crate::surveillance::tracks::{tracker_part_decode, tracker_part_encode};
 
 const MAGIC: [u8; 8] = *b"OASTATE1";
 /// Changed by hand with any change of the bytes a state is written in.
-pub(crate) const STATE_VERSION: u16 = 24;
+pub(crate) const STATE_VERSION: u16 = 25;
 /// The magic and the length of the whole, ahead of the rest.
 const FRONT: usize = 16;
 const DIGEST: usize = 32;
@@ -88,11 +88,12 @@ type PartEncode = fn(&RegionalRuntime, &mut Enc) -> Result<(), String>;
 type PartDecode = fn(&mut RegionalRuntime, &mut Dec<'_>) -> Result<(), CodecError>;
 
 /// Every part, in the order it is written and read.
-const PARTS: [(&str, PartEncode, PartDecode); 7] = [
+const PARTS: [(&str, PartEncode, PartDecode); 8] = [
     ("tracker", tracker_encode_part, tracker_decode_part),
     ("surveillance", rest_encode_part, rest_decode_part),
     ("alerts", alerts_encode_part, alerts_decode_part),
     ("flights", flights_encode_part, flight_state_decode),
+    ("meter", meter_encode_part, meter_decode_part),
     ("neighbours", bridge_encode_part, bridge_decode_part),
     (
         "presentation",
@@ -101,6 +102,16 @@ const PARTS: [(&str, PartEncode, PartDecode); 7] = [
     ),
     ("last frame", read_frame_encode_part, read_frame_decode),
 ];
+
+fn meter_encode_part(runtime: &RegionalRuntime, enc: &mut Enc) -> Result<(), String> {
+    crate::meter::meter_encode(&runtime.meter, enc);
+    Ok(())
+}
+
+fn meter_decode_part(runtime: &mut RegionalRuntime, dec: &mut Dec<'_>) -> Result<(), CodecError> {
+    let room = runtime.profile.max_flights;
+    crate::meter::meter_decode(&mut runtime.meter, room, dec)
+}
 
 fn read_frame_encode_part(runtime: &RegionalRuntime, enc: &mut Enc) -> Result<(), String> {
     read_frame_encode(runtime, enc).map_err(str::to_owned)
@@ -566,6 +577,9 @@ pub(crate) fn decode(
     Ok((beside, position))
 }
 
+#[cfg(test)]
+#[path = "session_state_meter_tests.rs"]
+mod meter_tests;
 #[cfg(test)]
 #[path = "session_state_neighbour_tests.rs"]
 mod neighbour_state_tests;
