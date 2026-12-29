@@ -442,6 +442,7 @@ fn a_restart_and_a_standby_have_the_notices_of_the_folder_without_it() {
     let mut restarted = session(Some(&dir));
     let (mut log, resumed) = resume_from_state(&path, None, &new, &mut restarted).unwrap();
     assert!(resumed.from.is_some(), "{:?}", resumed.said);
+    log.set_behind_after_for_test(u64::MAX);
     for second in 326..=330 {
         let again = cutoff(&mut log, &mut restarted, &own.join(LOG_FILE), second);
         let kept = crate::input_log::apply_input(&mut whole, &step(second)).evidence;

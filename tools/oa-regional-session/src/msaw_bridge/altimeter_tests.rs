@@ -472,6 +472,7 @@ fn a_restart_and_a_standby_have_the_settings_of_the_folder_without_it() {
     let mut restarted = watched(&dir);
     let (mut log, resumed) = resume_from_state(&path, None, &new, &mut restarted).unwrap();
     assert!(resumed.from.is_some(), "{:?}", resumed.said);
+    log.set_behind_after_for_test(u64::MAX);
     assert_eq!(held(&mut restarted, 325), Some(979.4));
     for second in 326..=335 {
         let receipt_ns = (NOW_S + second) * 1_000_000_000;
