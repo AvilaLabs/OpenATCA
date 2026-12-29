@@ -84,7 +84,7 @@ fn each_facility_starts_over_its_own_boundary_with_all_of_it_in_view() {
                 ..view
             }
         );
-        let (width, height) = (FRAME_WIDTH as u32, FRAME_HEIGHT as u32);
+        let (width, height) = (FRAME_WIDTH, FRAME_HEIGHT);
         let drawn = projection_new(lat, lon, view.range_nm, width, height, 0).unwrap();
         for at in &model.vertices {
             let (x, y) = project(&drawn, at.lat, at.lon).unwrap();

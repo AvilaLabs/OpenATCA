@@ -95,7 +95,8 @@ fn a_cutover_is_the_supervisors_and_is_on_the_chain_before_it_takes_effect() {
     assert!(session.chain().contains("op\tcutover"));
 
     session.order(2, "CUTOVER S1");
-    assert!(session.row("CUTOVER S1").contains("ON OPENATCA ALREADY"));
+    let row = session.row("CUTOVER S1");
+    assert!(row.contains("S1 is on OPENATCA already"), "{row}");
     session.order(2, "CUTOVER NOPE");
     assert!(session.row("CUTOVER NOPE").contains("REFUSED"));
 }
