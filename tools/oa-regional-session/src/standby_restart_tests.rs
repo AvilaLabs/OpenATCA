@@ -438,6 +438,8 @@ fn restarted_and_killed(
     let path = own.join(LOG_FILE);
     let brought = between_path(&FileSet::of(&path).unwrap().file(2), first);
     there(&brought);
+    // The seconds go by faster than a disk need take them, which stops a paced log at ten.
+    log.set_pacing(crate::durable_sync::Pacing::Unpaced);
     log.states_each_for_test(30);
     for second in seconds {
         let input = LogInput::Step {
@@ -452,7 +454,7 @@ fn restarted_and_killed(
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
-    assert!(log.finish().stop.is_none());
+    assert_eq!(log.finish().stop, None);
     (path, first, brought)
 }
 

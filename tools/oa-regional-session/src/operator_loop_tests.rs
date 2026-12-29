@@ -1029,3 +1029,11 @@ fn an_end_refused_while_it_waits_names_the_aircraft() {
     let _ = fs::remove_dir_all(&output);
     let _ = fs::remove_file(&log);
 }
+
+// REQ: OA-REG-070
+#[test]
+fn the_copy_of_the_tracker_rows_is_timed_by_itself() {
+    use crate::stage_clock::{stage_index, Stage};
+    let (medians, _) = stage_medians("row-copy", true, false, 3);
+    assert!(medians[stage_index(Stage::RowCopy)] > 0.0);
+}

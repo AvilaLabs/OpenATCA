@@ -16,7 +16,7 @@
 )]
 
 use oa_display_interface as dif;
-use oa_reference_display::stage_clock;
+use oa_reference_display::stage_clock::{self, STAGE_COUNT};
 use oa_regional_session::entry_audit::Stamp;
 use oa_regional_session::frame_work::{FrameShed, FrameWork, Power, WorkClass, ALL};
 use oa_regional_session::host_faults::CLASS_LATE;
@@ -89,7 +89,11 @@ fn safety_digest(frame: &RegionalFrame) -> [u8; 32] {
 
 /// One run of `SECONDS` cutoffs of the same recorded input. `power` gives the records written
 /// before a cutoff, `late` the late-frame notices.
-fn run(power: &[(u32, Power)], late: &[(u32, i64)], with_stages: bool) -> (Run, Vec<[u64; 33]>) {
+fn run(
+    power: &[(u32, Power)],
+    late: &[(u32, i64)],
+    with_stages: bool,
+) -> (Run, Vec<[u64; STAGE_COUNT]>) {
     let load = ScaleLoad::new(LoadSpec {
         seed: SEED,
         aircraft: AIRCRAFT,
@@ -423,8 +427,8 @@ fn slowed(head: &[f64], base: &[f64], base_whole: &[f64]) -> Option<f64> {
 }
 
 /// The nanoseconds each stage took over the frames of the window, and the whole step's.
-fn window(stages: &[[u64; 33]], from: u32, to: u32) -> [f64; 33] {
-    let mut totals = [0f64; 33];
+fn window(stages: &[[u64; STAGE_COUNT]], from: u32, to: u32) -> [f64; STAGE_COUNT] {
+    let mut totals = [0f64; STAGE_COUNT];
     for second in from..to {
         for (total, ns) in totals.iter_mut().zip(&stages[(second - 1) as usize]) {
             *total += *ns as f64;
@@ -438,8 +442,8 @@ fn window(stages: &[[u64; 33]], from: u32, to: u32) -> [f64; 33] {
 fn the_safety_stages_on_battery_take_no_more_time_than_on_mains_by_the_budget_rule() {
     // Paired rounds, mains then battery, as the CI job pairs head and base. The window is the
     // battery frames; the mains run's same frames are the base.
-    let mut base: Vec<[f64; 33]> = Vec::new();
-    let mut head: Vec<[f64; 33]> = Vec::new();
+    let mut base: Vec<[f64; STAGE_COUNT]> = Vec::new();
+    let mut head: Vec<[f64; STAGE_COUNT]> = Vec::new();
     for _ in 0..ROUNDS {
         let (_, mains) = run(&[], &[], true);
         let (_, battery) = run(

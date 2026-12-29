@@ -117,7 +117,7 @@ marker or 2 when it did not. There is one entry for each event of the frame whos
 order of place; a stop has none. A display that plays nothing states what it showed: a mark on the screen for each
 sound due (the reference display's, `OA-DSP-175`). A display that shows none says so by an empty list. A report of a
 lower minor states none, and a reader cannot tell that from a display that did not say. The engine reads the entries
-and does not act on them; the conformance check `aural_presented` fails an event stated not shown
+and counts them without acting on them (`OA-DIF-067`); the conformance check `aural_presented` fails an event stated not shown
 (`CONFORMANCE_KIT.md`). The sound itself is the buyer's, and the engine cannot hear it.
 
 ### 2.5 What was left out (minor 4)

@@ -25,7 +25,8 @@
     "OA-CA-097",
     "OA-CA-098",
     "OA-CA-099",
-    "OA-CA-100"
+    "OA-CA-100",
+    "OA-DIF-067"
   ],
   "source_refs": [
     {
@@ -43,6 +44,10 @@
     {
       "document": "docs/requirements/safety-nets.md",
       "locator": "OA-CA-094 to OA-CA-100"
+    },
+    {
+      "document": "docs/requirements/display.md",
+      "locator": "OA-DIF-067"
     }
   ],
   "verification_refs": [
@@ -945,6 +950,16 @@
       "requirement_id": "OA-CA-100",
       "file": "crates/oa-relief/src/core/brief.rs",
       "test_name": "the_marked_emergencies_lead_the_briefing"
+    },
+    {
+      "requirement_id": "OA-DIF-067",
+      "file": "tools/oa-regional-session/src/display_report_tests.rs",
+      "test_name": "a_sound_due_with_no_mark_shown_is_counted"
+    },
+    {
+      "requirement_id": "OA-DIF-067",
+      "file": "tools/oa-regional-session/src/display_report_tests.rs",
+      "test_name": "a_sound_marked_with_no_alert_drawn_is_counted"
     }
   ],
   "proof_refs": []

@@ -259,12 +259,14 @@ id = "HZ-DISPLAY-005"
 
 [[hazard]]
 id = "HZ-DISPLAY-006"
-  [[hazard.gap]]
-  missing = "A sound due that the display did not show a mark for, or that a facility display did not play."
-  counter = "aural_not_shown_frames"
-  counts = "Frames answered by a report of minor 3 that states a sounding event not shown, one count for each report taken. The engine reads the entries today and counts none; the sound itself cannot be heard by the engine."
-  hole = "FIELD-MON-AURAL-SOUND"
-  next = "Count the report entries the way the text sizes are counted, in tools/oa-regional-session/src/display_report.rs, when the first facility display plays sounds; the playback is the buyer's and is read from the display's own statement."
+  [[hazard.indicator]]
+  means = "Reports that state a sounding event with no mark shown, and reports that state one marked whose alert they state not presented, one count each for each report taken. The second is looked at only for a report of the newest frame. The statements are the display's own: the engine cannot hear a sound, and no report says whether one was played."
+  names = ["aural_not_shown_frames", "aural_without_alert_frames"]
+  kind = "field"
+  file = "tools/oa-regional-session/src/display_report.rs"
+  target = "Any of either is an alarm: a position was told a sound is due and showed no mark, or marked one with no alert drawn."
+  basis = "requirement"
+  source = "OA-DIF-067"
 
 [[hazard]]
 id = "HZ-ENTRY-001"

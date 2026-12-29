@@ -2974,6 +2974,15 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
     (`crates/oa-display-interface/tests/codec.rs`); `crates/oa-display-kit/tests/kit.rs`;
     `the_aural_scenarios_state_the_sounds_the_design_lists` (`tools/oa-display-kit-reference/tests/reference.rs`).
 
+- **OA-DIF-067** The engine counts, over the run, the reports that state a sounding event not shown
+  (`aural_not_shown_frames`) and the reports that state one shown whose alert they state not presented
+  (`aural_without_alert_frames`), one count each for each report taken (row w5-06).
+  - **Hazard.** `HZ-DISPLAY-006`.
+  - **Limits.** Both are the display's own statement. The second needs the frame the report answers, so it is looked at
+    only for a report of the newest one. A sound event the report left out counts in neither. No report says whether a
+    sound was played: the reference display plays none.
+  - **Tests.** `display_report_tests.rs`.
+
 - **OA-DIF-042** The faults of the host the engine runs on are published in one status kind, 24 (`STATUS_HOST_FAULT`),
   required, with the technician as its next step: subject 0 the engine was restarted and the picture was absent
   (message 700), subject 1 the host clock stepped and the log times are not reliable (message 701), subject 2 the

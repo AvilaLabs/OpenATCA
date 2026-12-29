@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-067",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-006",
+  "rationale": "A sound that is due with no mark, or marked with no alert drawn, was reported by the display and counted nowhere, so a technician could not learn how often a position missed the cue."
+}

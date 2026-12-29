@@ -646,3 +646,79 @@ fn open_mode_c_intruder_and_special_use_alerts_are_presented_so_nothing_required
         .collect();
     assert!(missed.is_empty(), "{missed:?}");
 }
+
+/// The report of the frame just drawn, every item presented, and its aural entry for the conflict
+/// alert at `at` of `frame`, after `change` has had both.
+fn told_of_a_sound(
+    rig: &mut Rig,
+    frame: &dif::PresentationFrame,
+    at: usize,
+    change: impl Fn(&mut dif::ReportAural, &mut dif::ReportItem),
+) -> crate::display_report::ReportCounts {
+    let alert = frame.alerts.get(at).expect("the alert");
+    let event = frame
+        .aural
+        .iter()
+        .position(|e| (e.key_a, e.key_b) == (alert.key_a, alert.key_b) && e.net == alert.net)
+        .expect("the alert sounds");
+    let bytes = rig.report(10_000_000);
+    let mut report = dif::decode_report(&bytes).expect("a report");
+    for item in &mut report.items {
+        (item.outcome, item.reason) = (dif::OUTCOME_PRESENTED, 0);
+    }
+    report.strip_only.clear();
+    let entries = report.aural.as_mut().expect("the display states its marks");
+    for entry in entries.iter_mut() {
+        entry.outcome = dif::AURAL_SHOWN;
+    }
+    let entry = entries
+        .iter_mut()
+        .find(|a| usize::from(a.index) == event)
+        .expect("an entry for the sound");
+    let item = report
+        .items
+        .iter_mut()
+        .find(|i| i.section == dif::ITEM_ALERT && usize::from(i.index) == at)
+        .expect("the alert is required");
+    change(entry, item);
+    let mut told = Vec::new();
+    dif::encode_report(&report, &mut told).expect("encodes");
+    rig.accept(&told).expect("taken");
+    rig.runtime.display_report_counts()
+}
+
+// Derivation: a display that states no mark for a sounding conflict alert is counted once for that
+// report, and one that marks every sound is not.
+// REQ: OA-DIF-067
+#[test]
+fn a_sound_due_with_no_mark_shown_is_counted() {
+    let mut rig = Rig::new(2500);
+    let (frame, at) = step_to_conflict(&mut rig, |_| true);
+    let before = rig.runtime.display_report_counts().aural_not_shown_frames;
+    let counts = told_of_a_sound(&mut rig, &frame, at, |entry, _| {
+        entry.outcome = dif::AURAL_NOT_SHOWN;
+    });
+    assert_eq!(counts.aural_not_shown_frames, before + 1);
+    let frame = rig.step();
+    let counts = told_of_a_sound(&mut rig, &frame, at, |_, _| {});
+    assert_eq!(counts.aural_not_shown_frames, before + 1);
+}
+
+// Derivation: a mark for a sound whose alert the display states it did not draw is counted, apart
+// from a sound with no mark.
+// REQ: OA-DIF-067
+#[test]
+fn a_sound_marked_with_no_alert_drawn_is_counted() {
+    let mut rig = Rig::new(2500);
+    let (frame, at) = step_to_conflict(&mut rig, |_| true);
+    let before = rig.runtime.display_report_counts();
+    let counts = told_of_a_sound(&mut rig, &frame, at, |_, item| {
+        item.outcome = dif::OUTCOME_NOT_PRESENTED;
+        item.reason = dif::REASON_NOT_DRAWN;
+    });
+    assert_eq!(
+        counts.aural_without_alert_frames,
+        before.aural_without_alert_frames + 1
+    );
+    assert_eq!(counts.aural_not_shown_frames, before.aural_not_shown_frames);
+}

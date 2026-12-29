@@ -214,6 +214,21 @@ reports, alerts and refusals); only the conflict-alert counter of cells scanned 
 The standalone conflict-alert cycle went from 52 to 15 ms at p99. The drawn run with terrain
 warning, which the old commit could not finish in time, now runs on main.
 
+Those figures are of the whole of that work, and no figure for one item of it alone is recorded.
+It holds the terrain warning's lookups (5a7d4ad, e5f8238, 4623a39), the conflict alert's sort and
+grid search (1dbcce2, 532afe2), the scope's row chain (51a3eee, 9734fc4), the step without a copy
+of the runtime (f0b18f3) and the audit append that no longer re-reads the chain (4657167). The
+device session's step also makes no call on the audit chain at all (d029057, row w2-67); the
+before-and-after of a controller entry is in `docs/design/OS_FAULTS.md`.
+
+The copy of the tracker's rows into the frame was timed by itself (row w2-13), 10,000 aircraft,
+600 s, scope not drawn, `--stages` in `measure.yml` runs 52457563579, 52458652067 and
+52464825385 (29 Dec 2026). Per step at the median it took 0.89, 1.09 and 0.93 ms: 0.9 % of the
+step in the middle run and 1.1 % at most, the reading of the clock at each row included. The copy
+of the observed tracks lies inside the flight data stage, which took under 0.1 % of the step in
+each run. There is no copy of the runtime in a step, and this load keeps no audit chain, so its
+step makes no audit append to time.
+
 The drawn load with terrain warning is a check after every landing on main and nightly: the
 `memory-limit` job of `after-land.yml` fails when its frame compute p99 reaches 200 ms. Its peak
 memory is printed and has no limit yet.

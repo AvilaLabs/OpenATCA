@@ -6126,7 +6126,7 @@ fn append_current_track_row(
     if s.msaw.is_some() {
         append_msaw_track(s, time_ns, address, row, radius, prepared)?;
     }
-    append(&mut prepared.snapshot, row)
+    stage_clock::timed(Stage::RowCopy, || append(&mut prepared.snapshot, row))
 }
 
 /// The conflict-alert flags of the row of `address`: unbacked, coasting, uncertain, identity

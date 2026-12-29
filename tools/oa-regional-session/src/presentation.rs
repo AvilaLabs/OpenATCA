@@ -558,9 +558,8 @@ impl RegionalRuntime {
             return Err(p.monitor.refuse(Refusal::NotWellFormed(e)));
         }
         // The frame the engine holds can be checked item by item.
-        let exact = (answers != 0 && answers == p.monitor.newest())
-            .then(|| required_items_match(p.decoded_frame(), &p.report));
         let newest = answers != 0 && answers == p.monitor.newest();
+        let exact = newest.then(|| required_items_match(p.decoded_frame(), &p.report));
         let Presentation {
             monitor,
             report,
@@ -570,7 +569,8 @@ impl RegionalRuntime {
         // A conflict pair the list had no row for, below the warning grade, is counted but does not
         // raise REQUIRED NOT PRESENTED: the list is in order of grade, so a full list drops the
         // least urgent pairs, and its heading says how many are not listed.
-        monitor.take(report, answers, exact, |item| {
+        let held = newest.then_some(&*frame);
+        monitor.take(report, answers, exact, held, |item| {
             (newest && item.section == dif::ITEM_ALERT && item.class == dif::NET_CONFLICT_ALERT)
                 .then(|| frame.alerts.get(usize::from(item.index)).map(|a| a.grade))
                 .flatten()

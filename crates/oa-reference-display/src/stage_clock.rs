@@ -83,9 +83,11 @@ pub enum Stage {
     ScopeMeasured,
     /// The scope build's row store: the rows added and the store finished.
     ScopeStore,
+    /// The copy of each tracker output row into the frame's snapshot (row w2-13).
+    RowCopy,
 }
 
-pub const STAGE_COUNT: usize = 33;
+pub const STAGE_COUNT: usize = 34;
 
 /// The row name of each stage in the stage table, indexed by [`stage_index`].
 pub const STAGE_NAMES: [&str; STAGE_COUNT] = [
@@ -122,6 +124,7 @@ pub const STAGE_NAMES: [&str; STAGE_COUNT] = [
     "scope build, marks",
     "scope build, measurement times",
     "scope build, row store",
+    "tracker output row copy",
 ];
 
 pub fn stage_index(stage: Stage) -> usize {
@@ -238,6 +241,14 @@ pub fn leave(mark: Mark) {
         leave_at(&mut r, mark.prev, now);
         cell.set(r);
     });
+}
+
+/// `work` inside a bracket for `stage`.
+pub fn timed<T>(stage: Stage, work: impl FnOnce() -> T) -> T {
+    let mark = enter(stage);
+    let done = work();
+    leave(mark);
+    done
 }
 
 /// The nanoseconds charged to each stage since the last `begin_step`; all zero when off.

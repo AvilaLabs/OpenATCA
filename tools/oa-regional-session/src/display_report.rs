@@ -165,6 +165,10 @@ pub struct ReportCounts {
     /// with text under a floor, one count per report (OA-DIF-030).
     pub text_stated: u64,
     pub text_below_floor_frames: u64,
+    /// Reports that state a sounding event not shown, and reports that state one shown whose alert
+    /// they state not presented, one count per report each (OA-DIF-067).
+    pub aural_not_shown_frames: u64,
+    pub aural_without_alert_frames: u64,
 }
 
 /// The engine's account of the reports of one display.
@@ -230,6 +234,8 @@ impl ReportMonitor {
                 statuses_by_kind: [0; 32],
                 text_stated: 0,
                 text_below_floor_frames: 0,
+                aural_not_shown_frames: 0,
+                aural_without_alert_frames: 0,
             },
         }
     }
@@ -324,12 +330,13 @@ impl ReportMonitor {
     /// Takes one decoded report that answers frame number `answers`: refuses it, or counts it.
     /// `exact` is the engine's own check that the report's items are those of the frame it
     /// answers, made by the caller when the frame is the one it holds (`None` for an older frame,
-    /// of which only the counts of the items are checked).
+    /// of which only the counts of the items are checked). `held` is that frame when it is held.
     pub fn take(
         &mut self,
         report: &dif::PresentationReport,
         answers: u64,
         exact: Option<bool>,
+        held: Option<&dif::PresentationFrame>,
         grade_of: impl Fn(&dif::ReportItem) -> Option<u8>,
     ) -> Result<Taken, Refusal> {
         let found = self
@@ -378,6 +385,7 @@ impl ReportMonitor {
                     self.counts.text_below_floor_frames.saturating_add(1);
             }
         }
+        self.count_sounds(report, held);
         let on_time = report.visible_ns.saturating_sub(sent.time_ns) <= RESPONSE_LIMIT_NS;
         let mut by_reason = [0u32; dif::REASONS];
         let mut severe = [0u32; CAUSES];
@@ -472,6 +480,30 @@ impl ReportMonitor {
         })
     }
 
+    /// Counts a sound due with no mark, and a sound marked with no alert drawn (OA-DIF-067). The
+    /// second needs the frame, so a report of an older one is not looked at for it.
+    fn count_sounds(
+        &mut self,
+        report: &dif::PresentationReport,
+        held: Option<&dif::PresentationFrame>,
+    ) {
+        let entries = report.aural.as_deref().unwrap_or_default();
+        let counts = &mut self.counts;
+        if entries.iter().any(|a| a.outcome == dif::AURAL_NOT_SHOWN) {
+            counts.aural_not_shown_frames = counts.aural_not_shown_frames.saturating_add(1);
+        }
+        let without = held.is_some_and(|frame| {
+            entries
+                .iter()
+                .filter(|a| a.outcome == dif::AURAL_SHOWN)
+                .filter_map(|a| frame.aural.get(usize::from(a.index)))
+                .any(|event| alert_not_drawn(report, frame, event))
+        });
+        if without {
+            counts.aural_without_alert_frames = counts.aural_without_alert_frames.saturating_add(1);
+        }
+    }
+
     /// Appends the whole account: the ring in its order with its place, and the counts
     /// (OA-REG-154).
     pub(crate) fn state_encode(&self, enc: &mut Enc) {
@@ -559,6 +591,29 @@ impl ReportMonitor {
     }
 }
 
+/// Whether the report states that the alert `event` sounds for is not presented.
+fn alert_not_drawn(
+    report: &dif::PresentationReport,
+    frame: &dif::PresentationFrame,
+    event: &dif::AuralEvent,
+) -> bool {
+    let at = frame.alerts.iter().position(|a| {
+        (a.net, a.key_a, a.key_b, a.key_c, a.start_ns)
+            == (
+                event.net,
+                event.key_a,
+                event.key_b,
+                event.key_c,
+                event.alert_start_ns,
+            )
+    });
+    report.items.iter().any(|item| {
+        item.section == dif::ITEM_ALERT
+            && at == Some(usize::from(item.index))
+            && item.outcome == dif::OUTCOME_NOT_PRESENTED
+    })
+}
+
 fn counts_encode(counts: &ReportCounts, enc: &mut Enc) {
     let ReportCounts {
         taken,
@@ -574,6 +629,8 @@ fn counts_encode(counts: &ReportCounts, enc: &mut Enc) {
         statuses_by_kind,
         text_stated,
         text_below_floor_frames,
+        aural_not_shown_frames,
+        aural_without_alert_frames,
     } = counts;
     for n in [taken, on_time, late, left_out, strip_only, long] {
         enc.u64(*n);
@@ -589,6 +646,8 @@ fn counts_encode(counts: &ReportCounts, enc: &mut Enc) {
     }
     enc.u64(*text_stated);
     enc.u64(*text_below_floor_frames);
+    enc.u64(*aural_not_shown_frames);
+    enc.u64(*aural_without_alert_frames);
 }
 
 fn counts_decode(dec: &mut Dec<'_>) -> Result<ReportCounts, CodecError> {
@@ -607,5 +666,7 @@ fn counts_decode(dec: &mut Dec<'_>) -> Result<ReportCounts, CodecError> {
         statuses_by_kind: dec.u64s()?,
         text_stated: dec.u64()?,
         text_below_floor_frames: dec.u64()?,
+        aural_not_shown_frames: dec.u64()?,
+        aural_without_alert_frames: dec.u64()?,
     })
 }

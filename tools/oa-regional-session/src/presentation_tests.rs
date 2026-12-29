@@ -1055,7 +1055,7 @@ fn a_frame_that_no_display_was_sent_is_not_waited_on_for_a_report() {
         p.digest = [1; 32];
         p.note_sent();
         let report = dif::PresentationReport::default();
-        p.monitor.take(&report, 1, None, |_| None).unwrap();
+        p.monitor.take(&report, 1, None, None, |_| None).unwrap();
         p.bytes.resize(length, 0);
         for n in 2..12u8 {
             p.frame.header.sequence = u64::from(n);

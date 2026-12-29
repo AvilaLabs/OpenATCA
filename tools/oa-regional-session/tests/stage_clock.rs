@@ -46,6 +46,7 @@ const ALL: [Stage; STAGE_COUNT] = [
     Stage::ScopeMarks,
     Stage::ScopeMeasured,
     Stage::ScopeStore,
+    Stage::RowCopy,
 ];
 
 fn totals(pairs: &[(Stage, u64)]) -> [u64; STAGE_COUNT] {
@@ -63,7 +64,11 @@ fn stage_clock_names_follow_the_stage_order() {
     for (at, stage) in ALL.iter().enumerate() {
         assert_eq!(stage_index(*stage), at);
     }
-    assert_eq!(STAGE_COUNT, 33);
+    assert_eq!(STAGE_COUNT, 34);
+    assert_eq!(
+        STAGE_NAMES[stage_index(Stage::RowCopy)],
+        "tracker output row copy"
+    );
     assert_eq!(
         STAGE_NAMES[stage_index(Stage::TrackerAdvance)],
         "tracker advance"

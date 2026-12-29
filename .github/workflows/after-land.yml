@@ -475,6 +475,8 @@ jobs:
           if [[ "$SIZE" != default ]]; then size_args=(--size "$SIZE" --period-ms 1000); fi
           run=1
           out="$RUNNER_TEMP/response-$SIZE-$AIRCRAFT-$run.txt"
+          # The processor the figures below were taken on: they differ by it (row w2-50).
+          printf 'runner: %s logical cores, %s\n' "$(nproc)" "$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs)" | tee -a "$GITHUB_STEP_SUMMARY"
           # The hold limits are the console's inputs and do not change what is timed.
           target/release/regional-scale-load --variant conus --aircraft "$AIRCRAFT" --warmup 30 --seconds 240 \
             --input-response "$RUNNER_TEMP/response-dir-$SIZE-$AIRCRAFT-$run" "${size_args[@]}" \

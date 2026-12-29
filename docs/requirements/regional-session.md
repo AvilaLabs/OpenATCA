@@ -289,8 +289,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   brackets the stages inside one step: the tracker advance, row preparation, conflict alert, MSAW,
   scope build, declutter, raster and digest, and the step's other parts (plan, applying events, frame
   setup, the finish, flight rows, controller views, flight data, final monitor, conflict probe,
-  the controls redraw and its own placement, raster and digest, frame assembly). It prints one row
-  per stage and a row for the step time that is in no stage, so the rows add up to the step. It
+  the controls redraw and its own placement, raster and digest, frame assembly), and the copy of
+  each tracker output row into the frame's snapshot, timed by itself inside row preparation. It
+  prints one row per stage and a row for the step time that is in no stage, so the rows add up to the step. It
   also prints, per declutter pass, how many blocks were handled, how many skipped the clear-place
   search on a flag kept from the pass before, and how many were found with every place taken. A bracket inside another is charged to
   the inner stage only, so no time is counted twice. With the clock off a bracket reads one flag
