@@ -72,6 +72,8 @@ pub enum SectorAction {
     Source {
         sector: SectorId,
         to: Source,
+        /// The callsigns whose differences from legacy a cutover accepts (OA-MIG-505).
+        accept: SectorNames,
     },
 }
 

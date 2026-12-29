@@ -9,6 +9,7 @@ use crate::input::InputError;
 use crate::input_log::LogInput;
 use crate::input_log_codec::{decode_key, encode_key, CodecError, Dec, Enc};
 use crate::liveview::{ViewCommand, ViewRequest};
+use crate::sectors::legacy::{statement_decode, statement_encode, why_code, why_of};
 use crate::sectors::Source;
 use crate::sectors::{SectorCommand, SectorRequest};
 use crate::signin::{Preferences, SignInCommand, SignInRequest};
@@ -720,7 +721,7 @@ pub fn decode_sector_command(dec: &mut Dec<'_>) -> Result<SectorCommand, CodecEr
                 false => Source::Legacy,
             };
             let count = dec.usize()?;
-            if count > MAX_SECTORS {
+            if count > oa_sector_plan::MAX_SECTORS {
                 return Err(CodecError::BadValue("accept count"));
             }
             let accept = (0..count).map(|_| dec.arr()).collect::<Result<_, _>>()?;
