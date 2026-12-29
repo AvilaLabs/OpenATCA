@@ -13,7 +13,6 @@ use oa_regional_session::meter::{named_by, of_session};
 use oa_regional_session::runtime::regional_step_second;
 use oa_regional_session::session::ReceiptBatch;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
 
 const S: i64 = 1_000_000_000;
 /// The session hears the flights this long before the window.
