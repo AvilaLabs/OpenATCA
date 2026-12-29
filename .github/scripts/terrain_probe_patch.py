@@ -36,7 +36,7 @@ pub mod probe {
         }
     }
 
-    pub fn points(samples: &[crate::msaw_provider::floors::FloorSample]) {
+    pub fn points(samples: &[oa_msaw::FloorSample]) {
         let mut held = POINTS.lock().unwrap();
         held.0 += samples.len() as u64;
         held.1 += samples.iter().filter(|s| s.terrain_ft != oa_msaw::FLOOR_NONE).count() as u64;
