@@ -103,6 +103,7 @@ The rules are in [docs/RULESET.md](docs/RULESET.md).
 | [docs/safety/PROGRAM_SAFETY_PLAN.md](docs/safety/PROGRAM_SAFETY_PLAN.md) | Hazards, safety analyses and safety decisions |
 | [docs/CONFIGURATION_MANAGEMENT_PLAN.md](docs/CONFIGURATION_MANAGEMENT_PLAN.md) | Configuration items, change control and baselines |
 | [docs/INTERFACES.md](docs/INTERFACES.md) | Interfaces to systems OpenATCA does not control |
+| [docs/LEGACY_RELEASES.md](docs/LEGACY_RELEASES.md) | Announced releases of ERAM and STARS and what each changes for OpenATCA |
 | [docs/LEGACY_SHORTCOMINGS.md](docs/LEGACY_SHORTCOMINGS.md) | Documented ERAM and STARS failures, each tied to a requirement or test |
 | [docs/resilience/README.md](docs/resilience/README.md) | Disaster scenarios OpenATCA must survive, with every run's result |
 | [docs/UNKNOWNS.md](docs/UNKNOWNS.md) | Open questions, each with its next step |
