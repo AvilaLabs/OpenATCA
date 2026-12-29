@@ -1,7 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
 use super::*;
-use std::io::Write as _;
 
 /// What a look gave: the second and rows of a statement, or why one was refused and where.
 fn said(found: Vec<SectorRequest>) -> Vec<Result<(i64, usize), (Why, u32)>> {
@@ -66,11 +65,7 @@ fn a_file_that_grows_is_read_as_it_grows() {
     std::fs::write(&path, "LEGACY S1 1500 1\nAAL1 00").unwrap();
     let mut reader = Reader::new(path.clone());
     assert_eq!(said(reader.look(AT_NS)), []);
-    let mut file = std::fs::OpenOptions::new()
-        .append(true)
-        .open(&path)
-        .unwrap();
-    file.write_all(b"21 S1 - -\nEND\n").unwrap();
+    std::fs::write(&path, "LEGACY S1 1500 1\nAAL1 0021 S1 - -\nEND\n").unwrap();
     assert_eq!(said(reader.look(AT_NS)), [Ok((1_500, 1))]);
     assert_eq!(said(reader.look(AT_NS)), []);
     std::fs::write(&path, "LEGACY S1 1600 0\nEND\n").unwrap();

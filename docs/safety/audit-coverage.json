@@ -453,7 +453,8 @@
       ],
       "options": {
         "console": [
-          "--cutover"
+          "--cutover",
+          "--legacy"
         ]
       },
       "inputs": [
