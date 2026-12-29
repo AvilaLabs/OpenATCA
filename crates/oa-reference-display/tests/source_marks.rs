@@ -41,6 +41,11 @@ fn the_picture_marks_a_legacy_flight_and_says_a_source_not_stated() {
             record(dif::OVERLAY_SECTOR, dif::SOURCE_LEGACY, "SECTOR1"),
             record(dif::OVERLAY_SECTOR, 0, "SECTOR2"),
         ],
+        facts: Some(dif::PictureFacts {
+            flags: dif::FACT_SURVEILLANCE,
+            frozen_limit_ns: 5_000_000_000,
+            ..dif::PictureFacts::default()
+        }),
         ..dif::PresentationFrame::default()
     };
     let words = [
