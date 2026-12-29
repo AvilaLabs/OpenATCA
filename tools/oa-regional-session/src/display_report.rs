@@ -172,6 +172,25 @@ pub struct ReportCounts {
 }
 
 impl ReportCounts {
+    /// What is counted before any report.
+    pub(crate) const NONE: Self = Self {
+        taken: 0,
+        on_time: 0,
+        late: 0,
+        refused: [0; 4],
+        not_presented: [0; dif::REASONS],
+        left_out: 0,
+        strip_only: 0,
+        long: 0,
+        alerts_by_net: [0; 16],
+        conflict_by_grade: [0; 4],
+        statuses_by_kind: [0; 33],
+        text_stated: 0,
+        text_below_floor_frames: 0,
+        aural_not_shown_frames: 0,
+        aural_without_alert_frames: 0,
+    };
+
     /// The counts field monitoring names, as one row of the journal; none before a report was
     /// taken or refused.
     pub(crate) fn row(&self) -> Option<String> {
@@ -241,23 +260,7 @@ impl ReportMonitor {
             latest_causes: (0, 0),
             sua_alert: false,
             position_alert: false,
-            counts: ReportCounts {
-                taken: 0,
-                on_time: 0,
-                late: 0,
-                refused: [0; 4],
-                not_presented: [0; dif::REASONS],
-                left_out: 0,
-                strip_only: 0,
-                long: 0,
-                alerts_by_net: [0; 16],
-                conflict_by_grade: [0; 4],
-                statuses_by_kind: [0; 33],
-                text_stated: 0,
-                text_below_floor_frames: 0,
-                aural_not_shown_frames: 0,
-                aural_without_alert_frames: 0,
-            },
+            counts: ReportCounts::NONE,
         }
     }
 

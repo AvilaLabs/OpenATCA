@@ -603,7 +603,8 @@ impl RegionalRuntime {
 
     /// What the engine counts of the reports it has taken and refused.
     pub fn display_report_counts(&self) -> crate::display_report::ReportCounts {
-        self.reports().map(|m| *m.counts()).unwrap_or_default()
+        self.reports()
+            .map_or(crate::display_report::ReportCounts::NONE, |m| *m.counts())
     }
 
     /// [`crate::display_report::ReportMonitor::alerts_sent`] of the session.
