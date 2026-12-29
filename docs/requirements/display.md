@@ -1520,22 +1520,61 @@ frame of their feed has been fed (as the ADS-B table is).
     `a_cancel_and_an_older_version_hold_whatever_the_order_of_the_files`,
     `the_records_and_the_state_come_back_as_they_went`,
     `a_message_put_in_the_folder_is_shown_and_the_log_replays_without_the_folder`).
-- **OA-DSP-206** An airspace notice that is not read is never dropped: a temporary flight restriction, a schedule, a
-  start or end that cannot be read, or another wording is listed by its number as NOT DRAWN, on the console when it
-  comes and on the status strip (the first and how many more) from 60 minutes before its start (at once when the start
-  is not read) until it ends, when its location is this facility's: a center whose boundaries the run's airspace model
-  carries (its own and its neighbours) or an airport of that model (`FDC` and `ZZZ` name no one center and are every
-  facility's own). A NOT DRAWN notice of any other location is printed on the console once, is not on the strip, and is
-  counted apart at the close. A notice whose limits reach above the area's ceiling or below its floor, or cannot be
-  compared with them (heights above ground against altitudes, a limit not held), makes the area active and is listed as
-  LIMITS NOT DRAWN. A notice naming an area this run does not carry is only counted, and the count is said at the close.
-  The strip also says a folder or file not read, a file refused (for an hour) and a full list.
+- **OA-DSP-206** An airspace notice that is not read is never dropped: a temporary flight restriction whose shape is not
+  read (OA-DSP-207), a schedule, a start or end that cannot be read, or another wording is listed by its number as NOT
+  DRAWN, on the console when it comes and on the status strip (the first and how many more) from 60 minutes before its
+  start (at once when the start is not read) until it ends, when its location is this facility's: a center whose
+  boundaries the run's airspace model carries (its own and its neighbours) or an airport of that model (`FDC` and `ZZZ`
+  name no one center and are every facility's own). A NOT DRAWN notice of any other location is printed on the console
+  once, is not on the strip, and is counted apart at the close. A notice whose limits reach above the area's ceiling or
+  below its floor, or cannot be compared with them (heights above ground against altitudes, a limit not held), makes the
+  area active and is listed as LIMITS NOT DRAWN. A notice naming an area this run does not carry is only counted, and
+  the count is said at the close. The strip also says a folder or file not read, a file refused (for an hour) and a full
+  list.
   - **Source.** Ours.
   - **Hazard.** HZ-DISPLAY-002.
   - **Tests.** `tools/oa-regional-session/src/notam_sua_tests.rs`
     (`the_strip_lists_what_is_not_read_and_counts_the_areas_of_others`,
     `a_notice_of_another_facility_is_counted_and_not_on_the_strip`,
     `what_is_not_drawn_is_on_the_strip_from_an_hour_before_its_start`).
+- **OA-DSP-207** A temporary flight restriction whose text states its shape in one of two wordings is an area of the run
+  from its start until it is replaced, cancelled or ended, named `T` and its number without location and series
+  (`T0123/26`). It is made active when it begins, and a controller's status and hold work on it as on any area.
+  - **Wordings.** `WI AN AREA DEFINED AS <r>NM RADIUS OF <position> [(<fix><radial><distance>)] <low>-<high>`, or `WI AN
+    AREA DEFINED AS <position> TO <position> TO .. TO [THE] POINT OF ORIGIN <low>-<high>`, positions as `ddmmss[.s]N`
+    `dddmmss[.s]W`.
+  - **Drawn.** A circle is a ring of at most 256 points that lies outside the true circle by 0.05 NM at most. `EXCLUDING
+    AIRSPACE OVER INTERNATIONAL WATERS`, alone after the limits, leaves the whole shape drawn and the notice listed as
+    LIMITS NOT DRAWN.
+  - **Limits.** The area's row of the list states the floor and ceiling as the notice does (`SFC-3000FT AGL`).
+  - **Probed.** The conflict probe tests it as it tests a model area, with its limits (OA-DSP-136), so a status set on
+    it holds there too and what was listed of it goes with the next cycle when it ends or moves. A floor above the
+    ground or at it is probed from the surface. A ceiling above the ground is added to the terrain under the area, as a
+    model volume's is; with no terrain held there the area is not probed and its row says NOT PROBED.
+  - **Refused**, listed as NOT DRAWN with the reason on the console: anything that is not the whole of a wording, a
+    position that does not parse, a radius of 0 or over 100 NM, two shapes, a polygon of under 3 or over 64 corners, not
+    closed on its origin or crossing itself (one across the 180th meridian is read as crossing), any other exception,
+    limits, a start or an end not read, a schedule, a center whose distance from a fix the run knows differs by over 2
+    NM from the distance the text gives (the radial is not checked: the run holds no magnetic variation), another notice
+    holding the same area name, and no room.
+  - **Room.** 64 restrictions are held with a shape; the next is not drawn and the strip says so. The display's room for
+    them is reserved at the start only with a `NOTAM-DIR` line.
+  - **Elsewhere.** One at another facility's location (OA-DSP-206) is counted and not drawn.
+  - **Log.** The record carries the shape as read (kind 65), so a replay parses no text; kind 63 is still read.
+  - **Source.** Ours.
+  - **Hazard.** HZ-DISPLAY-002.
+  - **Tests.** `tools/oa-regional-session/src/notam_shape_tests.rs`
+    (`a_circle_is_drawn_outside_the_true_one_and_within_the_chord_error`,
+    `a_polygon_is_its_corners_and_only_the_waters_are_taken_out`,
+    `anything_but_the_whole_of_a_wording_is_refused_with_its_reason`),
+    `tools/oa-regional-session/src/notam_sua_tests.rs`
+    (`a_restriction_is_an_area_from_its_start_until_replaced_cancelled_or_ended`,
+    `a_restriction_is_refused_for_its_fix_its_exception_elsewhere_or_a_full_room`,
+    `a_message_put_in_the_folder_is_shown_and_the_log_replays_without_the_folder`,
+    `a_restart_and_a_standby_have_the_notices_of_the_folder_without_it`,
+    `a_log_record_of_the_form_without_a_shape_still_replays`),
+    `tools/oa-regional-session/src/runtime/restrictions_tests.rs`
+    (`a_restriction_is_probed_between_the_altitudes_the_probe_can_state`).
 - **OA-DSP-141** A data block shows the tag `PO` while a point-out is open between the position of the scope and
   another, on the scope of the sending position and of the receiving one and on no other. It is in the row of the state
   tags below the altitude (so a block with no state tag has a row of `PO`, and one with `CST` has `CST PO`), in the

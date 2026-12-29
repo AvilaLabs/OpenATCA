@@ -125,13 +125,11 @@ pub(crate) fn surveillance_ownership(s: &Surveillance) -> Option<OwnershipLine> 
     s.ownership
 }
 
-/// A number that differs whenever the status of a special use area does.
+/// A number that differs whenever the outlines of the special use areas do.
 pub(crate) fn surveillance_sua_fingerprint(s: &Surveillance) -> u64 {
-    s.sua.as_deref().map_or(0, |set| {
-        set.active_rings().fold(0u64, |sum, ring| {
-            sum.wrapping_mul(31).wrapping_add(ring.len() as u64 + 1)
-        })
-    })
+    s.sua
+        .as_deref()
+        .map_or(0, crate::sua::SuaSet::outlines_print)
 }
 pub mod tag_audit;
 
@@ -3117,16 +3115,17 @@ pub(crate) fn surveillance_region_redraw_room(s: &Surveillance) -> (usize, usize
 /// What the terrain warning's floor lookups did, `None` with no terrain warning or the synthetic
 /// terrain.
 pub(crate) fn msaw_floor_stats(s: &Surveillance) -> Option<crate::msaw_bridge::floors::FloorStats> {
-    s.msaw
-        .as_ref()
-        .and_then(crate::msaw_bridge::regional_msaw_floor_stats)
+    surveillance_msaw(s).and_then(crate::msaw_bridge::regional_msaw_floor_stats)
+}
+
+/// The terrain warning, when one is attached.
+pub(crate) fn surveillance_msaw(s: &Surveillance) -> Option<&crate::msaw_bridge::RegionalMsaw> {
+    s.msaw.as_ref()
 }
 
 /// The terrain tiles the terrain warning refused at setup, as `name (reason)`.
 pub(crate) fn msaw_refused_tiles(s: &Surveillance) -> Vec<String> {
-    s.msaw
-        .as_ref()
-        .map_or_else(Vec::new, crate::msaw_bridge::regional_msaw_refused_tiles)
+    surveillance_msaw(s).map_or_else(Vec::new, crate::msaw_bridge::regional_msaw_refused_tiles)
 }
 
 /// Bytes the scope's cached background holds now: one frame of pixels, or zero once given up.

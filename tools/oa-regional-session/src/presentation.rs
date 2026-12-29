@@ -2254,7 +2254,7 @@ fn lists(p: &mut Presentation, rt: &RegionalRuntime, frame: &RegionalFrame) {
             for (dst, src) in ident.iter_mut().zip(area.id.iter()) {
                 *dst = *src;
             }
-            let text = format!("{} {}", crate::sua::id_text(&area.id), area.status.word());
+            let text = super::restrictions::row_text(rt, area);
             let at = push_list(p, dif::LIST_SUA, area.status.code(), ident, [0; 8], &text);
             if let Some(row) = p.frame.lists.get_mut(at) {
                 row.time_ns = area.hold.map_or(0, |hold| hold.until_ns);

@@ -847,7 +847,7 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
         },
         51..=53 => crate::input_log_codec_ext::decode_weather(dec, kind)?,
         crate::msaw_bridge::altimeter::RECORD_KIND => crate::msaw_bridge::altimeter::decode(dec)?,
-        crate::notam_sua::RECORD_KIND => crate::notam_sua::decode(dec)?,
+        63 | 65 => crate::notam_sua::decode(dec, kind)?, // the notices, old form and new
         NODE_RECORD_KIND => LogInput::Node,
         45 => LogInput::DeferEntries,
         crate::training::TRAINING_RECORD_KIND => LogInput::Training,

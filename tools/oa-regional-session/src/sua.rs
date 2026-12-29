@@ -123,7 +123,10 @@ pub fn parse_id(text: &str) -> Result<SuaId, String> {
             .iter()
             .skip(2)
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'-');
-    if !ok {
+    // A temporary flight restriction's: `T0123/30`, its notice's number (OA-DSP-207).
+    let restriction = matches!(bytes, [b'T', a, b, c, d, b'/', e, f]
+        if [a, b, c, d, e, f].iter().all(|x| x.is_ascii_digit()));
+    if !ok && !restriction {
         return Err(format!(
             "{} is not an area name: a type letter R, P, W, A, M or U, a hyphen and the designation",
             clean(text, 18)
@@ -150,6 +153,8 @@ pub struct SuaArea {
     pub explicit: bool,
     /// One closed outline for each volume that has a complete shape.
     pub rings: Vec<Vec<(i32, i32)>>,
+    /// A temporary flight restriction's floor and ceiling (OA-DSP-207); `None` for a model area.
+    pub limits: Option<crate::notam_shape::Limits>,
     /// Volumes of the designation left out: no complete outline.
     pub volumes_left_out: u32,
     /// The daily window, in minutes after UTC midnight, from the file: from (inclusive) to
@@ -183,7 +188,7 @@ pub struct SuaExpiry {
 // A7.2: cold struct, size guard waived; one per run.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SuaSet {
-    areas: Vec<SuaArea>,
+    pub(crate) areas: Vec<SuaArea>,
     /// The file's `EXPIRE`, in minutes.
     expire_minutes: Option<u32>,
     /// The NOTAM notices taken while the run goes, and the folder they come from.
@@ -451,6 +456,7 @@ impl SuaSet {
                 status: start,
                 explicit: false,
                 rings: Vec::new(),
+                limits: None,
                 volumes_left_out: 0,
                 schedule: None,
                 from_schedule: false,
@@ -491,6 +497,7 @@ impl SuaSet {
         let mut expire_minutes = None;
         let mut notam = crate::notam_sua::Book::of(limits);
         notam.local = crate::notam_sua::local(model);
+        notam.fixes = crate::notam_sua::navaids(model);
         for entry in entries {
             match entry {
                 Entry::NotamDir(dir) => notam.dir = Some(dir),
@@ -583,6 +590,7 @@ impl SuaSet {
         let now_s = time_ns.div_euclid(1_000_000_000);
         self.notam.prune(now_s);
         let active = self.notam.active(now_s);
+        self.draw_restrictions(now_s, &active);
         for area in &mut self.areas {
             let scheduled = area.schedule.map(|window| {
                 if in_window(window, minute) {
@@ -687,6 +695,7 @@ impl SuaSet {
                 status,
                 explicit,
                 rings: _,
+                limits: _,
                 volumes_left_out: _,
                 schedule: _,
                 from_schedule,
@@ -710,9 +719,14 @@ impl SuaSet {
     /// Reads what [`SuaSet::status_encode`] wrote into the same areas.
     pub(crate) fn status_decode(&mut self, dec: &mut Dec<'_>) -> Result<(), CodecError> {
         self.notam.decode(dec)?;
-        refuse_unless(dec.usize()? == self.areas.len(), "sua.areas")?;
-        for area in &mut self.areas {
-            refuse_unless(dec.arr()? == area.id, "sua.areas")?;
+        self.areas
+            .retain(|area| !crate::notam_sua::is_restriction(&area.id));
+        let count = dec.len(self.areas.len() + crate::notam_sua::ROOM, "sua.areas")?;
+        for at in 0..count {
+            let id = dec.arr()?;
+            self.restore_restriction(id);
+            let area = self.areas.get_mut(at).filter(|area| area.id == id);
+            let area = area.ok_or(CodecError::BadValue("sua.areas"))?;
             area.status =
                 SuaStatus::from_code(dec.u8()?).ok_or(CodecError::BadValue("sua.status"))?;
             area.explicit = dec.bool()?;
@@ -724,7 +738,19 @@ impl SuaSet {
                 })
             })?;
         }
-        Ok(())
+        refuse_unless(count == self.areas.len(), "sua.areas")
+    }
+
+    /// A number that differs whenever the outlines drawn do.
+    pub(crate) fn outlines_print(&self) -> u64 {
+        let points = self.active_rings().flat_map(|ring| {
+            let ends = std::iter::once((ring.len() as i32, 0));
+            ends.chain(ring.iter().copied())
+        });
+        points.fold(0u64, |sum, (lat, lon)| {
+            let point = (u64::from(lat as u32) << 32) | u64::from(lon as u32);
+            sum.wrapping_mul(31).wrapping_add(point.wrapping_add(1))
+        })
     }
 
     /// Sets an area's status; its status before, or why not.
@@ -784,7 +810,15 @@ impl SuaSet {
     /// Outlines and positions in all, for the display list reservation.
     pub fn totals(&self) -> (usize, usize) {
         let rings = self.areas.iter().flat_map(|a| &a.rings);
-        (rings.clone().count(), rings.map(Vec::len).sum())
+        // With a notice folder, the room of the restrictions that may come (OA-DSP-207).
+        let room = self
+            .notam
+            .dir
+            .as_ref()
+            .map_or(0, |_| crate::notam_sua::ROOM);
+        let points = room * crate::notam_shape::MAX_POINTS;
+        let own: usize = rings.clone().map(Vec::len).sum();
+        (rings.count() + room, own + points)
     }
 
     /// The outline of every ring of every active area.

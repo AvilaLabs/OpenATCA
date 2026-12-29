@@ -52,6 +52,8 @@ pub(crate) mod state;
 pub use state::regional_checkpoint_clone;
 pub(crate) mod package_approval;
 mod radar_reads;
+mod restrictions;
+use restrictions::apply_sua_statuses;
 #[path = "runtime/refused.rs"]
 mod refused;
 use refused::{refused_item_name, refused_reason_word};
@@ -3984,22 +3986,6 @@ pub(crate) fn regional_check_code_bank(
             "the log was written under code bank {} and this session was given none",
             oa_sha256::to_hex(logged)
         )),
-    }
-}
-
-/// Applies the controller's status (the area file's or a command's) to the probe's volumes: the
-/// volumes of each area whose status was set take it, the rest keep their source schedule.
-fn apply_sua_statuses(runtime: &mut RegionalRuntime) {
-    let Some(set) = surveillance::surveillance_sua(&runtime.surveillance) else {
-        return;
-    };
-    for volume in &mut runtime.sua_volumes {
-        let held = volume
-            .sua_id
-            .and_then(|id| set.find(&id))
-            .filter(|area| area.explicit)
-            .map(|area| area.status);
-        volume.set_controller(held);
     }
 }
 

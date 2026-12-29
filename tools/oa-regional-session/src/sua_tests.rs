@@ -16,6 +16,7 @@ fn area(name: &str, status: SuaStatus, rings: Vec<Vec<(i32, i32)>>) -> SuaArea {
         status,
         explicit: false,
         rings,
+        limits: None,
         volumes_left_out: 0,
         schedule: None,
         from_schedule: false,

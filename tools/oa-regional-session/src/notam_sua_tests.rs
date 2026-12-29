@@ -9,6 +9,8 @@ use crate::input_log::{
 };
 use crate::input_log_file::FileLog;
 use crate::input_log_recover::{resume_from_state, NewLog};
+use crate::probe_cycle::SuaListState;
+use crate::runtime::regional_sua_probe_list;
 use crate::standby::{stand_by_from_state, LOG_FILE};
 use crate::sua::{parse_id, SuaArea, SuaSet, SuaStatus};
 
@@ -54,6 +56,7 @@ fn areas() -> SuaSet {
             (412_000_000, -871_000_000),
             (411_000_000, -869_000_000),
         ]],
+        limits: None,
         volumes_left_out: 0,
         schedule: None,
         from_schedule: false,
@@ -65,7 +68,42 @@ fn areas() -> SuaSet {
 }
 
 const TO_3000: (Alt, Alt) = ((ALT_GROUND, false), (3000, false));
+/// The same circle with a ceiling the probe can compare without terrain.
+fn to_level() -> String {
+    CIRCLE.replace("3000FT AGL", "17999FT")
+}
+
 const ACTIVE: &str = "AIRSPACE R2501E ACT SFC-3000FT";
+/// An invented restriction: a circle, its center also given from a fix.
+const CIRCLE: &str = "TEMPORARY FLIGHT RESTRICTIONS WI AN AREA DEFINED AS 5NM RADIUS OF \
+410000N0870000W (QQQ090010) SFC-3000FT AGL";
+
+/// The list's rows of the areas and the count of their outlines in the last frame served.
+fn served(runtime: &RegionalRuntime) -> (Vec<String>, usize) {
+    let frame = runtime.presentation_frame().unwrap();
+    let rows = frame
+        .lists
+        .iter()
+        .filter(|r| r.list == oa_display_interface::LIST_SUA);
+    let rings = frame.overlays.iter();
+    let rings = rings.filter(|o| o.kind == oa_display_interface::OVERLAY_SUA_RING);
+    (
+        rows.map(|r| r.text.as_str().to_owned()).collect(),
+        rings.count(),
+    )
+}
+
+/// Sets an area INACTIVE for unit 2 until long after, as a controller's command with EXPIRE does.
+fn hold(runtime: &mut RegionalRuntime, name: &str, second: i64) {
+    let set = crate::surveillance::surveillance_sua_mut(&mut runtime.surveillance).unwrap();
+    let at = (START_S + second) * 1_000_000_000;
+    set.set_held(&id(name), SuaStatus::Inactive, at, 2).unwrap();
+    let area = set.areas.iter_mut().find(|a| a.id == id(name)).unwrap();
+    area.hold = Some(SuaHold {
+        until_ns: at + 36_000 * 1_000_000_000,
+        principal: 2,
+    });
+}
 
 fn take(set: &mut SuaSet, xml: &str) {
     set.take_notam(&record(read(xml).acts));
@@ -118,6 +156,7 @@ fn a_message_gives_its_number_times_and_name_or_none() {
         limits,
         start_s: START_S,
         end_s: END_S,
+        shape: None,
     };
     let area = Some("R-2501E");
     let active = read(&message(42, "N", &format!("{ACTIVE}."), ""));
@@ -130,7 +169,11 @@ fn a_message_gives_its_number_times_and_name_or_none() {
         "",
     ));
     let none = Default::default();
-    assert_eq!(tfr.acts, [notice(None, true, none, "QQA Z0043/30")]);
+    let mut unshaped = notice(None, true, none, "QQA Z0043/30");
+    if let Act::Notice { shape, .. } = &mut unshaped {
+        *shape = Some(Err(crate::notam_shape::Refused::Wording));
+    }
+    assert_eq!(tfr.acts, [unshaped]);
     // A schedule is not read, so the times are not.
     let scheduled = "<event:schedule>DLY 1000-1200</event:schedule>";
     let found = read(&message(44, "N", ACTIVE, scheduled));
@@ -405,6 +448,8 @@ fn a_message_put_in_the_folder_is_shown_and_the_log_replays_without_the_folder()
         if second == 2 {
             std::fs::write(dir.join("a.xml"), &active).unwrap();
             std::fs::write(dir.join("b.xml"), &tfr).unwrap();
+            std::fs::write(dir.join("c.xml"), message(44, "N", CIRCLE, "")).unwrap();
+            std::fs::write(dir.join("d.xml"), message(45, "N", &to_level(), "")).unwrap();
         }
         let receipt_ns = (START_S + second) * 1_000_000_000;
         let mut inputs = poll(&mut live.runtime, receipt_ns, None, true);
@@ -415,13 +460,16 @@ fn a_message_put_in_the_folder_is_shown_and_the_log_replays_without_the_folder()
             frames.extend(applied.frame);
         }
     }
+    let mut again = session(Some(&dir));
     std::fs::remove_dir_all(&dir).unwrap();
     let said: Vec<&String> = frames.iter().flat_map(|f| &f.sua_expired).collect();
     assert_eq!(
         said,
         [
-            "NOTAM QQA Z0043/30 NOT DRAWN",
-            "SUA R-2501E NOW ACTIVE BY NOTAM"
+            "NOTAM QQA Z0043/30 NOT DRAWN: NO SHAPE IN A WORDING READ",
+            "SUA R-2501E NOW ACTIVE BY NOTAM",
+            "SUA T0044/30 NOW ACTIVE BY NOTAM",
+            "SUA T0045/30 NOW ACTIVE BY NOTAM"
         ]
     );
     let strip = &frames.last().unwrap().surveillance.warnings;
@@ -431,9 +479,19 @@ fn a_message_put_in_the_folder_is_shown_and_the_log_replays_without_the_folder()
             .any(|line| line.contains("NOTAM NOT DRAWN QQA Z0043/30")),
         "{strip:?}"
     );
+    // No terrain is loaded, so a ceiling above the ground cannot be probed against.
+    let (rows, rings) = served(&live.runtime);
+    assert_eq!(
+        rows,
+        [
+            "R-2501E ACTIVE",
+            "T0044/30 ACTIVE SFC-3000FT AGL NOT PROBED",
+            "T0045/30 ACTIVE SFC-17999FT"
+        ]
+    );
+    assert_eq!(rings, 3);
     let bytes = live.into_log().into_inner();
-    let mut fresh = session(None);
-    let replayed = replay_log_with(&mut fresh, &mut InputSide::none(), &bytes).unwrap();
+    let replayed = replay_log_with(&mut again, &mut InputSide::none(), &bytes).unwrap();
     assert_eq!(replayed, evidence);
 }
 
@@ -486,6 +544,14 @@ fn a_restart_and_a_standby_have_the_notices_of_the_folder_without_it() {
         // One message before the state is taken, one that only the records after it hold.
         if second == 6 {
             std::fs::write(dir.join("a.xml"), message(42, "N", ACTIVE, "")).unwrap();
+            std::fs::write(dir.join("c.xml"), message(44, "N", CIRCLE, "")).unwrap();
+            std::fs::write(dir.join("d.xml"), message(45, "N", &to_level(), "")).unwrap();
+            std::fs::write(dir.join("e.xml"), message(46, "N", &to_level(), "")).unwrap();
+        }
+        // A controller's hold on one of them, put on the live session before its state is taken,
+        // so that the state is what carries it over.
+        if second == 20 {
+            hold(&mut whole, "T0046/30", second);
         }
         if second == 310 {
             let tfr = message(43, "N", "TEMPORARY FLIGHT RESTRICTIONS", "");
@@ -523,6 +589,27 @@ fn a_restart_and_a_standby_have_the_notices_of_the_folder_without_it() {
     }
     let set = crate::surveillance::surveillance_sua(&restarted.surveillance).unwrap();
     assert_eq!(status(set), SuaStatus::Active);
+    let kept = crate::surveillance::surveillance_sua(&whole.surveillance).unwrap();
+    for name in ["T0044/30", "T0045/30", "T0046/30"] {
+        // Area, status, hold and limits.
+        assert_eq!(set.find(&id(name)), kept.find(&id(name)), "{name}");
+    }
+    let held = set.find(&id("T0046/30")).unwrap();
+    assert_eq!(held.status, SuaStatus::Inactive);
+    assert_eq!(held.hold.map(|h| h.principal), Some(2));
+    assert_eq!(held.limits.as_ref().unwrap().stated, "SFC-17999FT");
+    let probed: Vec<(String, SuaListState)> = regional_sua_probe_list(&restarted)
+        .into_iter()
+        .map(|(name, listed)| (name, listed.state))
+        .collect();
+    assert_eq!(
+        probed,
+        [
+            ("T0045/30".to_owned(), SuaListState::Active),
+            ("T0046/30".to_owned(), SuaListState::Inactive)
+        ]
+    );
+    assert_eq!(served(&restarted), served(&whole));
     assert!(set.notam.notice().unwrap().contains("QQA Z0043/30"));
     assert!(log.finish().stop.is_none());
     let _ = std::fs::remove_dir_all(&dir);
@@ -548,4 +635,154 @@ fn a_console_that_never_waits_uses_a_message_within_a_few_cutoffs() {
     });
     assert!(used.is_some());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The restriction areas of a run: their names, statuses and first outline's first corner.
+fn restrictions(set: &SuaSet) -> Vec<(String, SuaStatus, (i32, i32))> {
+    let areas = set.areas().iter().filter(|a| a.name != "R-2501E");
+    let one = |a: &SuaArea| (crate::sua::id_text(&a.id), a.status, a.rings[0][0]);
+    areas.map(one).collect()
+}
+
+/// The message that replaces or cancels number `old`.
+fn referring(number: u32, ntype: &str, text: &str, old: u32) -> String {
+    let referred = format!("<event:referredSeries>Z</event:referredSeries><event:referredNumber>{old}</event:referredNumber><event:referredYear>2030</event:referredYear>");
+    message(number, ntype, text, &referred)
+}
+
+// REQ: OA-DSP-207
+#[test]
+fn a_restriction_is_an_area_from_its_start_until_replaced_cancelled_or_ended() {
+    use SuaStatus::{Active, Inactive};
+    let at = |second: i64| (START_S + second) * 1_000_000_000;
+    let mut set = areas();
+    take(&mut set, &message(44, "N", CIRCLE, ""));
+    set.advance(at(-1));
+    assert_eq!(restrictions(&set), []);
+    set.advance(at(0));
+    let first = restrictions(&set);
+    assert_eq!(
+        (first.len(), first[0].0.as_str(), first[0].1),
+        (1, "T0044/30", Active)
+    );
+    assert_eq!(set.notam.take_said(), ["SUA T0044/30 NOW ACTIVE BY NOTAM"]);
+    let print = set.outlines_print();
+    // A controller's status holds on it as on any area.
+    set.set_held(&id("T0044/30"), Inactive, at(1), 1).unwrap();
+    set.advance(at(2));
+    assert_eq!(restrictions(&set)[0].1, Inactive);
+    // The same number with another circle moves it and leaves what was entered.
+    let moved = CIRCLE.replace("410000N", "411000N");
+    let later = message(44, "N", &moved, "").replace("T09:00:00.000Z", "T09:30:00.000Z");
+    take(&mut set, &later);
+    set.advance(at(3));
+    assert_eq!(restrictions(&set)[0].1, Inactive);
+    assert_ne!(restrictions(&set)[0].2, first[0].2);
+    assert_ne!(set.outlines_print(), print);
+    take(&mut set, &referring(45, "R", &moved, 44));
+    set.advance(at(4));
+    let names: Vec<String> = restrictions(&set).into_iter().map(|r| r.0).collect();
+    assert_eq!(names, ["T0045/30"]);
+    take(&mut set, &referring(46, "C", "CNL", 45));
+    set.advance(at(5));
+    assert_eq!(restrictions(&set), []);
+    take(&mut set, &message(47, "N", CIRCLE, ""));
+    set.advance(at(6));
+    set.notam.take_said();
+    set.advance(END_S * 1_000_000_000);
+    assert_eq!(restrictions(&set), []);
+    assert_eq!(set.notam.take_said(), ["SUA T0047/30 REMOVED BY NOTAM"]);
+    assert!(set.notam.on.is_empty());
+}
+
+// Derivation: the circle's text puts its center 10 NM from the fix. 41 N 87 W is 9.1 NM from
+// 41 N 87.2 W, within 2 NM of that, and 22.6 NM from 41 N 87.5 W.
+// REQ: OA-DSP-207
+#[test]
+fn a_restriction_is_refused_for_its_fix_its_exception_elsewhere_or_a_full_room() {
+    let mut set = areas();
+    set.notam
+        .fixes
+        .insert(*b"QQQ", vec![(410_000_000, -875_000_000)]);
+    take(&mut set, &message(1, "N", CIRCLE, ""));
+    assert_eq!(
+        set.notam.take_said(),
+        ["NOTAM QQA Z0001/30 NOT DRAWN: CENTER NOT AT ITS FIX"]
+    );
+    set.notam
+        .fixes
+        .insert(*b"QQQ", vec![(410_000_000, -872_000_000)]);
+    let except = format!("{CIRCLE} EXC 1000FT");
+    let waters = format!("{CIRCLE} EXCLUDING AIRSPACE OVER INTERNATIONAL WATERS");
+    let scheduled = "<event:schedule>DLY 1000-1200</event:schedule>";
+    take(&mut set, &message(2, "N", &except, ""));
+    take(&mut set, &message(3, "N", &waters, ""));
+    take(&mut set, &message(4, "N", CIRCLE, scheduled));
+    assert_eq!(
+        set.notam.take_said(),
+        [
+            "NOTAM QQA Z0002/30 NOT DRAWN: AN EXCEPTION",
+            "NOTAM QQA Z0003/30 LIMITS NOT DRAWN",
+            "NOTAM QQA Z0004/30 NOT DRAWN: SCHEDULED OR TIMES NOT READ",
+        ]
+    );
+    set.notam.local.insert("ZZZ".to_owned());
+    take(&mut set, &message(5, "N", CIRCLE, ""));
+    assert_eq!(set.notam.at_another(), 1);
+    set.notam.local.clear();
+    for number in 100..163 {
+        take(&mut set, &message(number, "N", CIRCLE, ""));
+    }
+    set.notam.take_said();
+    // The room's last is taken: the next is not, and a replacement of one held is.
+    take(&mut set, &message(200, "N", CIRCLE, ""));
+    take(&mut set, &referring(201, "R", CIRCLE, 100));
+    assert_eq!(
+        set.notam.take_said(),
+        ["NOTAM QQA Z0200/30 NOT DRAWN: NO ROOM"]
+    );
+    set.advance(START_S * 1_000_000_000);
+    assert_eq!(restrictions(&set).len(), ROOM);
+    let strip = set.notam.notice().unwrap();
+    assert!(strip.contains("NOTAM TFR ROOM FULL"), "{strip}");
+    assert!(strip.contains("NOTAM NOT DRAWN QQA Z0001/30 +3"), "{strip}");
+    // The room is reserved at the start only with a notice folder.
+    let mut set = areas();
+    assert_eq!(set.totals(), (1, 3));
+    set.notam.dir = Some(PathBuf::from("/var/notam"));
+    let (rings, points) = set.totals();
+    assert_eq!(rings, 1 + ROOM);
+    assert!(points > ROOM * crate::notam_shape::MAX_POINTS);
+}
+
+// REQ: OA-DSP-207
+#[test]
+fn a_log_record_of_the_form_without_a_shape_still_replays() {
+    let mut enc = Enc::new();
+    // As kind 63 wrote one file with one notice naming an area.
+    enc.u8(0);
+    enc.u64(900);
+    enc.raw(&[5; 32]);
+    enc.bool(true);
+    enc.i64(START_S);
+    enc.u32(0);
+    enc.usize(1);
+    enc.u8(1);
+    str_encode("QQA Z0042/30", &mut enc);
+    enc.i64(START_S - 3600);
+    str_encode("R-2501E", &mut enc);
+    enc.bool(true);
+    for (ft, above_ground) in [TO_3000.0, TO_3000.1] {
+        enc.i32(ft);
+        enc.bool(above_ground);
+    }
+    enc.i64(START_S);
+    enc.i64(END_S);
+    let one = record(read(&message(42, "N", ACTIVE, "")).acts);
+    let logged = LogInput::Notam(one.clone());
+    assert_eq!(decode_input(63, &enc.bytes).unwrap(), logged);
+    let mut set = areas();
+    set.take_notam(&one);
+    set.advance(START_S * 1_000_000_000);
+    assert_eq!(status(&set), SuaStatus::Active);
 }

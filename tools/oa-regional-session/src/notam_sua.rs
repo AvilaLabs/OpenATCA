@@ -1,9 +1,11 @@
 //! NOTAMs of the FNS feed taken while the session runs, and what they make of the special use
 //! areas (OA-DSP-204 to OA-DSP-206).
 //!
-//! The feed carries no airspace geometry. What is read is the NOTAM's number, its times and, for a
-//! special use area the run carries, one fixed wording of its text that names the area and says it
-//! is active. Every other airspace notice, a TFR among them, is listed by number as NOT DRAWN.
+//! The feed carries no airspace geometry. What is read is the NOTAM's number, its times and, from
+//! its text, one fixed wording that names a special use area of the run and says it is active, or
+//! the shape a temporary flight restriction states ([`crate::notam_shape`], OA-DSP-207), which is
+//! an area of the run while the notice holds. Every other airspace notice is listed by number as
+//! NOT DRAWN.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -19,13 +21,18 @@ use crate::input_log::LogInput;
 use crate::metar_watch::{
     FileEvent, Read, TROUBLE_DIRECTORY, TROUBLE_FILE, TROUBLE_STOPPED, TROUBLE_TOO_MANY,
 };
+use crate::notam_shape::{Limits, Shape, Stated};
 use crate::runtime::RegionalRuntime;
 use crate::state_column::{option_decode, option_encode};
-use crate::sua::{SuaHold, SuaId, SuaStatus};
+use crate::sua::{SuaArea, SuaHold, SuaId, SuaSet, SuaStatus, MAX_ID};
 use crate::weather_watch::Watch;
 
-/// The kind of the log record.
-pub(crate) const RECORD_KIND: u8 = 63;
+/// The kind of the log record. A log may also hold kind 63, the form without a shape.
+pub(crate) const RECORD_KIND: u8 = 65;
+/// The most restrictions held with a shape.
+pub(crate) const ROOM: usize = 64;
+/// How far a circle's center may be from the distance its text gives from a fix.
+const FIX_NM: f64 = 2.0;
 /// The longest message read; the largest seen is 36 KB.
 const MAX_FILE_BYTES: usize = 256 * 1024;
 /// The most NOTAM numbers held.
@@ -82,6 +89,7 @@ pub enum Act {
         limits: (Alt, Alt),
         start_s: i64,
         end_s: i64,
+        shape: Stated,
     },
 }
 
@@ -206,7 +214,9 @@ fn acts(rows: &oa_notam::Notams) -> Option<NotamFile> {
     // A schedule is free text: when the area is active inside the period is not read.
     let scheduled = has(Field::Schedule) || oa_notam::field_error(rows, 0, Field::Schedule);
     let (name, limits) = fixed_form(text).map_or((None, Default::default()), |(n, l)| (Some(n), l));
+    let read = name.is_none() && restriction(text);
     found.acts.push(Act::Notice {
+        shape: read.then(|| crate::notam_shape::read(text)),
         number,
         issued_s: if has(Field::Issued) {
             row.issued_ms.div_euclid(1000)
@@ -225,6 +235,15 @@ fn acts(rows: &oa_notam::Notams) -> Option<NotamFile> {
 /// Whether a text is a notice of a temporary restriction or of special use airspace.
 fn about_airspace(text: &str) -> bool {
     let words = || text.split_ascii_whitespace();
+    restriction(text)
+        || words().any(|w| w == "ALTRV")
+        || text.contains("RESTRICTED AREA")
+        || text.contains("ALT RESERVATION")
+        || (text.contains("AIRSPACE") && words().any(|w| w == "MOA" || numbered(w).is_some()))
+}
+
+/// Whether a text is a notice of a temporary flight restriction.
+fn restriction(text: &str) -> bool {
     // A mark inside a number is none: an obstruction's height of 1499.7FT is no 99.7.
     let alone = |at| {
         !text
@@ -233,10 +252,7 @@ fn about_airspace(text: &str) -> bool {
     };
     TFR.iter()
         .any(|mark| text.match_indices(mark).any(|(at, _)| alone(at)))
-        || words().any(|w| w == "TFR" || w == "ALTRV")
-        || text.contains("RESTRICTED AREA")
-        || text.contains("ALT RESERVATION")
-        || (text.contains("AIRSPACE") && words().any(|w| w == "MOA" || numbered(w).is_some()))
+        || text.split_ascii_whitespace().any(|w| w == "TFR")
 }
 
 /// `R2501E` or `R-2501E` as the area's name `R-2501E`.
@@ -250,7 +266,7 @@ fn numbered(word: &str) -> Option<String> {
     ok.then(|| format!("{letter}-{rest}"))
 }
 
-fn altitude(text: &str) -> Option<Alt> {
+pub(crate) fn altitude(text: &str) -> Option<Alt> {
     let digits = |t: &str| {
         let plain = !t.is_empty() && t.len() <= 6 && t.bytes().all(|b| b.is_ascii_digit());
         plain.then(|| t.parse::<i32>().ok()).flatten()
@@ -333,6 +349,26 @@ const NOT_DRAWN: u8 = 1;
 const LIMITS_NOT_DRAWN: u8 = 2;
 /// Not drawn, at a location that is not this facility's: counted, and not on the strip.
 const AT_ANOTHER: u8 = 3;
+/// Not drawn for want of room among the restrictions.
+const NO_ROOM: u8 = 4;
+const NO_ROOM_WHY: &str = "NO ROOM";
+
+/// The area name of a restriction's notice: `T` and its number without location and series.
+fn area_id(number: &str) -> Option<SuaId> {
+    let short = number.get(number.len().checked_sub(7)?..)?;
+    let mut id = [0u8; MAX_ID];
+    for (slot, byte) in id
+        .iter_mut()
+        .zip(std::iter::once(b'T').chain(short.bytes()))
+    {
+        *slot = byte;
+    }
+    Some(id)
+}
+
+pub(crate) fn is_restriction(id: &SuaId) -> bool {
+    id.first() == Some(&b'T')
+}
 
 /// What a notice of a number makes of the run.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -343,6 +379,9 @@ struct Held {
     listed: u8,
     start_s: i64,
     end_s: i64,
+    /// A restriction's outline, which is its area; empty for every other notice and once ended.
+    ring: Vec<(i32, i32)>,
+    limits: Limits,
 }
 
 /// One NOTAM number.
@@ -385,6 +424,8 @@ pub(crate) struct Book {
     pub(crate) limits: BTreeMap<SuaId, (Alt, Alt)>,
     /// The locations that are this facility's ([`local`]); every one when the model names none.
     pub(crate) local: BTreeSet<String>,
+    /// Where each navigation aid is, by identifier ([`navaids`]).
+    pub(crate) fixes: BTreeMap<[u8; 3], Vec<(i32, i32)>>,
     /// The thread that reads the folder, once the session has begun to.
     watch: Option<Arc<Mutex<NotamWatch>>>,
     items: BTreeMap<String, Item>,
@@ -455,6 +496,7 @@ impl Book {
                     limits,
                     start_s,
                     end_s,
+                    shape,
                 } => {
                     let older = |i: &Item| i.notice.is_some() && *issued_s < i.issued_s;
                     let known = self.items.contains_key(number);
@@ -465,7 +507,7 @@ impl Book {
                     }
                     let areas = name.as_deref().map(&named);
                     let elsewhere = areas.as_ref().is_some_and(Vec::is_empty);
-                    let areas = areas.filter(|_| *readable).unwrap_or_default();
+                    let mut areas = areas.filter(|_| *readable).unwrap_or_default();
                     let beyond = |id| {
                         let held = self.limits.get(id);
                         held.is_none_or(|&held| outside(*limits, held))
@@ -473,7 +515,22 @@ impl Book {
                     let location = number.split(' ').next().unwrap_or_default();
                     let named = self.local.contains(location) || NATIONAL.contains(&location);
                     let away = !self.local.is_empty() && !named;
+                    let (mut ring, mut waters, mut why) = (Vec::new(), false, None);
+                    let mut stated_limits = Limits::default();
+                    if let Some(stated) = shape.as_ref().filter(|_| !away) {
+                        match self.judge(number, stated, *readable, found, received_s) {
+                            Ok((id, shape)) => {
+                                areas = vec![id];
+                                (ring, waters) = (shape.ring.clone(), shape.waters);
+                                stated_limits = shape.limits.clone();
+                            }
+                            Err(refused) => why = Some(refused),
+                        }
+                    }
                     let listed = match () {
+                        () if waters => LIMITS_NOT_DRAWN,
+                        () if why == Some(NO_ROOM_WHY) => NO_ROOM,
+                        () if !ring.is_empty() => DRAWN,
                         () if elsewhere => DRAWN,
                         () if areas.is_empty() && away => AT_ANOTHER,
                         () if areas.is_empty() => NOT_DRAWN,
@@ -485,6 +542,8 @@ impl Book {
                         listed,
                         start_s: *start_s,
                         end_s: *end_s,
+                        ring,
+                        limits: stated_limits,
                     });
                     let item = self.item(number);
                     let before = std::mem::replace(&mut item.notice, held);
@@ -493,11 +552,68 @@ impl Book {
                         self.elsewhere = self.elsewhere.saturating_add(1);
                     }
                     if listed != DRAWN && before.map(|b| b.listed) != Some(listed) {
-                        self.said.push(format!("NOTAM {number} {}", words(listed)));
+                        let why = why.map_or_else(String::new, |why| format!(": {why}"));
+                        let line = format!("NOTAM {number} {}{why}", words(listed));
+                        self.said.push(line);
                     }
                 }
             }
         }
+    }
+
+    /// Whether a restriction's shape is drawn, and as what area; else why not. `file` is the
+    /// message's own, whose replaced notice leaves its room.
+    fn judge<'a>(
+        &self,
+        number: &str,
+        stated: &'a Result<Shape, crate::notam_shape::Refused>,
+        readable: bool,
+        file: &NotamFile,
+        now_s: i64,
+    ) -> Result<(SuaId, &'a Shape), &'static str> {
+        let shape = stated.as_ref().map_err(|refused| refused.why())?;
+        if !readable {
+            return Err("SCHEDULED OR TIMES NOT READ");
+        }
+        let apart = |fix: &crate::notam_shape::Fix| {
+            let at = self.fixes.get(&fix.ident)?;
+            let (lat, lon) = fix.center;
+            let stated_nm = f64::from(fix.tenths) / 10.0;
+            let near = |&(fix_lat, fix_lon): &(i32, i32)| {
+                oa_airspace::core::geom::distance_e7(fix_lat, fix_lon, lat, lon)
+                    .is_ok_and(|m| (m / 1852.0 - stated_nm).abs() <= FIX_NM)
+            };
+            Some(!at.iter().any(near))
+        };
+        if shape.fix.as_ref().and_then(apart) == Some(true) {
+            return Err("CENTER NOT AT ITS FIX");
+        }
+        let id = area_id(number).ok_or("ITS NUMBER MAKES NO AREA NAME")?;
+        let replaced = |other: &str| {
+            let ends = |act: &Act| matches!(act, Act::Ends { number, .. } if number == other);
+            other == number || file.acts.iter().any(ends)
+        };
+        let mut held = self.items.iter().filter(|(other, item)| {
+            let shaped = item.notice.as_ref().is_some_and(|h| !h.ring.is_empty());
+            shaped && item.end() > now_s && !replaced(other)
+        });
+        if held.clone().any(|(other, _)| area_id(other) == Some(id)) {
+            return Err("ANOTHER NOTICE HAS ITS AREA NAME");
+        }
+        if held.nth(ROOM - 1).is_some() {
+            return Err(NO_ROOM_WHY);
+        }
+        Ok((id, shape))
+    }
+
+    /// The restrictions that are areas at `now_s`: the area's name, the number and what is held.
+    fn drawn(&self, now_s: i64) -> impl Iterator<Item = (SuaId, &str, &Held)> {
+        self.items.iter().filter_map(move |(number, item)| {
+            let held = item.notice.as_ref()?;
+            let now = held.start_s <= now_s && now_s < item.end() && !held.ring.is_empty();
+            let id = now.then(|| area_id(number))??;
+            Some((id, number.as_str(), held))
+        })
     }
 
     fn item(&mut self, number: &str) -> &mut Item {
@@ -533,6 +649,12 @@ impl Book {
         self.items
             .retain(|_, i| i.end().saturating_add(KEEP_S) > now_s);
         self.full &= self.items.len() >= MAX_ITEMS;
+        for item in self.items.values_mut() {
+            let ended = item.end() <= now_s;
+            if let Some(held) = item.notice.as_mut().filter(|_| ended) {
+                held.ring = Vec::new();
+            }
+        }
         self.refused_s = self
             .refused_s
             .filter(|&at| now_s.saturating_sub(at) <= REFUSED_S);
@@ -572,12 +694,18 @@ impl Book {
             .collect();
         parts.extend(self.refused_s.map(|_| "NOTAM REFUSED".to_owned()));
         parts.extend(self.full.then(|| "NOTAM LIST FULL".to_owned()));
+        let roomless = |item: &Item| {
+            item.end() > self.now_s && item.notice.as_ref().is_some_and(|h| h.listed == NO_ROOM)
+        };
+        let room_full = self.items.values().any(roomless);
+        parts.extend(room_full.then(|| "NOTAM TFR ROOM FULL".to_owned()));
         for listed in [NOT_DRAWN, LIMITS_NOT_DRAWN] {
             let mut numbers = self.items.iter().filter_map(|(number, item)| {
                 let held = item.notice.as_ref()?;
                 // One whose start was not read has 0, and is always on.
                 let soon = listed != NOT_DRAWN || held.start_s <= self.now_s.saturating_add(SOON_S);
-                let shown = held.listed == listed && item.end() > self.now_s && soon;
+                let of = held.listed == listed || (listed == NOT_DRAWN && held.listed == NO_ROOM);
+                let shown = of && item.end() > self.now_s && soon;
                 shown.then_some(number)
             });
             if let Some(first) = numbers.next() {
@@ -630,6 +758,8 @@ impl Book {
                 enc.u8(held.listed);
                 enc.i64(held.start_s);
                 enc.i64(held.end_s);
+                crate::notam_shape::ring_encode(&held.ring, enc);
+                crate::notam_shape::limits_encode(&held.limits, enc);
             }
         }
     }
@@ -673,6 +803,8 @@ impl Book {
                     listed: dec.u8()?,
                     start_s: dec.i64()?,
                     end_s: dec.i64()?,
+                    ring: crate::notam_shape::ring_decode(dec)?,
+                    limits: crate::notam_shape::limits_decode(dec)?,
                 });
             }
             let item = Item {
@@ -694,12 +826,12 @@ fn words(listed: u8) -> &'static str {
     }
 }
 
-fn str_encode(text: &str, enc: &mut Enc) {
+pub(crate) fn str_encode(text: &str, enc: &mut Enc) {
     enc.usize(text.len());
     enc.raw(text.as_bytes());
 }
 
-fn str_decode(dec: &mut Dec<'_>, max: usize) -> Result<String, CodecError> {
+pub(crate) fn str_decode(dec: &mut Dec<'_>, max: usize) -> Result<String, CodecError> {
     let mut bytes = Vec::new();
     for _ in 0..dec.len(max, "notam text")? {
         bytes.push(dec.u8()?);
@@ -743,6 +875,7 @@ pub(crate) fn encode(record: &NotamRecord, enc: &mut Enc) -> u8 {
                         limits: (low, high),
                         start_s,
                         end_s,
+                        shape,
                     } => {
                         enc.u8(1);
                         str_encode(number, enc);
@@ -755,6 +888,7 @@ pub(crate) fn encode(record: &NotamRecord, enc: &mut Enc) -> u8 {
                         }
                         enc.i64(*start_s);
                         enc.i64(*end_s);
+                        crate::notam_shape::encode(shape, enc);
                     }
                 }
             }
@@ -768,7 +902,7 @@ pub(crate) fn encode(record: &NotamRecord, enc: &mut Enc) -> u8 {
     RECORD_KIND
 }
 
-pub(crate) fn decode(dec: &mut Dec<'_>) -> Result<LogInput, CodecError> {
+pub(crate) fn decode(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
     let record = match dec.u8()? {
         0 => {
             let size = dec.u64()?;
@@ -792,6 +926,10 @@ pub(crate) fn decode(dec: &mut Dec<'_>) -> Result<LogInput, CodecError> {
                         limits: ((dec.i32()?, dec.bool()?), (dec.i32()?, dec.bool()?)),
                         start_s: dec.i64()?,
                         end_s: dec.i64()?,
+                        shape: match kind {
+                            RECORD_KIND => crate::notam_shape::decode(dec)?,
+                            _ => None,
+                        },
                     },
                     _ => return Err(CodecError::BadValue("notam act")),
                 });
@@ -838,7 +976,75 @@ pub(crate) fn apply(runtime: &mut RegionalRuntime, record: &NotamRecord) -> Resu
     })
 }
 
-impl crate::sua::SuaSet {
+/// The area a restriction is, before any status is on it.
+fn area_of(id: SuaId, number: &str, held: &Held) -> SuaArea {
+    SuaArea {
+        id,
+        name: number.to_owned(),
+        start: SuaStatus::Unknown,
+        status: SuaStatus::Unknown,
+        explicit: false,
+        rings: vec![held.ring.clone()],
+        limits: Some(held.limits.clone()),
+        volumes_left_out: 0,
+        schedule: None,
+        from_schedule: false,
+        hold: None,
+    }
+}
+
+impl SuaSet {
+    /// Makes the run's restriction areas those of the notices that hold at `now_s`, which
+    /// `active` names.
+    pub(crate) fn draw_restrictions(&mut self, now_s: i64, active: &BTreeSet<SuaId>) {
+        let (areas, book) = (&mut self.areas, &mut self.notam);
+        areas.retain(|area| {
+            let kept = !is_restriction(&area.id) || active.contains(&area.id);
+            if !kept {
+                book.on.remove(&area.id);
+                let id = crate::sua::id_text(&area.id);
+                book.said.push(format!("SUA {id} REMOVED BY NOTAM"));
+            }
+            kept
+        });
+        for (id, number, held) in book.drawn(now_s) {
+            match areas.binary_search_by(|a| a.id.cmp(&id)) {
+                Err(at) => areas.insert(at, area_of(id, number, held)),
+                Ok(at) => {
+                    let of_another = |a: &&mut SuaArea| {
+                        a.rings.first() != Some(&held.ring)
+                            || a.limits.as_ref() != Some(&held.limits)
+                    };
+                    if let Some(area) = areas.get_mut(at).filter(of_another) {
+                        *area = SuaArea {
+                            status: area.status,
+                            explicit: area.explicit,
+                            from_schedule: area.from_schedule,
+                            hold: area.hold,
+                            ..area_of(id, number, held)
+                        };
+                    }
+                }
+            }
+        }
+    }
+
+    /// The restriction area of this name while a state is read, from the notices read before it.
+    pub(crate) fn restore_restriction(&mut self, id: SuaId) {
+        if !is_restriction(&id) {
+            return;
+        }
+        let of_id = |(number, item): (&String, &Item)| {
+            let held = item.notice.as_ref().filter(|h| !h.ring.is_empty())?;
+            (area_id(number) == Some(id)).then(|| area_of(id, number, held))
+        };
+        if let Some(area) = self.notam.items.iter().find_map(of_id) {
+            if let Err(at) = self.areas.binary_search_by(|a| a.id.cmp(&id)) {
+                self.areas.insert(at, area);
+            }
+        }
+    }
+
     pub(crate) fn take_notam(&mut self, record: &NotamRecord) {
         let mut book = std::mem::take(&mut self.notam);
         book.take(record, |name| {
@@ -847,6 +1053,22 @@ impl crate::sua::SuaSet {
         });
         self.notam = book;
     }
+}
+
+/// Where the model's navigation aids are, for the fix a circle's center is also given by.
+pub(crate) fn navaids(model: &Model) -> BTreeMap<[u8; 3], Vec<(i32, i32)>> {
+    use point_kind::{DME, NDB, TACAN, VOR, VORTAC, VOR_DME};
+    let p = &model.points;
+    let mut found: BTreeMap<[u8; 3], Vec<(i32, i32)>> = BTreeMap::new();
+    let points = p.kind.iter().zip(&p.ident).zip(p.lat.iter().zip(&p.lon));
+    for ((&kind, &ident), (&lat, &lon)) in points {
+        let aid = [VOR, VORTAC, VOR_DME, DME, TACAN, NDB].contains(&kind);
+        let ident = str_or_empty(&model.strings, ident).as_bytes().try_into();
+        if let Some(ident) = ident.ok().filter(|_| aid) {
+            found.entry(ident).or_default().push((lat, lon));
+        }
+    }
+    found
 }
 
 /// This facility's locations: the model's centers (its own and its neighbours) and airports.

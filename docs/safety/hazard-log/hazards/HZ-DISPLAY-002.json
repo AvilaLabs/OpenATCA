@@ -33,7 +33,8 @@
     "OA-DEMO-014",
     "OA-DSP-204",
     "OA-DSP-205",
-    "OA-DSP-206"
+    "OA-DSP-206",
+    "OA-DSP-207"
   ],
   "source_refs": [
     {
@@ -56,6 +57,11 @@
       "requirement_id": "OA-DSP-206",
       "file": "tools/oa-regional-session/src/notam_sua_tests.rs",
       "test_name": "the_strip_lists_what_is_not_read_and_counts_the_areas_of_others"
+    },
+    {
+      "requirement_id": "OA-DSP-207",
+      "file": "tools/oa-regional-session/src/notam_sua_tests.rs",
+      "test_name": "a_restriction_is_an_area_from_its_start_until_replaced_cancelled_or_ended"
     },
     {
       "requirement_id": "OA-DSP-122",
