@@ -115,7 +115,7 @@ pub(crate) use oa_reference_display::setup::{
 };
 pub(crate) use publish::{
     ownership_piece, position_doubtful, publish_overlays, ring_eligible, set_scope_sectors,
-    set_speakers, surveillance_scope_sectors, OverlayOut,
+    set_speakers, set_told_once, surveillance_scope_sectors, OverlayOut,
 };
 
 /// The ownership line of the followed flight, as the last redraw is to draw it.

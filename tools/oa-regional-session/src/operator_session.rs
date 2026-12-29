@@ -279,10 +279,29 @@ impl SessionRunner {
         .map(|_| ())
     }
 
+    /// Writes the counts watched in service, on the terminal and in the journal, as the session
+    /// closes: what the engine counted of the display's reports (OA-DIF-068), where it took or
+    /// refused one, and what each neighbour's link counted (OA-IFC-038), where there is one.
+    fn report_counts(&mut self) {
+        let display = self.runtime.display_report_counts().row();
+        let links = crate::runtime::regional_neighbours(&mut self.runtime)
+            .map(|held| held.bridge().link_count_rows().collect::<Vec<_>>());
+        for row in display.into_iter().chain(links.into_iter().flatten()) {
+            eprintln!("{row}");
+            // The room the journal keeps for its last rows is not for these; the terminal has them.
+            if !self.journal.can_hold(row.len() + 1 + JOURNAL_CLOSE_ROOM) {
+                eprintln!("counts not in the journal: it is full");
+            } else if let Err(full) = operator_journal_push(&mut self.journal, format!("{row}\n")) {
+                eprintln!("counts not in the journal: {full}");
+            }
+        }
+    }
+
     /// Records the end of the session and waits until `until` for the record. The entries that
     /// waited are settled before this, so it is the last record of the chain. A close that has no
     /// record of the end says so, on the terminal and in the journal, and goes on.
     pub(super) fn record_end(&mut self, until: Instant) {
+        self.report_counts();
         let Err(reason) = self.end_recorded(until) else {
             return;
         };

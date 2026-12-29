@@ -131,6 +131,11 @@ impl Interfacility {
             .map_or(Holder::Another, |facility| Holder::Unit(facility.name))
     }
 
+    /// Whether `unit` is of our facility, by a designator of it.
+    pub(crate) fn is_own_unit(&self, unit: [u8; 8]) -> bool {
+        self.is_of(unit, self.own.name)
+    }
+
     /// Whether the unit is of the facility `name`, ours or a neighbour's.
     pub(super) fn is_of(&self, unit: [u8; 8], name: Unit) -> bool {
         self.facility(unit) == Holder::Unit(name)

@@ -88,7 +88,8 @@
     "OA-IFC-034",
     "OA-IFC-035",
     "OA-IFC-036",
-    "OA-IFC-037"
+    "OA-IFC-037",
+    "OA-IFC-038"
   ],
   "source_refs": [
     {
@@ -1369,6 +1370,11 @@
       "requirement_id": "OA-IFC-037",
       "file": "tools/oa-regional-session/tests/interfacility_wire.rs",
       "test_name": "a_flight_is_handed_from_one_engine_to_another_over_the_wire"
+    },
+    {
+      "requirement_id": "OA-IFC-038",
+      "file": "tools/oa-regional-session/tests/operator_neighbour.rs",
+      "test_name": "a_controller_of_the_console_hands_a_flight_to_the_neighbour"
     },
     {
       "requirement_id": "OA-IFC-001",

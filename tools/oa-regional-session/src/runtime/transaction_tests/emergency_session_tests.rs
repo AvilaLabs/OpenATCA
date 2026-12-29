@@ -491,6 +491,61 @@ fn a_handoff_out_of_the_facility_is_told_until_the_sender_says_it_is_passed() {
     assert_eq!(not_passed(&f), [line]);
 }
 
+// Derivation: what is passed by voice is of the details as they then are. A detail stated, changed or
+// set back afterwards makes the flight due again while the other facility has the offer; the same
+// value stated again does not, and a session under rules before 22 keeps the word as said. A marked
+// flight's offer says nothing of the other flight, which has no mark.
+// REQ: OA-CA-099
+#[test]
+fn a_detail_changed_after_it_was_passed_is_to_be_passed_again() {
+    use crate::emergency_marks::{Detail, DetailField};
+    let line = "EMERGENCY E1 UAL101 NOT SENT TO ZKC: SECTOR1 PASS IT BY VOICE";
+    let offer = [
+        (1, 0, "FLIGHT\tHO_OFFER\tZKC".to_owned()),
+        (2, 2, "FLIGHT\tHO_OFFER\tZKC".to_owned()),
+    ];
+    let passed = || AlertControlRequest::EmergencyPassed {
+        id: 1,
+        callsign: [0; 8],
+    };
+    let persons = |count| AlertControlRequest::EmergencyDetail {
+        id: 1,
+        detail: Detail::Persons(count),
+    };
+    let clear = || AlertControlRequest::EmergencyClear {
+        id: 1,
+        field: DetailField::Persons,
+    };
+    for (rules, again) in [(None, vec![line]), (Some(21), vec![])] {
+        let mut f = marked_flight();
+        if let Some(number) = rules {
+            crate::runtime::regional_set_rules(&mut f.runtime, number);
+        }
+        sky(&mut f, 7, &BOTH, &[], &BOTH_LIVE, &offer);
+        assert_eq!(not_passed(&f), [line]);
+        let steps = [
+            (passed(), Vec::new()),
+            (persons(3), again.clone()),
+            (passed(), Vec::new()),
+            (persons(3), Vec::new()),
+            (persons(4), again.clone()),
+            (passed(), Vec::new()),
+            (clear(), again.clone()),
+        ];
+        for (second, (request, told)) in (8..).zip(steps) {
+            // Where nothing is due there is nothing to say was passed.
+            if matches!(request, AlertControlRequest::EmergencyPassed { .. })
+                && not_passed(&f).is_empty()
+            {
+                continue;
+            }
+            enter(&mut f, 1, second - 1, request);
+            sky(&mut f, second, &BOTH, &[], &BOTH_LIVE, &[]);
+            assert_eq!(not_passed(&f), told, "rules {rules:?}, second {second}");
+        }
+    }
+}
+
 // Derivation: the type shown is the flight's while a controller has stated none, the controller's
 // once stated, and the flight's again when that one is set back.
 // REQ: OA-CA-098

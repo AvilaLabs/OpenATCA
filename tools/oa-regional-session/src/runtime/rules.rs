@@ -2,7 +2,7 @@
 
 use super::{flight, surveillance, RegionalRuntime};
 use crate::session_rules::{
-    session_centre, SessionRules, NAMES_HELD, PRESENT, QUIET_PLANS, UNNAMED_CENTRE,
+    session_centre, SessionRules, EMERGENCY_AGAIN, NAMES_HELD, PRESENT, QUIET_PLANS, UNNAMED_CENTRE,
 };
 
 /// The strip's words after the center of a session that holds no plan of it.
@@ -24,6 +24,8 @@ pub(crate) fn regional_set_rules(runtime: &mut RegionalRuntime, number: u16) {
         crate::plan_join::PLAN_QUIET_MS
     };
     runtime.flights.set_quiet_ms(quiet_ms);
+    let told_once = number < EMERGENCY_AGAIN;
+    surveillance::set_told_once(&mut runtime.surveillance, told_once);
     if number >= NAMES_HELD {
         // A name that is no center's was refused when the session began.
         let _ = regional_take_centre(runtime);

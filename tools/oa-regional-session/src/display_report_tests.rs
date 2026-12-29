@@ -704,6 +704,21 @@ fn a_sound_due_with_no_mark_shown_is_counted() {
     assert_eq!(counts.aural_not_shown_frames, before + 1);
 }
 
+// Derivation: the row written at the close is absent before any report and then states the counts.
+// REQ: OA-DIF-068
+#[test]
+fn the_counts_of_the_reports_are_written_as_one_row() {
+    let mut rig = Rig::new(2500);
+    assert_eq!(rig.runtime.display_report_counts().row(), None);
+    let (frame, at) = step_to_conflict(&mut rig, |_| true);
+    let counts = told_of_a_sound(&mut rig, &frame, at, |entry, _| {
+        entry.outcome = dif::AURAL_NOT_SHOWN;
+    });
+    let row = counts.row().unwrap();
+    assert!(row.starts_with("DISPLAY_COUNTS\ttaken="), "{row}");
+    assert!(row.contains("\taural_not_shown_frames=1\t"), "{row}");
+}
+
 // Derivation: a mark for a sound whose alert the display states it did not draw is counted, apart
 // from a sound with no mark.
 // REQ: OA-DIF-067

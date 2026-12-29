@@ -1,0 +1,6 @@
+{
+  "id": "OA-DIF-068",
+  "function": "traffic_and_safety_status_display",
+  "hazard_id": "HZ-DISPLAY-006",
+  "rationale": "A count of what a display did not present or sound helps only if it reaches a person after the run."
+}

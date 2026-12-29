@@ -91,6 +91,8 @@ fn a_console_with_a_simulated_neighbour_logs_the_exchange_and_its_log_replays() 
     assert!(report.contains("replay matches live evidence"), "{report}");
     let without = session(&dir, "without", None).unwrap();
     assert!(!without.contains("neighbour"), "{without}");
+    let journal = fs::read_to_string(dir.join("without.out/operator.tsv")).unwrap();
+    assert!(!journal.contains("NEIGHBOUR_COUNTS"), "{journal}");
     fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -128,7 +130,7 @@ fn one_flight(path: &Path) {
 
 // The position that has the flight hands it to the neighbour, another may not. The replay of the
 // log comes to the same.
-// REQ: OA-IFC-035
+// REQ: OA-IFC-035, OA-IFC-038
 #[test]
 fn a_controller_of_the_console_hands_a_flight_to_the_neighbour() {
     let dir = std::env::temp_dir().join(format!("oa-console-handoff-{}", std::process::id()));
@@ -146,6 +148,9 @@ fn a_controller_of_the_console_hands_a_flight_to_the_neighbour() {
     let refused = place("position 1 has the flight");
     let sent = place("NBR UNIT 1 KZDC HANDOFF ABC101 TO 11 SENT AUDIT");
     assert!(refused < sent, "{journal}");
+    let counts = place("NEIGHBOUR_COUNTS\tKZDC\tcoordination_peer_state_differs=0\t");
+    assert!(sent < counts, "{journal}");
+    assert_eq!(journal.matches("NEIGHBOUR_COUNTS").count(), 1, "{journal}");
     let chain = fs::read(dir.join("handoff.out/entry-audit.log")).unwrap();
     let chain = String::from_utf8_lossy(&chain);
     assert!(chain.contains("NBR-V1"), "the entry is on the chain");

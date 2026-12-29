@@ -805,3 +805,16 @@ standing check, OA-IFC-032.
     `a_flight_is_handed_from_one_engine_to_another_over_the_wire`);
     `tools/oa-regional-session/tests/operator_neighbour.rs`
     (`a_console_with_another_engine_for_a_neighbour_sends_to_its_socket_and_its_log_replays`).
+
+- **OA-IFC-038** A session of the console with a neighbour writes, as it closes, one row a neighbour on the terminal and
+  in the operator journal (`NEIGHBOUR_COUNTS`, the neighbour's name, then `name=value`): the link's
+  `coordination_peer_state_differs`, `exchanges_rejected`, `exchanges_failed_no_answer`, `exchanges_failed_link_lost`
+  and `lost`. A session with no neighbour writes none. The counts are from the start of the session; they are part of its
+  saved state, and an engine that takes the session over goes on from them on its new links.
+  - **Our own choice.** The counts that field monitoring names, at the close and not as they change.
+  - **Residual risk.** A session that does not come to its close writes no row; its log, replayed, counts the same. A
+    full journal takes no row, and the terminal has it.
+  - **Hazard.** `HZ-COORDINATION-001`.
+  - **Tests.** `tools/oa-regional-session/tests/operator_neighbour.rs`
+    (`a_controller_of_the_console_hands_a_flight_to_the_neighbour`), `src/interfacility/state_tests.rs`,
+    `tests/interfacility_session.rs` (`a_session_made_again_from_its_log_has_the_same_exchange_byte_for_byte`).

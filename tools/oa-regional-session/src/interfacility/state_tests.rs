@@ -222,6 +222,20 @@ fn read(bytes: &[u8]) -> Result<Interfacility, CodecError> {
 // The size is said in a passing run too, which `eprintln!` would not.
 #[allow(clippy::explicit_write)]
 fn the_largest_bridge_is_written_and_one_over_any_bound_is_refused() {
+    let mut counted = full();
+    counted.neighbours[0]
+        .link
+        .counters
+        .coordination_peer_state_differs = 3;
+    let kept = read(&written(&counted).unwrap()).unwrap();
+    // A state read back counts on from where it was written (OA-IFC-038).
+    assert_eq!(kept.link_counters(0), counted.link_counters(0));
+    let row = kept.link_count_rows().next().unwrap();
+    assert!(row.contains("\tKZ"), "{row}");
+    assert!(
+        row.contains("\tcoordination_peer_state_differs=3\t"),
+        "{row}"
+    );
     let bytes = written(&full()).unwrap();
     assert!(written(&read(&bytes).unwrap()).unwrap() == bytes);
     writeln!(std::io::stderr(), "largest bridge: {} bytes", bytes.len()).unwrap();

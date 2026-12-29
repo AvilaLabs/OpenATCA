@@ -171,6 +171,27 @@ pub struct ReportCounts {
     pub aural_without_alert_frames: u64,
 }
 
+impl ReportCounts {
+    /// The counts field monitoring names, as one row of the journal; none before a report was
+    /// taken or refused.
+    pub(crate) fn row(&self) -> Option<String> {
+        (self.taken > 0 || self.refused != [0; 4]).then(|| {
+            format!(
+                "DISPLAY_COUNTS\ttaken={}\tlate={}\trefused={:?}\tnot_presented={:?}\ttext_stated={}\t\
+                 text_below_floor_frames={}\taural_not_shown_frames={}\taural_without_alert_frames={}",
+                self.taken,
+                self.late,
+                self.refused,
+                self.not_presented,
+                self.text_stated,
+                self.text_below_floor_frames,
+                self.aural_not_shown_frames,
+                self.aural_without_alert_frames,
+            )
+        })
+    }
+}
+
 /// The engine's account of the reports of one display.
 // A7.2: cold, one per runtime.
 pub struct ReportMonitor {

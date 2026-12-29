@@ -846,6 +846,13 @@ fn begun(runtime: &RegionalRuntime) -> Vec<crate::primary_paths::BegunTarget> {
 // REQ: OA-TRK-492, OA-REG-098
 #[test]
 fn a_primary_only_aircraft_begins_one_target_live_replayed_and_taken_over() {
+    // Its sessions are more than a test thread's 2 MiB hold in a debug build.
+    let thread = std::thread::Builder::new().stack_size(8 << 20);
+    let run = thread.spawn(one_primary_target_three_ways).unwrap();
+    run.join().unwrap();
+}
+
+fn one_primary_target_three_ways() {
     use oa_track::primary::{PrimaryPaths, PrimaryPlot, PATHS_MAX, PLOTS_MAX};
     let inputs = primary_inputs(true);
     let mut live = LoggedSession::new(primary_runtime(true), Vec::new(), 10_000, 1 << 26).unwrap();

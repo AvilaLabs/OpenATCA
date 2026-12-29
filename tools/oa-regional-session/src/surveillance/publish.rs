@@ -249,6 +249,11 @@ pub(crate) fn publish_overlays(s: &Surveillance, out: &mut OverlayOut<'_>) {
     }
 }
 
+/// Whether the session runs under rules that leave what was said of an emergency said (before 22).
+pub(crate) fn set_told_once(s: &mut Surveillance, told_once: bool) {
+    s.emergency_marks.set_told_once(told_once);
+}
+
 /// The config's positions by number, which name who states an emergency command.
 pub(crate) fn set_speakers(s: &mut Surveillance, positions: &[[u8; 8]]) {
     s.emergency_marks.set_speakers(positions);

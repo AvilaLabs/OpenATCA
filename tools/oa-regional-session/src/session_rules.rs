@@ -31,6 +31,7 @@
 //! | 19 | after a gap over 3 s a track takes the report's velocity where the update itself moved its speed far from the predicted one and left it far from the report's (OA-TRK-494) |
 //! | 20 | a session on a terminal facility's adaptation is that facility's and takes plans of its parent centers (OA-FLT-098), where it was a session of the first parent, which a replay of an earlier log keeps |
 //! | 21 | conflict probe: over budget, the pairs are taken by the earliest time at which they can be inside their minimum, and then the closest, where it was the closest alone; a track that conflict alert has coasting or uncertain widens its pairs' vertical minimum by 100 ft, and a pair the conflict alert list shows is listed as open where no loss is predicted (OA-REG-073) |
+//! | 22 | a change of an emergency's details after it was passed by voice makes the flight due to be passed again, and in a session with neighbours a unit of its own facility is not another facility (OA-CA-099); an altitude some seconds old counts as moved up by its age where an aircraft not approved for RVSM is held to 2,000 ft (OA-CA-008), which a replay of an earlier log does too |
 //!
 //! The coast rule was in the program before its number: a log that names 4 to 6 can be of a run that had
 //! it, and its replay then says a change that is none.
@@ -47,7 +48,7 @@ use oa_ca::probe_minima::ProbeMinima;
 pub(crate) const KIND: u8 = 57;
 
 /// The rules of this build.
-pub const PRESENT: u16 = PROBE_SOONEST;
+pub const PRESENT: u16 = EMERGENCY_AGAIN;
 
 /// The first rules with the minima of the place ahead and the coast rule of an area inhibit.
 pub(crate) const MEETING: u16 = 7;
@@ -113,6 +114,11 @@ pub(crate) const TERMINAL_PLANS: u16 = GAP_SPEED + 1;
 /// The first rules under which a probe over budget takes the pairs by when they can first be inside
 /// their minimum, widens for a coasting track and lists a pair the alert list shows (OA-REG-073).
 pub(crate) const PROBE_SOONEST: u16 = TERMINAL_PLANS + 1;
+
+/// The first rules under which an emergency passed by voice is due again when its details change,
+/// and the bridge's units of our own facility are inside it (OA-CA-099). A replay of an earlier log
+/// keeps the old, so no notice says that it differs.
+pub(crate) const EMERGENCY_AGAIN: u16 = PROBE_SOONEST + 1;
 
 /// The center a runtime is built with: that of a session on the synthetic model, and of any session
 /// under rules before 10.

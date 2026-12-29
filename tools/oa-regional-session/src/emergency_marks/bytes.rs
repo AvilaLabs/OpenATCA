@@ -12,6 +12,7 @@ pub(crate) fn emergency_table_encode(table: &EmergencyTable, enc: &mut Enc) {
         passes,
         unheld,
         speakers: _,
+        told_once: _,
     } = table;
     enc.usize(rows.len());
     for row in rows {

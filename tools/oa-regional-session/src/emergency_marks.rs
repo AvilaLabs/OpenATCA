@@ -511,7 +511,35 @@ impl core::fmt::Display for Name<'_> {
     }
 }
 
+/// [`MarkedEmergency::details`].
+type Details = (
+    Option<DetailText>,
+    Option<DetailText>,
+    Option<u32>,
+    Option<u32>,
+    Option<TypeName>,
+);
+
 impl MarkedEmergency {
+    /// The values of the details 10-2-1 asks for, without when and by whom.
+    fn details(&self) -> Details {
+        (
+            self.nature.map(|s| s.value),
+            self.wishes.map(|s| s.value),
+            self.fuel.map(|s| s.value),
+            self.persons.map(|s| s.value),
+            self.aircraft_type.map(|s| s.value),
+        )
+    }
+
+    /// What was passed by voice is of the details as they then were: a change of one makes the
+    /// flight due again, unless the session's rules are before 22 (OA-CA-099).
+    fn owe_again(&mut self, before: Details, told_once: bool) {
+        if !told_once && self.details() != before {
+            self.told = None;
+        }
+    }
+
     /// The callsign, or the address or key in hexadecimal where it has none.
     pub fn name(&self) -> String {
         self.named_as().to_string()
@@ -655,11 +683,21 @@ pub struct EmergencyTable {
     unheld: Option<VoicePass>,
     /// The sector config's positions by number; no state, the config gives them.
     speakers: Vec<[u8; 8]>,
+    /// The session's rules are before 22; no state, the log's rules give it.
+    told_once: bool,
 }
 
 impl EmergencyTable {
     pub(crate) fn set_speakers(&mut self, positions: &[[u8; 8]]) {
         self.speakers = positions.to_vec();
+    }
+
+    pub(crate) fn set_told_once(&mut self, told_once: bool) {
+        self.told_once = told_once;
+    }
+
+    pub(crate) fn told_once(&self) -> bool {
+        self.told_once
     }
 
     /// The name of the position of `principal`: the sector config's, else the unit's.
@@ -672,8 +710,10 @@ impl EmergencyTable {
     /// Puts the marks of a state read back into this table.
     pub(crate) fn restore(&mut self, read: Self) {
         let speakers = core::mem::take(&mut self.speakers);
+        let told_once = self.told_once;
         *self = read;
         self.speakers = speakers;
+        self.told_once = told_once;
     }
 
     pub fn rows(&self) -> &[MarkedEmergency] {
@@ -1040,7 +1080,9 @@ impl EmergencyTable {
         at_ns: i64,
     ) -> Result<(), &'static str> {
         detail.check()?;
+        let told_once = self.told_once;
         let row = self.row_mut(id)?;
+        let before = row.details();
         match detail {
             Detail::Nature(value) => row.nature = Some(Stated { value, at_ns, by }),
             Detail::Wishes(value) => row.wishes = Some(Stated { value, at_ns, by }),
@@ -1048,12 +1090,15 @@ impl EmergencyTable {
             Detail::Persons(value) => row.persons = Some(Stated { value, at_ns, by }),
             Detail::Type(value) => row.aircraft_type = Some(Stated { value, at_ns, by }),
         }
+        row.owe_again(before, told_once);
         Ok(())
     }
 
     /// Sets one detail of the emergency `id` back to not obtained.
     pub fn clear(&mut self, id: u32, field: DetailField) -> Result<(), &'static str> {
+        let told_once = self.told_once;
         let row = self.row_mut(id)?;
+        let before = row.details();
         match field {
             DetailField::Nature => row.nature = None,
             DetailField::Wishes => row.wishes = None,
@@ -1061,6 +1106,7 @@ impl EmergencyTable {
             DetailField::Persons => row.persons = None,
             DetailField::Type => row.aircraft_type = None,
         }
+        row.owe_again(before, told_once);
         Ok(())
     }
 

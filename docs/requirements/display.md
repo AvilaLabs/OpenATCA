@@ -2983,6 +2983,15 @@ operational procedure; see `docs/DEMO_FIDELITY.md` for the prototype scope.
     sound was played: the reference display plays none.
   - **Tests.** `display_report_tests.rs`.
 
+- **OA-DIF-068** A session of the console that took or refused a display report writes, as it closes, one row on the
+  terminal and in the operator journal (`DISPLAY_COUNTS`, then `name=value`): `taken`, `late`, `refused` (by the four
+  reasons), `not_presented` (by reason), `text_stated`, `text_below_floor_frames`, `aural_not_shown_frames` and
+  `aural_without_alert_frames` (OA-DIF-067). The counts are over the run and part of the session's saved state. A session
+  no display reported to writes none.
+  - **Hazard.** `HZ-DISPLAY-006`.
+  - **Limits.** Written at the close; a session that does not come to it writes none.
+  - **Tests.** `display_report_tests.rs`.
+
 - **OA-DIF-042** The faults of the host the engine runs on are published in one status kind, 24 (`STATUS_HOST_FAULT`),
   required, with the technician as its next step: subject 0 the engine was restarted and the picture was absent
   (message 700), subject 1 the host clock stepped and the log times are not reliable (message 701), subject 2 the

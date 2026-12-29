@@ -1369,11 +1369,20 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
   list, the frame and the briefing: a retag, a move or a second flight of the mark leaves it standing, and the second
   gets its own. At most 32 are held (our own bound); one past them is still told, and says the list is full. It stays
   until the sending position enters that it has passed it (`EMERGENCY_PASSED <n> [<callsign>]`, recorded with the
-  position's name; the callsign where two flights are due), the flight is with this facility again or the mark ends; a flight untied from the
+  position's name; the callsign where two flights are due), the flight is with this facility again or the mark ends. What
+  was passed is what was then known: a detail stated, changed or set back afterwards makes the flight due again. In a
+  session with neighbours a unit that carries a designator of this facility is inside it, with a sector config or
+  without. A log of rules before 22 keeps the word as said and judges units by the positions alone. A marked flight our controller
+  offers to a neighbour is told by this status, which is made by the logged input and is not one of the notices of
+  OA-IFC-036, so no number of them takes its place. No message between facilities carries an emergency (OA-IFC-001,
+  OA-IFC-003): nothing tells OUR controller of one that a neighbour has when it offers us a flight and has not passed by
+  voice. A flight that only squawks its emergency code and was never marked here has no status; a flight untied from the
   aircraft is still the one to be passed. A sender that no console can act as is spoken for by any position of this
   facility. Inside the facility the mark is on the aircraft, so the receiving sector has it from the offer.
   - **Tests.** `a_handoff_out_of_the_facility_is_told_until_the_sender_says_it_is_passed`,
-    `a_mark_made_or_moved_onto_a_flight_already_elsewhere_is_to_be_passed` (`emergency_session_tests.rs`);
+    `a_mark_made_or_moved_onto_a_flight_already_elsewhere_is_to_be_passed`,
+    `a_detail_changed_after_it_was_passed_is_to_be_passed_again` (`emergency_session_tests.rs`);
+    `a_marked_flight_offered_to_a_neighbour_is_to_be_passed_by_voice` (`tests/interfacility_session.rs`);
     `a_mark_is_not_passed_until_the_sender_says_so`,
     `a_flight_another_facility_has_is_to_be_passed_however_it_came_to_be_there`,
     `a_retag_takes_away_no_pass_that_is_still_due`,

@@ -8,7 +8,8 @@ use facility::facility;
 
 use oa_display_interface as dif;
 use oa_ifc::sim::{Decision, Sim, SimConfig};
-use oa_ifc::{FlightId, Kind, LinkState, Place, Target, WIRE_MAX};
+use oa_ifc::{FlightId, Kind, LinkCounters, LinkState, Place, Target, WIRE_MAX};
+use oa_regional_session::alert_control::{AlertControlCommand, AlertControlRequest};
 use oa_regional_session::entry_audit::{local_unit_registry_text, Stamp};
 use oa_regional_session::input_log::{
     apply_with, input_from_kind_and_body, record_kind_and_body, Evidence, InputSide, LogInput,
@@ -217,6 +218,11 @@ impl World {
         held.bridge().link_state(0)
     }
 
+    fn link_counts(&mut self) -> LinkCounters {
+        let held = regional_neighbours(&mut self.session.runtime).expect("there");
+        *held.bridge().link_counters(0).expect("a link")
+    }
+
     fn link_is_shown_lost(&mut self) -> bool {
         let held = regional_neighbours(&mut self.session.runtime).expect("there");
         held.bridge().peer_links()[0].lost
@@ -233,6 +239,14 @@ impl World {
                 s.text.as_str().to_owned()
             })
             .collect()
+    }
+
+    /// The required words of the last frame that an emergency is not sent to another facility.
+    fn not_passed(&self) -> Vec<String> {
+        let frame = self.session.runtime.presentation_frame().expect("a frame");
+        let of_kind = |s: &&dif::StatusRecord| s.kind == dif::STATUS_EMERGENCY_NOT_PASSED;
+        let shown = frame.statuses.iter().filter(of_kind);
+        shown.map(|s| s.text.as_str().to_owned()).collect()
     }
 
     /// Starts the entry chain; with `deferred` an entry waits for its record.
@@ -366,7 +380,11 @@ fn a_session_made_again_from_its_log_has_the_same_exchange_byte_for_byte() {
     world.seconds(3);
     assert_eq!(world.sim.link.counters.exchanges_acknowledged, 2);
     let now_ns = i64::from(world.second) * SECOND_NS;
+    // What the link counted goes on to the engine that takes it over (OA-IFC-038).
+    let counted = world.link_counts();
+    assert!(counted.lost > 0, "{counted:?}");
     world.neighbour(NeighbourInput::OwnRun { session: 8, now_ns });
+    assert_eq!(world.link_counts(), counted);
     assert_eq!(world.link(), Some(LinkState::Inactive));
     assert!(world.link_is_shown_lost());
     assert!(
@@ -940,4 +958,54 @@ fn a_cutoff_with_the_exchange_flooded_and_the_table_full_is_in_its_time() {
         longest < std::time::Duration::from_millis(250),
         "{longest:?}"
     );
+}
+
+// The controller marks our flight's emergency and hands it to the neighbour. A unit of our own
+// facility has it till then and nothing is to be passed; from the offer the sending position is
+// told that the emergency is not sent. The log alone makes the same frames.
+// REQ: OA-CA-099
+#[test]
+fn a_marked_flight_offered_to_a_neighbour_is_to_be_passed_by_voice() {
+    let mut world = World::new();
+    world.chain(false);
+    world.seconds(4);
+    // The session's own centre reports the flight too: a mark by name looks among those.
+    let mut events = flight(1, *b"UAL22\0\0\0", world.second + 1);
+    events.truncate(3);
+    events.iter_mut().for_each(|event| event.centre = *b"ZAU1");
+    world.feed = events;
+    world.seconds(1);
+    let mark = AlertControlCommand {
+        principal: 1,
+        time_ns: u64::from(world.second) * 1_000_000_000,
+        reason: "synthetic".to_owned(),
+        role: None,
+        request: AlertControlRequest::EmergencyFlight {
+            callsign: *b"UAL22\0\0\0",
+            plan: [0; 12],
+        },
+    };
+    let applied = world
+        .session
+        .apply(&LogInput::AlertControl(mark))
+        .expect("logged");
+    assert!(
+        matches!(&applied.outcome, Outcome::AlertControl(result) if result.is_ok()),
+        "{:?}",
+        applied.outcome
+    );
+    world.evidence.push(applied.evidence);
+    world.seconds(2);
+    assert_eq!(world.not_passed(), [""; 0]);
+    let offered = world.enter(NeighbourOp::Handoff(*b"11"), true);
+    assert!(matches!(offered, Outcome::Neighbour(Ok(_))), "{offered:?}");
+    world.seconds(3);
+    let told = world.not_passed();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+        told[0].starts_with("EMERGENCY E1 UAL22 NOT SENT TO KZDC11"),
+        "{told:?}"
+    );
+    let log = world.session.into_log().into_inner();
+    assert_eq!(again(&log).0, world.evidence);
 }

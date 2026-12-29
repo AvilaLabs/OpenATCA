@@ -26,7 +26,8 @@
     "OA-CA-098",
     "OA-CA-099",
     "OA-CA-100",
-    "OA-DIF-067"
+    "OA-DIF-067",
+    "OA-DIF-068"
   ],
   "source_refs": [
     {
@@ -950,6 +951,11 @@
       "requirement_id": "OA-CA-100",
       "file": "crates/oa-relief/src/core/brief.rs",
       "test_name": "the_marked_emergencies_lead_the_briefing"
+    },
+    {
+      "requirement_id": "OA-DIF-068",
+      "file": "tools/oa-regional-session/src/display_report_tests.rs",
+      "test_name": "the_counts_of_the_reports_are_written_as_one_row"
     },
     {
       "requirement_id": "OA-DIF-067",
