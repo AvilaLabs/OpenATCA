@@ -271,6 +271,7 @@ impl Supervised<'_> {
             standbys: 0,
             next: first + 1,
             order: None,
+            stuck: None,
             told_silent: false,
             covered: Instant::now(),
             told_cover: None,
@@ -292,6 +293,8 @@ struct Kept<'a> {
     next: usize,
     /// When an operator ordered a switch that has not begun.
     order: Option<Instant>,
+    /// The engine that last said its disk takes nothing, and has not said since that it takes again.
+    stuck: Option<usize>,
     told_silent: bool,
     /// When the engine that serves last had a standby in step, or began to serve, and what it was last
     /// told of it.
@@ -333,6 +336,13 @@ impl Kept<'_> {
         println!("{number}\t{line}");
         let mut cells = line.split('\t');
         let word = cells.next();
+        if word == Some("disk") {
+            let stuck = (cells.next() == Some("stuck")).then_some(number);
+            if stuck.is_some() || self.stuck == Some(number) {
+                self.stuck = stuck;
+            }
+            return;
+        }
         let second = match word {
             Some("frame") => cells.nth(1),
             Some("follows") => cells.next(),
@@ -460,6 +470,17 @@ impl Kept<'_> {
         let Some(ordered) = self.order else {
             return;
         };
+        // Refused before anything is told: both engines of this machine log on the one disk, so a switch
+        // would leave none.
+        if self
+            .live
+            .as_ref()
+            .is_some_and(|live| self.stuck == Some(live.number))
+        {
+            println!("SWITCH REFUSED: the disk of this machine takes nothing");
+            self.order = None;
+            return;
+        }
         let live = self.live.as_ref().and_then(|live| live.last);
         let standby = self.standby.as_mut();
         match (live, standby) {

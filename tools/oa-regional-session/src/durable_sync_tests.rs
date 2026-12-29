@@ -627,7 +627,7 @@ fn an_item_larger_than_the_bound_is_taken_alone_and_an_unpaced_run_waits_for_the
 // Derivation: a writer given up in a call is a thread that has not returned for as long as the call
 // does not, and no longer: when it returns the thread is in no call and makes none, whether or not
 // its queue is closed. A writer that was not given up is not hung while its call runs.
-// REQ: OA-REG-116
+// REQ: OA-REG-116, OA-REG-157
 #[test]
 fn a_writer_is_hung_until_its_call_returns_and_not_after() {
     let mut writer = SyncWriter::start().unwrap();
@@ -638,6 +638,8 @@ fn a_writer_is_hung_until_its_call_returns_and_not_after() {
     assert!(!writer.hung(), "it is slow and was not given up");
     assert!(writer.wait_for(cutoff).is_err());
     assert!(writer.hung(), "given up in a call that has not returned");
+    // A disk that takes nothing stays one after the log has given its writer up (OA-REG-157).
+    assert!(longest_running_call().is_some_and(|ran| ran >= Duration::from_millis(200)));
     open.send(()).unwrap();
     let by = std::time::Instant::now() + WAIT;
     while writer.hung() {

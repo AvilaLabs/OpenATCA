@@ -206,6 +206,47 @@ fn a_supervised_session_goes_on_by_its_standby_past_a_hang_a_kill_an_order_and_t
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// Derivation: the disk of the one machine sticks and an operator orders a switch. The standby's log is on that
+// disk, so the order is refused before anything is told to either engine, and the engine goes on serving.
+// REQ: OA-REG-140, OA-REG-157
+#[test]
+fn a_switch_ordered_with_the_disk_stuck_is_refused_and_the_engine_serves_on() {
+    let temp = std::env::temp_dir();
+    let dir = temp.join(format!("oa-supervised-stuck-{}", std::process::id()));
+    let hang = temp.join(format!("oa-hang-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let more = ["--hang-if", hang.to_str().unwrap()];
+    let mut session = Session::start(&dir, &more, &SMALL, LONG);
+    // Engine 0 serves and engine 1 stands by.
+    session
+        .until(|cells| (cells.len() > 2 && cells[0] == "1" && cells[1] == "follows").then_some(()));
+    std::fs::write(&hang, "disk").unwrap();
+    while hang.exists() {
+        session.frame_of(0);
+    }
+    session.until(|cells| (cells == ["0", "disk", "stuck"]).then_some(()));
+    // At once, and again past the 10 s at which the log gives its writer up, whose call still runs.
+    for frames in [1, 12] {
+        for _ in 0..frames {
+            session.frame_of(0);
+        }
+        session.supervisor.tell("switch");
+        let said = session.until(|cells| match cells {
+            [said] if said.starts_with("SWITCH REFUSED") => Some((*said).to_owned()),
+            _ => None,
+        });
+        assert_eq!(
+            said,
+            "SWITCH REFUSED: the disk of this machine takes nothing"
+        );
+    }
+    for _ in 0..2 {
+        session.frame_of(0);
+    }
+    drop(session);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // Derivation: the first engine is killed and its standby goes on. Then the supervisor and both engines are
 // killed, as when the machine loses its power, and the supervisor is started again on the same folder
 // with the same feed. A new engine goes on with the session from the log of the newest, the second's, its

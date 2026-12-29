@@ -1113,6 +1113,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 - **OA-REG-140** A supervisor keeps a session served by two engines on one machine: `regional-scale-load --supervise DIR --feed-from UNIX_S` starts one that serves and one that
   stands by (OA-REG-139), and after each switch a new one that stands by for the next. Each engine has its log in a folder of its own, `DIR/<number>`,
   and all offer their frames at the one path of `--displays` (OA-DIF-056).
+  - **A switch ordered while the disk takes nothing** is refused and the engine that serves goes on: a call of its log on the disk has run 1 s, and the
+    standby logs on the same disk (OA-REG-157).
   - **A session whose engines are gone**, as after a loss of power, is gone on with when the supervisor is started on its folder again
     (OA-REG-109, The program). The first engine serves from the newest log of the succession, in the next folder.
   - **An engine that is gone** needs nothing from it: the standby goes on by the lock (OA-REG-138).
@@ -1337,7 +1339,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     - **Not searched to the end: two faults, a machine cut off and an engine's end, with the giving up** (part `cut+end` of both searches). Each
       stopped at its limit of 5 h with no state that breaks what it asks: the first after 451,763,354 distinct states, with 38,334,466 still queued,
       at depth 35; the second after 390,177,159, with 13,235,783 queued, at depth 37. The other fourteen parts of each were searched to the end with
-      the giving up, those of an engine's end with another fault among them, and so were the searches of one fault and those with orders.
+      the giving up, those of an engine's end with another fault among them, and so were the searches of one fault and those with orders. The check
+      at small bounds that the parts are the whole was not run to the end with the giving up either: it stopped at its time limit after the whole
+      search and six of the fifteen parts, with nothing violated.
     - **With orders past the rule**, at small bounds (a yes serves 1 tick and binds 1): three stopped machines and two orders, with an entry, no
       two engines serve and nothing confirmed is lacking but by an order; an order given while the other is cut off and runs, two faults, no entry,
       two serve only until they can talk. Weakened settings that fail: only one that is ALONE waits after a start, the witness's answer ends the wait,
@@ -1771,10 +1775,22 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     answering until 2 s after the standby has the session, 5 s at the most before that, and its yes is what the standby takes it by: the witness is not
     needed. If it may not give up it stays and says why, and while the call runs its frames wait for no copy. Nothing the copy lacks is shown accepted:
     that waits for the other's disk as before.
-  - **Limits of that.** Without a seat nothing is done. With the witness unheard for about 1 s the engine serves ALONE, and an engine that is ALONE stays.
+  - **A switch ordered from such an engine.** An order to hand over that comes when the call has run 1 s is carried out the same way, with nothing
+    closed and no file made; if the engine may not give up it is refused with the reason, and nothing has changed. On one machine, where both engines log
+    on one disk, the engine says when a call has run 1 s and its supervisor refuses the order before it tells either engine (OA-REG-140). A call of a
+    writer the log has given up counts until it returns.
+  - **Limits of that.** The disk is looked at, on one machine, once a cutoff, so an order in the first second or two of a stuck disk is judged as before.
+    An order given when the call has run under 1 s begins as an ordinary switch; with a seat the engine then gives its right up at 2.5 s. A stop mark
+    of a writer given up at 10 s still ends the standby of an engine that stayed. Without a seat nothing else is done. With the witness unheard for about 1 s the engine serves ALONE, and an engine that is ALONE stays.
     The standby's place is as it last judged it at a new cutoff of the live log, so a feed of its own that died after the disk stuck is not seen. A standby
     tries its disk in its seat's folder, not in the log's. An engine writes its yes to its seat folder first: with that folder on the stuck disk no yes goes
     out. No display is told that the log stands. A sync that has run 10 s still stops the log, and the standby that follows it with it.
+  - **The whole disk stuck**, the log and the seat's folder, as on a machine with one disk. The engine gives its right up as above and can put no yes
+    on its disk, so the standby takes the session by the witness's yes. Measured in the tests with two machines and the witness: without a frame
+    1.0 s with no command entered and 3.0 s with one, the same where no file call of the log returns. With the witness lost before the disk sticks
+    the engine is ALONE and stays, serving without its log. Two faults that leave no engine serving, by reading and not tested: the witness is lost
+    as the disk sticks, so that no yes can be had, or the engine's write of ALONE is then the one that does not return and holds its seat. The tests
+    hold the file calls of the log and the making of the seat's record, not the process's other calls, and no process of theirs is in disk wait.
   - **The programs.** `regional-scale-load --serve` and `--standby` with a seat take `--other-copy SOCKET.answers`, the socket at which the sender
     of this engine's own log on its own machine says the keeper's two numbers (OA-REG-151); refused without `--seat`. For a standby it is the
     link of the log it writes, which it serves from. A thread sets the numbers, the seat is told of the copy, and frames are held by `FrameHold`,
@@ -1787,6 +1803,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Hazard.** HZ-DISPLAY-004.
   - **Tests.** `tools/oa-regional-session/src/entry_wait_tests.rs`, `tools/oa-regional-session/src/frame_hold_tests.rs`,
     `tools/oa-serve-witness/tests/chair.rs`, `tools/oa-regional-measure/tests/serving_seat/stuck.rs`,
+    `tools/oa-regional-measure/tests/serving_cli.rs`,
     `crates/oa-display-stream/tests/stream.rs` (`a_display_is_told_how_many_frames_the_engine_held_and_never_sent`).
 - **OA-REG-158** The state of the radar fusion is read back into a fusion made with the same configuration and radars,
   which then does with every later plot and report what the written one does. It is a part of a session state.

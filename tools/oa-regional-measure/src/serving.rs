@@ -275,7 +275,7 @@ impl ServingArgs {
             seated.begin()?;
         }
         let mut offer = Offer::start(displays)?;
-        self.mirrored(seated, &mut offer);
+        self.mirrored(seated, &told, &mut offer);
         let mut runtime = served_runtime(load.variant, render)?;
         let may = || seated.is_none_or(Seated::may_serve);
         let mut take = |to: &mut Vec<FromDisplay>| said_while(&offer, to, &may);
@@ -330,7 +330,7 @@ impl ServingArgs {
         let seated = seated.as_ref();
         // With a seat the engine of the other may hold the path: it is opened once this one may serve.
         let mut offer = Offer::start(displays.filter(|_| seated.is_none()))?;
-        self.mirrored(seated, &mut offer);
+        self.mirrored(seated, &told, &mut offer);
         let may = || seated.is_none_or(Seated::may_serve);
         let mut take = |to: &mut Vec<FromDisplay>| said_while(&offer, to, &may);
         let mut first = served_runtime(load.variant, render)?;
@@ -412,7 +412,7 @@ impl ServingArgs {
         if seated.is_some() && feed.is_none() {
             return Err("--seat needs --feed-from".into());
         }
-        self.mirrored(seated, &mut offer);
+        self.mirrored(seated, &told, &mut offer);
         let may = || seated.is_none_or(Seated::may_serve);
         let mut take = |to: &mut Vec<FromDisplay>| said_while(&offer, to, &may);
         // One with no feed follows the entries, so it needs the same controllers.
@@ -479,7 +479,7 @@ impl ServingArgs {
 
     /// With a seat, has the displays told its term, and the seat and the frames of this process wait for the
     /// copy of its log, if it was given one. Called before any log is made.
-    fn mirrored(&self, seated: Option<&Seated<'_>>, offer: &mut Offer) {
+    fn mirrored(&self, seated: Option<&Seated<'_>>, told: &Arc<Told>, offer: &mut Offer) {
         let Some(seated) = seated else {
             return;
         };
@@ -493,7 +493,10 @@ impl ServingArgs {
             offer.hold(&mirror);
             held = Some(mirror);
         }
-        serving_seat::watch_disk(Arc::clone(&seated.chair), held);
+        let told = Arc::clone(told);
+        serving_seat::watch_disk(Arc::clone(&seated.chair), held, move || {
+            told.hand_over.swap(false, Ordering::AcqRel)
+        });
     }
 
     /// What stands behind the engine that serves; none for a session that is run without a standby on purpose.
@@ -562,6 +565,9 @@ impl ServingArgs {
         }
         options.push("--supervised".to_owned());
         options.extend(render.then(|| "--render".to_owned()));
+        if let Some(path) = &self.hang_if {
+            options.extend(["--hang-if".to_owned(), text("--hang-if", path)?]);
+        }
         let Some(seat) = &self.seat else {
             return crate::supervisor::Supervised { dir, options }.run();
         };
@@ -575,9 +581,6 @@ impl ServingArgs {
         let answers = text("--to-other", Path::new(&answers))?;
         options.extend(["--seat".to_owned(), seat.clone()]);
         options.extend(["--other-copy".to_owned(), answers]);
-        if let Some(path) = &self.hang_if {
-            options.extend(["--hang-if".to_owned(), text("--hang-if", path)?]);
-        }
         crate::supervisor_pair::Pair {
             dir,
             options,
@@ -625,6 +628,11 @@ fn due(second: u32, (ms, cutoffs): (u32, u32)) -> i64 {
 /// Takes an operator's `hand over` up, at the engine that serves and logs in `log`: says why not, or leaves
 /// the order beside the log for the other engine and closes the session, which then is handed over.
 fn handing_over(seated: Option<&Seated<'_>>, told: &Told, says: &Says, log: &Path) {
+    // With its disk stuck an engine with a seat leaves the order to `serving_seat::watch_disk`: this thread
+    // then makes no call on the disk.
+    if seated.is_some() && serving_seat::disk_stuck_for_an_order() {
+        return;
+    }
     if !told.hand_over.swap(false, Ordering::AcqRel) {
         return;
     }
@@ -707,6 +715,8 @@ struct Says {
     writer: std::thread::JoinHandle<()>,
     /// See [`ServingArgs::hang_if`].
     hang_if: Option<PathBuf>,
+    /// Whether it last said that the disk takes nothing.
+    stuck: Cell<bool>,
 }
 
 /// The lines that wait for a reader, a minute of them.
@@ -727,6 +737,7 @@ impl Says {
             lines,
             writer,
             hang_if,
+            stuck: Cell::new(false),
         }
     }
 
@@ -747,29 +758,49 @@ impl Says {
             offer.frame(runtime.presentation_bytes());
         }
         self.line(frame_line(runtime, applied));
+        // Its supervisor orders no switch from a disk that takes nothing (OA-REG-140).
+        let stuck = serving_seat::disk_stuck_for_an_order();
+        if self.stuck.replace(stuck) != stuck {
+            self.line(format!("disk\t{}", if stuck { "stuck" } else { "takes" }));
+        }
         self.hang_if_told();
     }
 
     /// This thread stops and the seat's go on, or its disk sticks, when the file of
-    /// [`ServingArgs::hang_if`] is there. The file is taken, so that it happens to one engine.
+    /// [`ServingArgs::hang_if`] is there: empty for the thread, four bytes (`disk`) for the syncs of the
+    /// log, longer for every file call of the log. The file is taken, so that it happens to one engine.
     fn hang_if_told(&self) {
         let Some(path) = self.hang_if.as_ref() else {
             return;
         };
         // seal-allow: asks only the length of the file a test made for its own engine
-        let disk = std::fs::metadata(path).is_ok_and(|file| file.len() > 0);
+        let length = std::fs::metadata(path).map_or(0, |file| file.len());
         if std::fs::remove_file(path).is_err() {
             return;
         }
-        if disk {
+        if length > 0 {
             if let Some(under) = path.parent() {
-                oa_regional_session::step_io::arm_held_after(under, "input-log-sync", 0);
+                stick_disk(under, length > 4);
             }
             return;
         }
         loop {
             std::thread::park();
         }
+    }
+}
+
+/// From now on the syncs of the logs under `under` do not return, or with `every_call` no file call of
+/// theirs does.
+fn stick_disk(under: &Path, every_call: bool) {
+    use oa_regional_session::step_io;
+    if every_call {
+        let never = Arc::new(|_: &str| loop {
+            std::thread::park();
+        });
+        step_io::set_call_hook(under, never);
+    } else {
+        step_io::arm_held_after(under, "input-log-sync", 0);
     }
 }
 
