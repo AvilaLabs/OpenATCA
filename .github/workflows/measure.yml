@@ -699,6 +699,8 @@ jobs:
           if [ "$OA_PAIR_KIND" = tries ]; then arms="without with without with"; fi
           for arm in $arms; do
             unset OA_NO_DISK_TRIES
+            # The taps of the run before are still there.
+            for tap in oa-t1 oa-t2; do sudo ip link del "$tap" 2>/dev/null || true; done
             if [ "$arm" = without ]; then export OA_NO_DISK_TRIES=1; fi
             cargo +1.89.0 test --release --locked -p oa-regional-measure --test serving_seat -- --ignored --nocapture --test-threads=1 --exact pair::drill::the_pair_drill 2>&1
           done | tee drill.txt

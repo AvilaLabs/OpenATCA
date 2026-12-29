@@ -467,7 +467,8 @@ impl Run {
         assert_eq!(self.two.pair(), serving, "a switch");
         let lines = self.two.node(serving).lines();
         let mut late: Vec<i64> = (lines.iter())
-            .filter_map(|line| Some(cell(line, "frame", 2)? - cell(line, "frame", 1)? * 1000))
+            // The feed's cutoffs are at whole seconds of the guest's clock.
+            .filter_map(|line| Some(cell(line, "frame", 2)? % 1000))
             .skip(30)
             .collect();
         late.sort_unstable();
