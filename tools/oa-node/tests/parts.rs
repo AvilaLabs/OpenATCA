@@ -226,9 +226,20 @@ fn host(name: &str, disk: Disk) -> Host {
     Host::start(&settings, clock, recording, past, disk, Duration::ZERO).unwrap()
 }
 
+/// Runs `test` on a stack of the size of a main thread's, which is where the program runs a node: a debug
+/// build moves the engine's parts through temporaries that a test thread's 2 MiB no longer hold.
+fn roomy(test: fn()) {
+    let thread = std::thread::Builder::new().stack_size(8 << 20);
+    thread.spawn(test).unwrap().join().unwrap();
+}
+
 // REQ: OA-NOD-063
 #[test]
 fn a_disk_that_hangs_stops_what_is_published_and_not_the_nodes_step_until_too_much_waits() {
+    roomy(a_disk_that_hangs);
+}
+
+fn a_disk_that_hangs() {
     // Derivation: the thread holds every job. The node goes on taking a cutoff a second, says after 10 s
     // that the disk does not answer, and writes no checkpoint, since none is on the disk. When the thread
     // does its work the node says so and the checkpoints come. The time given to the node is made up, so
