@@ -65,22 +65,14 @@ fn try_disk(chair: Arc<Chair>, folder: &Path) {
 /// says and takes, is carried out the same way or refused with the engine left as it is.
 pub(crate) fn watch_disk(
     chair: Arc<Chair>,
-    folder: Option<&Path>,
+    folder: &Path,
     held: Option<Arc<Mirror>>,
     ordered: impl Fn() -> bool + Send + 'static,
 ) {
-    if let Some(folder) = folder {
-        try_disk(Arc::clone(&chair), folder);
-    }
+    try_disk(Arc::clone(&chair), folder);
     std::thread::spawn(move || {
         let (mut said, mut most) = (None, Duration::ZERO);
-        let mut timed = Instant::now();
         loop {
-            if timed.elapsed() >= Duration::from_secs(10) {
-                timed = Instant::now();
-                let times = oa_regional_session::durable_sync::call_times();
-                let _ = writeln!(std::io::stdout(), "calls\ttimes\t{times}");
-            }
             std::thread::sleep(LOOKS_AT_DISK_EVERY);
             let longest = longest_call();
             if longest >= most + Duration::from_millis(10) {

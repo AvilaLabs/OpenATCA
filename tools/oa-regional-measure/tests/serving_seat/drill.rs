@@ -459,34 +459,6 @@ impl Run {
         ));
     }
 
-    /// Serves for five minutes with nothing done, and says how long after its second each frame of the
-    /// engine that serves was made, and what its calls on the disk took.
-    fn tried(&mut self) {
-        let serving = self.two.pair();
-        std::thread::sleep(Duration::from_secs(300));
-        assert_eq!(self.two.pair(), serving, "a switch");
-        let lines = self.two.node(serving).lines();
-        let mut late: Vec<i64> = (lines.iter())
-            // The feed's cutoffs are at whole seconds of the guest's clock.
-            .filter_map(|line| Some(cell(line, "frame", 2)? % 1000))
-            .skip(30)
-            .collect();
-        late.sort_unstable();
-        let at = |percent: usize| late[(late.len() - 1) * percent / 100];
-        let calls = lines
-            .iter()
-            .rev()
-            .find(|line| line.contains("\tcalls\ttimes\t"));
-        say(format!(
-            "pair-drill\tTRIES\twithout: {}\tframes {} made p50 {} p99 {} worst {} ms after their second\t{calls:?}",
-            std::env::var_os("OA_NO_DISK_TRIES").is_some(),
-            late.len(),
-            at(50),
-            at(99),
-            at(100)
-        ));
-    }
-
     /// Does `act` and mends it after [`CUT_FOR`]: no switch is due, nor a gap over 2 s.
     fn still(&mut self, kind: &'static str, act: impl Fn(&Two, bool)) {
         let had = self.screen.taken().len();
@@ -1056,7 +1028,6 @@ fn the_pair_drill() {
         "killed" | "hang" | "abort" | "cut" => run.does(kind, 15),
         "paused" | "frozen" | "clock" if guests => run.does(kind, 10),
         "stick" if guests => return run.stick(),
-        "tries" if guests => return run.tried(),
         "short" => ["order", "killed", "lost"]
             .iter()
             .for_each(|kind| run.does(kind, 1)),

@@ -640,7 +640,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: ${{ fromJSON(inputs.view_ranges == 'vm-drill-round' && '["round"]' || inputs.view_ranges == 'vm-drill-frozen' && '["frozen"]' || inputs.view_ranges == 'vm-drill-stick' && '["stick"]' || inputs.view_ranges == 'vm-drill-frozen-4' && '["frozen-1","frozen-2","frozen-3","frozen-4"]' || inputs.view_ranges == 'vm-drill-load' && '["load"]' || inputs.view_ranges == 'vm-drill-tries' && '["tries"]' || inputs.view_ranges == 'vm-drill-killed' && '["killed"]' || inputs.view_ranges == 'vm-drill-short' && '["short"]' || inputs.view_ranges == 'vm-drill-rest' && '["order","killed","lost","cut","paused","clock","cables"]' || '["order","killed","lost","cut","frozen","paused","clock","cables"]') }}
+        kind: ${{ fromJSON(inputs.view_ranges == 'vm-drill-round' && '["round"]' || inputs.view_ranges == 'vm-drill-frozen' && '["frozen"]' || inputs.view_ranges == 'vm-drill-stick' && '["stick"]' || inputs.view_ranges == 'vm-drill-frozen-4' && '["frozen-1","frozen-2","frozen-3","frozen-4"]' || inputs.view_ranges == 'vm-drill-load' && '["load"]' || inputs.view_ranges == 'vm-drill-killed' && '["killed"]' || inputs.view_ranges == 'vm-drill-short' && '["short"]' || inputs.view_ranges == 'vm-drill-rest' && '["order","killed","lost","cut","paused","clock","cables"]' || '["order","killed","lost","cut","frozen","paused","clock","cables"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -695,15 +695,7 @@ jobs:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
         run: |
           set -euo pipefail
-          arms=once
-          if [ "$OA_PAIR_KIND" = tries ]; then arms="without with without with"; fi
-          for arm in $arms; do
-            unset OA_NO_DISK_TRIES
-            # The taps of the run before are still there.
-            for tap in oa-t1 oa-t2; do sudo ip link del "$tap" 2>/dev/null || true; done
-            if [ "$arm" = without ]; then export OA_NO_DISK_TRIES=1; fi
-            cargo +1.89.0 test --release --locked -p oa-regional-measure --test serving_seat -- --ignored --nocapture --test-threads=1 --exact pair::drill::the_pair_drill 2>&1
-          done | tee drill.txt
+          cargo +1.89.0 test --release --locked -p oa-regional-measure --test serving_seat -- --ignored --nocapture --test-threads=1 --exact pair::drill::the_pair_drill 2>&1 | tee drill.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
