@@ -75,6 +75,11 @@
       "test_name": "a_flight_of_a_legacy_sector_is_marked_and_a_source_not_stated_is_said"
     },
     {
+      "requirement_id": "OA-MIG-504",
+      "file": "crates/oa-reference-display/tests/source_marks.rs",
+      "test_name": "the_picture_marks_a_legacy_flight_and_says_a_source_not_stated"
+    },
+    {
       "requirement_id": "OA-MIG-101",
       "file": "crates/oa-migration/src/lib.rs",
       "test_name": "evaluates_scoped_numeric_evidence_and_audit_result"

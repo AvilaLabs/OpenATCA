@@ -212,4 +212,5 @@
     and no words.
   - **Hazard.** `HZ-CUTOVER-001`.
   - **Tests.** `tools/oa-regional-session/src/operator_served_tests.rs`,
-    `crates/oa-reference-display/src/source_marks.rs`, the kit scenario `switch_over`.
+    `crates/oa-reference-display/src/source_marks.rs`, `crates/oa-reference-display/tests/source_marks.rs`, the kit
+    scenario `switch_over`.
