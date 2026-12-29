@@ -9,7 +9,8 @@
 use crate::input_log::{LogInput, Outcome};
 use crate::input_log_file::FileLog;
 use crate::runtime::RegionalRuntime;
-use crate::sectors::{name_text, parse_name, SectorCommand, SectorId, SectorRequest, Source};
+use crate::sectors::{name_text, parse_name, SectorCommand, SectorRequest, Source};
+use oa_sector_plan::SectorId;
 use std::collections::BTreeMap;
 use std::path::Path;
 
