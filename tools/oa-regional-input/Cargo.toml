@@ -41,6 +41,8 @@ oa-flight-sfdps = { path = "../../crates/oa-flight-sfdps" }
 # F1: recorded source rows are classified before normalized events are committed, with bounded
 # per-source manual-handling accounting.
 oa-quarantine = { path = "../../crates/oa-quarantine" }
+# The decoded rows of the metering publication, made rows of the input; import site: meter.rs.
+oa-tbfm = { path = "../../crates/oa-tbfm" }
 
 [package.metadata.openatca]
 class = "shell"

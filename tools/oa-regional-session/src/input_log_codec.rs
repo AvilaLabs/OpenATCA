@@ -11,6 +11,7 @@ use crate::input::{
 use crate::ReceiptBatch;
 use oa_display::interaction::{FlightIdentity, Intent};
 use oa_flight::FlightKey;
+use oa_regional_input::meter::{Frozen, Meter, MeterChange};
 use oa_track::source_contract::ReportKind;
 
 pub use oa_field_codec::{CodecError, Dec, Enc};
@@ -634,6 +635,10 @@ fn encode_kind(enc: &mut Enc, kind: &EventKind, texts: &RouteTexts) -> Result<()
             enc.u8(9);
             enc.u8(*status);
         }
+        EventKind::Meter(row) => {
+            enc.u8(10);
+            encode_meter(enc, row);
+        }
     }
     Ok(())
 }
@@ -665,7 +670,61 @@ fn decode_kind(dec: &mut Dec<'_>, texts: &mut RouteTexts) -> Result<EventKind, C
             }
             EventKind::EmergencyStatus { status }
         }
+        10 => EventKind::Meter(decode_meter(dec)?),
         _ => return Err(CodecError::UnknownTag("event kind", tag)),
+    })
+}
+
+fn encode_meter(enc: &mut Enc, row: &Meter) {
+    let Meter {
+        source,
+        change,
+        plan_id,
+        callsign,
+        departure,
+        arrival,
+        fix,
+        scheduling_fix,
+        sta_s,
+        eta_s,
+        frozen,
+    } = row;
+    enc.raw(source);
+    enc.u8(*change as u8);
+    enc.raw(plan_id);
+    enc.raw(callsign);
+    enc.raw(departure);
+    enc.raw(arrival);
+    enc.raw(fix);
+    enc.raw(scheduling_fix);
+    enc.i64(*sta_s);
+    enc.i64(*eta_s);
+    enc.u8(*frozen as u8);
+}
+
+fn decode_meter(dec: &mut Dec<'_>) -> Result<Meter, CodecError> {
+    Ok(Meter {
+        source: dec.arr()?,
+        change: match dec.u8()? {
+            0 => MeterChange::Set,
+            1 => MeterChange::DeleteFix,
+            2 => MeterChange::DeleteFlight,
+            other => return Err(CodecError::UnknownTag("meter change", other)),
+        },
+        plan_id: dec.arr()?,
+        callsign: dec.arr()?,
+        departure: dec.arr()?,
+        arrival: dec.arr()?,
+        fix: dec.arr()?,
+        scheduling_fix: dec.arr()?,
+        sta_s: dec.i64()?,
+        eta_s: dec.i64()?,
+        frozen: match dec.u8()? {
+            0 => Frozen::NotStated,
+            1 => Frozen::No,
+            2 => Frozen::Yes,
+            other => return Err(CodecError::UnknownTag("frozen", other)),
+        },
     })
 }
 

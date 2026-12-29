@@ -42,10 +42,19 @@ oa-malloc-tune = { path = "../../crates/oa-malloc-tune" }
 oa-runway = { path = "../../crates/oa-runway" }
 # The seat of an engine of a session served from two machines (`serving_seat`).
 oa-serve-witness = { path = "../oa-serve-witness" }
+# The recorded feeds and the arithmetic of the metering figure (`meter-figure`).
+oa-fixm = { path = "../../crates/oa-fixm" }
+oa-math = { path = "../../crates/oa-math" }
+oa-tbfm = { path = "../../crates/oa-tbfm" }
+oa-xml = { path = "../../crates/oa-xml" }
 
 [package.metadata.openatca]
 class = "shell"
 role = "measurement"
+
+[[bin]]
+name = "meter-figure"
+path = "src/bin/meter-figure.rs"
 
 [[bin]]
 name = "regional-scale-load"

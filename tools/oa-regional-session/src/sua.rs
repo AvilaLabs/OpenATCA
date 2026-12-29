@@ -490,6 +490,7 @@ impl SuaSet {
         let mut carried: BTreeMap<SuaId, SuaArea> = BTreeMap::new();
         let mut expire_minutes = None;
         let mut notam = crate::notam_sua::Book::of(limits);
+        notam.local = crate::notam_sua::local(model);
         for entry in entries {
             match entry {
                 Entry::NotamDir(dir) => notam.dir = Some(dir),

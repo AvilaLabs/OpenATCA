@@ -1,0 +1,6 @@
+{
+  "id": "OA-FIXM-030",
+  "function": "flight_plan_and_coordination_message_ingestion",
+  "hazard_id": "HZ-FLIGHTDATA-001",
+  "rationale": "A subscriber that is not told of the documents it missed, or is not given every flight when it connects, holds an incomplete picture without knowing it; one that reads slowly must not hold up the session."
+}

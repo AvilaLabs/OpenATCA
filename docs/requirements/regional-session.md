@@ -3689,3 +3689,82 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Tests.** `tools/oa-regional-session/src/field_counts_tests.rs`, `src/operator_session_tests.rs`
     (`the_console_writes_the_counts_at_the_start_and_at_the_close`), `tools/oa-dis-compare/src/compare.rs`
     (`the_summary_ends_with_the_counts_in_service`).
+
+## Flight and track state out as FIXM (oa-regional-session)
+
+- **OA-FIXM-029** When `OPENATCA_FIXM_OUT` names a socket path, the console publishes after each frame one document of the
+  flights that changed: a FAA NAS 3.0 `MessageCollection` of FIXM 3.0 as `oa-fixm` reads it, one `message` a flight.
+  - **A flight element** states the whole flight as the session holds it: GUFI, centre, callsign, departure, arrival,
+    plan identifier, status, assigned and interim altitude, beacon code, aircraft type and address, controlling unit,
+    handoff, and the position, altitude, speed and velocity of the track joined to it. A field held in doubt is left out,
+    and a field left out is not held. A flight that is gone is stated once as `DROPPED`.
+  - **Not carried:** a departed flight apart from an active one (both `ACTIVE`), the requested altitude, route text,
+    RVSM statement, field ages, coasting, vertical rate, and a track with no flight plan. The source is
+    `system="OpenATCA"` with no FDPS source code: nothing is a center's own message.
+  - **Who publishes.** A training session refuses the option at its start (OA-TRN-005) and sends nothing. Of a served
+    session only the engine that serves publishes: a frame's document goes where the frame is given to the displays,
+    after the seat has been asked again, so a standby and an engine that has lost its seat send none. An engine that
+    takes over opens the path over the socket file left there, and its first document holds every flight. A served
+    session with no displays publishes nothing. A socket that does not open is said on the console's row and tried
+    again with each frame.
+  - **Source.** Ours.
+  - **Tests.** `tools/oa-regional-session/src/runtime/fixm_out_tests.rs`
+    (`what_a_client_reads_back_is_the_session_state_on_a_synthetic_hour`, `a_flight_that_is_gone_is_told_as_dropped`);
+    `src/operator_served_tests.rs`
+    (`a_served_session_publishes_only_where_its_frame_is_given_and_tries_its_socket_again`,
+    `a_console_publishes_its_frame_and_a_training_one_is_refused_and_sends_nothing`);
+    `tools/oa-regional-measure/tests/serving_seat.rs`
+    (`seat_only_the_engine_that_serves_publishes_fixm_and_the_next_begins_with_every_flight`).
+- **OA-FIXM-030** The socket is the local stream of the display interface (OA-DIF-023), stream version 2: each document is one
+  frame message, after the count of documents that subscriber missed. It begins with `name: value` lines (`content-type`,
+  `source`, `timestamp`, `flights`, `full-state`, `frames-not-sent`) and an empty line. The session never waits: a thread
+  of its own writes, a frame it has no room for is counted and its changes go with the next, and a subscriber that has
+  just connected is sent the full state, at most 1,000 flights a document.
+  - **Limits.** The names of the header lines are ours; the message properties of SWIM's flight service are not held
+    here. A subscriber that misses documents learns how many, and connects again for the full state. A run over a
+    recording publishes nothing.
+  - **Source.** Ours.
+  - **Tests.** `tools/oa-regional-session/src/runtime/fixm_out_tests.rs`
+    (`a_subscriber_on_the_socket_is_given_the_full_state`).
+
+## Meter times of the metering publication
+
+- **OA-REG-159** The metering publication (TBFM) reaches a session as `METER` rows of the normalized input, under the
+  flight source. A row names its flight as the publication does, and applies to the one flight of the session that has
+  its plan identifier; else to the one with its callsign and both airports (the publication's three letters are the
+  feed's four without the K); else to the one with its callsign. A row that names none, or two or more, or names one by
+  one name and contradicts it by callsign or an airport, applies to none and is counted. No nearest guess is made. A
+  `METER` row is no word of the flight feed: the feed is not read as heard because the publication was.
+  - **Source.** Ours; the publication's names are read in `docs/TBFM_SURVEY.md`.
+  - **Limits.** A row that comes before the session has heard of its flight applies to none, and since the publication
+    sends changes, that time is not held until it is said again. How often this happens is not counted.
+  - **Figure.** `meter-figure` counts, on a recording, how many flights crossed their meter fix within 1 minute of the
+    last frozen STA. It is TBFM's own plan against what the aircraft did, not an error of this software.
+  - **Tests.** `meter_tests.rs`, `session_state_meter_tests.rs`.
+- **OA-REG-160** The session holds, for each flight, meter fix and centre: the scheduled time (STA), the estimated time
+  (ETA), the freeze word and the route's scheduling fix, each as last said, with the source time it was said. A row
+  changes only what it says; one older than what is held changes nothing; an empty time takes the value back; a centre
+  takes back its own; times are dropped when the scheduling fix changes, and all of a flight's in the cutoff in which it
+  is over, whether or not the cutoff has a `METER` row. A new
+  flight and fix past the room (one for each flight the session holds) is counted and overwrites nothing.
+  - **Why it differs from the replay.** The public publication gives no scheduled time at the meter fix: the one it gives
+    is at the route's scheduling fix, which in most routes has the meter fix's name. OA-RPL-007 does not put it in the
+    meter fix's place, and the replay is unchanged. The session holds both times at the scheduling fix, so that one point
+    is compared with itself, shows it under its own name and says whether it is the meter fix. A time at the delay fix
+    is not taken for it.
+  - **Tests.** `meter_tests.rs`, `session_state_meter_tests.rs`.
+- **OA-REG-161** A frame tells a display the meter times (overlays of kinds 18 and 19,
+  `docs/interface/PRESENTATION_FRAME.md`): for each flight and meter fix with a scheduled time, that time, it less the
+  estimate, the freeze word, whether the point is the meter fix, and whether the centre's publication has been silent for
+  more than 5 minutes (the times are then stale); in the order of the fix and then the time. At most 2,048 are listed and the rest
+  counted. With them it tells the age of the newest `METER` row heard, which a display must show: it is all that tells
+  of a publication gone silent.
+  - **Source.** The estimate shown is the publication's and is not our route prediction. The difference of the two times
+    is the delay to absorb; that it is given as scheduled less estimated, in seconds, is our choice.
+  - **Limits.** The reference display does not draw them. A time's age is not a mark of staleness: the publication sends
+    changes, and over four recorded hours a standing STA stood more than 30 minutes after it was last said for 31 % of
+    its time. On the recorded day no centre's publication was silent for more than 96 s but once, for 485 s.
+  - **Tests.** `meter_tests.rs`.
+- **OA-REG-162** The rows are in the log with the cutoff's other rows, and the table is a part of the session's state, so
+  that a restart and a standby hold what the engine held.
+  - **Tests.** `session_state_meter_tests.rs`.

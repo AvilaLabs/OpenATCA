@@ -358,6 +358,11 @@ oa-regional-console --input FILE --snapshot FILE --out NEW_DIR \
 
 A live session at a display needs the registry of its controllers (`--controllers`), or `--no-sign-in` to go without.
 
+`OPENATCA_FIXM_OUT=PATH` in the environment of a console, or of an engine that serves displays, sends each frame's flights
+as FIXM to a subscriber on the local socket at `PATH` (`docs/requirements/regional-session.md`, OA-FIXM-029 and 030).
+Each document begins with header lines, and their names are ours, not those of any FAA service. A training session refuses
+the variable at its start.
+
 The bounded ASCII action grammar is `NEXT`, `SELECT ADDRESS`, `ACTOR 1|2`, `ASSIGNED ft`,
 `UNASSIGNED`, `INTERIM ft`, `CLEAR_INTERIM`, `HO_OFFER unit`, `HO_ACCEPT unit`, `HO_TAKE unit`,
 `HO_CANCEL unit`, `PO_REQUEST unit`, `PO_APPROVE unit`, `PO_REFUSE unit`, `PO_CANCEL unit`, and `QUIT`. `SELECT` requires one unique, currently displayed, positively bound

@@ -2691,8 +2691,8 @@ impl SessionRunner {
             &frame.controller_dispatches,
             frame.surveillance.time_ns,
         );
-        // An INACTIVE that expired asks the controller to enter the area again: each says so on the
-        // console row, from the redraws kept for refusals.
+        self.publish_fixm(&frame)?;
+        // An expired INACTIVE asks for the area again, on a console row kept for refusals.
         for line in &frame.sua_expired {
             self.refusal_row_noted(line, 0)?;
         }

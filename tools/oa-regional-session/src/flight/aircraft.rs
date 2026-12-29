@@ -61,3 +61,21 @@ pub fn aircraft_types(driver: &FlightDriver, centre: [u8; 4], out: &mut Vec<(u32
         true
     });
 }
+
+/// What a flight's published state takes from the table beside its view.
+#[derive(Clone, Copy, Default)]
+// A7.2: cold struct, size guard waived; one per published flight.
+pub(crate) struct Extras {
+    pub aircraft_type: [u8; 4],
+    pub beacon: u16,
+    /// The fix of an assigned altitude at a fix.
+    pub fix: [u8; 12],
+}
+
+pub(crate) fn published_extras(driver: &FlightDriver, gufi: u128) -> Extras {
+    flight_get(&driver.table, &key_gufi(gufi)).map_or_else(Extras::default, |flight| Extras {
+        aircraft_type: flight.aircraft_type,
+        beacon: flight.beacon,
+        fix: flight.assigned_fix,
+    })
+}

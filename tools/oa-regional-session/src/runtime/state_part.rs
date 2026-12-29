@@ -99,6 +99,8 @@ pub(crate) fn flight_state_encode(
         neighbours: _,
         // `plan_state`.
         holds: _,
+        // A part of its own ([`crate::meter`]).
+        meter: _,
         sectors: _,
         code_bank_sha256,
         next_generation,

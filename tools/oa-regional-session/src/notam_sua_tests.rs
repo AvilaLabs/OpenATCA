@@ -137,6 +137,8 @@ fn a_message_gives_its_number_times_and_name_or_none() {
     assert_eq!(found.acts, [notice(area, false, TO_3000, "QQA Z0044/30")]);
     // A notice about a runway is none of this.
     assert_eq!(read(&message(45, "N", "RWY 09/27 CLSD", "")).acts, []);
+    let tower = "OBST TOWER LGT 1499.7FT (237.9FT AGL) U/S";
+    assert_eq!(read(&message(45, "N", tower, "")).acts, []);
     // A cancel that names what it ends ends it at its start.
     let referred = "<event:referredSeries>Z</event:referredSeries><event:referredNumber>42</event:referredNumber><event:referredYear>2030</event:referredYear>";
     let cancel = read(&message(46, "C", "CNL", referred));
@@ -235,6 +237,77 @@ fn the_strip_lists_what_is_not_read_and_counts_the_areas_of_others() {
     assert_eq!((set.notam.take_said().len(), set.notam.elsewhere), (4, 1));
     set.advance(END_S * 1_000_000_000);
     assert_eq!(set.notam.notice(), None);
+}
+
+// Derivation: the facility is ZZZ with the airport KQQQ (QQQ), so a notice at QQA is another's: counted
+// and off the strip. One of an area the run carries stays on it.
+// REQ: OA-DSP-206
+#[test]
+fn a_notice_of_another_facility_is_counted_and_not_on_the_strip() {
+    use oa_airspace::core::model::StrIx;
+    let mut model = crate::cli::synthetic_model().unwrap();
+    let [zzz, kqqq, qqq] = ["ZZZ", "KQQQ", "QQQ"].map(|text| {
+        let ix = StrIx::new(u32::try_from(model.strings.offsets.len() - 1).unwrap());
+        model.strings.text.push_str(text);
+        let end = u32::try_from(model.strings.text.len()).unwrap();
+        model.strings.offsets.push(end);
+        ix
+    });
+    model.boundaries.source.push(boundary_source::NASR_ARB);
+    model.boundaries.facility.push(zzz);
+    model.points.kind.push(point_kind::AIRPORT);
+    model.points.ident.push(kqqq);
+    model.points.alt_ident.push(qqq);
+    let mut set = areas();
+    set.notam.local = local(&model);
+    assert!(["KQQQ", "QQQ", "ZZZ"]
+        .iter()
+        .all(|&at| set.notam.local.contains(at)));
+    assert!(!set.notam.local.contains("QQA"));
+    take(
+        &mut set,
+        &message(43, "N", "TEMPORARY FLIGHT RESTRICTIONS", ""),
+    );
+    let above = "AIRSPACE R2501E ACT SFC-FL180";
+    take(&mut set, &message(46, "N", above, ""));
+    set.advance(START_S * 1_000_000_000);
+    assert_eq!(
+        set.notam.notice().as_deref(),
+        Some("NOTAM LIMITS NOT DRAWN QQA Z0046/30")
+    );
+    // Two notices and the area made active.
+    assert_eq!(set.notam.take_said().len(), 3);
+    assert_eq!((set.notam.at_another(), set.notam.elsewhere), (1, 0));
+    let national = message(47, "N", "TEMPORARY FLIGHT RESTRICTIONS", "").replace(">QQA<", ">FDC<");
+    take(&mut set, &national);
+    assert_eq!(set.notam.at_another(), 1);
+}
+
+// Derivation: the notices begin at START_S, so one is on the strip from 3,600 s before it; one whose
+// start is taken out of its message, from both places it is read, is on at once.
+// REQ: OA-DSP-206
+#[test]
+fn what_is_not_drawn_is_on_the_strip_from_an_hour_before_its_start() {
+    let mut set = areas();
+    let tfr = "TEMPORARY FLIGHT RESTRICTIONS";
+    take(&mut set, &message(43, "N", tfr, ""));
+    assert_eq!(set.notam.take_said().len(), 1);
+    set.advance((START_S - 3601) * 1_000_000_000);
+    assert_eq!(set.notam.notice(), None);
+    set.advance((START_S - 3600) * 1_000_000_000);
+    assert!(set.notam.notice().is_some_and(|n| n.ends_with("Z0043/30")));
+    let unread = message(44, "N", tfr, "")
+        .replace(
+            "<event:effectiveStart>203003051000</event:effectiveStart>",
+            "",
+        )
+        .replace(
+            "<gml:beginPosition>2030-03-05T10:00:00.000Z</gml:beginPosition>",
+            "",
+        );
+    take(&mut set, &unread);
+    set.advance((START_S - 86_400) * 1_000_000_000);
+    assert!(set.notam.notice().is_some_and(|n| n.ends_with("Z0044/30")));
 }
 
 // REQ: OA-DSP-205

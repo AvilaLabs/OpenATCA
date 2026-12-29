@@ -4,6 +4,8 @@
 //! rejects malformed rows whole and never repairs values. Input and row bounds are checked
 //! before parsing or storing data (RULESET C6, C7, E5, E6, E8).
 
+pub use crate::accuracy_words::kind_text;
+use crate::accuracy_words::{parse_accuracy_group, parse_kind};
 use oa_flight::FlightKey;
 use oa_track::source_contract::ReportKind;
 
@@ -426,6 +428,8 @@ pub enum EventKind {
     EmergencyStatus {
         status: u8,
     },
+    /// The meter times one section of the metering publication gives a flight ([`crate::meter`]).
+    Meter(crate::meter::Meter),
 }
 
 /// The largest ADS-B emergency status (the state is three bits).
@@ -503,7 +507,7 @@ pub enum InputError {
 }
 // A7.2: cold enum, size guard waived; one parser result.
 
-fn part<'a>(parts: &[&'a str], index: usize) -> Result<&'a str, InputError> {
+pub(crate) fn part<'a>(parts: &[&'a str], index: usize) -> Result<&'a str, InputError> {
     parts.get(index).copied().ok_or(InputError::BadFieldCount)
 }
 
@@ -546,7 +550,7 @@ fn alphanumeric_field<const N: usize>(text: &str) -> Result<[u8; N], InputError>
     Ok(padded)
 }
 
-fn optional_field<const N: usize>(text: &str) -> Result<[u8; N], InputError> {
+pub(crate) fn optional_field<const N: usize>(text: &str) -> Result<[u8; N], InputError> {
     if text == "-" {
         Ok([0; N])
     } else {
@@ -710,50 +714,6 @@ fn parse_position(
         accuracy,
         squawk,
     })
-}
-
-/// Parses the five tokens `ACCURACY <pos mm> <vel mm/s or -> <lag ms> <LOW|OK>`.
-fn parse_accuracy_group(group: &[&str]) -> Result<PositionAccuracy, InputError> {
-    let velocity = part(group, 2)?;
-    let accuracy = PositionAccuracy {
-        pos_sigma_mm: part(group, 1)?
-            .parse()
-            .map_err(|_| InputError::InvalidInteger)?,
-        vel_sigma_mmps: if velocity == "-" {
-            0
-        } else {
-            velocity.parse().map_err(|_| InputError::InvalidInteger)?
-        },
-        vel_lag_ms: part(group, 3)?
-            .parse()
-            .map_err(|_| InputError::InvalidInteger)?,
-        has_velocity: velocity != "-",
-        low_quality: match part(group, 4)? {
-            "LOW" => true,
-            "OK" => false,
-            _ => return Err(InputError::InvalidInteger),
-        },
-        kind: ReportKind::Direct,
-    };
-    if !accuracy.is_valid() {
-        return Err(InputError::InvalidInteger);
-    }
-    Ok(accuracy)
-}
-
-/// The text of a source kind in a position row (`KIND adsr`): the kind's own name.
-pub fn kind_text(kind: ReportKind) -> &'static str {
-    kind.name()
-}
-
-/// Parses the name of a source kind other than direct ADS-B (`adsb` is the default and is never
-/// written, so it is refused here: one row, one spelling).
-fn parse_kind(text: &str) -> Result<ReportKind, InputError> {
-    ReportKind::ALL
-        .iter()
-        .copied()
-        .find(|k| *k != ReportKind::Direct && kind_text(*k) == text)
-        .ok_or(InputError::InvalidInteger)
 }
 
 /// The largest Mode 3/A code: four octal digits, `0o7777`.
@@ -953,6 +913,7 @@ fn parse_event_kind(
             EventKind::EmergencyStatus { status }
         }
         "FLIGHT" => parse_flight(parts)?,
+        "METER" => EventKind::Meter(crate::meter::parse(parts)?),
         "COMMAND" if parts.len() == 14 || parts.len() == 15 => {
             use oa_display::interaction::Intent;
             let name = part(parts, 13)?;
@@ -1240,7 +1201,7 @@ pub fn parse_event_line_counted_into(
     if flight_gufi == 0
         && !matches!(
             kind_name,
-            "POS" | "GROUND" | "GROUND_UNKNOWN" | "EMERGENCY" | "FEED"
+            "POS" | "GROUND" | "GROUND_UNKNOWN" | "EMERGENCY" | "FEED" | "METER"
         )
     {
         return Err(InputError::EmptyIdentity);
@@ -1269,7 +1230,7 @@ pub fn parse_event_line_counted_into(
     }
     let expected_source = match kind_name {
         "POS" | "GROUND" | "GROUND_UNKNOWN" | "EMERGENCY" => Some(SourceKind::Surveillance),
-        "FLIGHT" | "COMMAND" => Some(SourceKind::Flight),
+        "FLIGHT" | "COMMAND" | "METER" => Some(SourceKind::Flight),
         "ROUTE" | "FILED_ROUTE" | "CURSOR" => Some(SourceKind::Route),
         _ => None,
     };

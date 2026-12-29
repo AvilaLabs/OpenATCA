@@ -9,7 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use oa_airspace::core::model::{ALT_GROUND, ALT_UNKNOWN, ALT_UNLIMITED};
+use oa_airspace::core::model::{
+    boundary_source, point_kind, str_or_empty, Model, ALT_GROUND, ALT_UNKNOWN, ALT_UNLIMITED,
+};
 use oa_field_codec::{CodecError, Dec, Enc};
 use oa_notam::Field;
 
@@ -34,6 +36,8 @@ const KEEP_S: i64 = 90 * 86_400;
 const MAX_NAME: usize = 40;
 /// The longest NOTAM number as it is written here.
 const MAX_NUMBER: usize = 32;
+/// How long before its start a notice that is not drawn comes onto the strip.
+const SOON_S: i64 = 3_600;
 /// How long a refused file is said.
 const REFUSED_S: i64 = 3_600;
 /// The bit of a standing trouble that says a file taken was not stored.
@@ -48,6 +52,8 @@ const TFR: [&str; 7] = [
     "91.145",
     "99.7",
 ];
+/// Words in a location's place for no one center, the whole country's: every facility's own.
+const NATIONAL: [&str; 2] = ["FDC", "ZZZ"];
 /// What may stand before the area's name in the fixed wording.
 const NIGHT: &str = "LGT OUT/NIGHT VISION GOGGLE TRAINING ";
 
@@ -219,7 +225,14 @@ fn acts(rows: &oa_notam::Notams) -> Option<NotamFile> {
 /// Whether a text is a notice of a temporary restriction or of special use airspace.
 fn about_airspace(text: &str) -> bool {
     let words = || text.split_ascii_whitespace();
-    TFR.iter().any(|mark| text.contains(mark))
+    // A mark inside a number is none: an obstruction's height of 1499.7FT is no 99.7.
+    let alone = |at| {
+        !text
+            .get(..at)
+            .is_some_and(|t| t.ends_with(|c: char| c.is_ascii_digit()))
+    };
+    TFR.iter()
+        .any(|mark| text.match_indices(mark).any(|(at, _)| alone(at)))
         || words().any(|w| w == "TFR" || w == "ALTRV")
         || text.contains("RESTRICTED AREA")
         || text.contains("ALT RESERVATION")
@@ -318,6 +331,8 @@ pub(crate) fn widest((floor, ceiling): (Alt, Alt), (low, high): (Alt, Alt)) -> (
 const DRAWN: u8 = 0;
 const NOT_DRAWN: u8 = 1;
 const LIMITS_NOT_DRAWN: u8 = 2;
+/// Not drawn, at a location that is not this facility's: counted, and not on the strip.
+const AT_ANOTHER: u8 = 3;
 
 /// What a notice of a number makes of the run.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -368,6 +383,8 @@ pub(crate) struct Book {
     pub(crate) dir: Option<PathBuf>,
     /// The floor and ceiling of each area of the run, from the airspace model.
     pub(crate) limits: BTreeMap<SuaId, (Alt, Alt)>,
+    /// The locations that are this facility's ([`local`]); every one when the model names none.
+    pub(crate) local: BTreeSet<String>,
     /// The thread that reads the folder, once the session has begun to.
     watch: Option<Arc<Mutex<NotamWatch>>>,
     items: BTreeMap<String, Item>,
@@ -453,8 +470,12 @@ impl Book {
                         let held = self.limits.get(id);
                         held.is_none_or(|&held| outside(*limits, held))
                     };
+                    let location = number.split(' ').next().unwrap_or_default();
+                    let named = self.local.contains(location) || NATIONAL.contains(&location);
+                    let away = !self.local.is_empty() && !named;
                     let listed = match () {
                         () if elsewhere => DRAWN,
+                        () if areas.is_empty() && away => AT_ANOTHER,
                         () if areas.is_empty() => NOT_DRAWN,
                         () if areas.iter().any(beyond) => LIMITS_NOT_DRAWN,
                         () => DRAWN,
@@ -553,7 +574,10 @@ impl Book {
         parts.extend(self.full.then(|| "NOTAM LIST FULL".to_owned()));
         for listed in [NOT_DRAWN, LIMITS_NOT_DRAWN] {
             let mut numbers = self.items.iter().filter_map(|(number, item)| {
-                let shown = item.notice.as_ref()?.listed == listed && item.end() > self.now_s;
+                let held = item.notice.as_ref()?;
+                // One whose start was not read has 0, and is always on.
+                let soon = listed != NOT_DRAWN || held.start_s <= self.now_s.saturating_add(SOON_S);
+                let shown = held.listed == listed && item.end() > self.now_s && soon;
                 shown.then_some(number)
             });
             if let Some(first) = numbers.next() {
@@ -565,6 +589,12 @@ impl Book {
             }
         }
         (!parts.is_empty()).then(|| parts.join(", "))
+    }
+
+    /// The numbers held that are another facility's.
+    fn at_another(&self) -> usize {
+        let held = self.items.values().filter_map(|item| item.notice.as_ref());
+        held.filter(|held| held.listed == AT_ANOTHER).count()
     }
 
     /// Appends what the notices have made of the run (a session's state).
@@ -819,12 +849,30 @@ impl crate::sua::SuaSet {
     }
 }
 
-/// The line of notices read whose areas are not the run's.
+/// This facility's locations: the model's centers (its own and its neighbours) and airports.
+pub(crate) fn local(model: &Model) -> BTreeSet<String> {
+    let text = |&ix| str_or_empty(&model.strings, ix);
+    let (b, p) = (&model.boundaries, &model.points);
+    let centres = b.source.iter().zip(&b.facility);
+    let centres = centres.filter(|(&source, _)| source == boundary_source::NASR_ARB);
+    let airports = p.kind.iter().zip(p.ident.iter().zip(&p.alt_ident));
+    let airports = airports.filter(|(&kind, _)| kind == point_kind::AIRPORT);
+    let idents = airports.flat_map(|(_, (ident, alt))| [ident, alt]);
+    let all = centres.map(|(_, ix)| ix).chain(idents).map(text);
+    all.filter(|t| !t.is_empty()).map(str::to_owned).collect()
+}
+
+/// The lines of notices read and not on the strip: of areas the run does not carry, and of
+/// other facilities.
 pub(crate) fn say_elsewhere(runtime: &RegionalRuntime) {
     let set = crate::surveillance::surveillance_sua(&runtime.surveillance);
     let count = set.map_or(0, |set| set.notam.elsewhere);
     if count > 0 {
         eprintln!("NOTAM OF AREAS NOT CARRIED: {count}");
+    }
+    let count = set.map_or(0, |set| set.notam.at_another());
+    if count > 0 {
+        eprintln!("NOTAM NOT DRAWN OF OTHER FACILITIES: {count}");
     }
 }
 

@@ -756,6 +756,7 @@ impl Says {
     fn shown(&self, offer: &Offer, runtime: &RegionalRuntime, applied: &Applied) {
         if matches!(applied.evidence, Evidence::Frame { .. }) {
             offer.frame(runtime.presentation_bytes());
+            oa_regional_session::send_fixm();
         }
         self.line(frame_line(runtime, applied));
         // Its supervisor orders no switch from a disk that takes nothing (OA-REG-140).

@@ -131,6 +131,7 @@ mod mci_session_tests;
 #[cfg(feature = "measure")]
 pub mod measure_access;
 pub mod memory_guard;
+pub mod meter;
 pub mod msaw_bridge;
 mod msaw_provider;
 pub mod nam_flight;
@@ -242,6 +243,8 @@ pub use input::{
     NormalizedEvent, PositionAccuracy, RouteFixInput, RouteTextRef, RouteTexts, SourceKind,
     MAX_EVENT_LINE_BYTES,
 };
+/// Sends a served session's flights as FIXM, where its frame goes to the displays (OA-FIXM-029).
+pub use runtime::fixm_out::{send as send_fixm, ENV as FIXM_OUT_ENV};
 pub use runtime::{
     regional_last_cutoff_audit, regional_new_with_profile, regional_phase_candidate_totals,
     regional_profile_limits, PhaseCandidateTotals, RegionalRunProfile,

@@ -18,6 +18,7 @@ use crate::input_log_codec::{
 use crate::ReceiptBatch;
 use oa_display::interaction::{FlightIdentity, Intent};
 use oa_flight::FlightKey;
+use oa_regional_input::meter::{Frozen, Meter, MeterChange};
 use std::collections::BTreeSet;
 use std::fmt::Debug;
 
@@ -451,7 +452,41 @@ fn kind_slot(kind: &EventKind) -> usize {
         EventKind::ActiveCursor { .. } => 7,
         EventKind::FeedState { .. } => 8,
         EventKind::EmergencyStatus { .. } => 9,
+        EventKind::Meter(_) => 10,
     }
+}
+
+/// A meter row and its bytes: the kind, then each field in its order.
+fn meter_row() -> (EventKind, Vec<u8>) {
+    let row = Meter {
+        source: *b"ZAU\0",
+        change: MeterChange::DeleteFix,
+        plan_id: *b"PLAN00000001",
+        callsign: *b"AAA1\0\0\0\0",
+        departure: *b"ORD\0",
+        arrival: *b"DEN\0",
+        fix: *b"FIXAA\0\0\0",
+        scheduling_fix: *b"FIXBB\0\0\0",
+        sta_s: 5,
+        eta_s: -1,
+        frozen: Frozen::Yes,
+    };
+    let bytes = [
+        &[10][..],
+        b"ZAU\0",
+        &[1],
+        b"PLAN00000001",
+        b"AAA1\0\0\0\0",
+        b"ORD\0",
+        b"DEN\0",
+        b"FIXAA\0\0\0",
+        b"FIXBB\0\0\0",
+        &5i64.to_le_bytes(),
+        &(-1i64).to_le_bytes(),
+        &[2],
+    ]
+    .concat();
+    (EventKind::Meter(row), bytes)
 }
 
 /// No wildcard: a new source does not compile until it is listed here.
@@ -770,12 +805,13 @@ fn every_event_kind_has_its_exact_bytes() {
         (EventKind::EmergencyStatus { status: 0 }, vec![9, 0]),
         (EventKind::EmergencyStatus { status: 7 }, vec![9, 7]),
         (EventKind::Flight(FlightOperation::Depart), vec![3, 1]),
+        meter_row(),
     ];
     assert_eq!(
         rows.iter()
             .map(|(k, _)| kind_slot(k))
             .collect::<BTreeSet<_>>(),
-        (0..10).collect()
+        (0..11).collect()
     );
     for (kind, bytes) in rows {
         event_check(kind, &bytes);
@@ -787,9 +823,9 @@ fn every_event_kind_has_its_exact_bytes() {
 fn unknown_tags_and_bad_flags_are_refused_with_their_names() {
     let at = |tail: &[u8]| event_head(0, None).raw(tail).done();
     refuses(
-        &at(&[10]),
+        &at(&[11]),
         decode_event,
-        CodecError::UnknownTag("event kind", 10),
+        CodecError::UnknownTag("event kind", 11),
     );
     refuses(
         &at(&[9, 8]),

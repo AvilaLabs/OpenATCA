@@ -154,8 +154,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "oa-display-kit"
+version = "0.0.1"
+dependencies = [
+ "oa-display-interface",
+]
+
+[[package]]
 name = "oa-display-present"
 version = "0.0.1"
+
+[[package]]
+name = "oa-display-stream"
+version = "0.0.1"
+dependencies = [
+ "oa-display-kit",
+]
 
 [[package]]
 name = "oa-dof"
@@ -345,6 +359,7 @@ dependencies = [
  "oa-quarantine",
  "oa-sealed",
  "oa-sha256",
+ "oa-tbfm",
  "oa-track",
  "oa-xml",
  "oa-zip",
@@ -370,6 +385,7 @@ dependencies = [
  "oa-display",
  "oa-display-interface",
  "oa-display-present",
+ "oa-display-stream",
  "oa-dof",
  "oa-feed",
  "oa-field-codec",
