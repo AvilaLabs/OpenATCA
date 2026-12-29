@@ -47,6 +47,7 @@ oa-fixm = { path = "../../crates/oa-fixm" }
 oa-math = { path = "../../crates/oa-math" }
 oa-tbfm = { path = "../../crates/oa-tbfm" }
 oa-xml = { path = "../../crates/oa-xml" }
+oa-display-interface = { path = "../../crates/oa-display-interface" }
 
 [package.metadata.openatca]
 class = "shell"
@@ -72,7 +73,6 @@ path = "src/bin/regional-recovery-worker.rs"
 # The link between the two machines, run by the tests of an engine in its own folder.
 oa-log-link = { path = "../oa-log-link" }
 # The placing of the data blocks, timed over made-up aircraft in an alert.
-oa-display-interface = { path = "../../crates/oa-display-interface" }
 oa-display-kit = { path = "../../crates/oa-display-kit" }
 oa-display-kit-reference = { path = "../oa-display-kit-reference" }
 oa-reference-adapter = { path = "../../crates/oa-reference-adapter" }

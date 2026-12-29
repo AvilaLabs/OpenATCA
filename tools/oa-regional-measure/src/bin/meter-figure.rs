@@ -1,21 +1,31 @@
 //! How flights crossed their meter fix against the frozen scheduled time of the metering
 //! publication (OA-REG-159), from one recorded window. Build and run in release.
 //!
-//! `meter-figure TBFM[,TBFM] SFDPS[,SFDPS] NASR_CSV_DIR CENTRE[,CENTRE] FROM_UNIX_S TO_UNIX_S [N]`
+//! `meter-figure TBFM[,TBFM] SFDPS[,SFDPS] NASR_CSV_DIR CENTRE[,CENTRE] FROM_UNIX_S TO_UNIX_S [N
+//! [SNAPSHOT]]`
+//!
+//! With the airspace SNAPSHOT of one CENTRE, the same recording is also run through the importer
+//! and a session of that centre, and what its frames show of the window's pairs is counted.
 //!
 //! The population is each flight and meter fix of the centres whose scheduled time was first said
 //! to be frozen between FROM and TO, so that windows end to end count each once. Every one of them
 //! is counted: within a minute, outside it, or why it could not be judged. A crossing is timed
 //! from the flight feed's reported positions: the nearest point to the fix on the line between two
 //! reports no more than 60 s apart, within 2.5 nmi and with the track going on both sides. The
-//! figure is the publication's own plan against what the aircraft did; it is not an error of this
+//! crossing is of the route's scheduling fix, which the times are at; pairs whose scheduling fix
+//! is not the meter fix are counted apart. The figure is the publication's own plan against what the aircraft did; it is not an error of this
 //! software. Counts only, unless N asks for that many of those outside to be written out.
 
+#[path = "meter_figure/session.rs"]
+mod session;
+
 use oa_fixm::{clear_events, has_field, new_events, Decoder, Field};
+use oa_fresh_day::centre::Centre;
 use oa_regional_input::input::{parse_event_line, EventKind};
 use oa_regional_input::meter::{meter_line, meter_of, Frozen, Meter, MeterChange, TIME_CLEARED};
 use oa_regional_input::recordings_reader::RecordingSource;
 use oa_regional_input::recordings_stream::{stream_oaf_segments_days, StreamInput};
+use oa_regional_measure::whole_nas_pace::RealAdaptation;
 use oa_tbfm::{clear_rows, decode_doc, name_str, new_rows, row_at, rows_len};
 use std::collections::{BTreeMap, HashMap};
 
@@ -37,6 +47,8 @@ type Said = (i64, Option<i64>, Option<bool>);
 #[derive(Default)]
 struct Pair {
     flight: Flight,
+    callsign: [u8; 8],
+    plan_id: [u8; 12],
     scheduling_fix: [u8; 8],
     said: Vec<Said>,
 }
@@ -128,6 +140,10 @@ fn said(pairs: &mut Pairs, meter: &Meter, id: [u8; 8], at_s: i64) {
         airport(name_str(&meter.departure)),
         airport(name_str(&meter.arrival)),
     ];
+    pair.callsign = meter.callsign;
+    if meter.plan_id != [0; 12] {
+        pair.plan_id = meter.plan_id;
+    }
     if meter.scheduling_fix != [0; 8] {
         // Times at the old point are not times at the new one.
         if pair.scheduling_fix != [0; 8] && pair.scheduling_fix != meter.scheduling_fix {
@@ -169,6 +185,19 @@ fn first_frozen(said: &[Said]) -> Option<i64> {
         held = after(held, row);
         (held.2 != 0).then_some(row.0)
     })
+}
+
+/// When the last frozen time of the pair fell due.
+fn due(said: &[Said]) -> i64 {
+    let mut held = (0, false, 0);
+    for row in said {
+        if held.2 != 0 && row.0 >= held.2 {
+            break;
+        }
+        let next = after(held, row);
+        held = (next.0, next.1, if next.2 == 0 { held.2 } else { next.2 });
+    }
+    held.2
 }
 
 /// Each fix and navaid of the FAA's file of them, by name; a name can be of several places.
@@ -317,17 +346,15 @@ fn positions(
 /// and the last time sent, or why it could not be judged.
 fn judge(
     pair: &Pair,
-    fix: [u8; 8],
     fixes: &HashMap<String, Vec<(f64, f64)>>,
     track: Option<&Track>,
 ) -> Result<(i64, i64, i64), &'static str> {
     if pair.scheduling_fix == [0; 8] {
         return Err("scheduling fix not heard");
     }
-    if pair.scheduling_fix != fix {
-        return Err("scheduling fix is not the meter fix");
-    }
-    let places = fixes.get(name_str(&fix)).ok_or("no fix position")?;
+    let places = fixes
+        .get(name_str(&pair.scheduling_fix))
+        .ok_or("no fix position")?;
     let track = track.ok_or("no position report of the flight near the fix")?;
     let tried: Vec<_> = places.iter().map(|place| crossing(track, *place)).collect();
     let nearest = tried
@@ -364,29 +391,55 @@ fn run(args: &[String]) -> Result<(), String> {
         .collect();
     let fixes = fixes(nasr)?;
     let mut wanted: HashMap<Flight, Vec<(f64, f64)>> = HashMap::new();
-    for (_, fix, pair) in population.iter().filter(|p| p.1 == p.2.scheduling_fix) {
-        let near = fixes.get(name_str(fix)).cloned().unwrap_or_default();
+    for (_, _, pair) in &population {
+        let near = fixes
+            .get(name_str(&pair.scheduling_fix))
+            .cloned()
+            .unwrap_or_default();
         wanted.entry(pair.flight.clone()).or_default().extend(near);
     }
     let tracks = positions(sfdps, until_s, &wanted)?;
     let mut tally: BTreeMap<(&str, String), u32> = BTreeMap::new();
-    let mut off = Vec::new();
+    let mut off = [Vec::new(), Vec::new()];
+    let mut asked = Vec::new();
     for (centre, fix, pair) in &population {
         let mut what = vec!["frozen pairs".to_string()];
-        match judge(pair, *fix, &fixes, tracks.get(&pair.flight)) {
+        let judged = judge(pair, &fixes, tracks.get(&pair.flight));
+        let frozen_at = first_frozen(&pair.said).unwrap_or_default();
+        what.push(format!("first frozen in hour {}", frozen_at / 3600));
+        let check = judged.map_or_else(|_| (due(&pair.said), false), |j| (j.0, true));
+        asked.push(session::Asked {
+            fix: *fix,
+            callsign: pair.callsign,
+            plan_id: pair.plan_id,
+            check_s: check.0,
+            sta_s: standing(&pair.said, check.0).1,
+            timed: check.1,
+        });
+        match judged {
             Err(why) => what.push(format!("not judged, {why}")),
             Ok((crossed, frozen, last)) => {
-                off.push(crossed - frozen);
+                let apart = usize::from(*fix != pair.scheduling_fix);
+                let judged = ["judged", "judged at a scheduling fix not the meter fix"][apart];
+                if let Some(off) = off.get_mut(apart) {
+                    off.push(crossed - frozen);
+                }
                 let side = |sta: i64| match crossed.abs_diff(sta) <= WITHIN_S {
                     true => "within 60 s",
                     false => "outside",
                 };
-                what.push("judged".into());
-                what.push(format!("judged, frozen STA {}", side(frozen)));
-                what.push(format!("judged, last STA sent {}", side(last)));
+                what.push(judged.into());
+                what.push(format!("{judged}, frozen STA {}", side(frozen)));
+                what.push(format!("{judged}, last STA sent {}", side(last)));
                 if crossed.abs_diff(frozen) > WITHIN_S && shown > 0 {
                     shown -= 1;
-                    write_out(name_str(fix), pair, crossed, frozen, &tracks);
+                    write_out(
+                        name_str(&pair.scheduling_fix),
+                        pair,
+                        crossed,
+                        frozen,
+                        &tracks,
+                    );
                 }
             }
         }
@@ -401,10 +454,28 @@ fn run(args: &[String]) -> Result<(), String> {
     for ((centre, what), count) in &tally {
         println!("{centre}: {what}: {count}");
     }
-    off.sort_unstable();
-    let at = |percent: usize| off.get(off.len().saturating_sub(1) * percent / 100);
-    let spread = (at(5), at(50), at(95));
-    println!("crossing less frozen STA, s (p5, p50, p95): {spread:?}");
+    for (of, mut off) in ["the meter fix", "another fix"].into_iter().zip(off) {
+        off.sort_unstable();
+        let at = |percent: usize| off.get(off.len().saturating_sub(1) * percent / 100);
+        let spread = (at(5), at(50), at(95));
+        println!("crossing less frozen STA at {of}, s (p5, p50, p95): {spread:?}");
+    }
+    if let (Some(snapshot), [centre]) = (rest.get(1), centres.as_slice()) {
+        let inputs: Vec<StreamInput> = [
+            (sfdps, RecordingSource::Sfdps),
+            (tbfm, RecordingSource::Tbfm),
+        ]
+        .into_iter()
+        .flat_map(|(paths, source)| {
+            paths.split(',').map(move |path| StreamInput {
+                source,
+                path: path.into(),
+            })
+        })
+        .collect();
+        let real = RealAdaptation::new(snapshot.into(), Centre::named(centre)?);
+        session::run(&inputs, &real, &asked, from_s)?;
+    }
     Ok(())
 }
 

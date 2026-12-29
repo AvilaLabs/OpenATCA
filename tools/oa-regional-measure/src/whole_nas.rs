@@ -1344,7 +1344,11 @@ const FLIGHT_CENTRE_ZAU: [u8; 4] = *b"ZAU\0";
 /// Whether an event goes on to the runtime: a flight event of the centre `flight_centre` is kept,
 /// recoded to the runtime's `centre`; one of another centre is dropped (SFDPS carries every
 /// centre's copy); a feed-state row, about the whole feed, and every other event pass unchanged.
-fn keep_own_flight(event: &mut NormalizedEvent, flight_centre: [u8; 4], centre: [u8; 4]) -> bool {
+pub fn keep_own_flight(
+    event: &mut NormalizedEvent,
+    flight_centre: [u8; 4],
+    centre: [u8; 4],
+) -> bool {
     // A filed route text is the flight's own, of the Route source: kept and recoded with it.
     let flight_item = event.source == crate::input::SourceKind::Flight
         || matches!(event.kind, crate::input::EventKind::FiledRoute { .. });

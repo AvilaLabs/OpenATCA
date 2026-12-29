@@ -422,6 +422,25 @@ pub fn held(table: &MeterTable) -> (&[Held], Counts) {
     (&table.held, table.counts)
 }
 
+/// The session's table, for a measurement of it.
+pub fn of_session(runtime: &crate::runtime::RegionalRuntime) -> &[Held] {
+    &runtime.meter.held
+}
+
+/// What a row would name among the flights of the last cutoff with meter rows, for a measurement.
+pub fn named_by(
+    runtime: &crate::runtime::RegionalRuntime,
+    row: &Meter,
+) -> Result<(), &'static str> {
+    resolve(&runtime.meter, row)
+        .map(|_| ())
+        .map_err(|miss| match miss {
+            Miss::None => "flight not held",
+            Miss::Two => "two by that callsign",
+            Miss::Contradicted => "contradicted",
+        })
+}
+
 fn silent(table: &MeterTable, centre: [u8; 4], now_ns: i64) -> bool {
     let newest = table.heard.iter().find(|(name, _)| *name == centre);
     newest.is_none_or(|(_, heard_ns)| {
