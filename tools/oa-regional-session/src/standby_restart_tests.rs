@@ -399,7 +399,14 @@ fn a_restart_just_after_a_switch_takes_a_state_the_standby_took_while_it_followe
     let (followed, _) = switched(&dir, &live.path, &live.load, 1..=670);
     assert_eq!(followed.from.map(|from| from.0), Some(2));
     let own = dir.join("standby").join(LOG_FILE);
-    let taken = between(&FileSet::of(&own).unwrap().file(2));
+    let file = FileSet::of(&own).unwrap().file(2);
+    let mut taken = between(&file);
+    // The states' thread goes on behind the standby: a third is there until it has removed the oldest.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while taken.len() > 2 && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        taken = between(&file);
+    }
     assert!(!taken.is_empty() && taken.len() <= 2, "{}", taken.len());
     let (log, resumed) = from_state(&own, &dir.join("restarted")).unwrap();
     let (file, first) = resumed.from.unwrap();
