@@ -69,6 +69,8 @@ const KINDS: &[u16] = &[
     k::SECTORS_MOVE,
     k::SECTORS_UNDO,
     k::SECTORS_PLAN,
+    k::SECTORS_CUTOVER,
+    k::SECTORS_ROLLBACK,
     k::HOLD_ENTER,
     k::HOLD_AMEND,
     k::HOLD_EFC,

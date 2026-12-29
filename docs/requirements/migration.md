@@ -187,7 +187,7 @@
   for the role alone: it takes effect at once with the chain not answering, the input log stopped or the engine failed,
   its row says what was not recorded, and the record follows if it can. `SECTORS` lists each sector's source.
   - **Source.** Ours (row w5-14: cutover and rollback per sector).
-  - **Limits.** The orders are typed at the console; a served display has no form for them. The position is named at
+  - **Limits.** A display sends the same orders as entry requests 64 and 65. The position is named at
     the start and not authenticated. A rollback given after the input log stopped is in no log, so a standby or a replay
     does not have it. The session holds no list of the flights that legacy and this system differ on yet, and no frame
     names the sources.

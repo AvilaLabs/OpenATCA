@@ -16,6 +16,7 @@ use crate::liveview::{ViewAction, ViewRequest};
 use crate::operator::Action;
 use crate::positions::Positions;
 use crate::sector_console::{SectorAction, SectorNames};
+use crate::sectors::Source;
 use crate::sua::{SuaAction, SuaRequest, SuaStatus, MAX_ID};
 use crate::track_control::{TrackAction, TrackOp};
 use oa_display::console::Numbers;
@@ -569,8 +570,13 @@ fn sector_parts(action: &SectorAction) -> (u16, Vec<Arg>) {
         SectorAction::Undo => (k::SECTORS_UNDO, vec![]),
         SectorAction::Move { sectors, to } => moved(k::SECTORS_MOVE, sectors, to),
         SectorAction::Plan { sectors, to } => moved(k::SECTORS_PLAN, sectors, to),
-        // The switch-over orders are typed at the console; a display's request has no form.
-        SectorAction::Source { .. } => (0, vec![]),
+        SectorAction::Source { sector, to } => {
+            let kind = match to {
+                Source::OpenAtca => k::SECTORS_CUTOVER,
+                Source::Legacy => k::SECTORS_ROLLBACK,
+            };
+            (kind, vec![Arg::Name(*sector)])
+        }
     }
 }
 
@@ -835,6 +841,15 @@ fn console_action(kind: u16, a: &mut Args<'_>, positions: u32) -> Result<Action,
             } else {
                 SectorAction::Plan { sectors, to }
             })
+        }
+        k::SECTORS_CUTOVER | k::SECTORS_ROLLBACK => {
+            let sector = crate::sectors::parse_name(&name_str(&a.name()?))?;
+            let to = if kind == k::SECTORS_CUTOVER {
+                Source::OpenAtca
+            } else {
+                Source::Legacy
+            };
+            Action::Sectors(SectorAction::Source { sector, to })
         }
         k::HOLD_ENTER => Action::Hold(HoldAction::Enter(hold_entry(a)?)),
         k::HOLD_AMEND => Action::Hold(HoldAction::Amend(hold_entry(a)?)),

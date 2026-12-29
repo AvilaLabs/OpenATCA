@@ -448,6 +448,9 @@
           "CUTOVER"
         ]
       },
+      "kinds": [
+        "SECTORS_CUTOVER"
+      ],
       "options": {
         "console": [
           "--cutover"
@@ -477,6 +480,9 @@
           "ROLLBACK"
         ]
       },
+      "kinds": [
+        "SECTORS_ROLLBACK"
+      ],
       "inputs": [
         "Sector"
       ],
