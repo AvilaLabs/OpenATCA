@@ -4,7 +4,7 @@
 # variant must fail with a counterexample, and each reachability check must be violated (the
 # model is not vacuous). Needs Java 21 and the TLA+ tools jar; set JAVA and TLA2TOOLS to override.
 # One TLC run at a time, in the foreground. Prints one line for each run and exits non-zero if any
-# run does not end as expected. Six more searches of ServingLease take far longer than the rest: `full` runs them
+# run does not end as expected. Seven more searches of ServingLease take far longer than the rest: `full` runs them
 # too, and the name of one of them runs it alone. The two with two faults are run in parts, one for each pair of
 # kinds of fault: the name and a pair, as `ServingLease_TwoFaults link+end`, runs one part, as the workflow does
 # when asked by hand, and `parts` shows at small bounds that the parts together are the whole. TLC_WORKERS and
@@ -52,7 +52,7 @@ run() { # name cfg expectation (pass, or the invariant that must be violated) [m
   fi
 }
 
-large="ServingLease_TwoFaults ServingLease_TwoFaultsEntry ServingLease_AnyDelay ServingLease_Past ServingLease_PastLate ServingLease_MistakeEntry"
+large="ServingLease_TwoFaults ServingLease_TwoFaultsEntry ServingLease_AnyDelay ServingLease_Past ServingLease_PastLate ServingLease_MistakeEntry ServingLease_DiskTwo"
 kinds="link cut stop lose end"
 pairs=$(set -- $kinds; while [ $# -gt 0 ]; do for k in "$@"; do echo "$1+$k"; done; shift; done)
 
@@ -197,6 +197,11 @@ done
 # Who serves of two engines, with a witness on a third machine (OA-REG-143): never two, and no confirmed entry lost;
 # each rule switched off fails, and a takeover and ALONE are reached.
 run ServingLease "$spec/ServingLease.cfg" pass ServingLease
+# A disk that stops taking writes between any two steps (OA-REG-157): the same with one fault, and another engine can
+# still take the session. With two faults it is large (ServingLease_DiskTwo).
+run ServingLease_Disk "$spec/ServingLease_Disk.cfg" pass ServingLease
+sed "s/^INVARIANTS.*/INVARIANTS NeverTakenFromStuck/" "$spec/ServingLease_Disk.cfg" > "$spec/lease-stuck.cfg"
+run lease-reach-NeverTakenFromStuck "$spec/lease-stuck.cfg" NeverTakenFromStuck ServingLease
 # Orders past the rule (OA-REG-144), two at most: never two that serve, and nothing confirmed lost but by an order; a
 # machine that starts again waits for the other engine, and a mistaken order ends once the two can talk. The searches
 # with two faults of any kind are large (ServingLease_Past, ServingLease_PastLate with everything late, and
@@ -224,6 +229,7 @@ if [ "${1:-}" = full ]; then
   run ServingLease_Past "$spec/ServingLease_Past.cfg" pass ServingLease
   run ServingLease_PastLate "$spec/ServingLease_PastLate.cfg" pass ServingLease
   run ServingLease_MistakeEntry "$spec/ServingLease_MistakeEntry.cfg" pass ServingLease
+  run ServingLease_DiskTwo "$spec/ServingLease_DiskTwo.cfg" pass ServingLease
 fi
 run ServingLease_Begin "$spec/ServingLease_Begin.cfg" pass ServingLease
 sed "s/^INVARIANTS.*/INVARIANTS NeverTakesOver/" "$spec/ServingLease_Begin.cfg" > "$spec/lease-begin.cfg"

@@ -35,6 +35,8 @@ const READY_HOLDS: Duration = Duration::from_millis(2_500);
 /// How often a standby tries its disk, and for how long one write that it took counts.
 const TRIES_DISK_EVERY: Duration = Duration::from_millis(400);
 const DISK_HOLDS: Duration = Duration::from_secs(1);
+/// The longest a question waits for the trial write it needs, and then goes without ALONE.
+const TRIAL_WAITED: Duration = Duration::from_millis(100);
 /// The file of a seat's folder that a standby writes to try its disk.
 const DISK_TRIED: &str = "disk";
 /// How often the lease is looked at, and whether a question has become due.
@@ -117,6 +119,8 @@ struct State {
     /// Opened as a standby, which tries its disk, and when that last took a write.
     tries: bool,
     disk_took: Option<Duration>,
+    /// A trial write is under way.
+    trying: bool,
     copy: Option<Arc<dyn LogCopy>>,
     lost: Option<WhenLost>,
     /// It was started to begin a session.
@@ -162,6 +166,7 @@ impl State {
         if let Some(copy) = &self.copy {
             let silent = copy.quiet() >= SILENT;
             self.seat.copy_silent = silent;
+            self.seat.copy_silent_since = now.awake.saturating_sub(copy.quiet());
             may &= !silent && self.seat.others_back(now.awake);
             let alone = self
                 .seat
@@ -295,6 +300,7 @@ impl Chair {
                 handed: false,
                 tries: opened_for == For::Standby,
                 disk_took: None,
+                trying: false,
                 copy: None,
                 lost: None,
                 beginning: false,
@@ -323,13 +329,43 @@ impl Chair {
         Ok(chair)
     }
 
-    /// One write of a standby to its disk, outside the lock: a disk that takes none is what this finds.
+    /// One write to the seat's disk, outside the lock: a disk that takes none is what this finds.
     fn tries_disk(&self, path: &Path) {
         let began = self.now().awake;
         let took = std::fs::File::create(path)
             .and_then(|mut file| file.write_all(b".").and_then(|()| file.sync_data()));
-        if let (Ok(()), Ok(mut state)) = (took, self.lock()) {
-            state.disk_took = Some(began);
+        if let Ok(mut state) = self.lock() {
+            state.trying = false;
+            if took.is_ok() {
+                state.disk_took = Some(began);
+                state.seat.disk_took(began);
+            }
+        }
+    }
+
+    /// Before a question to `peer` that only silence would make one for ALONE: a trial write of an engine's
+    /// own, on a thread of its own, waited for [`TRIAL_WAITED`] at most. One that does not return is left,
+    /// and no other is begun beside it. None is made while no such question is due.
+    fn tries_before_alone(self: &Arc<Self>, peer: Peer) {
+        let Ok(mut state) = self.lock() else {
+            return;
+        };
+        if state.trying || !state.seat.wants_trial(peer, self.now().awake) {
+            return;
+        }
+        state.trying = true;
+        let path = state.folder.dir().join(DISK_TRIED);
+        drop(state);
+        let theirs = Arc::clone(self);
+        if thread("tries", move || theirs.tries_disk(&path)).is_err() {
+            if let Ok(mut state) = self.lock() {
+                state.trying = false;
+            }
+            return;
+        }
+        let began = Instant::now();
+        while began.elapsed() < TRIAL_WAITED && self.lock().is_ok_and(|state| state.trying) {
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 
@@ -631,7 +667,7 @@ impl Chair {
     }
 
     /// Asks `peer` on the socket `path`, one question at a time, for as long as the program runs.
-    fn asks(&self, peer: Peer, path: &Path) {
+    fn asks(self: &Arc<Self>, peer: Peer, path: &Path) {
         let mut line: Option<(UnixStream, Ticket, Instant)> = None;
         let mut due = Instant::now();
         loop {
@@ -653,6 +689,7 @@ impl Chair {
                 due = Instant::now() + ASKS_EVERY;
                 continue;
             };
+            self.tries_before_alone(peer);
             let Ok(mut state) = self.lock() else {
                 return;
             };

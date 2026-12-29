@@ -5,25 +5,34 @@
 //! second, and a run of the same feed that nobody interrupts is the judge of the alerts.
 //!
 //! It needs the rights of root and `ip`, and is run by the job `pair-drill` of `measure.yml`. `OA_DRILL_CLIP`
-//! names the clip and `OA_PAIR_KIND` what is done: lost, hang, abort, cut, order, cables or past; slow, the
+//! names the clip and `OA_PAIR_KIND` what is done: lost, killed, hang, abort, cut, order, cables or past; slow, the
 //! cables between the machines and the witness at 40 ms with 20 ms of jitter and 1 % lost; slow-display, the
 //! display's two as well, which is a figure and fails for no gap; with or without a number after a `-` for one
 //! of several runs of the same. `need-R` measures whether a display takes every picture over a cable of R
 //! Mbit/s.
+//!
+//! With `OA_GUESTS` the three machines are the guests of [`super::guest`] instead, each with a kernel, a clock
+//! and a disk of its own; the display and the judge stay on the host. lost is then a guest cut off its power,
+//! and there are besides: paused, the guest that serves stopped for 10 s and let go; frozen, its disk taking
+//! nothing for 10 s; clock, a guest whose clock runs 200 ppm fast; and round, one of each of four.
 
 use super::*;
 use common::switches::{given_twice, uninterrupted, Picture, NEW_ENGINE};
-use oa_regional_session::input_log::{LogInput, StreamReader};
+use guest::Guests;
+use oa_regional_session::input_log::LogInput;
+use oa_regional_session::input_log_newest::own_files;
 use std::collections::BTreeMap;
 use std::net::{TcpListener, TcpStream};
 
 /// The four networks by their numbers: machine 1, machine 2, the witness and the displays.
-const NETS: [&str; 5] = ["", "m1", "m2", "w", "d"];
-const WITNESS: usize = 3;
-const DISPLAYS: usize = 4;
+pub(super) const NETS: [&str; 5] = ["", "m1", "m2", "w", "d"];
+pub(super) const WITNESS: usize = 3;
+pub(super) const DISPLAYS: usize = 4;
 /// Where in the clip the feed begins, and how long before that the first engine is started.
 const FROM_S: u32 = 5;
 const LEAD_S: u64 = 10;
+/// As long again and more for guests, whose disks are made and which boot first.
+const GUEST_LEAD_S: u64 = 40;
 /// The longest a pair takes to be whole again: a new standby reads the whole session.
 const WHOLE_WITHIN: Duration = Duration::from_secs(1_800);
 /// The longest a switch may leave a display without a new picture, and a fault that is no loss.
@@ -31,7 +40,7 @@ const SWITCH_LIMIT: i64 = 5_000;
 const STILL_LIMIT: i64 = 2_000;
 /// After this long without the other engine's picture the run is ended.
 const NEVER_AFTER: Duration = Duration::from_secs(180);
-/// How long a cable is cut, or the witness lost, where no switch is due.
+/// How long a cable is cut, the witness lost, a guest paused or its disk held.
 const CUT_FOR: Duration = Duration::from_secs(10);
 
 /// The cutoff of the clip the feed begins at, as the option takes it. The first engine is given
@@ -45,6 +54,9 @@ pub(super) struct Nets {
     pub(super) clip: PathBuf,
     relays: Vec<std::process::Child>,
     port: u16,
+    /// The machines are guests and no networks of this one; the displays are on the host.
+    pub(super) in_guests: bool,
+    pub(super) guests: Option<Guests>,
 }
 
 impl Drop for Nets {
@@ -63,7 +75,7 @@ fn ip(words: &str) {
 }
 
 /// The address of network `of` on its cable to `to`.
-fn address(of: usize, to: usize) -> String {
+pub(super) fn address(of: usize, to: usize) -> String {
     format!(
         "10.90.{}{}.{}",
         of.min(to),
@@ -81,20 +93,35 @@ pub(super) fn inside(net: usize, program: &Path) -> Command {
 }
 
 impl Nets {
-    fn made(clip: PathBuf) -> Self {
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pair_drill_net.sh");
-        let made = Command::new("bash").arg(script).status();
-        assert!(made.is_ok_and(|s| s.success()), "the networks");
+    fn made(clip: PathBuf, in_guests: bool) -> Self {
+        if !in_guests {
+            let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pair_drill_net.sh");
+            let made = Command::new("bash").arg(script).status();
+            assert!(made.is_ok_and(|s| s.success()), "the networks");
+        }
         Self {
             clip,
             relays: Vec::new(),
             port: 9_000,
+            in_guests,
+            guests: None,
         }
     }
 
+    /// The guests, whose files are kept in `dir`.
+    pub(super) fn prepare(&mut self, dir: &Path) {
+        self.guests = self.in_guests.then(|| Guests::made(dir));
+    }
+
     fn relay(&mut self, net: usize, from: String, to: String) {
+        if let (Some(guests), true) = (&mut self.guests, net != DISPLAYS) {
+            return guests.relay(net, &from, &to);
+        }
         let program = std::env::current_exe().unwrap();
-        let mut command = inside(net, &program);
+        let mut command = match &self.guests {
+            None => inside(net, &program),
+            Some(_) => Command::new(&program),
+        };
         command
             .args(["--exact", "pair::drill::a_relay_of_the_drill"])
             .args(["--nocapture", "--quiet"])
@@ -109,7 +136,9 @@ impl Nets {
         let there = format!("{}:{}", address(far, near), self.port);
         self.relay(far, there.clone(), to.display().to_string());
         self.relay(near, from.display().to_string(), there);
-        until("a relay", || from.exists());
+        if self.guests.is_none() || near == DISPLAYS {
+            until("a relay", || from.exists());
+        }
     }
 
     /// Holds the display's two cables to `mbit` Mbit/s with 1 ms each way and nothing lost.
@@ -125,7 +154,7 @@ impl Nets {
     }
 
     /// Cuts the cable between `a` and `b`, or mends it.
-    fn cut(a: usize, b: usize, cut: bool) {
+    pub(super) fn cut(a: usize, b: usize, cut: bool) {
         let state = if cut { "down" } else { "up" };
         ip(&format!(
             "-n oa-{} link set to-{} {state}",
@@ -252,20 +281,26 @@ impl Drop for Pump {
     }
 }
 
-/// The numbers of the entry requests the log of the engine in `folder` holds.
-fn requests_held(folder: &Path) -> BTreeSet<u64> {
+/// The numbers of the entry requests in what the log of the engine in `folder` wrote itself, before the
+/// record `below`; and, for a log that began from a state, the folder of the log before it and the first
+/// record this one wrote. That folder is on the sender's disk, which on two guests is the other's.
+pub(super) fn requests_own(folder: &Path, below: u64) -> (BTreeSet<u64>, Option<(PathBuf, u64)>) {
     let runtime = served_runtime(LoadVariant::Conus, true).unwrap();
     let adaptation = oa_regional_session::runtime::regional_adaptation_sha256(&runtime);
-    let log = open_log(&folder.join("session.oalog")).unwrap();
-    let mut records = StreamReader::new(log, &adaptation).unwrap();
+    let mut own = own_files(&folder.join("session.oalog"), &adaptation).unwrap();
     let mut held = BTreeSet::new();
     // A record the engine is writing ends the reading.
-    while let Ok(Some((_, input))) = records.next_record() {
+    while let Ok(Some((at, input))) = own.records.next_record() {
+        if at >= below {
+            break;
+        }
         if let LogInput::EntryRequest(bytes) = input {
             held.insert(dif::decode_request(&bytes).unwrap().display_seq);
         }
     }
-    held
+    let folder_of = |log: PathBuf| log.parent().map(Path::to_path_buf);
+    let before = own.before.and_then(folder_of);
+    (held, before.map(|folder| (folder, own.first.min(below))))
 }
 
 /// One run of the drill: a pair, its display and what has been found.
@@ -330,8 +365,7 @@ impl Run {
             say(format!(
                 "pair-drill\tSTUCK\tmachine {m}: {after} frames made since, the last at {last}; {follows:?}"
             ));
-            let record = self.two.dir.join(format!("s{m}")).join("record");
-            let record = std::fs::read_to_string(record).unwrap_or_default();
+            let record = self.two.record(m);
             say(format!("pair-drill\tSTUCK\trecord {m}: {record:?}"));
         }
         let taken = self.screen.taken();
@@ -382,11 +416,11 @@ impl Run {
     }
 
     /// Does `act` and mends it after [`CUT_FOR`]: no switch is due, nor a gap over 2 s.
-    fn still(&mut self, kind: &'static str, mut act: impl FnMut(bool)) {
+    fn still(&mut self, kind: &'static str, act: impl Fn(&Two, bool)) {
         let had = self.screen.taken().len();
-        act(true);
+        act(&self.two, true);
         std::thread::sleep(CUT_FOR);
-        act(false);
+        act(&self.two, false);
         std::thread::sleep(Duration::from_secs(3));
         let taken = self.taken_since(had.saturating_sub(1));
         let gap = taken.windows(2).map(|p| p[1].1 - p[0].1).max();
@@ -401,11 +435,14 @@ impl Run {
         }
     }
 
-    /// The machine `lost` is gone whole: its processes and its cables in one moment.
+    /// The machine `lost` is gone whole: its processes and its cables in one moment. A guest is cut off
+    /// its power.
     fn lose(&mut self, lost: usize) {
         self.two.node(lost).lose();
-        for to in [3 - lost, WITNESS, DISPLAYS] {
-            Nets::cut(lost, to, true);
+        if self.two.guests().is_none() {
+            for to in [3 - lost, WITNESS, DISPLAYS] {
+                Nets::cut(lost, to, true);
+            }
         }
         let frames = self.two.frames(lost).into_iter();
         self.made.extend(frames.map(|(number, ms)| (ms, number)));
@@ -414,10 +451,13 @@ impl Run {
 
     /// The machine `lost` starts again, with its cables, as after a new start of the computer.
     fn back(&mut self, lost: usize) {
-        for to in [3 - lost, WITNESS, DISPLAYS] {
-            Nets::cut(lost, to, false);
+        // A guest does itself what a new start of its computer does.
+        if self.two.guests().is_none() {
+            for to in [3 - lost, WITNESS, DISPLAYS] {
+                Nets::cut(lost, to, false);
+            }
+            self.two.started_again(lost);
         }
-        self.two.started_again(lost);
         self.two.start(lost, false);
     }
 
@@ -436,7 +476,7 @@ impl Run {
             of.map(|r| r.0).collect()
         };
         self.accepted = accepted.len();
-        let held = requests_held(&self.two.life(serving));
+        let held = self.two.held(serving);
         let lost = accepted.difference(&held);
         let new: Vec<u64> = lost.filter(|s| !self.lost.contains(s)).copied().collect();
         if !new.is_empty() {
@@ -449,7 +489,123 @@ impl Run {
     fn signalled(&mut self, kind: &'static str, how: &str) -> i64 {
         let serving = self.two.pair();
         let process = self.two.engine(serving);
-        self.switch(kind, |_| assert!(signal(how, &process)))
+        self.switch(kind, |two| two.signalled(serving, how, &process))
+    }
+
+    /// The guest that serves is stopped whole, and let go [`CUT_FOR`] later: the other serves, and what
+    /// was stopped makes no frame after the other's.
+    fn paused(&mut self) -> i64 {
+        let serving = self.two.pair();
+        let machine = self.two.node(serving).supervisor.id().to_string();
+        let held = Instant::now();
+        let gap = self.switch("paused", |_| assert!(signal("-STOP", &machine)));
+        std::thread::sleep(CUT_FOR.saturating_sub(held.elapsed()));
+        assert!(signal("-CONT", &machine));
+        gap
+    }
+
+    /// The disk of the guest that serves takes nothing for [`CUT_FOR`]: its engine gives its place up
+    /// and the other serves. (An order to switch away from such a disk has no kind here yet.)
+    fn frozen(&mut self) -> i64 {
+        let serving = self.two.pair();
+        let held = Instant::now();
+        let gap = self.switch("disk frozen", |two| {
+            two.guests().unwrap().freeze(serving, true);
+        });
+        std::thread::sleep(CUT_FOR.saturating_sub(held.elapsed()));
+        self.two.guests().unwrap().freeze(serving, false);
+        gap
+    }
+
+    /// The disk of the guest that serves takes nothing, and what both guests' threads wait in is written
+    /// down 1.5, 3, 5 and 20 s after: for a look at why the other did or did not serve.
+    fn stick(&mut self) {
+        let serving = self.two.pair();
+        let had = self.screen.taken().len();
+        let done = wall_ms();
+        self.two.guests().unwrap().freeze(serving, true);
+        for after in [1_500, 3_000, 5_000, 20_000] {
+            let waits = u64::try_from(done + after - wall_ms()).unwrap_or(0);
+            std::thread::sleep(Duration::from_millis(waits));
+            for m in [serving, 3 - serving] {
+                let guests = self.two.guests().unwrap();
+                for line in guests.ask(m, "threads", Duration::from_secs(10)) {
+                    say(format!(
+                        "pair-drill\tTHREADS\t{after} ms\tmachine {m}\t{line}"
+                    ));
+                }
+            }
+        }
+        let taken = self.screen.taken();
+        let since = taken.iter().filter(|picture| picture.1 > done).count();
+        say(format!(
+            "pair-drill\tFIGURE\tdisk of machine {serving} stopped: gone over {}, {since} pictures since",
+            self.switched(had).is_some()
+        ));
+        for m in [1, 2] {
+            let lines = self.two.node(m).lines();
+            let of = lines
+                .iter()
+                .filter(|l| !l.contains("\tframe\t") && !l.contains("\tfollows\t"));
+            of.for_each(|line| say(format!("pair-drill\tSAID\tmachine {m}: {line}")));
+        }
+        self.stuck(done);
+        self.two.guests().unwrap().freeze(serving, false);
+        // What its seat was writing when the disk stopped.
+        std::thread::sleep(Duration::from_secs(2));
+        let guests = self.two.guests().unwrap();
+        let part = guests.ask(serving, "part", Duration::from_secs(10));
+        say(format!(
+            "pair-drill\tFIGURE\tthe record machine {serving} was writing: {part:?}"
+        ));
+    }
+
+    /// Ordered switches both ways while the clock of one guest runs 200 ppm fast: the rule measures each
+    /// time on one clock only, so it changes nothing.
+    fn clock(&mut self, n: usize) {
+        let fast = 1 + n % 2;
+        let rate = |two: &Two, ppm: i64| {
+            let what = format!("clock {}", ppm * 65_536);
+            two.guests()
+                .unwrap()
+                .ask(fast, &what, Duration::from_secs(5));
+        };
+        rate(&self.two, 200);
+        for way in 0..2 {
+            let gap = self.ordered("fast clock, ordered");
+            self.whole("fast clock, ordered", 2 * n + way, gap);
+        }
+        rate(&self.two, 0);
+    }
+
+    /// How far each guest's clock is from the host's, by which the frames of the two are put in order.
+    fn clocks(&self) {
+        if let Some(guests) = self.two.guests() {
+            let ahead = [1, 2].map(|m| guests.ahead(m));
+            say(format!(
+                "pair-drill\tFIGURE\tthe guests' clocks ahead of the host's, ms: {ahead:?}"
+            ));
+        }
+    }
+
+    /// Does what `kind` names, `times` times, and after each the pair is whole again.
+    fn does(&mut self, kind: &str, times: usize) {
+        for n in 0..times {
+            let (name, gap) = match kind {
+                "lost" => ("lost", self.lost("lost")),
+                "killed" => ("killed", self.signalled("killed", "-KILL")),
+                "hang" => ("hang", self.signalled("hang", "-STOP")),
+                "abort" => ("abort", self.signalled("abort", "-ABRT")),
+                "cut" => ("cut off", self.cut_off()),
+                "order" => ("ordered", self.ordered("ordered")),
+                "paused" => ("paused", self.paused()),
+                "frozen" => ("disk frozen", self.frozen()),
+                "past" => ("past", self.past()),
+                "clock" => return (0..times / 2).for_each(|n| self.clock(n)),
+                other => return assert!(other.is_empty(), "OA_PAIR_KIND {other}"),
+            };
+            self.whole(name, n + 1, gap);
+        }
     }
 
     fn lost(&mut self, kind: &'static str) -> i64 {
@@ -466,18 +622,18 @@ impl Run {
     fn cut_off(&mut self) -> i64 {
         let serving = self.two.pair();
         let other = 3 - serving;
-        let cut = |cut| {
-            Nets::cut(serving, other, cut);
-            Nets::cut(serving, WITNESS, cut);
+        let cut = |two: &Two, cut| {
+            two.cut(serving, other, cut);
+            two.cut(serving, WITNESS, cut);
         };
-        let gap = self.switch("cut off", |_| cut(true));
+        let gap = self.switch("cut off", |two| cut(two, true));
         // It has stopped by itself: what it said of its frames ends before the other's begin.
         std::thread::sleep(Duration::from_secs(3));
         let old = self.two.last_frame(serving);
         if wall_ms() - old < 2_500 {
             self.found("cut off: the engine cut off still makes frames".to_owned());
         }
-        cut(false);
+        cut(&self.two, false);
         gap
     }
 
@@ -491,8 +647,8 @@ impl Run {
     fn past(&mut self) -> i64 {
         let serving = self.two.pair();
         let other = 3 - serving;
-        let witness = |cut| [1, 2].iter().for_each(|m| Nets::cut(*m, WITNESS, cut));
-        witness(true);
+        let witness = |two: &Two, cut| [1, 2].iter().for_each(|m| two.cut(*m, WITNESS, cut));
+        witness(&self.two, true);
         within("ALONE", BACK, || self.two.record_says(serving, "alone 1"));
         self.lose(serving);
         self.two.would(other);
@@ -510,7 +666,7 @@ impl Run {
             .next();
         let after = at.unwrap_or(typed) - typed;
         self.gaps.entry("past").or_default().push(after);
-        witness(false);
+        witness(&self.two, false);
         self.back(serving);
         after
     }
@@ -526,8 +682,8 @@ impl Run {
         for (kind, of) in cables {
             for n in 1..=times {
                 self.two.pair();
-                self.still(kind, |cut| {
-                    of.iter().for_each(|(a, b)| Nets::cut(*a, *b, cut));
+                self.still(kind, |two, cut| {
+                    of.iter().for_each(|(a, b)| two.cut(*a, *b, cut));
                 });
                 self.whole(kind, n, self.gaps[kind][n - 1]);
             }
@@ -622,7 +778,10 @@ impl Run {
     }
 
     fn judged(mut self, clip: &Path) {
-        self.files();
+        if self.two.guests().is_none() {
+            self.files();
+        }
+        self.clocks();
         std::thread::sleep(Duration::from_secs(2));
         let mut made = self.made.clone();
         for m in [1, 2] {
@@ -716,14 +875,14 @@ fn the_pair_drill() {
     let given = std::env::var("OA_PAIR_KIND").expect("OA_PAIR_KIND");
     let name = given.trim_end_matches(|c: char| c.is_ascii_digit());
     let (kind, number) = (name.trim_end_matches('-'), &given[name.len()..]);
-    let mut two = Two::wired(&format!("drill-{given}"), Some(Nets::made(clip.clone())));
-    two.joins = WHOLE_WITHIN;
-    let began = UNIX_EPOCH.elapsed().unwrap().as_secs() + LEAD_S;
+    let guests = std::env::var_os("OA_GUESTS").is_some();
+    let nets = Nets::made(clip.clone(), guests);
+    let mut two = Two::wired(&format!("drill-{given}"), Some(nets));
+    let began =
+        UNIX_EPOCH.elapsed().unwrap().as_secs() + if guests { GUEST_LEAD_S } else { LEAD_S };
     two.from = began.to_string();
     two.start(1, true);
-    within("the session begins", WHOLE_WITHIN, || {
-        two.serving() == Some(1)
-    });
+    within("the session begins", 5 * BACK, || two.serving() == Some(1));
     two.start(2, false);
     two.pair();
     let screen = Screen::on(&two);
@@ -740,37 +899,27 @@ fn the_pair_drill() {
         gaps: BTreeMap::new(),
         findings: Vec::new(),
     };
+    run.clocks();
     match kind {
-        "lost" => {
-            for n in 1..=25 {
-                let gap = run.lost("lost");
-                run.whole("lost", n, gap);
-            }
-        }
-        "hang" | "abort" | "cut" | "order" => {
-            for n in 1..=if kind == "order" { 25 } else { 15 } {
-                let (name, gap) = match kind {
-                    "hang" => ("hang", run.signalled("hang", "-STOP")),
-                    "abort" => ("abort", run.signalled("abort", "-ABRT")),
-                    "cut" => ("cut off", run.cut_off()),
-                    _ => ("ordered", run.ordered("ordered")),
-                };
-                run.whole(name, n, gap);
-            }
-        }
-        "cables" => run.cables(10),
+        "lost" => run.does(kind, 25),
+        "order" => run.does(kind, if guests { 30 } else { 25 }),
+        "killed" | "hang" | "abort" | "cut" => run.does(kind, 15),
+        "paused" | "frozen" | "clock" if guests => run.does(kind, 10),
+        "stick" if guests => return run.stick(),
+        "short" => ["order", "killed", "lost"]
+            .iter()
+            .for_each(|kind| run.does(kind, 1)),
+        "round" => ["order", "killed", "lost", "frozen"]
+            .iter()
+            .for_each(|kind| run.does(kind, 1)),
+        "cables" => run.cables(if guests { 2 } else { 10 }),
         "slow" => run.slow_round(false),
         "slow-display" => run.slow_round(true),
         "need" => {
             run.needs(number.parse().unwrap());
             run.whole("need", 1, 0);
         }
-        "past" => {
-            for n in 1..=5 {
-                let gap = run.past();
-                run.whole("past", n, gap);
-            }
-        }
+        "past" => run.does(kind, 5),
         other => assert!(other.is_empty(), "OA_PAIR_KIND {other}"),
     }
     run.judged(&clip);

@@ -296,6 +296,10 @@ impl World {
                 self.give_up(|engine, to| engine == e && to == voter);
                 continue;
             }
+            // The disks of this world take every write at once.
+            if seat.wants_trial(peer(voter), now) {
+                seat.disk_took(now);
+            }
             if let Some(question) = often.then(|| seat.ask(peer(voter), now)).flatten() {
                 self.engines[e].sent[voter] = Some(u64::try_from(now.as_millis()).unwrap());
                 self.send(e, voter, Body::Asks(question));

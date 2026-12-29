@@ -112,7 +112,7 @@ permissions:
   contents: read
 jobs:
   scale-memory:
-    if: ${{ inputs.before_after == '' && !inputs.libc_compare && !inputs.nuisance && !inputs.alloc_whole && !inputs.response_limit && !inputs.coverage && !inputs.mci_real_hour && !inputs.tracking_card && !inputs.tag_audit && !inputs.pictures && inputs.view_ranges != 'alerts' && inputs.view_ranges != 'switch-drill' && inputs.view_ranges != 'restart-drill' && inputs.view_ranges != 'pair-drill' }}
+    if: ${{ inputs.before_after == '' && !inputs.libc_compare && !inputs.nuisance && !inputs.alloc_whole && !inputs.response_limit && !inputs.coverage && !inputs.mci_real_hour && !inputs.tracking_card && !inputs.tag_audit && !inputs.pictures && inputs.view_ranges != 'alerts' && inputs.view_ranges != 'switch-drill' && inputs.view_ranges != 'restart-drill' && inputs.view_ranges != 'pair-drill' && !startsWith(inputs.view_ranges, 'vm-drill') }}
     strategy:
       fail-fast: false
       matrix:
@@ -631,6 +631,90 @@ jobs:
         run: |
           { echo '```'; grep -E '^(pair-drill|test )' "$RUNNER_TEMP/drill.txt" | head -600; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
+  vm-drill:
+    if: ${{ startsWith(inputs.view_ranges, 'vm-drill') }}
+    # The pair drill with the two machines and the witness as guests. vm-drill-round is one of each of an
+    # ordered switch, an engine killed, a guest cut off its power and a disk that takes nothing;
+    # vm-drill-short the same without the disk; vm-drill-frozen the disk alone, ten switches; vm-drill-stick
+    # one freeze, with what the threads wait in; vm-drill-rest every kind but the disk.
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: ${{ fromJSON(inputs.view_ranges == 'vm-drill-round' && '["round"]' || inputs.view_ranges == 'vm-drill-frozen' && '["frozen"]' || inputs.view_ranges == 'vm-drill-stick' && '["stick"]' || inputs.view_ranges == 'vm-drill-short' && '["short"]' || inputs.view_ranges == 'vm-drill-rest' && '["order","killed","lost","cut","paused","clock","cables"]' || '["order","killed","lost","cut","frozen","paused","clock","cables"]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Cache Rust dependencies and build outputs
+        # actions/cache v6.1.0, pinned to its verified upstream commit.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-1.89.0-measure-${{ hashFiles('Cargo.lock') }}-${{ runner.arch }}
+      - name: The virtual machine, its tools and the virtualisation of the runner
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y -q qemu-system-x86 busybox-static zstd cpio dmsetup
+          ls -l /dev/kvm
+      - name: Fetch the real recorded hour
+        id: real-hour
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/real_hour.py fetch "$RUNNER_TEMP/real-hour" > "$RUNNER_TEMP/real-hour.path"
+          echo "clip=$(cat "$RUNNER_TEMP/real-hour.path")" >> "$GITHUB_OUTPUT"
+      - name: The pair in three guests
+        env:
+          OA_DRILL_CLIP: ${{ steps.real-hour.outputs.clip }}
+          OA_PAIR_KIND: ${{ matrix.kind }}
+          OA_GUESTS: 1
+          # The guests' devices are made with the rights of root, which the test program is run with.
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
+        run: |
+          set -euo pipefail
+          cargo +1.89.0 test --release --locked -p oa-regional-measure --test serving_seat -- --ignored --nocapture --test-threads=1 --exact pair::drill::the_pair_drill 2>&1 | tee drill.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: vm-drill-${{ matrix.kind }}
+          path: drill.txt
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '### ${{ matrix.kind }}'
+            echo '```'
+            grep -E '^(pair-drill|test )' drill.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  vm-drill-sum:
+    if: ${{ always() && startsWith(inputs.view_ranges, 'vm-drill') }}
+    needs: vm-drill
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: vm-drill-*
+          path: runs
+      - name: The run's sums
+        run: python3 -I tools/oa-regional-measure/tests/vm_sum.py runs/*/drill.txt | tee -a "$GITHUB_STEP_SUMMARY"
+
+
   # The time a restart from the log takes, on the same hour (OA-REG-109).
   restart-drill:
     if: ${{ inputs.view_ranges == 'restart-drill' }}
@@ -959,7 +1043,7 @@ jobs:
   # next to the view it starts at, on the drawn busiest minute of the real recorded hour. Each view
   # gives its stage table with the declutter counters, wall time and peak memory.
   view-ranges:
-    if: ${{ inputs.view_ranges != '' && inputs.view_ranges != 'alerts' && inputs.view_ranges != 'switch-drill' && inputs.view_ranges != 'restart-drill' && inputs.view_ranges != 'pair-drill' }}
+    if: ${{ inputs.view_ranges != '' && inputs.view_ranges != 'alerts' && inputs.view_ranges != 'switch-drill' && inputs.view_ranges != 'restart-drill' && inputs.view_ranges != 'pair-drill' && !startsWith(inputs.view_ranges, 'vm-drill') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:

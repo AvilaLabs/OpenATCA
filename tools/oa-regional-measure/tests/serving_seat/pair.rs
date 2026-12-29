@@ -3,6 +3,7 @@
 //! Every gap is printed. In every test the frames both engines made show that two never served at once.
 
 mod drill;
+mod guest;
 mod order;
 mod stuck;
 
@@ -56,6 +57,10 @@ struct Node {
     supervisor: Child,
     input: ChildStdin,
     said: Arc<Mutex<Vec<String>>>,
+    /// The supervisor is a guest's `qemu` and the processes are numbered inside it.
+    guest: bool,
+    /// How far its clock is ahead of this one's, in ms: taken from the times of its frames.
+    ahead: std::sync::atomic::AtomicI64,
 }
 
 impl Node {
@@ -82,7 +87,14 @@ impl Node {
             let number = cells.next()?.parse().ok()?;
             Some((number, cells.nth(1)?.parse().ok()?))
         };
-        self.lines().iter().filter_map(frame).collect()
+        let ahead = self.ahead.load(Ordering::SeqCst);
+        let made = self
+            .lines()
+            .iter()
+            .filter_map(frame)
+            .map(|(n, ms): (u64, i64)| (n, ms - ahead))
+            .collect();
+        made
     }
 
     fn tell(&mut self, word: &str) {
@@ -108,7 +120,11 @@ impl Node {
 impl Node {
     /// Ends the supervisor and all it started. What it said is kept.
     fn lose(&mut self) {
-        let processes = self.processes();
+        let processes = if self.guest {
+            Vec::new()
+        } else {
+            self.processes()
+        };
         let _ = self.supervisor.kill();
         let _ = self.supervisor.wait();
         processes.iter().for_each(|p| kill_process(p));
@@ -145,6 +161,7 @@ impl Two {
         let dir = std::env::temp_dir().join(format!("oa-pair-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir(&dir).unwrap();
+        let in_guests = nets.as_ref().is_some_and(|nets| nets.in_guests);
         let mut two = Self {
             dir,
             from: now(),
@@ -153,12 +170,19 @@ impl Two {
             logs: Link::default(),
             nodes: [None, None],
             nets,
-            joins: BACK,
+            // A guest started again replays from the newest state on a processor it shares, and a state is
+            // made only as often as a file of the log, each 300 s of the session.
+            joins: if in_guests { 5 * BACK } else { BACK },
         };
         let held = two.dir.join("w");
         let witness = held.join("witness.sock");
-        std::thread::spawn(move || oa_serve_witness::serve::run(&held));
-        until("a witness", || UnixStream::connect(&witness).is_ok());
+        if two.guests().is_none() {
+            std::thread::spawn(move || oa_serve_witness::serve::run(&held));
+            until("a witness", || UnixStream::connect(&witness).is_ok());
+        }
+        if let Some(nets) = &mut two.nets {
+            nets.prepare(&two.dir);
+        }
         for machine in [1, 2] {
             two.links(machine, &witness);
         }
@@ -172,6 +196,9 @@ impl Two {
         std::fs::write(two.dir.join("link"), script).unwrap();
         let may_run = std::os::unix::fs::PermissionsExt::from_mode(0o700);
         std::fs::set_permissions(two.dir.join("link"), may_run).unwrap();
+        if let Some(guests) = two.nets.as_mut().and_then(|nets| nets.guests.as_mut()) {
+            guests.witness();
+        }
         two
     }
 
@@ -249,11 +276,12 @@ impl Two {
         let mut command = match &self.nets {
             None => Command::new(program),
             Some(nets) => {
-                let mut command = drill::inside(machine, program);
-                command
-                    .arg("--feed-clip")
-                    .arg(&nets.clip)
-                    .arg(drill::from_s());
+                // A guest has the program at its path and the clip on its disk.
+                let (mut command, clip) = match &nets.guests {
+                    None => (drill::inside(machine, program), nets.clip.clone()),
+                    Some(_) => (Command::new(program), self.dir.join("hour.oaf")),
+                };
+                command.arg("--feed-clip").arg(clip).arg(drill::from_s());
                 command
             }
         };
@@ -269,7 +297,17 @@ impl Two {
     }
 
     fn start(&mut self, machine: usize, begin: bool) {
-        let mut child = self.supervisor(machine, begin).spawn().unwrap();
+        let guest = self
+            .nets
+            .as_ref()
+            .and_then(|nets| Some((nets.guests.as_ref()?, &nets.clip)));
+        let mut child = match guest {
+            None => self.supervisor(machine, begin).spawn().unwrap(),
+            Some((guests, clip)) => {
+                guests.boot(machine, &self.supervisor(machine, false), begin, clip)
+            }
+        };
+        let guest = guest.is_some();
         let lines = BufReader::new(child.stdout.take().unwrap()).lines();
         let said = Arc::new(Mutex::new(Vec::new()));
         let theirs = Arc::clone(&said);
@@ -282,7 +320,84 @@ impl Two {
             input: child.stdin.take().unwrap(),
             supervisor: child,
             said,
+            guest,
+            ahead: Default::default(),
         });
+    }
+
+    fn guests(&self) -> Option<&guest::Guests> {
+        self.nets.as_ref()?.guests.as_ref()
+    }
+
+    /// The numbers of the entry requests the log of the newest life of `machine` holds.
+    fn held(&mut self, machine: usize) -> BTreeSet<u64> {
+        let mut next = Some((self.life(machine), u64::MAX));
+        let mut held = BTreeSet::new();
+        // A log that began from a state has its earlier records where the sender's files are.
+        while let Some((folder, below)) = next.take() {
+            let (found, before) = self.held_of(&folder, below);
+            held.extend(found);
+            next = before;
+        }
+        held
+    }
+
+    /// [`drill::requests_own`], asked of the machine whose disk has `folder`.
+    fn held_of(&self, folder: &Path, below: u64) -> (BTreeSet<u64>, Option<(PathBuf, u64)>) {
+        let Some(guests) = self.guests() else {
+            return drill::requests_own(folder, below);
+        };
+        let second = folder.parent() == Some(self.dir.join("m2").as_path());
+        let machine = if second { 2 } else { 1 };
+        let what = format!("held {} {below}", folder.display());
+        let lines = guests.ask(machine, &what, Duration::from_secs(600));
+        let read = lines.iter().any(|line| line.starts_with("held-end"));
+        assert!(
+            read,
+            "the log of machine {machine} was not read: {lines:#?}"
+        );
+        let held = |line: &String| line.strip_prefix("held\t")?.parse().ok();
+        let before = lines.iter().find_map(|line| line.strip_prefix("before\t"));
+        let before = before.and_then(|line| {
+            let (folder, below) = line.trim_end().split_once('\t')?;
+            Some((PathBuf::from(folder), below.parse().ok()?))
+        });
+        (lines.iter().filter_map(held).collect(), before)
+    }
+
+    /// The record of the seat of `machine`.
+    fn record(&self, machine: usize) -> String {
+        match self.guests() {
+            Some(guests) => {
+                let lines = guests.ask(machine, "record", Duration::from_secs(5));
+                lines.join("\n") + "\n"
+            }
+            None => {
+                let record = self.dir.join(format!("s{machine}")).join("record");
+                std::fs::read_to_string(record).unwrap_or_default()
+            }
+        }
+    }
+
+    /// Sends the signal `how` to the process `process` of `machine`.
+    fn signalled(&self, machine: usize, how: &str, process: &str) {
+        match self.guests() {
+            Some(guests) => {
+                let what = format!("signal {how} {process}");
+                guests.ask(machine, &what, Duration::from_secs(5));
+            }
+            None => assert!(signal(how, process), "{how} {process}"),
+        }
+    }
+
+    /// Cuts the cable of `machine` to `to`, or mends it.
+    fn cut(&self, machine: usize, to: usize, cut: bool) {
+        let Some(guests) = self.guests() else {
+            return drill::Nets::cut(machine, to, cut);
+        };
+        let state = if cut { "down" } else { "up" };
+        let what = format!("cable to-{} {state}", drill::NETS[to]);
+        guests.ask(machine, &what, Duration::from_secs(5));
     }
 
     fn node(&mut self, machine: usize) -> &mut Node {
@@ -300,12 +415,12 @@ impl Two {
     }
 
     fn record_says(&self, machine: usize, line: &str) -> bool {
-        let record = self.dir.join(format!("s{machine}")).join("record");
-        std::fs::read_to_string(record).is_ok_and(|text| text.contains(&format!("\n{line}\n")))
+        self.record(machine).contains(&format!("\n{line}\n"))
     }
 
     /// The machine whose engine made a frame in the last 1.5 s.
     fn serving(&self) -> Option<usize> {
+        self.set_clocks();
         let newest = [1, 2].into_iter().max_by_key(|m| self.last_frame(*m))?;
         (self.last_frame(newest) > wall_ms() - 1_500).then_some(newest)
     }
@@ -347,7 +462,9 @@ impl Two {
             let alone_over = [1, 2].iter().all(|m| self.record_says(*m, "alone 0"));
             (alone_over && self.follows(3 - serving)).then_some(serving)
         };
+        let began = Instant::now();
         loop {
+            assert!(began.elapsed() < self.joins, "not: a pair that stays");
             let mut serving = None;
             within("a pair", self.joins, || {
                 serving = there();
@@ -356,6 +473,22 @@ impl Two {
             std::thread::sleep(Duration::from_millis(1_500));
             if there() == serving {
                 return serving.unwrap();
+            }
+        }
+    }
+
+    /// A guest starts with the whole second of its own clock chip, up to 1 s from this machine's time: by
+    /// how much, asked once of each boot, so that the frames of the two can be put in order.
+    fn set_clocks(&self) {
+        let Some(guests) = self.guests() else {
+            return;
+        };
+        for (at, node) in self.nodes.iter().enumerate() {
+            let unknown = node
+                .as_ref()
+                .filter(|node| node.ahead.load(Ordering::SeqCst) == 0);
+            if let Some((node, ahead)) = unknown.zip(unknown.and_then(|_| guests.ahead(at + 1))) {
+                node.ahead.store(ahead, Ordering::SeqCst);
             }
         }
     }
@@ -407,6 +540,10 @@ impl Two {
 
 impl Drop for Two {
     fn drop(&mut self) {
+        // A guest whose disk takes nothing cannot be ended.
+        if let Some(guests) = self.guests() {
+            guests.thaw();
+        }
         // What the supervisors said, but for the frames and places, for a test that failed.
         for (m, node) in self.nodes.iter().enumerate() {
             let lines = node.iter().flat_map(Node::lines);
@@ -416,6 +553,9 @@ impl Drop for Two {
             }
         }
         self.nodes = [None, None];
+        if let (true, Some(guests)) = (std::thread::panicking(), self.guests()) {
+            guests.consoles();
+        }
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }

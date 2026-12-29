@@ -1289,6 +1289,12 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     record says so, when the other voter has not answered for 1 s, or while it enrols an engine. It enrols only while it serves. A copy of its log
     that has said nothing for 1 s (OA-REG-157) counts as the other engine being silent: the witness is asked for ALONE, and with the witness silent
     as well nobody is, so that the engine holds its frames and says so.
+  - **Its disk has to take a write first.** Silence is not enough to ask to be ALONE, of either voter: an engine's own disk that takes nothing quiets
+    the copy of its log too, and a record of ALONE written then never returns and keeps the seat. A question is for ALONE only when a trial write of
+    a small file in the seat's folder, begun after the silence began, has returned, one question for each write. An engine that serves makes it only
+    when such a question is due, outside the seat, waits 100 ms for it and else asks an ordinary question; no second one is begun beside one that has
+    not returned. This takes questions away and adds none. It costs ALONE one write later when the standby is lost. A record that already says ALONE,
+    the enrolling of an engine and the beginning of a session are not asked for silence and wait for no write.
   - **The standby** asks when it is ready, unbound and its record does not say ALONE, for one above the highest term it knows. It is not ready while
     its log lacks anything the engine that serves has confirmed, a wiped log above all. When a switch to it was
     ordered it asks the engine that serves although bound to it, and that one says no until it serves no more.
@@ -1330,7 +1336,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **An ordered switch** writes the next term with the other's name. Not while either engine's record says ALONE, or unless the other answered in the
     last 1 s, names this one in the same generation and has the whole log.
   - **Limits.** What the other engine said of its log may be 1 s old. Between two machines what it lacks is held back by the waits for its copy (OA-REG-157). Whoever can open a socket can
-    speak for an engine. An engine that ends between the witness's write of a new session and its own leaves the witness with a session nobody has:
+    speak for an engine. A disk that stops after the trial write has returned and before the record of ALONE is written, some milliseconds, still
+    holds the seat in that write, and nothing gives up the session. With the standby lost and the disk stopped at once nothing serves: two faults.
+    An engine that ends between the witness's write of a new session and its own leaves the witness with a session nobody has:
     the next beginning is refused, and the witness's folder has to be emptied by hand. The wait after a start of the machine costs this: a machine that
     restarts while the other is not there serves only by an order, witness or no witness, ALONE or not, and a standby whose machine restarted takes
     nothing over until it has heard the other engine once. An order given while the other engine runs, cut off, has both serve until they can talk: the
@@ -1353,6 +1361,10 @@ This is a bounded normalized-input composition, not facility, deadline or operat
       - One fault, messages prompt and no question given up for waiting: a yes serves 2 ticks and binds 3, terms to 4, one entry, a clock
         may lose a tick, once from a record of term 1 and once from no record. Also no confirmed entry lacking, and from a record of term 1
         never more than 3 ticks with nobody serving.
+    - **A disk that stops.** With `DiskStops` either engine's disk may stop taking writes between any two steps; its record and log stay, it takes
+      no step that writes, and it asks to be ALONE for silence only while its disk takes. With one other fault (`ServingLease_Disk`) it was searched
+      to the end: never two serve and no confirmed entry is lacking. The search with two other faults (`ServingLease_DiskTwo`, asked by hand) has
+      no result yet. That somebody always serves is not asked: with both disks stopped nobody does.
     - **Not searched to the end: two faults, a machine cut off and an engine's end, with the giving up** (part `cut+end` of both searches). Each
       stopped at its limit of 5 h with no state that breaks what it asks: the first after 451,763,354 distinct states, with 38,334,466 still queued,
       at depth 35; the second after 390,177,159, with 13,235,783 queued, at depth 37. The other fourteen parts of each were searched to the end with
@@ -1395,9 +1407,22 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     jitter and 1 % lost that took up to 100 s in a session a few minutes old, and, with the display's cables slow too, 215, 784 and
     1,103 s in one of 4 to 40 minutes: such a cable carries little more than the log grows by.
   - **Source.** Ours.
+  - **The same machines as guests** (`measure.yml`, `view_ranges=vm-drill`): machine 1, machine 2 and the witness each with a
+    kernel, a clock and a disk image of its own, the display and the judge on the host. A runner carries them (run 52449651784 on
+    `9dcd614`, 4 processors and 16 GB): with 2 processors and 2 GB for each machine that serves and 1 and 256 MB for the witness (1 GB in the drill, whose initramfs holds the test program),
+    the recorded hour steps at 85.9 to 85.6 ms p50 and 93.6 to 114.6 ms p99 (89.0 to 97.8 ms in network namespaces of the same
+    runner), a frame is served 139 to 151 ms after its second at p50 and p99 and 186 ms at worst, a write and sync of 200 KiB takes
+    2 ms in the mean (8 ms in namespaces), and the host keeps 12.4 GB free. The three images are files on one disk of the runner.
+  - **The drill on the guests** (run 52531550378 on `d5f16f0`, the recorded hour): 115 switches, of them 30 ordered and 10 with one clock 200 ppm
+    fast, 15 by an engine killed, 25 by a guest cut off its power, 15 by a link cut, 10 by a disk that takes nothing and 10 by a guest paused 10 s.
+    The longest time without a frame was 4.9 s (the disk), 3.1 s (guest off, link cut, paused), 2.1 s (ordered) and 1.2 s (engine killed). Of 4,765
+    accepted entries none was lost, two engines never served, no frame had other alerts than the run nobody interrupts, and no alert still listed
+    was left without its sound (26 sounds were never given, of alerts no longer listed, and 1,257 were given twice). Eight cuts of one cable brought
+    no switch. A new engine on two machines has the log from the state it began at; the files before are on the other's disk. It is a standby again
+    only when it has replayed from that state, up to 105 s in these runs.
   - **Tests.** `tools/oa-serve-witness/src/seat.rs`, `src/rule.rs`, `src/folder.rs`, `src/chair.rs`, `tests/seat_world.rs`, `tests/chair.rs`,
     `tools/oa-regional-session/src/standby_tests.rs`, `tools/oa-regional-measure/tests/serving_seat.rs`,
-    `tools/oa-regional-measure/tests/serving_seat/drill.rs` (`the_pair_drill`, run by `measure.yml`).
+    `tools/oa-regional-measure/tests/serving_seat/drill.rs` (`the_pair_drill`, run by `measure.yml`) and `guest.rs` beside it.
 - **OA-REG-146** While the flight table or its key ledger is full and a flight has been refused for want of room in the
   last 10 minutes, the strip says `FLIGHT TABLE FULL <n> FLIGHTS NOT TAKEN - NO FLIGHT DATA FOR THEM - REPORT TO TECHNICIAN`,
   a capacity status (subject 4). `<n>` is the number of different flight keys refused in those 10 minutes, up to 1,024;

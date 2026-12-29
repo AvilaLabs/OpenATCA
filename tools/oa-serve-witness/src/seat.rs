@@ -69,6 +69,12 @@ pub struct Seat {
     /// As the engine that serves: the other's copy of the log has said nothing for [`SILENT`], which counts
     /// as the other engine being silent.
     pub copy_silent: bool,
+    /// Since when, while it is.
+    pub copy_silent_since: Duration,
+    /// When the newest trial write on the disk that has returned was begun, until a question has taken it.
+    tried: Option<Duration>,
+    /// The question last made would have been for ALONE had there been such a write.
+    wants_trial: bool,
     /// The other engine's last answer said that it has the whole log.
     other_is_whole: bool,
     /// It has given its right up for as long as this program runs (`Seat::give_up`).
@@ -103,6 +109,9 @@ impl Seat {
             ordered: false,
             whole: false,
             copy_silent: false,
+            copy_silent_since: Duration::ZERO,
+            tried: None,
+            wants_trial: false,
             other_is_whole: false,
             given_up: false,
             number: 0,
@@ -343,6 +352,17 @@ impl Seat {
         }
     }
 
+    /// A trial write on the seat's disk, begun at `began`, has returned.
+    pub fn disk_took(&mut self, began: Duration) {
+        self.tried = Some(began);
+    }
+
+    /// Whether the next question to `peer` would be for ALONE, for silence, had a trial write returned.
+    pub fn wants_trial(&self, peer: Peer, now: Duration) -> bool {
+        let mut next = *self;
+        next.ask(peer, now).is_some() && next.wants_trial
+    }
+
     /// The next question to `peer`, if one is due: there is at most one on its way to each.
     pub fn ask(&mut self, peer: Peer, now: Duration) -> Option<Question> {
         if self.given_up || self.other(peer).asked.is_some() {
@@ -408,6 +428,17 @@ impl Seat {
             Peer::Witness => quiet || self.copy_silent,
             Peer::Engine => quiet && !self.copy_silent,
         };
+        // Silence alone is not enough to ask for ALONE: a disk of one's own that takes nothing quiets the
+        // copy too. A trial write begun since the silence did has to have returned, once for each question.
+        let copy = (peer == Peer::Witness && self.copy_silent).then_some(self.copy_silent_since);
+        let since = [quiet.then_some(third.quiet_since), copy];
+        let since = since.into_iter().flatten().min();
+        let asks_for_silence = silent && !held.alone && !enrols_engine;
+        let proved = asks_for_silence && self.tried.is_some_and(|began| Some(began) >= since);
+        if proved {
+            self.tried = None;
+        }
+        self.wants_trial = asks_for_silence && !proved;
         let asked = *self.other(peer);
         let term = match asked.record_of(held.session) {
             Some(theirs) if theirs.engine != self.engine => held.term.max(next(theirs.term)?),
@@ -416,7 +447,7 @@ impl Seat {
             None => held.term,
         };
         let enrol = serves && asked.record == Some(None);
-        Some((term, held.alone || silent || enrols_engine, enrol))
+        Some((term, held.alone || proved || enrols_engine, enrol))
     }
 
     /// The term the standby asks for, if it may ask `peer` now.
@@ -750,13 +781,39 @@ mod tests {
         let mut seat = holder();
         agreed(&mut seat, Peer::Witness, ms(100), ms(100));
         seat.copy_silent = true;
+        seat.copy_silent_since = ms(150);
+        seat.disk_took(ms(160));
         assert!(seat.ask(Peer::Witness, ms(200)).unwrap().alone);
         seat.lost(Peer::Witness);
         // The witness has not answered for more than a second: the other engine's seat is not asked.
         assert!(!seat.ask(Peer::Engine, ms(1_200)).unwrap().alone);
         seat.lost(Peer::Engine);
         seat.copy_silent = false;
+        seat.disk_took(ms(1_150));
         assert!(seat.ask(Peer::Engine, ms(1_200)).unwrap().alone);
+    }
+
+    // Derivation: the copy is silent from 150 ms. Without a trial write, or with one begun before that, the
+    // question is an ordinary one; one begun after makes one question for ALONE, and the next needs another.
+    // REQ: OA-REG-157
+    #[test]
+    fn alone_is_asked_for_silence_only_after_a_write_begun_since_the_silence_has_returned() {
+        let mut seat = holder();
+        agreed(&mut seat, Peer::Witness, ms(100), ms(100));
+        seat.copy_silent = true;
+        seat.copy_silent_since = ms(150);
+        let asks = |seat: &mut Seat, at| {
+            let alone = seat.ask(Peer::Witness, ms(at)).unwrap().alone;
+            seat.lost(Peer::Witness);
+            alone
+        };
+        assert!(seat.wants_trial(Peer::Witness, ms(200)));
+        assert!(!asks(&mut seat, 200));
+        seat.disk_took(ms(140));
+        assert!(!asks(&mut seat, 300), "begun before the silence");
+        seat.disk_took(ms(310));
+        assert!(asks(&mut seat, 320));
+        assert!(!asks(&mut seat, 330), "it was taken");
     }
 
     // REQ: OA-REG-144
@@ -784,6 +841,7 @@ mod tests {
         let mut seat = holder();
         assert!(seat.ask(Peer::Engine, ms(0)).is_some());
         assert!(!agreed(&mut seat, Peer::Witness, ms(999), ms(999)).alone);
+        seat.disk_took(ms(999));
         assert!(agreed(&mut seat, Peer::Witness, ms(1_000), ms(1_000)).alone);
         assert!(seat.record().unwrap().alone);
         assert!(seat.serves(ms(100_000)), "ALONE needs no lease");

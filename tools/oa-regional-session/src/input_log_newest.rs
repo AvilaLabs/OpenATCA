@@ -2,9 +2,9 @@
 //! when an operator orders that one be gone on with past the rule of OA-REG-144. Shell.
 
 use crate::input_log::{LogInput, StreamReader, HEADER_BYTES};
-use crate::input_log_set::{FileSet, LogFiles, LogSource, NextHeader, NEXT_HEADER_BYTES};
+use crate::input_log_set::{head_in, FileSet, LogFiles, LogSource, NextHeader, NEXT_HEADER_BYTES};
 use std::io::{ErrorKind, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// A cutoff as a log holds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +50,42 @@ pub fn last_cutoff(log: &Path) -> Result<Option<Newest>, String> {
         }
     }
     Ok(None)
+}
+
+/// What a log wrote itself, to read on a machine that does not have the files before its own.
+pub struct Own {
+    pub records: StreamReader<LogFiles>,
+    /// The sequence of the first of them: nought for a log that began at the first record.
+    pub first: u64,
+    /// The log that wrote the file before them, for one that began from a state (OA-REG-156).
+    pub before: Option<PathBuf>,
+}
+
+/// The files the log at `log` wrote itself, for a log of `adaptation`.
+pub fn own_files(log: &Path, adaptation: &[u8; 32]) -> Result<Own, String> {
+    let failed = |e: std::io::Error| format!("{}: {e}", log.display());
+    let files = FileSet::of(log).map_err(failed)?;
+    let number = files.own_from();
+    let before = files.logs_before().last().map(|run| run.2.to_owned());
+    let source = LogFiles::open_from(files.clone(), number).map_err(failed)?;
+    let (records, first) = if number == 0 {
+        (StreamReader::new(source, adaptation), 0)
+    } else {
+        let head = head_in(&files, number).map_err(failed)?;
+        let length = usize::try_from(NextHeader::LENGTH).unwrap_or(0);
+        let header = head.as_deref().and_then(|head| head.get(..length));
+        let header = header.and_then(|head| NextHeader::parse(head, adaptation));
+        let header =
+            header.ok_or_else(|| format!("{}: no header of file {number}", log.display()))?;
+        let records = StreamReader::from_file(source, adaptation, &header);
+        (records, header.sequence)
+    };
+    let records = records.map_err(|fault| format!("{}: {}", log.display(), fault.reason))?;
+    Ok(Own {
+        records,
+        first,
+        before,
+    })
 }
 
 /// The last cutoff the reader gives before its end, or before a record that is not whole.

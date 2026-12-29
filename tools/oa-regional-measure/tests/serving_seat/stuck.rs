@@ -101,12 +101,15 @@ fn seat_supervisors_a_switch_ordered_from_a_stuck_disk() {
     two.never_two();
 }
 
-/// Sticks the whole disk of machine 1: the syncs of its log, or every file call of it, and the making of its
-/// seat's record. The record is written beside itself first, and a pipe of that name, which nobody reads,
-/// holds the call that makes the file.
+/// Sticks the whole disk of machine 1: the syncs of its log, or every file call of it, and the making of the
+/// files its seat writes, its record and its trial write. Each is made by name (the record beside itself
+/// first), and a pipe of that name, which nobody reads, holds the call that makes the file.
 fn stick_whole(two: &Two, every_call: bool) {
+    let seat = two.dir.join("s1");
+    // A trial write of before is there.
+    let _ = std::fs::remove_file(seat.join("disk"));
     let made = Command::new("mkfifo")
-        .arg(two.dir.join("s1").join("record.part"))
+        .args([seat.join("record.part"), seat.join("disk")])
         .status();
     assert!(made.unwrap().success());
     let hang = two.dir.join("hang1");
@@ -117,13 +120,16 @@ fn stick_whole(two: &Two, every_call: bool) {
 /// The whole disk of machine 1 sticks, its log and the folder of its seat: the syncs of the log do not
 /// return, or with `every_call` no file call of the log does, and the seat's next write of its record does
 /// not return from making the file. A controller enters a command then, when `command` says so.
-fn whole_disk(name: &str, every_call: bool, command: bool) {
+fn whole_disk(name: &str, every_call: bool, command: bool, copy_quiet: bool) {
     let _one_at_a_time = alone();
     let mut two = Two::begun(name);
     let screen = Screen::on(&two);
     within("the screen shows frames", BACK, || screen.taken().len() > 2);
     let before = screen.taken().len();
     stick_whole(&two, every_call);
+    if copy_quiet {
+        two.logs.cut(true);
+    }
     if command {
         let command = parse_request("SIGNIN 1 C000", 1, 0, [0; 8]).unwrap();
         let mut bytes = Vec::new();
@@ -173,28 +179,36 @@ fn whole_disk(name: &str, every_call: bool, command: bool) {
 // REQ: OA-REG-157
 #[test]
 fn seat_supervisors_the_whole_disk_stuck() {
-    whole_disk("whole", false, false);
+    whole_disk("whole", false, false, false);
 }
 
 // Derivation: the same with a command entered at once, which holds the frames.
 // REQ: OA-REG-157
 #[test]
 fn seat_supervisors_the_whole_disk_stuck_with_a_command() {
-    whole_disk("whole-command", false, true);
+    whole_disk("whole-command", false, true, false);
 }
 
 // Derivation: the same where the disk holds every file call, making and opening a file too.
 // REQ: OA-REG-157
 #[test]
 fn seat_supervisors_the_whole_disk_holding_every_call() {
-    whole_disk("whole-every", true, false);
+    whole_disk("whole-every", true, false, false);
 }
 
 // Derivation: every file call held, and a command entered at once.
 // REQ: OA-REG-157
 #[test]
 fn seat_supervisors_the_whole_disk_holding_every_call_with_a_command() {
-    whole_disk("whole-every-command", true, true);
+    whole_disk("whole-every-command", true, true, false);
+}
+
+// Derivation: the program that sends the log reads and writes the same disk, so on a machine with one disk the
+// copy goes quiet as the disk sticks. The other engine still serves, under 5 s, and no two engines served.
+// REQ: OA-REG-157
+#[test]
+fn seat_supervisors_the_whole_disk_stuck_and_the_copy_quiet_with_it() {
+    whole_disk("whole-quiet", false, false, true);
 }
 
 // Derivation: two faults. The witness has been lost for a while when the whole disk of the machine that
@@ -225,5 +239,30 @@ fn seat_supervisors_the_whole_disk_stuck_with_the_witness_lost() {
     );
     assert!(two.frames(2).is_empty());
     screen.in_order();
+    two.never_two();
+}
+
+// Derivation: the standby's machine is lost whole. The engine that serves has ALONE on its record after the
+// silence that counts, and a write of its own that shows its disk takes: within 5 s. The times are printed,
+// for what that write costs.
+// REQ: OA-REG-157
+#[test]
+fn seat_supervisors_a_lost_standby_leaves_the_other_alone_within_seconds() {
+    let _one_at_a_time = alone();
+    let mut two = Two::begun("lost-standby");
+    let mut took = Vec::new();
+    for _ in 0..5 {
+        assert_eq!(two.pair(), 1);
+        let lost = wall_ms();
+        two.node(2).lose();
+        within("ALONE", BACK, || two.record_says(1, "alone 1"));
+        took.push(wall_ms() - lost);
+        two.nodes[1] = None;
+        two.started_again(2);
+        two.start(2, false);
+    }
+    took.sort_unstable();
+    say(format!("a lost standby: ALONE written after {took:?} ms"));
+    assert!(took[4] < 5_000, "{took:?}");
     two.never_two();
 }
