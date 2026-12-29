@@ -303,6 +303,12 @@ pub(super) fn requests_own(folder: &Path, below: u64) -> (BTreeSet<u64>, Option<
     (held, before.map(|folder| (folder, own.first.min(below))))
 }
 
+/// The number in the cell that is `at` cells past the one after `word`, in a line of a node.
+fn cell(line: &str, word: &str, at: usize) -> Option<i64> {
+    let mut cells = line.split('\t').skip_while(|cell| *cell != word).skip(1);
+    cells.nth(at)?.parse().ok()
+}
+
 /// One run of the drill: a pair, its display and what has been found.
 struct Run {
     two: Two,
@@ -407,12 +413,50 @@ impl Run {
             when(new.0),
             new.1 - done
         ));
+        self.took(kind, done, (old.0, new.0));
         let gap = new.1 - old.1;
         self.gaps.entry(kind).or_default().push(gap);
         if gap >= SWITCH_LIMIT && !self.figure {
             self.found(format!("{kind}: a gap of {gap} ms"));
         }
         gap
+    }
+
+    /// Where the standby stood when it took the session, in seconds after the last picture's, and when
+    /// it then stepped its first cutoffs.
+    fn took(&self, kind: &str, done: i64, (old, new): (u64, u64)) {
+        let said = [1, 2].map(|m| {
+            let node = self.two.node(m);
+            (node.lines(), node.ahead.load(Ordering::SeqCst) + done)
+        });
+        let second = |number: u64| {
+            let lines = said.iter().flat_map(|(lines, _)| lines);
+            let mut made =
+                lines.filter(|line| cell(line, "frame", 0) == i64::try_from(number).ok());
+            cell(made.next()?, "frame", 1)
+        };
+        let takes = said.iter().filter_map(|(lines, zero)| {
+            let at = lines.iter().rposition(|line| line.contains("\ttaken\t"))?;
+            let taken = lines[at].rsplit('\t').next()?.parse::<i64>().ok()? - zero;
+            (taken >= 0).then_some((lines, *zero, at, taken))
+        });
+        let Some((lines, zero, at, taken)) = takes.max_by_key(|take| take.3) else {
+            return;
+        };
+        let applied = lines[..at].iter().rev();
+        let applied = applied.filter_map(|line| cell(line, "follows", 0)).next();
+        let shown = second(old);
+        let after = |second: Option<i64>| second.zip(shown).map(|(second, shown)| second - shown);
+        let steps: Vec<i64> = (lines[at..].iter())
+            .filter_map(|line| cell(line, "step", 0))
+            .map(|step| step - zero - taken)
+            .collect();
+        say(format!(
+            "pair-drill\t{kind}\tapplied {:?} and first picture {:?} seconds after the last picture's; \
+             taken {taken}, steps after it began {steps:?}",
+            after(applied),
+            after(second(new))
+        ));
     }
 
     /// Does `act` and mends it after [`CUT_FOR`]: no switch is due, nor a gap over 2 s.
@@ -553,10 +597,6 @@ impl Run {
         // The seconds of the session: of the last picture the display had, of the last the old engine made,
         // of the last cutoff the standby had applied from the log when it took, and of the first picture.
         let frames = [serving, 3 - serving].map(|m| self.two.node(m).lines());
-        let cell = |line: &String, word: &str, at: usize| {
-            let mut cells = line.split('\t').skip_while(|cell| *cell != word).skip(1);
-            cells.nth(at)?.parse::<i64>().ok()
-        };
         let second = |of: usize, number: u64| {
             let made = |line: &&String| cell(line, "frame", 0) == i64::try_from(number).ok();
             cell(frames[of].iter().find(made)?, "frame", 1)
