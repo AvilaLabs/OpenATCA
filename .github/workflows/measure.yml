@@ -93,7 +93,7 @@ on:
         required: false
         default: 'false'
       view_ranges:
-        description: 'Run the drawn busiest minute of the real recorded hour at each view, "view:range" (conus or chicago, whole NM), comma separated, and give each one stage table and its declutter counters. Example: chicago:1,chicago:150,chicago:1000,conus:1000. The word pair-drill runs the drill of two machines, each in a network of its own (row w5-04). The word alerts instead writes the tables of every alert the hour raises, on the development settings and on two presets (rows w4-21, w2-54). The word restart-drill times the restart of a killed session at 5, 20 and 55 minutes (OA-REG-109). The word switch-drill instead runs the drill of 100 switches between two engines on the hour, and the time with no standby at 5, 15 and 60 minutes of session (row w5-04; the workflow is at its limit of 25 inputs, so it has none of its own)'
+        description: 'Run the drawn busiest minute of the real recorded hour at each view, "view:range" (conus or chicago, whole NM), comma separated, and give each one stage table and its declutter counters. Example: chicago:1,chicago:150,chicago:1000,conus:1000. The word pair-drill runs the drill of two machines, each in a network of its own (row w5-04). The word alerts instead writes the tables of every alert the hour raises, on the development settings and on two presets (rows w4-21, w2-54). The word restart-drill times the restart of a killed session at 5, 20 and 55 minutes (OA-REG-109). The word switch-drill instead runs the drill of 100 switches between two engines on the hour, and the time with no standby at 5, 15 and 60 minutes of session (row w5-04; the workflow is at its limit of 25 inputs, so it has none of its own). The word terrain-compare runs the dense synthetic load over real ground, on this commit and before and after two changes to the terrain lookups (row w2-65)'
         required: false
         default: ''
       mci_real_hour:
@@ -112,7 +112,7 @@ permissions:
   contents: read
 jobs:
   scale-memory:
-    if: ${{ inputs.before_after == '' && !inputs.libc_compare && !inputs.nuisance && !inputs.alloc_whole && !inputs.response_limit && !inputs.coverage && !inputs.mci_real_hour && !inputs.tracking_card && !inputs.tag_audit && !inputs.pictures && inputs.view_ranges != 'alerts' && inputs.view_ranges != 'switch-drill' && inputs.view_ranges != 'restart-drill' && inputs.view_ranges != 'pair-drill' }}
+    if: ${{ inputs.before_after == '' && !inputs.libc_compare && !inputs.nuisance && !inputs.alloc_whole && !inputs.response_limit && !inputs.coverage && !inputs.mci_real_hour && !inputs.tracking_card && !inputs.tag_audit && !inputs.pictures && inputs.view_ranges != 'alerts' && inputs.view_ranges != 'switch-drill' && inputs.view_ranges != 'restart-drill' && inputs.view_ranges != 'pair-drill' && inputs.view_ranges != 'terrain-compare' }}
     strategy:
       fail-fast: false
       matrix:
@@ -959,7 +959,7 @@ jobs:
   # next to the view it starts at, on the drawn busiest minute of the real recorded hour. Each view
   # gives its stage table with the declutter counters, wall time and peak memory.
   view-ranges:
-    if: ${{ inputs.view_ranges != '' && inputs.view_ranges != 'alerts' && inputs.view_ranges != 'switch-drill' && inputs.view_ranges != 'restart-drill' && inputs.view_ranges != 'pair-drill' }}
+    if: ${{ inputs.view_ranges != '' && inputs.view_ranges != 'alerts' && inputs.view_ranges != 'switch-drill' && inputs.view_ranges != 'restart-drill' && inputs.view_ranges != 'pair-drill' && inputs.view_ranges != 'terrain-compare' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -1480,3 +1480,58 @@ jobs:
             ${{ runner.temp }}/ba
             ${{ runner.temp }}/bin
           retention-days: 14
+
+  # Row w2-65: the terrain warning of the 10,000-aircraft load over real ground, on this commit and
+  # before and after two changes to its lookups. The tiles are fetched here and nothing keeps them.
+  terrain-compare:
+    if: ${{ inputs.view_ranges == 'terrain-compare' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.ref }}
+      - name: Configure isolated synthetic data root
+        run: python3 .github/scripts/configure_test_data_root.py
+      - name: Toolchain
+        run: rustup toolchain install 1.89.0 --profile minimal && rustup default 1.89.0
+      - name: Fetch the USGS tiles under the dense disc
+        run: bash .github/scripts/fetch_terrain_tiles.sh "$RUNNER_TEMP/terrain-3dep"
+      - name: Build the load of each commit
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bin"
+          cp .github/scripts/terrain_probe_patch.py "$RUNNER_TEMP/patch.py"
+          head=$(git rev-parse HEAD)
+          for side in "head $head" 'grid-before 5a7d4ad^' 'grid-after 5a7d4ad' 'cells-before 4623a39^' 'cells-after 4623a39'; do
+            read -r name commit <<<"$side"
+            git checkout --quiet --force "$commit"
+            git log --oneline -1 | sed "s/^/$name: /" | tee -a "$GITHUB_STEP_SUMMARY"
+            python3 -I "$RUNNER_TEMP/patch.py"
+            package=oa-regional-session
+            if [ -d tools/oa-regional-measure ]; then package=oa-regional-measure; fi
+            cargo +1.89.0 build --release --locked -p "$package" --bin regional-scale-load
+            cp target/release/regional-scale-load "$RUNNER_TEMP/bin/$name"
+            git checkout --quiet --force .
+          done
+      - name: Run them in alternating order
+        run: |
+          set -euo pipefail
+          { grep -m1 'model name' /proc/cpuinfo; echo "cores: $(nproc)"; } | tee -a "$GITHUB_STEP_SUMMARY"
+          sides='grid-before grid-after cells-before cells-after head'
+          for round in 1 2 3 4 5; do
+            for name in $sides; do
+              stages=()
+              if [ "$name" = head ]; then stages=(--stages); fi
+              "$RUNNER_TEMP/bin/$name" --variant dense --aircraft 10000 --msaw \
+                --terrain "$RUNNER_TEMP/terrain-3dep" "${stages[@]}" > "$RUNNER_TEMP/out.txt" 2>&1 ||
+                { cat "$RUNNER_TEMP/out.txt"; exit 1; }
+              sed "s/^/$name round $round: /" "$RUNNER_TEMP/out.txt" | tee -a "$RUNNER_TEMP/all.txt"
+            done
+            sides=$(tr ' ' '\n' <<<"$sides" | tac | paste -sd' ')
+          done
+      - name: The figures
+        if: always()
+        run: |
+          { echo '```'; grep -E ': (probe|terrain:|  frame compute|  MSAW|  stage)|MSAW terrain' "$RUNNER_TEMP/all.txt" | head -900; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
