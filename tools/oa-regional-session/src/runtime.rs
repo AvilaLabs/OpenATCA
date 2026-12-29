@@ -3,8 +3,8 @@
 
 use crate::commands;
 use crate::flight::{
-    self, FlightApplyOutcome, FlightDriver, FlightDriverConfig, FlightDriverReport,
-    FlightViewResult, FlightViewStatus, SharedFlightView, MAX_DRIVER_FLIGHTS,
+    self, flight_message_is_fresh, FlightApplyOutcome, FlightDriver, FlightDriverConfig,
+    FlightDriverReport, FlightViewResult, FlightViewStatus, SharedFlightView, MAX_DRIVER_FLIGHTS,
     MAX_DRIVER_LOG_ENTRIES,
 };
 use crate::nam_flight::{self, NamFlightContext, NamFlightResult, NamFlightRuntime};
@@ -405,19 +405,6 @@ fn flight_identity_matches(
             freshness.drop_after_ns,
         )
         && flight::flight_view_as_of(view, freshness.cutoff_ms).is_ok()
-}
-
-fn flight_message_is_fresh(last_receipt_ns: Option<i64>, now_ns: i64, drop_after_ns: i64) -> bool {
-    if now_ns < 0 || drop_after_ns < 0 {
-        return false;
-    }
-    last_receipt_ns.is_some_and(|last| {
-        last >= 0
-            && last <= now_ns
-            && now_ns
-                .checked_sub(last)
-                .is_some_and(|age| age <= drop_after_ns)
-    })
 }
 
 fn known_flight_receipt(
@@ -6272,7 +6259,7 @@ fn execute(
                             observed,
                             observation,
                             &view,
-                            runtime_centre,
+                            flight_driver.source_of(view.gufi, runtime_centre),
                             freshness,
                         )
                     }));
@@ -6290,7 +6277,8 @@ fn execute(
                     ..freshness
                 };
                 let matched = candidate.is_some_and(|view| {
-                    flight_identity_matches(observed, observation, &view, runtime_centre, fresh_now)
+                    let own = flight_driver.source_of(view.gufi, runtime_centre);
+                    flight_identity_matches(observed, observation, &view, own, fresh_now)
                 });
                 if let (true, Some(view)) = (matched, candidate.as_ref()) {
                     matched_gufis

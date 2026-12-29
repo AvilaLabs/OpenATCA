@@ -1064,3 +1064,17 @@ wording therefore stay ours, and a source found in one of those documents replac
   - **What it gives up.** An aircraft that broadcasts another registration or callsign than its plan's, with another
     number, is not offered its plan, though it may be the plan's aircraft.
   - **Replay.** A log of rules before 18 is replayed under this rule, and the replay says so when it withheld a join.
+
+- **OA-FLT-098** A session on a terminal facility's adaptation (OA-ASP-084) takes the plans of its parent centers (row
+  w5-03). Ours. A flight is taken while a parent center holds a view of it and one of: a handoff or control message of a
+  parent names one of the facility's units, as `(center, unit)`, as receiving, accepting, transferring or controlling; or
+  its plan begins or ends at an airport the facility serves. The view used is that of the center that named a unit of
+  ours, else the one already used, else the first listed parent's, of those whose plan has not ended; with none left the
+  ended view stays. A view handed out keeps its center. Nothing is owned by the facility until the feed or an entry says
+  so. A message that starts a flight (OA-FLT-096) counts as any other. The strip says while plans are held and none is
+  taken (`oa-regional-session/src/flight/terminal.rs`, `runtime/rules.rs`).
+  - **Replay.** Rules 20. A log of earlier rules on such an adaptation is replayed as a session of its first parent.
+  - **Limits.** No plan is had of a flight the centers hold none for, as most VFR ones. A flight keyed by no GUFI is not
+    taken. A handoff message with no plan status, of a parent that has no view of a flight already held, is remembered and
+    takes effect when that parent states one. A center's session does what it did.
+  - **Tests.** `flight/terminal.rs`, `session_centre_tests.rs`.

@@ -110,7 +110,8 @@ impl Interfacility {
         }
         let f = flight_record(flights, &key).ok_or(IfcError::BadFlight)?;
         let views = f.views.get(..usize::from(f.n_views)).unwrap_or(&[]);
-        let view = views.iter().find(|v| v.centre == centre).or(views.first());
+        let source = flights.source_of(f.key.gufi, centre);
+        let view = views.iter().find(|v| v.centre == source).or(views.first());
         let subject = PoSubject {
             gufi: f.key.gufi,
             address: f.address,

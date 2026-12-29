@@ -8,11 +8,56 @@ use crate::input_log_file::FileLog;
 use crate::runtime::state_part::{flight_state_decode, flight_state_encode};
 use crate::runtime::{regional_new, RegionalRuntime};
 use crate::surveillance::{SurveillanceConfig, SECOND_NS};
+use oa_airspace::model::{point_kind, BitSet, Model, PointIx, StrIx, StrTable};
+use oa_airspace::terminal::{Terminal, Unit};
 
 /// A runtime on an adaptation compiled for `artcc`, built as a session and a replay of its log build
 /// theirs.
 fn adapted(artcc: &str) -> RegionalRuntime {
-    let model = oa_airspace::model::empty_model(oa_airspace::model::Meta {
+    adapted_with(artcc, None)
+}
+
+/// Puts the airport KSRV, which no row of [`step`] names, in the model as the one `terminal` serves, and the section with it.
+fn serve(model: &mut Model, mut terminal: Terminal) {
+    model.strings = StrTable {
+        text: "KSRV".to_owned(),
+        offsets: vec![0, 4],
+    };
+    let points = &mut model.points;
+    points.kind.push(point_kind::AIRPORT);
+    points.lat.push(410_000_000);
+    points.lon.push(-870_000_000);
+    points.elev_ft.push(0);
+    points.ident.push(StrIx::new(0));
+    for none in [
+        &mut points.alt_ident,
+        &mut points.region,
+        &mut points.scope,
+        &mut points.name,
+    ] {
+        none.push(StrIx::NONE);
+    }
+    for bits in [
+        &mut points.src_nasr,
+        &mut points.src_cifp,
+        &mut points.in_area,
+        &mut points.cls_b,
+        &mut points.cls_c,
+        &mut points.cls_d,
+        &mut points.cls_e,
+    ] {
+        *bits = BitSet {
+            words: vec![0],
+            len: 1,
+        };
+    }
+    terminal.airports = vec![PointIx::new(0)];
+    model.terminal = Some(terminal);
+}
+
+/// [`adapted`], of a terminal facility when `terminal` is one.
+fn adapted_with(artcc: &str, terminal: Option<Terminal>) -> RegionalRuntime {
+    let mut model = oa_airspace::model::empty_model(oa_airspace::model::Meta {
         nasr_effective: 20_261_029,
         cifp_cycle: 2611,
         artcc: artcc.to_owned(),
@@ -20,6 +65,9 @@ fn adapted(artcc: &str) -> RegionalRuntime {
         nasr_sha256: [0x11; 32],
         cifp_sha256: [0x22; 32],
     });
+    if let Some(terminal) = terminal {
+        serve(&mut model, terminal);
+    }
     let sha = oa_sha256::sha256(&oa_airspace::snapshot::encode(&model).unwrap());
     let cfg = SurveillanceConfig {
         centre_lat_e7: 410_000_000,
@@ -40,6 +88,19 @@ fn step(
     second: i64,
     centre: &str,
 ) -> (u32, bool) {
+    step_with(runtime, log, second, centre, None, NO_PLAN)
+}
+
+/// [`step`] with a controlling unit of `centre`'s feed when `owner` is one, asking the strip for
+/// `line`.
+fn step_with(
+    runtime: &mut RegionalRuntime,
+    log: &mut FileLog,
+    second: i64,
+    centre: &str,
+    owner: Option<&str>,
+    line: &str,
+) -> (u32, bool) {
     let ns = second * SECOND_NS;
     let head = |seq: u8, source: &str| {
         format!(
@@ -58,11 +119,15 @@ fn step(
             head(3, "FLIGHT")
         ),
     ];
-    let events = rows.map(|row| crate::input::parse_event_line(&row).unwrap());
+    let owner = owner.map(|unit| format!("{}\tFLIGHT\tOWNER_FEED\t{unit}\t1A", head(4, "FLIGHT")));
+    let events = rows
+        .into_iter()
+        .chain(owner)
+        .map(|row| crate::input::parse_event_line(&row).unwrap());
     let batch = crate::ReceiptBatch {
         receipt_ns: ns,
         source_clock_regressions: 0,
-        events: events.to_vec(),
+        events: events.collect(),
         route_text: Default::default(),
     };
     let stamp = crate::entry_audit::Stamp::default();
@@ -75,7 +140,7 @@ fn step(
         .available_flight_views_for_runtime_centre;
     let told = crate::surveillance::surveillance_strip_notices(&runtime.surveillance)
         .iter()
-        .any(|(_, text)| text == NO_PLAN);
+        .any(|(_, text)| text == line);
     (own, told)
 }
 
@@ -173,4 +238,58 @@ fn a_state_gives_its_center_to_a_runtime_of_the_same_facility_only() {
 fn an_adaptation_that_names_no_facility_code_starts_no_session() {
     let mut runtime = adapted("ZJX-1");
     assert!(crate::session_rules::set_session_separation(&mut runtime, None, None).is_err());
+}
+
+// Derivation: a session on a terminal facility's adaptation is that facility's, under the rules
+// that brought it, and its settings name the centers it takes plans from; a replay of an earlier
+// log keeps the first parent.
+// REQ: OA-FLT-098, OA-REG-136
+#[test]
+fn a_terminal_adaptation_gives_the_session_its_facility() {
+    let terminal = Terminal {
+        facility: "F11".to_owned(),
+        parents: vec!["ZJX".to_owned(), "ZTL".to_owned()],
+        units: vec![Unit {
+            center: "ZJX".to_owned(),
+            unit: "APP".to_owned(),
+        }],
+        airports: Vec::new(),
+    };
+    let mut model = oa_airspace::model::empty_model(Default::default());
+    model.meta.artcc = "ZJX".to_owned();
+    model.meta.nasr_sha256 = [0x11; 32];
+    model.terminal = Some(terminal.clone());
+    let runtime = adapted_with("ZJX", Some(terminal));
+    use crate::session_rules::{session_centre, PRESENT, TERMINAL_PLANS};
+    assert_eq!(session_centre(&model, PRESENT), Ok(*b"F11\0"));
+    assert_eq!(session_centre(&model, TERMINAL_PLANS - 1), Ok(*b"ZJX\0"));
+    let text = crate::runtime::regional_centre_text(&runtime);
+    assert_eq!(text, "F11 from ZJX ZTL");
+}
+
+// Derivation: a terminal session holds no plan while the feed's plans name no unit of its facility,
+// and its strip names the centers it takes them from; ZTL's control by ZTL's code for it takes the
+// plan, and the line goes.
+// REQ: OA-FLT-098
+#[test]
+fn a_terminal_session_takes_a_plan_of_a_parent_and_says_while_it_has_none() {
+    const NONE: &str = "NO FLIGHT PLAN FOR F11 FROM ZJX ZTL - CHECK THE FEED OF THESE CENTERS - \
+        REPORT TO TECHNICIAN";
+    let mut runtime = adapted_with(
+        "ZJX",
+        Some(Terminal {
+            facility: "F11".to_owned(),
+            parents: vec!["ZJX".to_owned(), "ZTL".to_owned()],
+            units: vec![Unit {
+                center: "ZTL".to_owned(),
+                unit: "APP".to_owned(),
+            }],
+            airports: Vec::new(),
+        }),
+    );
+    let (dir, mut log) = start(&mut runtime, "terminal");
+    let mut at = |second, owner| step_with(&mut runtime, &mut log, second, "ZTL", owner, NONE);
+    assert_eq!(at(1, None), (0, true));
+    assert_eq!(at(2, Some("APP")), (1, false));
+    let _ = std::fs::remove_dir_all(dir);
 }

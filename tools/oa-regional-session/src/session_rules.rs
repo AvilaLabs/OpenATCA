@@ -28,6 +28,7 @@
 //! | 16 | a code join is not confirmed where the track says another flight's callsign, or has said none for under 30 s (OA-FLT-093), where its place alone confirmed it |
 //! | 17 | a plan's address does not join a track that says another flight's callsign and reports a code the plan has not lately had (OA-FLT-095); and a track message with no plan status starts a flight not held (OA-FLT-096), which no earlier log holds |
 //! | 18 | an unconfirmed code join is not offered on the presentation interface where the track says another flight's callsign (OA-FLT-097) |
+//! | 20 | a session on a terminal facility's adaptation is that facility's and takes plans of its parent centers (OA-FLT-098), where it was a session of the first parent, which a replay of an earlier log keeps |
 //!
 //! The coast rule was in the program before its number: a log that names 4 to 6 can be of a run that had
 //! it, and its replay then says a change that is none.
@@ -36,6 +37,7 @@ use crate::input_log::{Applied, Evidence, LogInput, Outcome};
 use crate::input_log_codec::{CodecError, Dec, Enc};
 use crate::input_log_file::FileLog;
 use crate::runtime::RegionalRuntime;
+use oa_airspace::model::Model;
 use oa_ca::probe::PROBE_VERTICAL_FT;
 use oa_ca::probe_minima::ProbeMinima;
 
@@ -43,7 +45,7 @@ use oa_ca::probe_minima::ProbeMinima;
 pub(crate) const KIND: u8 = 57;
 
 /// The rules of this build.
-pub const PRESENT: u16 = OFFER_NAMES;
+pub const PRESENT: u16 = TERMINAL_PLANS;
 
 /// The first rules with the minima of the place ahead and the coast rule of an area inhibit.
 pub(crate) const MEETING: u16 = 7;
@@ -98,6 +100,10 @@ pub(crate) const OWN_EVIDENCE: u16 = CODE_NAMES + 1;
 /// is not offered (OA-FLT-097).
 pub(crate) const OFFER_NAMES: u16 = OWN_EVIDENCE + 1;
 
+/// The first rules under which a session on a terminal facility's adaptation is that facility's
+/// and not its first parent center's (OA-FLT-098). 19 is another rule's.
+pub(crate) const TERMINAL_PLANS: u16 = OFFER_NAMES + 2;
+
 /// The center a runtime is built with: that of a session on the synthetic model, and of any session
 /// under rules before 10.
 pub(crate) const UNNAMED_CENTRE: [u8; 4] = *b"ZAU1";
@@ -118,13 +124,17 @@ pub(crate) fn facility_code(name: &str) -> Result<[u8; 4], String> {
     Ok(code)
 }
 
-/// The center whose plans are a session's own: the facility its adaptation was compiled for. A model
+/// The center whose plans are a session's own: the facility its adaptation was compiled for, which
+/// under `rules` before [`TERMINAL_PLANS`] was a terminal adaptation's first parent. A model
 /// compiled from no source is the synthetic one and keeps [`UNNAMED_CENTRE`].
-pub(crate) fn session_centre(meta: &oa_airspace::model::Meta) -> Result<[u8; 4], String> {
-    if meta.nasr_sha256 == [0; 32] && meta.cifp_sha256 == [0; 32] {
+pub(crate) fn session_centre(model: &Model, rules: u16) -> Result<[u8; 4], String> {
+    if model.meta.nasr_sha256 == [0; 32] && model.meta.cifp_sha256 == [0; 32] {
         return Ok(UNNAMED_CENTRE);
     }
-    facility_code(&meta.artcc)
+    if rules < TERMINAL_PLANS {
+        return facility_code(&model.meta.artcc);
+    }
+    facility_code(model.facility())
 }
 
 /// What a session knows of its rules: the number its log named, and what it has had that earlier rules

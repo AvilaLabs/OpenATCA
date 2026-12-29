@@ -94,6 +94,7 @@ pub(super) fn consume_removal(
     if let Ok(at) = driver.entered.binary_search(&key.gufi) {
         driver.entered.remove(at);
     }
+    driver.terminal.forget(key.gufi);
     driver.stats.retirements_consumed = driver.stats.retirements_consumed.saturating_add(1);
     if let Some(bank) = driver.bank.as_mut() {
         oa_flight::bank_sync(bank, &driver.table);

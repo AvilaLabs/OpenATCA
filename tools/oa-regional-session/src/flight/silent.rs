@@ -67,7 +67,7 @@ impl FlightDriver {
     pub(crate) fn silence(&self, flight: &Flight, centre: [u8; 4]) -> Silence {
         if flight.last_avail_ms >= self.feed.quiet_before(self.quiet_ms) {
             Silence::Heard
-        } else if ours(flight, centre) || self.entered(flight.key.gufi) {
+        } else if ours(self, flight, centre) || self.entered(flight.key.gufi) {
             Silence::QuietKept
         } else {
             Silence::Quiet
@@ -93,9 +93,8 @@ impl FlightDriver {
 }
 
 /// Whether a unit of the facility of `centre` owns the flight or is offered it.
-fn ours(flight: &Flight, centre: [u8; 4]) -> bool {
-    // A unit is named by its center's three letters first.
-    let of_centre = |unit: [u8; 8]| unit.starts_with(centre.get(..3).unwrap_or_default());
+fn ours(driver: &FlightDriver, flight: &Flight, centre: [u8; 4]) -> bool {
+    let of_centre = |unit| driver.own_unit(flight.key.gufi, centre, unit);
     of_centre(flight.owner) || (flight.ho_state == HO_OFFERED && of_centre(flight.ho_to))
 }
 
@@ -129,12 +128,12 @@ pub(crate) fn flight_apply_entry(
 }
 
 /// Whether the plan is under way, at no center only proposed, and not ours.
-fn may_go(flight: &Flight, centre: [u8; 4]) -> bool {
+fn may_go(driver: &FlightDriver, flight: &Flight, centre: [u8; 4]) -> bool {
     let views = || flight.views.iter().take(usize::from(flight.n_views));
     flight.key.kind == KEY_GUFI
         && views().any(|v| matches!(v.state, oa_flight::ST_ACTIVE | oa_flight::ST_DEPARTED))
         && !views().any(|v| v.state == ST_PROPOSED)
-        && !ours(flight, centre)
+        && !ours(driver, flight, centre)
 }
 
 /// In a full table with no dropped flight to give way: removes the plan under way that has been
@@ -154,7 +153,7 @@ pub(crate) fn flight_driver_drop_quiet(
     let longest_quiet = (driver.table.flights.iter().zip(0u32..))
         .filter(|(flight, slot)| {
             flight.last_avail_ms < gone_before_ms
-                && may_go(flight, centre)
+                && may_go(driver, flight, centre)
                 && !driver.entered(flight.key.gufi)
                 && !held(*slot, flight.key.gufi)
         })

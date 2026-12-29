@@ -1,0 +1,6 @@
+{
+  "id": "OA-FLT-098",
+  "function": "flight_state_updates_and_trajectory_presentation",
+  "hazard_id": "HZ-FLIGHTOPS-001",
+  "rationale": "Engineering safety candidate: a terminal facility's session shows the plan data of the parent centers' flights it takes. The hazards are a flight of the facility given no plan, a plan taken that is none of its own and so put beside an aircraft it may not be, and a handoff of the facility not shown. A flight is taken only from a listed parent, by a unit named as the pair of center and code or by an airport served, and a view keeps the center it is of."
+}

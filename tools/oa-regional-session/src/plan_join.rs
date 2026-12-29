@@ -168,10 +168,11 @@ pub(crate) fn deciding_claimants(
     centre: &[u8; 4],
     driver: &FlightDriver,
 ) -> usize {
-    if !claimed.iter().any(|flight| underway(flight, centre)) {
+    let underway = |f: &Flight| underway(f, &driver.source_of(f.key.gufi, *centre));
+    if !claimed.iter().any(underway) {
         return found.deciding();
     }
-    claimed.retain(|flight| underway(flight, centre));
+    claimed.retain(underway);
     let of = |f: &Flight| driver.silence(f, *centre);
     if claimed.iter().any(|f| of(f) == Silence::Heard) {
         claimed.retain(|f| of(f) != Silence::Quiet);

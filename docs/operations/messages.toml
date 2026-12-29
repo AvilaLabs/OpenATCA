@@ -11775,3 +11775,18 @@ changed = false
 no_action = false
 held = false
 technician = false
+
+[[message]]
+id = "MSG-912"
+text = " - CHECK THE FEED OF THESE CENTERS - REPORT TO TECHNICIAN"
+template = "NO FLIGHT PLAN FOR {facility} FROM {parents} - CHECK THE FEED OF THESE CENTERS - REPORT TO TECHNICIAN"
+condition = "a session of a terminal facility holds flight plans and has taken none of its parent centers', which are in the text: a feed of other facilities, or another facility's adaptation"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/runtime/rules.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "which feed and adaptation a position is to have is a matter of its installation, and no facility procedure for it is known to us"

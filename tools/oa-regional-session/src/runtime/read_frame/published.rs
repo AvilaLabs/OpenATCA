@@ -133,8 +133,7 @@ fn block_of(
                 || block.flight_callsign.is_none(),
         ),
     };
-    // A unit is named by its center's three letters first.
-    let ours = |unit: [u8; 8]| unit.starts_with(rt.centre.get(..3).unwrap_or_default());
+    let ours = |unit| rt.flights.own_unit(view.gufi, rt.centre, unit);
     let offered = view.handoff_state == oa_flight::HO_OFFERED && ours(view.handoff_to);
     let rest = if ours(view.owner_unit) || offered {
         0

@@ -7,9 +7,9 @@ use oa_flight::{
     flight_get, flight_is_live, flights_apply, flights_claiming_address, flights_len, flights_new,
     flights_sharing_tfms, key_gufi, op_new, Alt, Flight, FlightConfig, FlightTable, Outcome, Stamp,
     ALT_NIL, ALT_NONE, ALT_SIMPLE, C_COUNT, DOUBT_ASSIGNED, DOUBT_HANDOFF, DOUBT_INTERIM,
-    DOUBT_OWNER, HO_ACCEPTED, HO_NONE, HO_OFFERED, MAX_VIEWS, OP_ADDRESS, OP_ASSIGN, OP_BEACON,
-    OP_COUNT, OP_DOUBT, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE, OP_HO_RETRACT, OP_HO_TAKE,
-    OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM, OP_LIVE, OP_OWNER, OP_TYPE, R_COUNT,
+    DOUBT_OWNER, HO_ACCEPTED, HO_NONE, HO_OFFERED, OP_ADDRESS, OP_ASSIGN, OP_BEACON, OP_COUNT,
+    OP_DOUBT, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE, OP_HO_RETRACT, OP_HO_TAKE, OP_HO_UPDATE,
+    OP_IDENTITY, OP_INTERIM, OP_LIVE, OP_OWNER, OP_TYPE, R_COUNT,
 };
 
 use crate::input::{EventKind, FlightOperation, HandoffOperation, NormalizedEvent, SourceKind};
@@ -21,12 +21,13 @@ mod plan;
 mod refusal;
 mod retire;
 mod silent;
+mod terminal;
 pub(crate) use silent::{flight_apply_entry, flight_apply_feed, flight_driver_drop_quiet};
 pub use silent::{Silence, PLAN_GONE_MS};
 pub(crate) mod state;
 pub use feed_handoff::FEED_HANDOFF_BREAKS;
-pub(crate) use live::live_plans_into;
 pub use live::{address_flight_active, address_has_flying_flight};
+pub(crate) use live::{flight_message_is_fresh, live_plans_into};
 pub(crate) use plan::flight_new_live_plan;
 pub use plan::flight_table_capacity_refusal;
 use refusal::{record_adapter_refusal, record_input_refusal};
@@ -37,6 +38,7 @@ pub(crate) use retire::{
     flight_driver_walk_due,
 };
 pub(crate) use state::checkpoint_clone;
+pub(crate) use terminal::take_from_parents;
 
 /// The driver never admits more than this many flights. A regional demonstration is deliberately
 /// small; larger deployment sizing belongs to a separate explicit configuration review.
@@ -176,6 +178,7 @@ pub struct FlightDriver {
     /// When the flight feed was heard, which silence is counted in.
     feed: silent::FeedHeard,
     memory: memory::Memory,
+    terminal: terminal::Terminal,
 }
 
 /// Offers every table of the flight table to the start-time memory check.
@@ -614,6 +617,7 @@ pub fn flight_driver_new_bounded(
         quiet_ms: crate::plan_join::PLAN_QUIET_MS,
         feed: silent::FeedHeard::NEVER,
         memory: memory::Memory::default(),
+        terminal: terminal::Terminal::default(),
     })
 }
 
@@ -631,7 +635,7 @@ pub(crate) fn flight_pointout_ground(
     subject: &oa_flight::PoSubject,
 ) -> Option<(oa_flight::PoBasis, usize)> {
     let flight = flight_get(&driver.table, &key_gufi(subject.gufi))?;
-    let view = view_for_flight(&flight, subject.centre)?;
+    let view = view_for_flight(driver, &flight, subject.centre)?;
     let mut claimed = Vec::new();
     let found =
         flights_claiming_address(&driver.table, view.address, &mut claimed, driver.capacity);
@@ -642,7 +646,7 @@ pub(crate) fn flight_pointout_ground(
             plan_id: view.plan_id,
             address: view.address,
         },
-        if underway(&flight, &subject.centre) {
+        if underway(&flight, &driver.source_of(flight.key.gufi, subject.centre)) {
             deciding_claimants(&mut claimed, found, &subject.centre, driver)
         } else if oa_flight::flight_is_flying(&flight) {
             found.deciding()
@@ -1139,6 +1143,7 @@ fn flight_apply_validated_event(
     assign_beacon_code(driver, &op.key);
     retire::note_applied(driver, &op.key, result);
     memory::note(driver, existing.as_ref(), &op, result);
+    terminal::note(driver, &op);
     FlightApplyOutcome {
         operation: Some(result),
         adapter_refusal: None,
@@ -1382,7 +1387,7 @@ pub fn flight_views_for_address(
         if flight.key.kind != oa_flight::KEY_GUFI {
             continue;
         }
-        if let Some(view) = view_for_flight(flight, centre) {
+        if let Some(view) = view_for_flight(driver, flight, centre) {
             matched += 1;
             if !stamps_within_cutoff(&view, cutoff_ms) {
                 future = true;
@@ -1440,8 +1445,8 @@ pub fn claimed_addresses(driver: &FlightDriver, out: &mut Vec<u32>) {
 
 /// Whether a plan view is one the facility holds live: proposed, active or departed. A dropped,
 /// completed or cancelled plan holds nothing (OA-FLT-083).
-fn plan_view_live(flight: &Flight, centre: &[u8; 4]) -> bool {
-    oa_flight::view_of(flight, centre).is_some_and(|view| {
+fn plan_view_live(driver: &FlightDriver, flight: &Flight, centre: [u8; 4]) -> bool {
+    driver.view_at(flight, centre).is_some_and(|view| {
         matches!(
             view.state,
             oa_flight::ST_PROPOSED | oa_flight::ST_ACTIVE | oa_flight::ST_DEPARTED
@@ -1462,7 +1467,7 @@ pub(crate) fn view_at_slot(
     if flight.key.kind != oa_flight::KEY_GUFI || flight.key.gufi != gufi {
         return None;
     }
-    view_for_flight(flight, centre).filter(|view| stamps_within_cutoff(view, cutoff_ms))
+    view_for_flight(driver, flight, centre).filter(|view| stamps_within_cutoff(view, cutoff_ms))
 }
 
 /// The GUFI of the flight at a table place; `None` for a free place or a flight with a full TFMS
@@ -1481,7 +1486,7 @@ pub(crate) fn plan_alive(driver: &FlightDriver, slot: u32, gufi: u128, centre: [
         .is_some_and(|flight| {
             flight.key.kind == oa_flight::KEY_GUFI
                 && flight.key.gufi == gufi
-                && plan_view_live(flight, &centre)
+                && plan_view_live(driver, flight, centre)
         })
 }
 
@@ -1512,12 +1517,7 @@ pub fn controlled_addresses(driver: &FlightDriver, centre: [u8; 4], out: &mut Ve
         {
             continue;
         }
-        let Some(view) = flight
-            .views
-            .iter()
-            .take(usize::from(flight.n_views).min(MAX_VIEWS))
-            .find(|view| view.centre == centre)
-        else {
+        let Some(view) = driver.view_at(flight, centre) else {
             continue;
         };
         let entry = u64::from(flight.address) << 8;
@@ -1544,14 +1544,9 @@ pub fn aircraft_types(driver: &FlightDriver, centre: [u8; 4], out: &mut Vec<(u32
         {
             continue;
         }
-        let live = flight
-            .views
-            .iter()
-            .take(usize::from(flight.n_views).min(MAX_VIEWS))
-            .find(|view| view.centre == centre)
-            .is_some_and(|view| {
-                matches!(view.state, oa_flight::ST_ACTIVE | oa_flight::ST_DEPARTED)
-            });
+        let live = driver.view_at(flight, centre).is_some_and(|view| {
+            matches!(view.state, oa_flight::ST_ACTIVE | oa_flight::ST_DEPARTED)
+        });
         if live {
             out.push((flight.address, flight.aircraft_type));
         }
@@ -1579,7 +1574,7 @@ pub fn flight_view_for_gufi(
         driver.stats.unknown_flight_queries = driver.stats.unknown_flight_queries.saturating_add(1);
         return Err(FlightViewStatus::UnknownFlight);
     };
-    let Some(view) = view_for_flight(&flight, centre) else {
+    let Some(view) = view_for_flight(driver, &flight, centre) else {
         driver.stats.unknown_centre_queries = driver.stats.unknown_centre_queries.saturating_add(1);
         return Err(FlightViewStatus::UnknownCentre);
     };
@@ -1603,7 +1598,7 @@ pub fn flight_view_for_key(
         driver.stats.unknown_flight_queries = driver.stats.unknown_flight_queries.saturating_add(1);
         return Err(FlightViewStatus::UnknownFlight);
     };
-    let Some(view) = view_for_flight(&flight, centre) else {
+    let Some(view) = view_for_flight(driver, &flight, centre) else {
         driver.stats.unknown_centre_queries = driver.stats.unknown_centre_queries.saturating_add(1);
         return Err(FlightViewStatus::UnknownCentre);
     };
@@ -1641,7 +1636,7 @@ pub(crate) fn flight_control_facts(
     Some(crate::track_control::FlightFacts {
         owner: flight.owner,
         owner_in_doubt: flight.doubt & DOUBT_OWNER != 0,
-        plan_state: oa_flight::view_of(&flight, &centre).map_or(oa_flight::ST_NONE, |v| v.state),
+        plan_state: (driver.view_at(&flight, centre)).map_or(oa_flight::ST_NONE, |v| v.state),
         address: if flight.address <= ICAO_ADDRESS_MAX {
             flight.address
         } else {
@@ -1680,10 +1675,10 @@ pub(crate) fn live_flights_by_callsign(
     let want = trim(&callsign);
     let mut out = Vec::new();
     for flight in &driver.table.flights {
-        if flight.key.kind != oa_flight::KEY_GUFI || !plan_view_live(flight, &centre) {
+        if flight.key.kind != oa_flight::KEY_GUFI || !plan_view_live(driver, flight, centre) {
             continue;
         }
-        let Some(view) = view_for_flight(flight, centre) else {
+        let Some(view) = view_for_flight(driver, flight, centre) else {
             continue;
         };
         if trim(&view.callsign) == want {
@@ -1711,7 +1706,7 @@ pub(crate) fn address_carries_other(
             flight.key.kind == oa_flight::KEY_GUFI
                 && flight.key.gufi != gufi
                 && flight.address == address
-                && plan_view_live(flight, &centre)
+                && plan_view_live(driver, flight, centre)
         })
 }
 
@@ -1723,7 +1718,7 @@ pub(crate) fn flight_view_for_gufi_quiet(
     centre: [u8; 4],
 ) -> Option<SharedFlightView> {
     let flight = flight_get(&driver.table, &key_gufi(gufi))?;
-    view_for_flight(&flight, centre)
+    view_for_flight(driver, &flight, centre)
 }
 
 /// The flights of `centre` not yet over called `callsign`, each with its plan number.
@@ -1737,7 +1732,7 @@ pub(crate) fn flights_called(
         if flight.key.kind != oa_flight::KEY_GUFI {
             continue;
         }
-        let Some(view) = view_for_flight(flight, centre) else {
+        let Some(view) = view_for_flight(driver, flight, centre) else {
             continue;
         };
         let over = matches!(
@@ -1785,7 +1780,7 @@ pub(crate) fn flight_mark_links(
         if flight.key.kind != oa_flight::KEY_GUFI || key == 0 || key > ICAO_ADDRESS_MAX {
             continue;
         }
-        let Some(view) = view_for_flight(flight, centre).filter(live) else {
+        let Some(view) = view_for_flight(driver, flight, centre).filter(live) else {
             continue;
         };
         if tags.iter().any(|&(k, g)| k == key || g == view.gufi) {
@@ -1824,7 +1819,7 @@ pub(crate) fn flight_called_elsewhere(
     driver.table.flights.iter().any(|flight| {
         flight.key.kind == oa_flight::KEY_GUFI
             && flight.address != address
-            && view_for_flight(flight, centre)
+            && view_for_flight(driver, flight, centre)
                 .is_some_and(|view| crate::emergency_marks::name_text(&view.callsign) == callsign)
     })
 }
@@ -1982,12 +1977,12 @@ pub fn flight_driver_key_index_cells(driver: &FlightDriver) -> usize {
     oa_flight::flight_key_index_cells(&driver.table)
 }
 
-fn view_for_flight(flight: &Flight, centre: [u8; 4]) -> Option<SharedFlightView> {
-    let view = flight
-        .views
-        .iter()
-        .take(usize::from(flight.n_views).min(MAX_VIEWS))
-        .find(|view| view.centre == centre)?;
+fn view_for_flight(
+    driver: &FlightDriver,
+    flight: &Flight,
+    centre: [u8; 4],
+) -> Option<SharedFlightView> {
+    let view = driver.view_at(flight, centre)?;
     // Explicit NIL/never-stated interim values expose the assigned clearance. Every other
     // interim form remains authoritative, even when this view cannot reduce it to one level.
     let effective_altitude = if flight.interim.form == ALT_NIL || flight.interim.form == ALT_NONE {
@@ -1998,7 +1993,7 @@ fn view_for_flight(flight: &Flight, centre: [u8; 4]) -> Option<SharedFlightView>
     Some(SharedFlightView {
         gufi: flight.key.gufi,
         address: flight.address,
-        centre,
+        centre: view.centre,
         plan_id: view.plan_id,
         plan_state: view.state,
         reserved_after_plan_state: [0; 3],

@@ -425,8 +425,8 @@ This check is a library. No product binary runs it yet, and it has been run only
   no airport names, and a served airport that is not an airport of the parents' area. A model with the section is written
   as snapshot version 6; one without it as version 5, byte for byte as before, and a section read is checked as a built
   one.
-  - **Limits.** Whether a unit code is the facility's cannot be checked. A session does not yet read the section: on such
-    a snapshot it is a session of the first parent center.
+  - **Limits.** Whether a unit code is the facility's cannot be checked. A session on such a snapshot reads the section as
+    OA-FLT-098 says.
 
 ## Adaptation package integrity and activation
 

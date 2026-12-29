@@ -17,7 +17,7 @@ pub(crate) fn live_plans_into(
 ) {
     out.clear();
     for (slot, flight) in driver.table.flights.iter().enumerate() {
-        if flight.key.kind == oa_flight::KEY_FREE || !plan_view_live(flight, &centre) {
+        if flight.key.kind == oa_flight::KEY_FREE || !plan_view_live(driver, flight, centre) {
             continue;
         }
         let Ok(slot) = u32::try_from(slot) else {
@@ -33,10 +33,28 @@ pub(crate) fn live_plans_into(
             code: flight.beacon,
             code_before: memory::code_before(driver, flight.key.gufi, now_ms),
             callsign: flight.callsign,
-            underway: underway(flight, &centre),
+            underway: underway(flight, &driver.source_of(flight.key.gufi, centre)),
             silence: driver.silence(flight, centre),
         });
     }
+}
+
+/// Whether the flight's last message is within the time a track lasts without a report.
+pub(crate) fn flight_message_is_fresh(
+    last_receipt_ns: Option<i64>,
+    now_ns: i64,
+    drop_after_ns: i64,
+) -> bool {
+    if now_ns < 0 || drop_after_ns < 0 {
+        return false;
+    }
+    last_receipt_ns.is_some_and(|last| {
+        last >= 0
+            && last <= now_ns
+            && now_ns
+                .checked_sub(last)
+                .is_some_and(|age| age <= drop_after_ns)
+    })
 }
 
 /// Whether a flight plan is held for the address: a flight with it that is proposed, active or

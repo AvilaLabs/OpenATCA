@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-836 texts, 760 of them failures or refusals: 260 already named a next action, 439 changed to name one (280 of them say REPORT TO TECHNICIAN), 59 need none, 2 are held (their text is not changed yet, see the why of each row).
+837 texts, 761 of them failures or refusals: 260 already named a next action, 440 changed to name one (281 of them say REPORT TO TECHNICIAN), 59 need none, 2 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -845,3 +845,4 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-909 | `the flight's sector is none of this session's; coordinate by voice` | an entry of a session with a sector config on a flight whose sector is in no config row, as of another center | coordinate by voice | `tools/oa-regional-session/src/commands/authority.rs` |
 | MSG-910 | `ACTOR must be 1 to {positions}` | ACTOR is given another value with a sector config | the text gives the values | `crates/oa-display/src/core/console.rs` |
 | MSG-911 | `handoff unit must be 1 to {sectors}` | a handoff names another unit with a sector config | the text gives the values | `crates/oa-display/src/core/console.rs` |
+| MSG-912 | `NO FLIGHT PLAN FOR {facility} FROM {parents} - CHECK THE FEED OF THESE CENTERS - REPORT TO TECHNICIAN` | a session of a terminal facility holds flight plans and has taken none of its parent centers', which are in the text: a feed of other facilities, or another facility's adaptation | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/runtime/rules.rs` |

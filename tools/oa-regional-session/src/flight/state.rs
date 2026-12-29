@@ -37,6 +37,7 @@ pub(crate) fn checkpoint_clone(driver: &FlightDriver) -> Result<FlightDriver, St
         quiet_ms: driver.quiet_ms,
         feed: driver.feed,
         memory: driver.memory.clone(),
+        terminal: driver.terminal.clone(),
     })
 }
 
@@ -135,6 +136,7 @@ pub(crate) fn flight_driver_encode(driver: &FlightDriver, enc: &mut Enc) {
         quiet_ms: _,
         feed,
         memory,
+        terminal,
     } = driver;
     enc.usize(*capacity);
     flights_encode(table, enc);
@@ -156,6 +158,7 @@ pub(crate) fn flight_driver_encode(driver: &FlightDriver, enc: &mut Enc) {
     enc.i64(feed.last_ms);
     enc.i64(feed.back_ms);
     memory.encode(enc);
+    terminal.encode(enc);
 }
 
 /// Reads into `driver`, new for this configuration, what [`flight_driver_encode`] wrote. After a
@@ -193,7 +196,8 @@ pub(crate) fn flight_driver_decode(
     driver.silent_removals = dec.u64()?;
     driver.feed.last_ms = dec.i64()?;
     driver.feed.back_ms = dec.i64()?;
-    driver.memory.decode(dec)
+    driver.memory.decode(dec)?;
+    driver.terminal.decode(driver.capacity, dec)
 }
 
 #[cfg(test)]

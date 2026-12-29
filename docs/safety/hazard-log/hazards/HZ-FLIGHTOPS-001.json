@@ -76,12 +76,17 @@
     "OA-FLT-087",
     "OA-FLT-088",
     "OA-FLT-089",
-    "OA-FLT-096"
+    "OA-FLT-096",
+    "OA-FLT-098"
   ],
   "source_refs": [
     {
       "document": "docs/requirements/flight-data.md",
       "locator": "OA-FLT-001 through OA-FLT-042 in the owning functional sections"
+    },
+    {
+      "document": "docs/requirements/flight-data.md",
+      "locator": "OA-FLT-098"
     }
   ],
   "verification_refs": [
@@ -934,6 +939,21 @@
       "requirement_id": "OA-FLT-096",
       "file": "tools/oa-regional-session/src/flight/memory.rs",
       "test_name": "a_handoff_is_recorded_on_the_flight_its_message_starts"
+    },
+    {
+      "requirement_id": "OA-FLT-098",
+      "file": "tools/oa-regional-session/src/flight/terminal.rs",
+      "test_name": "a_handoff_that_names_a_unit_of_ours_takes_the_flight_of_a_parent"
+    },
+    {
+      "requirement_id": "OA-FLT-098",
+      "file": "tools/oa-regional-session/src/flight/terminal.rs",
+      "test_name": "a_served_airport_or_control_takes_the_flight_of_a_parent"
+    },
+    {
+      "requirement_id": "OA-FLT-098",
+      "file": "tools/oa-regional-session/src/session_centre_tests.rs",
+      "test_name": "a_terminal_session_takes_a_plan_of_a_parent_and_says_while_it_has_none"
     }
   ],
   "proof_refs": []
