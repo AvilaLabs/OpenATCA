@@ -27,7 +27,7 @@
 use crate::alert_control::{AlertControlAudit, AUDIT_NOT_RECORDED, AUDIT_QUEUED};
 use crate::entry_held::{Append, Landing, Pass, Record, Sink};
 use crate::holds::{clean, ident_text};
-use oa_audit_core::{Action, Event};
+use oa_audit_core::Event;
 use oa_flight::FlightKey;
 use oa_sector_plan::{
     Assignment, Change, FlightRecord, HandoffFlag, Owner, PlanItem, PositionId, Refusal, SectorId,
@@ -657,6 +657,9 @@ struct Applied {
 /// assignment before the last change.
 fn target_of(plan: &SectorPlan, request: &SectorRequest) -> Result<Vec<Assignment>, String> {
     match request {
+        SectorRequest::Cutover | SectorRequest::Source { .. } => {
+            Err("a setting is not a change".into())
+        }
         SectorRequest::Move { sectors, to, .. } => {
             for (i, sector) in sectors.iter().enumerate() {
                 if sectors.iter().take(i).any(|earlier| earlier == sector) {

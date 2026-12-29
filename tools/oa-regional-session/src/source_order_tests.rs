@@ -3,8 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
 use super::super::log_limit_tests::run_line;
-use super::super::log_stopped_tests::settled;
-use super::super::loop_tests::long_recording;
+use super::super::loop_tests::{long_recording, settled};
 use super::super::*;
 use crate::sectors::{parse_config, parse_name, Source};
 use crate::step_io::arm_held_after;
