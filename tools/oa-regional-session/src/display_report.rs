@@ -138,7 +138,7 @@ pub struct Taken {
 const ITEMS_BEFORE: usize = 672;
 
 /// What the engine counts of the reports, over the run.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReportCounts {
     /// Reports taken, and of those on time and late.
     pub taken: u64,
