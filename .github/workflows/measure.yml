@@ -682,7 +682,8 @@ jobs:
           cargo +1.89.0 build --release --locked -p oa-regional-measure --bin regional-scale-load
           target/release/regional-scale-load --variant conus --aircraft 10000 --seconds 600 \
             --state-every 30 --feed-from "$(date +%s)" \
-            --serve "$RUNNER_TEMP/load-log/session.oalog" > said.txt 2>&1
+            --serve "$RUNNER_TEMP/load-log/session.oalog" \
+            --displays "$RUNNER_TEMP/load-log/displays.sock" > said.txt 2>&1
           { grep -c '^frame' said.txt; grep -v -E '^frame' said.txt | tail -8; ls -l "$RUNNER_TEMP/load-log"; } | tee drill.txt
       - name: The pair in three guests
         if: ${{ matrix.kind != 'load' }}
