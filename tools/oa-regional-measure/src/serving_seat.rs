@@ -32,8 +32,8 @@ const LOOKS_AT_DISK_EVERY: Duration = Duration::from_millis(20);
 const STUCK_FOR_AN_ORDER: Duration = Duration::from_secs(1);
 /// How long a call of the log on the disk has run when the engine that serves gives up by itself: less
 /// than the 2.5 s a hang is waited for, since the other's first picture follows and a switch is to take
-/// under 5 s.
-const GIVES_UP_AFTER: Duration = Duration::from_millis(2_000);
+/// under 5 s, and about three times the longest call measured on a disk that works (592 ms).
+const GIVES_UP_AFTER: Duration = Duration::from_millis(1_750);
 /// The longest an engine that has given up answers before the other has the session.
 const GIVEN_UP_WITHIN: Duration = Duration::from_secs(5);
 
