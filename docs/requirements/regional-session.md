@@ -1420,6 +1420,10 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     was left without its sound (26 sounds were never given, of alerts no longer listed, and 1,257 were given twice). Eight cuts of one cable brought
     no switch. A new engine on two machines has the log from the state it began at; the files before are on the other's disk. It is a standby again
     only when it has replayed from that state, up to 105 s in these runs.
+  - **A stopped disk is not yet under 5 s.** In 40 further switches taken apart (run 52546350196 on `3007ffa`) the longest time without a frame
+    was 2.5 to 5.4 s, over 5 s in 3. From the last picture to the disk stopping up to 1.0 s; to the first call of the log that does not return up
+    to 1.0 s; 2.5 s until the engine gives up, which came before its supervisor's kill all 40 times; 0.01 to 0.47 s until the standby has the
+    session; 0.25 to 1.08 s until its first picture.
   - **Tests.** `tools/oa-serve-witness/src/seat.rs`, `src/rule.rs`, `src/folder.rs`, `src/chair.rs`, `tests/seat_world.rs`, `tests/chair.rs`,
     `tools/oa-regional-session/src/standby_tests.rs`, `tools/oa-regional-measure/tests/serving_seat.rs`,
     `tools/oa-regional-measure/tests/serving_seat/drill.rs` (`the_pair_drill`, run by `measure.yml`) and `guest.rs` beside it.
