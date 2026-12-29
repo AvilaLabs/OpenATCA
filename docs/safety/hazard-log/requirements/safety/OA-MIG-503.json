@@ -1,0 +1,6 @@
+{
+  "id": "OA-MIG-503",
+  "function": "migration_selector_and_rollback",
+  "hazard_id": "HZ-CUTOVER-001",
+  "rationale": "A sector with two sources or none, or a return to legacy that a disk can hold up, leaves a controller working from the wrong system."
+}

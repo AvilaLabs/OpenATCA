@@ -9,6 +9,9 @@ mod folders;
 pub mod neighbour;
 #[path = "operator_refusals.rs"]
 mod refusals;
+#[path = "operator_sectors.rs"]
+mod sector_entries;
+use sector_entries::returns_to_legacy;
 #[path = "operator_served.rs"]
 pub mod served;
 #[path = "operator_session.rs"]
@@ -26,8 +29,8 @@ use crate::input_log_file::FileLog;
 use crate::input_log_more::{EntryLog, EntryLogResult};
 use crate::positions::{Positions, MAX_NUMBER};
 use crate::runtime::{
-    regional_adaptation_sha256, regional_frame_spec, regional_new_from_issued_package,
-    regional_new_with_profile, regional_pixels, RegionalFrame, RegionalRuntime,
+    regional_adaptation_sha256, regional_frame_spec, regional_new_with_profile, regional_pixels,
+    RegionalFrame, RegionalRuntime,
 };
 use crate::session::{flush_receipt_group, session_cursor_new, ReceiptBatch};
 use crate::surveillance::{FRAME_HEIGHT, FRAME_WIDTH, MAX_FRAMES};
@@ -221,6 +224,8 @@ pub struct ConsoleOptions {
     pub holds: Option<oa_hold::Config>,
     /// The caller's sector config file (OA-FLT-063); without it every sector command is refused.
     pub sector_config: Option<PathBuf>,
+    /// `--cutover N`: a switch-over session whose orders come from position N (OA-MIG-503).
+    pub cutover: Option<u32>,
     /// The facility's beacon code bank file (OA-FLT-065); without it no flight is given a code.
     pub code_bank: Option<PathBuf>,
     /// The special use area file (OA-DSP-136); without it no area is drawn and `SUA` is refused.
@@ -260,6 +265,7 @@ pub struct ConsoleOptions {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ConsoleFiles<'a> {
     pub sector_config: Option<&'a Path>,
+    pub cutover: Option<u32>,
     pub code_bank: Option<&'a Path>,
     pub sua_file: Option<&'a Path>,
     /// The watched directory of weather files and the layer's settings (OA-WX-021). A replay
@@ -297,6 +303,13 @@ const CONTROL_FOR_ANOTHER: &str =
 const MISSING_OPTION: &str = "missing option; give the option a value and start again";
 const ARGUMENT_OVERFLOW: &str = "argument index overflow; REPORT TO TECHNICIAN";
 
+fn needs_controllers(preferences: Option<&Path>, registry: Option<&Path>) -> Result<(), String> {
+    if preferences.is_some() && registry.is_none() {
+        return Err("--preferences needs --controllers".into());
+    }
+    Ok(())
+}
+
 /// Parse the minimal explicit console CLI. Exactly one model and one operating mode are required.
 pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
     let (mut input, mut output) = (None, None);
@@ -308,7 +321,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
     let (mut drm, mut tty, mut connector, mut input_device) = (None, None, None, None);
     let mut idle = DEFAULT_IDLE_LIMIT_SECONDS;
     let (mut hold_warn_ns, mut hold_ahead_ns, mut sector_config) = (None, None, None);
-    let (mut code_bank, mut sua_file, mut terrain_volumes) = (None, None, None);
+    let (mut code_bank, mut sua_file, mut terrain_volumes, mut cutover) = (None, None, None, None);
     let (mut weather_dir, mut weather_mode) = (None, None);
     let (mut acquisition_file, mut power_status, mut scope) = (None, None, None);
     let (mut controllers, mut preferences) = (None, None);
@@ -365,6 +378,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
                 hold_ahead_ns = Some(hold_seconds_ns(key, value(&mut index)?)?);
             }
             "--sector-config" if sector_config.is_none() => sector_config = Some(path(&mut index)?),
+            "--cutover" if cutover.is_none() => cutover = Some(sector_entries::position_number(value(&mut index)?)?),
             "--code-bank" if code_bank.is_none() => code_bank = Some(path(&mut index)?),
             "--sua-file" if sua_file.is_none() => sua_file = Some(path(&mut index)?),
             "--weather" if weather_dir.is_none() => weather_dir = Some(path(&mut index)?),
@@ -422,9 +436,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
         (drm, tty, connector, input_device),
         idle,
     )?;
-    if preferences.is_some() && controllers.is_none() {
-        return Err("--preferences needs --controllers".into());
-    }
+    needs_controllers(preferences.as_deref(), controllers.as_deref())?;
     let options = ConsoleOptions {
         input,
         output,
@@ -433,6 +445,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
         input_log,
         holds,
         sector_config,
+        cutover,
         code_bank,
         sua_file,
         weather: crate::weather::chosen(weather_dir, weather_mode)?,
@@ -2315,7 +2328,8 @@ impl SessionRunner {
     fn entry(&mut self, request: &EntryRequest, stamp: ClockStamp) -> Result<bool, String> {
         let validated = self.validate(request);
         let quit = matches!(validated, Ok(Action::Quit));
-        if let Some(limit) = self.entry_limit(quit) {
+        let rollback = matches!(&validated, Ok(Action::Sectors(s)) if returns_to_legacy(s));
+        if let Some(limit) = self.entry_limit(quit || rollback) {
             // The refusal is shown under the number the display gave this request.
             self.refuse_at_limit(limit, request.display_seq)?;
             return Ok(false);
@@ -2366,7 +2380,11 @@ impl SessionRunner {
                 stamp.wall_ms, stamp.monotonic_ns
             ),
         )?;
-        if self.current_frame.is_none() && !matches!(action, Action::Next | Action::Quit) {
+        // A session that goes on has stepped already: ACTOR and a rollback do not wait for a frame.
+        let early = (rollback || matches!(action, Action::Actor(_)))
+            && crate::runtime::regional_clock_ns(&self.runtime).is_some();
+        if self.current_frame.is_none() && !early && !matches!(action, Action::Next | Action::Quit)
+        {
             self.refusal(
                 ordinal,
                 "advance one recorded receipt before selecting or issuing actions",
@@ -3860,152 +3878,6 @@ impl SessionRunner {
         })
     }
 
-    /// Makes this console the config's position of the actor's number; nothing without sectors.
-    /// Never an error: a failure of the input is a note on the row.
-    fn sector_scope(&mut self, unit: u32) -> String {
-        let positions = crate::runtime::regional_positions(&self.runtime);
-        if positions.sectors.is_none() {
-            return String::new();
-        }
-        let position = positions.name(unit);
-        self.log_scope(unit, position)
-            .map_or_else(String::new, |reason| format!(" | SCOPE REFUSED: {reason}"))
-    }
-
-    /// Logs and applies one scope setting; the reason when the session refused it.
-    fn log_scope(&mut self, unit: u32, position: Option<[u8; 8]>) -> Option<String> {
-        let command = crate::sectors::SectorCommand {
-            principal: u64::from(unit),
-            time_ns: self
-                .current_frame
-                .as_ref()
-                .map_or(0, |frame| frame.surveillance.time_ns),
-            request: crate::sectors::SectorRequest::Scope { position },
-        };
-        let applied = self.input(&LogInput::Sector(command)).ok()?;
-        match applied.outcome {
-            Outcome::Sector(outcome) => outcome.err().map(|refusal| refusal.reason),
-            _ => Some("unexpected evidence".into()),
-        }
-    }
-
-    /// A sector command. A move or undo acts as the actor unit, is dated by the session clock of
-    /// the current frame and is audited with the log's record of it; a refusal says why on the
-    /// console row. The version named is the one the console sees now.
-    fn sectors(
-        &mut self,
-        action: crate::sector_console::SectorAction,
-        ordinal: u64,
-        stamp: ClockStamp,
-    ) -> Result<(), String> {
-        use crate::sector_console::SectorAction;
-        use crate::sectors::{SectorCommand, SectorRequest};
-        let Some(frame) = &self.current_frame else {
-            return self.refusal(
-                ordinal,
-                "SECTORS requires a completed current frame; enter NEXT",
-            );
-        };
-        let now_ns = frame.surveillance.time_ns;
-        let version = crate::runtime::regional_sector_version(&self.runtime);
-        let (text, request) = match action {
-            SectorAction::List => return self.sector_list(ordinal, stamp),
-            SectorAction::Plan { sectors, to } => {
-                let request = SectorRequest::Move {
-                    sectors: sectors.as_slice().to_vec(),
-                    to,
-                    version,
-                };
-                return self.sector_plan(&request, ordinal, stamp);
-            }
-            SectorAction::Move { sectors, to } => (
-                "SECTORS MOVE",
-                SectorRequest::Move {
-                    sectors: sectors.as_slice().to_vec(),
-                    to,
-                    version,
-                },
-            ),
-            SectorAction::Undo => ("SECTORS UNDO", SectorRequest::Undo { version }),
-        };
-        let Some(unit) = self.actor else {
-            return self.refusal(
-                ordinal,
-                "SECTORS requires an ACTOR; enter ACTOR 1 or ACTOR 2",
-            );
-        };
-        let command = SectorCommand {
-            principal: u64::from(unit),
-            time_ns: now_ns,
-            request,
-        };
-        let applied = self.input(&LogInput::Sector(command))?;
-        let outcome = match applied.outcome {
-            Outcome::Sector(outcome) => outcome,
-            // The move waits for its record: the row says so until the loop settles it.
-            Outcome::EntryWaiting(ticket) => {
-                let line = self.waiting_row(ticket, ordinal, "SECTORS", text);
-                return self.update_overlay(&line, ordinal, stamp);
-            }
-            _ => {
-                let line = self.refused_row(format!("{text} REFUSED: unexpected evidence"));
-                return self.update_overlay(&line, ordinal, stamp);
-            }
-        };
-        match *outcome {
-            Ok(receipt) => {
-                let line = format!(
-                    "{text} ACCEPTED V{} AUDIT {}",
-                    receipt.version, receipt.audit_sequence
-                );
-                operator_journal_push(
-                    &mut self.journal,
-                    format!(
-                        "SECTORS\t{ordinal}\t{}\t{}\t{line}\n",
-                        stamp.wall_ms, stamp.monotonic_ns
-                    ),
-                )?;
-                let lines = receipt.summary.lines();
-                self.show_hold_lines(&line, &lines, "SECTORCHANGE", ordinal, stamp)
-            }
-            Err(refusal) => {
-                let line = self.refused_row(format!("{text} REFUSED: {}", refusal.reason));
-                operator_journal_push(
-                    &mut self.journal,
-                    format!(
-                        "SECTORS\t{ordinal}\t{}\t{}\t{line}\n",
-                        stamp.wall_ms, stamp.monotonic_ns
-                    ),
-                )?;
-                self.update_overlay(&line, ordinal, stamp)
-            }
-        }
-    }
-
-    /// `SECTORS`: each sector with its position, and the handoffs needing action.
-    fn sector_list(&mut self, ordinal: u64, stamp: ClockStamp) -> Result<(), String> {
-        match crate::runtime::regional_sector_list(&self.runtime) {
-            Ok((head, lines)) => self.show_hold_lines(&head, &lines, "SECTORLIST", ordinal, stamp),
-            Err(reason) => self.refusal(ordinal, &reason),
-        }
-    }
-
-    /// `SECTORS PLAN MOVE ...`: what the move would do, changing nothing.
-    fn sector_plan(
-        &mut self,
-        request: &crate::sectors::SectorRequest,
-        ordinal: u64,
-        stamp: ClockStamp,
-    ) -> Result<(), String> {
-        match crate::runtime::regional_sector_plan(&self.runtime, request) {
-            Ok(summary) => {
-                let lines = summary.lines();
-                self.show_hold_lines("SECTORS PLAN", &lines, "SECTORPLAN", ordinal, stamp)
-            }
-            Err(reason) => self.refusal(ordinal, &format!("SECTORS PLAN REFUSED: {reason}")),
-        }
-    }
-
     /// The one bound flight at `address` in `frame`, as this session's profile bounds the view.
     fn in_view(
         &self,
@@ -4612,6 +4484,10 @@ impl SessionRunner {
     /// (counted, row drawn at the first and each doubling) and `false` is returned.
     fn echo_line(&mut self, line: &str, stamp: ClockStamp) -> Result<bool, String> {
         if self.entry_limit(false) == Some(Limit::Presentation) {
+            // A rollback is read without its echo rather than refused.
+            if line.starts_with("ROLLBACK ") {
+                return Ok(true);
+            }
             self.refuse_at_limit(Limit::Presentation, 0)?;
             return Ok(false);
         }
@@ -4753,11 +4629,8 @@ pub(crate) fn start_entry_audit_at(
     let audit_path = std::path::absolute(file).map_err(|e| format!("audit file path: {e}"))?;
     side.entry_audit_path = Some(audit_path);
     // Every entry is recorded here before it takes effect; the file exists once one is recorded.
-    let positions = crate::runtime::regional_positions(runtime)
-        .numbers()
-        .positions;
     let audit = LogInput::SetAudit {
-        registry: crate::entry_audit::unit_registry_text(positions),
+        registry: sector_entries::session_registry(runtime),
     };
     match log {
         Some(log) => {
@@ -4902,7 +4775,7 @@ fn start_runtime(
                     );
                 }
             };
-            let runtime = match regional_new_from_issued_package(package, CENTRE, cfg, profile) {
+            let runtime = match crate::start_view::regional_on_package(package, CENTRE, profile) {
                 Ok(runtime) => runtime,
                 Err(reason) => {
                     fs::create_dir(output).map_err(|e| e.to_string())?;
@@ -5825,15 +5698,6 @@ fn load_signin(files: &ConsoleFiles<'_>) -> Result<Option<SignInSetup>, String> 
     }))
 }
 
-/// The sector config the caller named, read through the guard and checked, or none.
-fn load_sector_config(path: Option<&Path>) -> Result<Option<crate::sectors::SectorConfig>, String> {
-    path.map(|path| {
-        let bytes = crate::cli::read_guarded(path, crate::sectors::MAX_CONFIG_BYTES)?;
-        crate::sectors::parse_config(&bytes).map_err(|e| format!("{}: {e}", path.display()))
-    })
-    .transpose()
-}
-
 /// The code bank file the caller named, read once through the guard and checked, or none.
 fn load_code_bank(
     path: Option<&Path>,
@@ -5927,7 +5791,7 @@ pub fn run_script_session_with_files(
     holds: Option<oa_hold::Config>,
     files: &ConsoleFiles<'_>,
 ) -> Result<(), String> {
-    let sectors = load_sector_config(files.sector_config)?;
+    let sectors = sector_entries::load_sector_config(files)?;
     let code_bank = load_code_bank(files.code_bank)?;
     let sua = load_sua(files.sua_file)?;
     let acquisition = load_acquisition(files.acquisition_file)?;
@@ -6241,7 +6105,7 @@ pub fn run_device_session(
     files: &ConsoleFiles<'_>,
 ) -> Result<(), String> {
     let approval = session::start_settled(files, model_source)?;
-    let sectors = load_sector_config(files.sector_config)?;
+    let sectors = sector_entries::load_sector_config(files)?;
     let code_bank = load_code_bank(files.code_bank)?;
     let sua = load_sua(files.sua_file)?;
     let acquisition = load_acquisition(files.acquisition_file)?;
@@ -6662,7 +6526,7 @@ fn replay_runtime_unheld(
             *processor_id,
         )
         .map_err(|_| "issued adaptation startup verification refused".to_owned())?;
-        return regional_new_from_issued_package(package, CENTRE, cfg, profile);
+        return crate::start_view::regional_on_package(package, CENTRE, profile);
     }
     let (model, model_sha, _) = load_model(model_source)?;
     regional_new_with_profile(model, model_sha, CENTRE, cfg, profile)
@@ -6716,7 +6580,7 @@ pub fn replay_input_log_with_files(
     holds: Option<oa_hold::Config>,
     files: &ConsoleFiles<'_>,
 ) -> Result<String, String> {
-    let sectors = load_sector_config(files.sector_config)?;
+    let sectors = sector_entries::load_sector_config(files)?;
     let code_bank = load_code_bank(files.code_bank)?;
     let sua = load_sua(files.sua_file)?;
     let acquisition = load_acquisition(files.acquisition_file)?;

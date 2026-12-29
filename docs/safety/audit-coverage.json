@@ -435,6 +435,65 @@
       "reason": "The record names the unit (principal 1 or 2, PRINCIPAL UNAUTHENTICATED). When the console was started with --controllers, the SIGNIN records before it on the same chain say which controller held the unit."
     },
     {
+      "name": "sector_cutover",
+      "class": "RECORDED",
+      "what": "A sector of a switch-over session is given to this system.",
+      "file": "tools/oa-regional-session/src/sectors.rs",
+      "function": "run_with",
+      "actions": [
+        "MigrationFlip"
+      ],
+      "words": {
+        "sector_console.rs": [
+          "CUTOVER"
+        ]
+      },
+      "kinds": [
+        "SECTORS_CUTOVER"
+      ],
+      "options": {
+        "console": [
+          "--cutover"
+        ]
+      },
+      "inputs": [
+        "Sector"
+      ],
+      "record": "the entry chain, entry-audit.log of the console",
+      "when": "before",
+      "named": "position",
+      "on_failure": "The order is refused with the reason and REPORT TO TECHNICIAN; the sector stays on legacy.",
+      "test": "tools/oa-regional-session/src/source_order_tests.rs::a_cutover_is_the_supervisors_and_is_on_the_chain_before_it_takes_effect",
+      "reason": "The record names the position --cutover gave the configure role (PRINCIPAL UNAUTHENTICATED)."
+    },
+    {
+      "name": "sector_rollback",
+      "class": "RECORDED AFTER",
+      "what": "A sector of a switch-over session is returned to legacy.",
+      "file": "tools/oa-regional-session/src/sectors.rs",
+      "function": "run_with",
+      "actions": [
+        "MigrationRollback"
+      ],
+      "words": {
+        "sector_console.rs": [
+          "ROLLBACK"
+        ]
+      },
+      "kinds": [
+        "SECTORS_ROLLBACK"
+      ],
+      "inputs": [
+        "Sector"
+      ],
+      "record": "the entry chain, entry-audit.log of the console",
+      "when": "after",
+      "named": "position",
+      "on_failure": "It takes effect all the same, the position is told it is not recorded, and the record follows when the chain answers or is counted lost.",
+      "test": "tools/oa-regional-session/src/source_order_tests.rs::a_rollback_takes_effect_while_the_audit_chain_does_not_answer",
+      "reason": "A return to the system the facility trusts is never held up by a disk."
+    },
+    {
       "name": "sign_in_and_relief",
       "class": "RECORDED",
       "what": "A controller signs in, or a relief is offered, accepted or cancelled.",

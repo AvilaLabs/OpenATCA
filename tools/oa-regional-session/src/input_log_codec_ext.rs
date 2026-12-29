@@ -9,6 +9,7 @@ use crate::input::InputError;
 use crate::input_log::LogInput;
 use crate::input_log_codec::{decode_key, encode_key, CodecError, Dec, Enc};
 use crate::liveview::{ViewCommand, ViewRequest};
+use crate::sectors::Source;
 use crate::sectors::{SectorCommand, SectorRequest};
 use crate::signin::{Preferences, SignInCommand, SignInRequest};
 use crate::sua::{SuaCommand, SuaRequest, SuaStatus};
@@ -661,6 +662,12 @@ pub fn encode_sector_command(enc: &mut Enc, command: &SectorCommand) -> Result<(
             enc.u8(4);
             enc.raw(sha256);
         }
+        SectorRequest::Cutover => enc.u8(5),
+        SectorRequest::Source { sector, to } => {
+            enc.u8(6);
+            enc.raw(sector);
+            enc.bool(*to == Source::OpenAtca);
+        }
     }
     Ok(())
 }
@@ -694,6 +701,14 @@ pub fn decode_sector_command(dec: &mut Dec<'_>) -> Result<SectorCommand, CodecEr
         },
         3 => SectorRequest::Scope { position: None },
         4 => SectorRequest::Config { sha256: dec.arr()? },
+        5 => SectorRequest::Cutover,
+        6 => SectorRequest::Source {
+            sector: dec.arr()?,
+            to: match dec.bool()? {
+                true => Source::OpenAtca,
+                false => Source::Legacy,
+            },
+        },
         tag => return Err(CodecError::UnknownTag("sector request", tag)),
     };
     Ok(SectorCommand {

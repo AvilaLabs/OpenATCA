@@ -160,6 +160,11 @@ impl Subject {
 }
 
 impl HeldCommand {
+    /// Whether it returns a sector to legacy, which a failed session takes too (OA-MIG-503).
+    pub(crate) fn is_rollback(&self) -> bool {
+        matches!(self, Self::Sector(command) if command.request.is_rollback())
+    }
+
     pub fn table(&self) -> HeldTable {
         match self {
             Self::Alert(command) if command.request.of_emergency_mark() => HeldTable::Marks,

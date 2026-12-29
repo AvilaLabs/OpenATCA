@@ -1,0 +1,6 @@
+{
+  "id": "OA-MIG-502",
+  "function": "navigation_and_adaptation_data",
+  "hazard_id": "HZ-AIRSPACE-001",
+  "rationale": "A scope that starts over another facility shows a controller none of his own airspace or traffic."
+}

@@ -32,6 +32,7 @@
 //! | 20 | a session on a terminal facility's adaptation is that facility's and takes plans of its parent centers (OA-FLT-098), where it was a session of the first parent, which a replay of an earlier log keeps |
 //! | 21 | conflict probe: over budget, the pairs are taken by the earliest time at which they can be inside their minimum, and then the closest, where it was the closest alone; a track that conflict alert has coasting or uncertain widens its pairs' vertical minimum by 100 ft, and a pair the conflict alert list shows is listed as open where no loss is predicted (OA-REG-073) |
 //! | 22 | a change of an emergency's details after it was passed by voice makes the flight due to be passed again, and in a session with neighbours a unit of its own facility is not another facility (OA-CA-099); an altitude some seconds old counts as moved up by its age where an aircraft not approved for RVSM is held to 2,000 ft (OA-CA-008), which a replay of an earlier log does too |
+//! | 23 | a session on an adaptation package starts its scope over the package's own facility (OA-MIG-502), where every session started at one fixed place |
 //!
 //! The coast rule was in the program before its number: a log that names 4 to 6 can be of a run that had
 //! it, and its replay then says a change that is none.
@@ -48,7 +49,7 @@ use oa_ca::probe_minima::ProbeMinima;
 pub(crate) const KIND: u8 = 57;
 
 /// The rules of this build.
-pub const PRESENT: u16 = EMERGENCY_AGAIN;
+pub const PRESENT: u16 = VIEW_PLACED;
 
 /// The first rules with the minima of the place ahead and the coast rule of an area inhibit.
 pub(crate) const MEETING: u16 = 7;
@@ -120,6 +121,10 @@ pub(crate) const PROBE_SOONEST: u16 = TERMINAL_PLANS + 1;
 /// and the bridge's units of our own facility are inside it (OA-CA-099). A replay of an earlier log
 /// keeps the old, so no notice says that it differs.
 pub(crate) const EMERGENCY_AGAIN: u16 = PROBE_SOONEST + 1;
+
+/// The first rules under which a session on a package starts its scope over the package's facility
+/// (OA-MIG-502).
+pub(crate) const VIEW_PLACED: u16 = EMERGENCY_AGAIN + 1;
 
 /// The facility that the offline measurements' own preset and monitor body state.
 // facility-allow: the measurements are of one recorded hour of that center
@@ -233,7 +238,7 @@ pub(crate) fn set_session_separation(
 
 /// What a replay says first when its log was run under earlier rules that can have judged this
 /// session otherwise, one text for each change; none when they are the present ones or cannot have.
-pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>; 20] {
+pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>; 21] {
     let rules = crate::runtime::regional_rules(runtime);
     let gap = (rules.named < 3 && rules.long_gap).then_some(GAP_RULE_CHANGED);
     let long = runtime.display_report_counts().long > 0;
@@ -269,10 +274,12 @@ pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>;
     let gap_speed = (!unsaid && rules.named < GAP_SPEED && moved).then_some(GAP_SPEED_CHANGED);
     // Likewise: which pairs a probe over budget left out is in no state.
     let order = (!unsaid && rules.named < PROBE_SOONEST && moved).then_some(PROBE_ORDER_CHANGED);
+    let packaged = crate::runtime::regional_issued_manifest_sha256(runtime).is_some();
+    let view = (!unsaid && rules.named < VIEW_PLACED && packaged).then_some(VIEW_PLACED_CHANGED);
     let Some(config) = crate::runtime::regional_ca_config_in_use(runtime) else {
         return [
             None, None, gap, report, sua, own, None, None, hold, full, name, tracks, sectors,
-            again, turn, code, other, offer, gap_speed, order,
+            again, turn, code, other, offer, gap_speed, order, view,
         ];
     };
     let (horizontal, vertical) = oa_ca::minima_differ(config);
@@ -299,6 +306,7 @@ pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>;
         offer,
         gap_speed,
         order,
+        view,
     ]
 }
 
@@ -312,6 +320,10 @@ over its budget took the pairs closest first; the replay takes them by the earli
 can be inside their minimum, widens the vertical minimum for a coasting track as conflict alert does, \
 and lists a pair the conflict alert list shows (OA-REG-073). Its probe may list other conflicts and leave \
 other pairs out.";
+
+const VIEW_PLACED_CHANGED: &str = "START VIEW RULE CHANGED: the log is of rules before 23, under \
+which every session started its scope at one fixed place. The replay starts over its package's own \
+facility (OA-MIG-502). Its frames and picture differ from the run's.";
 
 const CODE_NAMES_CHANGED: &str = "CODE JOIN NAME RULE CHANGED: the log is of rules before 16, whose \
 run confirmed a flight plan's join by beacon code from the place of the track alone. It is replayed \

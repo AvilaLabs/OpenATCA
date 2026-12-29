@@ -4,7 +4,7 @@
 
 use oa_field_codec::{refuse_unless, CodecError, Dec, Enc};
 use oa_flight::{flight_key_decode, flight_key_encode};
-use oa_sector_plan::{sector_plan_decode, sector_plan_encode, MAX_FLIGHTS};
+use oa_sector_plan::{sector_plan_decode, sector_plan_encode, MAX_FLIGHTS, MAX_SECTORS};
 
 use super::{SectorSession, SectorState, Watch};
 use crate::state_column::{column_decode, option_decode, option_encode};
@@ -25,8 +25,13 @@ pub(crate) fn sector_session_encode(session: &SectorSession, enc: &mut Enc) {
         declared: _,
         scope,
         sha256,
+        supervisor: _,
     } = session;
-    let SectorState { plan, watch } = state;
+    let SectorState {
+        plan,
+        watch,
+        openatca,
+    } = state;
     enc.raw(sha256);
     enc.usize(positions.len());
     sector_plan_encode(plan, enc);
@@ -37,6 +42,10 @@ pub(crate) fn sector_session_encode(session: &SectorSession, enc: &mut Enc) {
         enc.raw(to);
     }
     option_encode(enc, *scope, |e, position| e.raw(&position));
+    option_encode(enc, openatca.as_ref(), |e, openatca| {
+        e.usize(openatca.len());
+        openatca.iter().for_each(|sector| e.raw(sector));
+    });
 }
 
 /// Reads into `session`, made from the run's config, what [`sector_session_encode`] wrote. After a
@@ -59,5 +68,19 @@ pub(crate) fn sector_session_decode(
     let registered = scope.is_none_or(|position| session.positions.contains(&position));
     refuse_unless(registered, "sectors.scope")?;
     session.scope = scope;
+    let openatca = option_decode(dec, |d| {
+        let mut sectors = Vec::new();
+        column_decode(d, &mut sectors, 0..=MAX_SECTORS, "sectors.source", |d| {
+            d.arr::<8>()
+        })?;
+        Ok(sectors)
+    })?;
+    let ordered = openatca.iter().flatten().is_sorted_by(|a, b| a < b);
+    let known = openatca
+        .iter()
+        .flatten()
+        .all(|sector| session.declared.contains(sector));
+    refuse_unless(ordered && known, "sectors.source")?;
+    session.state.openatca = openatca;
     Ok(())
 }

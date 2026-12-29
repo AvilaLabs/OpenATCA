@@ -27,7 +27,7 @@
 use crate::alert_control::{AlertControlAudit, AUDIT_NOT_RECORDED, AUDIT_QUEUED};
 use crate::entry_held::{Append, Landing, Pass, Record, Sink};
 use crate::holds::{clean, ident_text};
-use oa_audit_core::{Action, Event};
+use oa_audit_core::Event;
 use oa_flight::FlightKey;
 use oa_sector_plan::{
     Assignment, Change, FlightRecord, HandoffFlag, Owner, PlanItem, PositionId, Refusal, SectorId,
@@ -37,6 +37,8 @@ use std::fmt::Write as _;
 
 mod state;
 pub(crate) use state::{sector_session_decode, sector_session_encode};
+mod source;
+pub use source::Source;
 
 /// The reason every command gets when the run gave no sector config.
 pub const NOT_CONFIGURED: &str = "sectors not configured; start with a sector config";
@@ -100,6 +102,9 @@ pub struct SectorConfig {
     sectors: Vec<SectorId>,
     positions: Vec<PositionId>,
     initial: Vec<Assignment>,
+    /// The position of the supervisor, in a run started with `--cutover` (not a line of the file,
+    /// and not in its digest).
+    cutover: Option<u32>,
 }
 
 /// Reads a sector config. One line each of `sector NAME`, `position NAME` and `assign SECTOR
@@ -124,6 +129,7 @@ pub fn parse_config(bytes: &[u8]) -> Result<SectorConfig, String> {
         sectors: Vec::new(),
         positions: Vec::new(),
         initial: Vec::new(),
+        cutover: None,
     };
     for (index, line) in text.lines().enumerate() {
         let number = index.saturating_add(1);
@@ -255,6 +261,14 @@ pub enum SectorRequest {
     Config {
         sha256: [u8; 32],
     },
+    /// The session is a switch-over: every sector is on legacy from here. Logged once at the
+    /// start, after the config. Not an entry and not audited.
+    Cutover,
+    /// The order `CUTOVER` (to this system) or `ROLLBACK` (to legacy) for one sector.
+    Source {
+        sector: SectorId,
+        to: Source,
+    },
 }
 
 /// One command: who, when, what. The time is the session clock at the entry, in nanoseconds.
@@ -273,6 +287,14 @@ impl SectorRequest {
             Self::Undo { .. } => "undo",
             Self::Scope { .. } => "scope",
             Self::Config { .. } => "config",
+            Self::Cutover => "switchover",
+            Self::Source {
+                to: Source::OpenAtca,
+                ..
+            } => "cutover",
+            Self::Source {
+                to: Source::Legacy, ..
+            } => "rollback",
         }
     }
 }
@@ -380,6 +402,9 @@ struct Watch {
 struct SectorState {
     plan: SectorPlan,
     watch: Vec<Watch>,
+    /// The sectors on this system, ascending, in a switch-over session; every other sector of it
+    /// is on legacy. `None` without a switch-over.
+    openatca: Option<Vec<SectorId>>,
 }
 
 /// The session's sectors. Present only when the run gave a config.
@@ -392,6 +417,7 @@ pub struct SectorSession {
     declared: Vec<SectorId>,
     scope: Option<PositionId>,
     sha256: [u8; 32],
+    supervisor: Option<u32>,
 }
 
 /// The sector a flight's open handoff goes to now, or `None` when it has none or the flight is not
@@ -414,11 +440,13 @@ impl SectorSession {
             state: SectorState {
                 plan,
                 watch: Vec::with_capacity(MAX_FLIGHTS),
+                openatca: None,
             },
             positions: config.positions.clone(),
             declared: config.sectors.clone(),
             scope: None,
             sha256: config.sha256,
+            supervisor: config.cutover,
         }))
     }
 
@@ -482,11 +510,13 @@ impl SectorSession {
         }
         for i in 0..plan.sector_count() {
             if let Some(a) = plan.assignment_at(i) {
+                let source = self.source(&a.sector);
                 lines.push(format!(
-                    "{} {} V{}",
+                    "{} {} V{}{}",
                     name_text(&a.sector),
                     name_text(&a.position),
-                    plan.version()
+                    plan.version(),
+                    source.map_or_else(String::new, |s| format!(" {}", s.text()))
                 ));
             }
         }
@@ -627,6 +657,9 @@ struct Applied {
 /// assignment before the last change.
 fn target_of(plan: &SectorPlan, request: &SectorRequest) -> Result<Vec<Assignment>, String> {
     match request {
+        SectorRequest::Cutover | SectorRequest::Source { .. } => {
+            Err("a setting is not a change".into())
+        }
         SectorRequest::Move { sectors, to, .. } => {
             for (i, sector) in sectors.iter().enumerate() {
                 if sectors.iter().take(i).any(|earlier| earlier == sector) {
@@ -680,11 +713,15 @@ fn apply(
     principal: u64,
     time_ns: u64,
 ) -> Result<Applied, String> {
+    if let SectorRequest::Source { sector, to } = request {
+        return source::order(state, *sector, *to);
+    }
     let expected_version = match request {
         SectorRequest::Move { version, .. } | SectorRequest::Undo { version } => *version,
-        SectorRequest::Scope { .. } | SectorRequest::Config { .. } => {
-            return Err("a setting is not a change".into())
-        }
+        SectorRequest::Scope { .. }
+        | SectorRequest::Config { .. }
+        | SectorRequest::Cutover
+        | SectorRequest::Source { .. } => return Err("a setting is not a change".into()),
     };
     let target = target_of(&state.plan, request)?;
     let eval = evaluate(&state.plan, facts)?;
@@ -791,7 +828,10 @@ fn audit_event(
         SectorRequest::Undo { version } => {
             let _ = writeln!(details, "version\t{version}");
         }
-        SectorRequest::Scope { .. } | SectorRequest::Config { .. } => {}
+        SectorRequest::Source { sector, .. } => {
+            let _ = writeln!(details, "sector\t{}", name_text(sector));
+        }
+        SectorRequest::Scope { .. } | SectorRequest::Config { .. } | SectorRequest::Cutover => {}
     }
     match outcome {
         Ok(applied) => {
@@ -834,7 +874,7 @@ fn audit_event(
     let event = Event {
         principal: cmd.principal,
         role,
-        action: Action::ControllerEntry,
+        action: cmd.request.action(),
         target,
         target_len,
         time_ns,
@@ -884,13 +924,14 @@ pub(crate) fn run_with(
             "audit principal and timestamp must be positive; REPORT TO TECHNICIAN",
         ));
     }
-    let role =
-        oa_audit_core::authorize_principal(&audit.registry, cmd.principal, Action::ControllerEntry)
-            .map_err(|error| {
-                refuse(format!(
-                    "sector principal refused: {error:?}; REPORT TO TECHNICIAN"
-                ))
-            })?;
+    let action = cmd.request.action();
+    let role = oa_audit_core::authorize_principal(&audit.registry, cmd.principal, action).map_err(
+        |error| {
+            refuse(format!(
+                "sector principal refused: {error:?}; REPORT TO TECHNICIAN"
+            ))
+        },
+    )?;
     let time_ns = u64::try_from(cmd.time_ns)
         .map_err(|_| refuse("command time overflows; REPORT TO TECHNICIAN"))?;
     if oa_sealed::in_sealed_window(cmd.time_ns) {
@@ -900,7 +941,11 @@ pub(crate) fn run_with(
     }
     let tried = match session.as_deref() {
         None => Err(NOT_CONFIGURED.to_owned()),
-        Some(_) if !sink.skips_clock() && clock_ns.is_some_and(|clock| cmd.time_ns < clock) => {
+        Some(_)
+            if !sink.skips_clock()
+                && !cmd.request.is_rollback()
+                && clock_ns.is_some_and(|clock| cmd.time_ns < clock) =>
+        {
             Err("the command is dated before the session clock; REPORT TO TECHNICIAN".to_owned())
         }
         Some(live) => {
@@ -925,6 +970,11 @@ pub(crate) fn run_with(
             Append::Recorded { .. } | Append::Queued => Landing::Queued,
             Append::Failed(error) => Landing::Failed(error),
         },
+    };
+    // A rollback takes effect with no record rather than not at all.
+    let landing = match landing {
+        Landing::Failed(_) if cmd.request.is_rollback() && outcome.is_ok() => Landing::Lost,
+        other => other,
     };
     let audit_sequence = match landing {
         Landing::Recorded(sequence) => sequence,
@@ -968,9 +1018,8 @@ pub(crate) fn refusal_event(
     cmd: &SectorCommand,
     reason: &str,
 ) -> Option<Event> {
-    let role =
-        oa_audit_core::authorize_principal(&audit.registry, cmd.principal, Action::ControllerEntry)
-            .ok()?;
+    let action = cmd.request.action();
+    let role = oa_audit_core::authorize_principal(&audit.registry, cmd.principal, action).ok()?;
     let time_ns = u64::try_from(cmd.time_ns).ok()?;
     audit_event(role, cmd, time_ns, Err(reason)).ok()
 }

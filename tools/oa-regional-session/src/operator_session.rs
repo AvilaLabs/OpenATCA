@@ -456,6 +456,16 @@ impl SessionRunner {
             time_ns: 0,
             request: crate::sectors::SectorRequest::Config { sha256 },
         };
+        self.sector_setting(command.clone())?;
+        let positions = crate::runtime::regional_positions(&self.runtime);
+        if positions.sectors.and_then(|s| s.supervisor()).is_none() {
+            return Ok(());
+        }
+        let request = crate::sectors::SectorRequest::Cutover;
+        self.sector_setting(crate::sectors::SectorCommand { request, ..command })
+    }
+
+    fn sector_setting(&mut self, command: crate::sectors::SectorCommand) -> Result<(), String> {
         match self.input(&LogInput::Sector(command))?.outcome {
             Outcome::Sector(outcome) => outcome.map(|_| ()).map_err(|refusal| refusal.reason),
             _ => Err("unexpected evidence for the sector config; REPORT TO TECHNICIAN".into()),

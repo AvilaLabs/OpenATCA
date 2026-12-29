@@ -163,6 +163,41 @@
   - **Source.** Ours (row w5-14: a second facility loads with no code change).
   - **Limits.** Tests, the measurement and grading tools, and the demonstration are not read. It does not see a bare
     three-letter airport name, a TRACON name that is a word of another meaning (`SCT`, `D10`), `KIND`, or a facility's
-    coordinates: the scope a run starts with is still centred at 41 N, 87 W whatever the adaptation.
+    coordinates.
   - **Hazard.** `HZ-AIRSPACE-001`.
   - **Tests.** `.github/scripts/test_check_facility_code.py`.
+- **OA-MIG-502** A session on an adaptation package starts its scope at the middle of the box around its own center's
+  boundary, or around a terminal facility's airports, with a range that holds all of it, not under 60 NM nor over the
+  scope's 20,000 NM. A package with no such boundary starts no session, and the refusal says so. An overview or detailed
+  review view has the same centre and its own 180 NM; an airport view is at its airport.
+  - **Source.** Ours (row w5-14: a second facility loads with no code change).
+  - **Limits.** The box is over the center's low and high boundaries: its flight information region, oceanic control
+    areas among it, is not taken in. A run on a model snapshot or the built-in made-up model starts where it did. A
+    replay of a log of rules before 23 on a package says that its picture differs.
+  - **Hazard.** `HZ-AIRSPACE-001`.
+  - **Tests.** `tools/oa-regional-session/src/start_view_tests.rs`.
+
+### The switch-over of a session
+
+- **OA-MIG-503** A console session started with `--cutover N` and a sector config is a switch-over: each sector has one
+  source, legacy or this system, and starts on legacy. `CUTOVER <sector>` gives a sector to this system and `ROLLBACK
+  <sector>` returns it, both from position N, which holds the configure role. Each order is an input of the log, part of
+  the saved state and a `MigrationFlip` or `MigrationRollback` record on the entry chain, so a replay and a standby that
+  takes over serve the same sources. A cutover takes effect only once its record is on the chain. A rollback is refused
+  only for the role, for a time in a sealed window, or from a display that does not hold the entries: it takes effect
+  at once with the chain not answering, the input log stopped, the engine failed, the journal full or, in a session that
+  has just gone on from another, before its first frame (dated by the last second the session knows). Its row says what
+  was not recorded, and the record follows if it can. An engine that goes on from another, by a takeover or a restart,
+  reads the old entry chain: a rollback that is the chain's last order for a sector, and that the input log did not
+  bring, is given again with the same position and time, and said on a console row. A cutover on the chain that the log
+  does not hold is not given, and said. `SECTORS` lists each sector's source.
+  - **Source.** Ours (row w5-14: cutover and rollback per sector).
+  - **Limits.** A display sends the same orders as entry requests 64 and 65. The position is named at
+    the start and not authenticated. A rollback that neither the chain nor the input log took, which needs both to fail
+    (the log stopped or its disk gone, and the chain not answering until the engine died), is in no file, and the engine
+    that goes on serves what the log says. So does one that cannot read the old chain, which it says. A replay of the log
+    alone does not have a rollback given after the log stopped. The session holds no list of the flights that legacy and this system differ on yet, and no frame
+    names the sources.
+  - **Hazard.** `HZ-CUTOVER-001`.
+  - **Tests.** `tools/oa-regional-session/src/source_order_tests.rs`,
+    `tools/oa-regional-session/src/operator_served_tests.rs`.

@@ -7,12 +7,14 @@
 //! SECTORS MOVE ZAU25,ZAU26 TO POS2
 //! SECTORS UNDO
 //! SECTORS PLAN MOVE ZAU25,ZAU26 TO POS2
+//! CUTOVER ZAU25
+//! ROLLBACK ZAU25
 //! ```
 //!
 //! Names are one to eight capital letters or digits. A move names one or more sectors, separated
 //! by commas and no spaces, at most as many as the library registers.
 
-use crate::sectors::parse_name;
+use crate::sectors::{parse_name, Source};
 use oa_sector_plan::{PositionId, SectorId, MAX_SECTORS};
 
 /// The sectors a move names, in fixed storage so a console action stays plain `Copy` data.
@@ -66,15 +68,35 @@ pub enum SectorAction {
         sectors: SectorNames,
         to: PositionId,
     },
+    /// The order `CUTOVER` or `ROLLBACK` for one sector of a switch-over session (OA-MIG-503).
+    Source {
+        sector: SectorId,
+        to: Source,
+    },
 }
 
 const USAGE: &str = "SECTORS takes no argument, MOVE a,b TO p, UNDO or PLAN MOVE a,b TO p";
 
 /// The sector command in `fields` (the line split on white space), or `None` when the first field
-/// is not `SECTORS`.
+/// is not `SECTORS`, `CUTOVER` or `ROLLBACK`.
 pub fn parse_sectors(fields: &[&str]) -> Option<Result<SectorAction, String>> {
     let (verb, rest) = fields.split_first()?;
-    (*verb == "SECTORS").then(|| parse_rest(rest))
+    match *verb {
+        "SECTORS" => Some(parse_rest(rest)),
+        "CUTOVER" => Some(parse_source(rest, Source::OpenAtca)),
+        "ROLLBACK" => Some(parse_source(rest, Source::Legacy)),
+        _ => None,
+    }
+}
+
+fn parse_source(rest: &[&str], to: Source) -> Result<SectorAction, String> {
+    match rest {
+        [name] => Ok(SectorAction::Source {
+            sector: parse_name(name)?,
+            to,
+        }),
+        _ => Err("CUTOVER and ROLLBACK take one sector".to_owned()),
+    }
 }
 
 fn parse_rest(rest: &[&str]) -> Result<SectorAction, String> {

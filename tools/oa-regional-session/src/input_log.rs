@@ -515,7 +515,7 @@ fn encode_extra(enc: &mut Enc, input: &LogInput) -> Result<u8, CodecError> {
         }
         LogInput::Sector(command) => {
             encode_sector_command(enc, command)?;
-            26
+            command.request.log_kind()
         }
         LogInput::CrdaConfig { sha256 } => {
             enc.raw(sha256);
@@ -765,7 +765,7 @@ fn decode_more(dec: &mut Dec<'_>, kind: u8) -> Result<LogInput, CodecError> {
         23 => LogInput::Hold(decode_hold_command(dec)?),
         54 => decode_separation(dec)?,
         crate::session_rules::KIND => crate::session_rules::decode(dec)?,
-        26 => LogInput::Sector(decode_sector_command(dec)?),
+        26 | 64 => LogInput::Sector(decode_sector_command(dec)?),
         27 => LogInput::CrdaConfig { sha256: dec.arr()? },
         28 => LogInput::CodeBank { sha256: dec.arr()? },
         36 => LogInput::WakeConfig {

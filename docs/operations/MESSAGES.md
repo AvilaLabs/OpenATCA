@@ -5,7 +5,7 @@ Each row is a text the product can show, the condition that shows it, the next a
 names, and the source that holds it. `{...}` marks a part filled in when the text is shown.
 Where the right action is a facility procedure we do not know, the text says REPORT TO TECHNICIAN.
 
-838 texts, 762 of them failures or refusals: 261 already named a next action, 440 changed to name one (281 of them say REPORT TO TECHNICIAN), 59 need none, 2 are held (their text is not changed yet, see the why of each row).
+850 texts, 772 of them failures or refusals: 263 already named a next action, 446 changed to name one (283 of them say REPORT TO TECHNICIAN), 61 need none, 2 are held (their text is not changed yet, see the why of each row).
 
 | Id | Text | Condition | Next action | Source |
 |---|---|---|---|---|
@@ -170,9 +170,9 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-158 | `NOT SENDABLE: {}` | the preview of an entry cannot be built; a reason with a next action of its own is shown as it is, any other with REPORT TO TECHNICIAN added | the reason names it, or REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator.rs` |
 | MSG-159 | `PREVIEW requires an entry to preview` | PREVIEW is entered with no entry after it | the text says to enter the entry to preview | `tools/oa-regional-session/src/operator.rs` |
 | MSG-160 | `QUIT must be the final script action` | a script has actions after QUIT | the text says QUIT goes last | `tools/oa-regional-session/src/operator.rs` |
-| MSG-161 | `SECTORS PLAN REFUSED: {reason}` | a sector move cannot be planned; the reason is the sectors module's, each of which names its next action | the reason names it (see the sectors rows) | `tools/oa-regional-session/src/operator.rs` |
-| MSG-162 | `SECTORS requires a completed current frame; enter NEXT` | SECTORS is entered before the first frame | enter NEXT | `tools/oa-regional-session/src/operator.rs` |
-| MSG-163 | `SECTORS requires an ACTOR; enter ACTOR 1 or ACTOR 2` | SECTORS is entered before ACTOR is set | enter ACTOR 1 or ACTOR 2 | `tools/oa-regional-session/src/operator.rs` |
+| MSG-161 | `SECTORS PLAN REFUSED: {reason}` | a sector move cannot be planned; the reason is the sectors module's, each of which names its next action | the reason names it (see the sectors rows) | `tools/oa-regional-session/src/operator_sectors.rs` |
+| MSG-162 | `SECTORS requires a completed current frame; enter NEXT` | SECTORS is entered before the first frame | enter NEXT | `tools/oa-regional-session/src/operator_sectors.rs` |
+| MSG-163 | `SECTORS requires an ACTOR; enter ACTOR 1 or ACTOR 2` | SECTORS is entered before ACTOR is set | enter ACTOR 1 or ACTOR 2 | `tools/oa-regional-session/src/operator_sectors.rs` |
 | MSG-164 | `SELECT requires a completed current frame; enter NEXT` | SELECT is entered before the first frame | enter NEXT | `tools/oa-regional-session/src/operator.rs` |
 | MSG-165 | `SIGNIN requires a completed current frame; enter NEXT` | SIGNIN is entered before the first frame | enter NEXT | `tools/oa-regional-session/src/operator.rs` |
 | MSG-166 | `SUA requires a completed current frame; enter NEXT` | SUA is entered before the first frame | enter NEXT | `tools/oa-regional-session/src/operator.rs` |
@@ -654,6 +654,14 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-882 | `{count} AUDITED ENTRIES NOT IN FORCE AFTER THE ENGINE CHANGE - REPORT TO TECHNICIAN` | an engine took the session over and the audit chain of the one before holds records of entries that its log knows nothing of, so they are not in force; the text gives their count and stands 60 s of engine time | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/host_faults.rs` |
 | MSG-900 | `REFUSED BEFORE THE SWITCH - REASON NOT KEPT - ENTER IT AGAIN IF STILL WANTED` | an engine that took a session over answers for a request the one before refused, and the log does not say for certain why | check the entry and enter it again if it is still wanted | `tools/oa-regional-session/src/switch_answers.rs` |
 | MSG-901 | `ACCEPTED BEFORE THE SWITCH - THE TEXT WAS NOT KEPT` | an engine that took a session over answers for a request the one before accepted, and the log does not say for certain what it said | none: not a failure | `tools/oa-regional-session/src/switch_answers.rs` |
+| MSG-914 | ` NOT IN THE INPUT LOG; REPORT TO TECHNICIAN` | a rollback takes effect after the input log has stopped | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/operator_sectors.rs` |
+| MSG-915 | `--cutover needs --sector-config` | a console is started with --cutover and no sector config | start with a sector config | `tools/oa-regional-session/src/operator_sectors.rs` |
+| MSG-916 | `CUTOVER and ROLLBACK take one sector` | CUTOVER or ROLLBACK is entered with no sector or more than one | enter the order with one sector | `tools/oa-regional-session/src/sector_console.rs` |
+| MSG-917 | `--cutover {supervisor}: the supervisor's position is a number from 1 to {count}` | --cutover names a position the session does not have | the text gives the numbers | `tools/oa-regional-session/src/sectors/source.rs` |
+| MSG-918 | `ROLLBACK {} TAKEN EFFECT, {}` | the record of a rollback that took effect is lost | the text ends with it | `tools/oa-regional-session/src/sectors/source.rs` |
+| MSG-919 | `this session was not started with --cutover` | CUTOVER or ROLLBACK is entered in a session that is no switch-over | none: the order has nothing to act on | `tools/oa-regional-session/src/sectors/source.rs` |
+| MSG-920 | `{} is not a sector in the sector config` | CUTOVER or ROLLBACK names a sector the config does not have | enter a sector the SECTORS list names | `tools/oa-regional-session/src/sectors/source.rs` |
+| MSG-921 | `{} is on OPENATCA already` | CUTOVER names a sector that is on this system | none: the sector is where the order would put it | `tools/oa-regional-session/src/sectors/source.rs` |
 | MSG-902 | `NOT MADE - THE NEW ENGINE DID NOT TAKE IT - ENTER IT AGAIN IF STILL WANTED` | another engine went on from the log, and ten seconds after its first frame an entry the display made before it has had no result, so no engine took it | enter it again if it is still wanted | `crates/oa-display-interface/src/switch.rs` |
 | MSG-566 | `TRACKING FAILED - RAW POSITIONS ONLY` | the tracker has failed and the scope shows the newest report of each aircraft as a bare symbol (the raw picture) | none stated in the text: the raw picture is the state, and the status after it gives the age of the newest report (held: the cause is a tracker failure and no facility procedure for working from raw positions is known to us, so the text does not yet send the controller anywhere) | `crates/oa-reference-display/src/setup.rs` |
 | MSG-567 | `NEWEST REPORT {}.{} S OLD` | the raw picture is shown: seconds since the newest position report, to a tenth | none: not a failure | `tools/oa-regional-session/src/surveillance.rs` |
@@ -847,3 +855,7 @@ Where the right action is a facility procedure we do not know, the text says REP
 | MSG-910 | `ACTOR must be 1 to {positions}` | ACTOR is given another value with a sector config | the text gives the values | `crates/oa-display/src/core/console.rs` |
 | MSG-911 | `handoff unit must be 1 to {sectors}` | a handoff names another unit with a sector config | the text gives the values | `crates/oa-display/src/core/console.rs` |
 | MSG-912 | `NO FLIGHT PLAN FOR {facility} FROM {parents} - CHECK THE FEED OF THESE CENTERS - REPORT TO TECHNICIAN` | a session of a terminal facility holds flight plans and has taken none of its parent centers', which are in the text: a feed of other facilities, or another facility's adaptation | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/runtime/rules.rs` |
+| MSG-922 | ` APPLIED FROM THE OLD CHAIN` | an engine that goes on from another gives a rollback that only the old entry chain held | none: not a failure | `tools/oa-regional-session/src/chain_rollbacks.rs` |
+| MSG-923 | ` NOT APPLIED; REPORT TO TECHNICIAN` | a rollback on the old entry chain is refused by the engine that goes on | REPORT TO TECHNICIAN | `tools/oa-regional-session/src/chain_rollbacks.rs` |
+| MSG-924 | ` NOT APPLIED; ON LEGACY` | a cutover on the old entry chain that the input log does not hold is not given again | none: not a failure | `tools/oa-regional-session/src/chain_rollbacks.rs` |
+| MSG-925 | `OLD CHAIN NOT READ; CHECK SECTORS` | an engine that goes on from another cannot read the old entry chain | enter SECTORS and roll back a sector that legacy works | `tools/oa-regional-session/src/chain_rollbacks.rs` |

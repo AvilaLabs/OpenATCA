@@ -115,6 +115,8 @@ monitor, 2 operate, 3 configure) and `reason` a text of 1 to 32 bytes.
 | 61 | sectors move | position name, then 1 to 128 sector names |
 | 62 | sectors undo | none |
 | 63 | sectors plan | as 61: what the move would do, changing nothing |
+| 64 | sector cutover | sector name; in a switch-over session, from the supervisor position |
+| 65 | sector rollback | sector name; as 64 |
 | 70 | hold enter | hold fields (below) |
 | 71 | hold amend | hold fields |
 | 72 | hold expect-further-clearance | hour u8, minute u8 |
@@ -277,6 +279,8 @@ did.
 | `track_coast` | a track entry with a name, a point and two numbers |
 | `track_tag` | a track entry with a name and a key |
 | `track_tag_at` | a track entry with a name and a point |
+| `sector_cutover` | a sector's cutover, one name |
+| `sector_rollback` | a sector's rollback, one name |
 | `refused_bad_magic` | refused: `request_bad_magic` |
 | `refused_major_two` | refused: `request_version_not_supported` |
 | `refused_unknown_kind` | refused: `request_unknown_kind` |

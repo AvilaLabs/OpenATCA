@@ -145,6 +145,8 @@ pub mod kind {
     pub const SECTORS_MOVE: u16 = 61;
     pub const SECTORS_UNDO: u16 = 62;
     pub const SECTORS_PLAN: u16 = 63;
+    pub const SECTORS_CUTOVER: u16 = 64;
+    pub const SECTORS_ROLLBACK: u16 = 65;
     pub const HOLD_ENTER: u16 = 70;
     pub const HOLD_AMEND: u16 = 71;
     pub const HOLD_EFC: u16 = 72;
@@ -270,6 +272,10 @@ pub const fn schema(kind: u16) -> Option<Schema> {
         NEIGHBOUR => Schema {
             fixed: &[Name, Name],
             run: Some((Name, 0, 1)),
+        },
+        SECTORS_CUTOVER | SECTORS_ROLLBACK => Schema {
+            fixed: &[Name],
+            run: None,
         },
         SECTORS_MOVE | SECTORS_PLAN => Schema {
             fixed: &[Name],

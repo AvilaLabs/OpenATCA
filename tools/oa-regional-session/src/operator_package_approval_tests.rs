@@ -37,7 +37,8 @@ fn issued(label: &str) -> (PathBuf, [u8; 32]) {
         nasr_sha256: [0x11; 32],
         cifp_sha256: [0x22; 32],
     };
-    let model = oa_airspace::model::empty_model(meta);
+    let mut model = oa_airspace::model::empty_model(meta);
+    crate::start_view::tests::with_boundary(&mut model, 420_000_000, -880_000_000);
     let snapshot = oa_airspace::snapshot::encode(&model).unwrap();
     let before = dir.join("before");
     let previous = write_new_package(&before, &snapshot, "before", "ZAU", "BASE-1").unwrap();

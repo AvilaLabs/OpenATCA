@@ -624,7 +624,7 @@ impl Reached {
         copy.begin_rebuild();
         begin_own_run(copy, runtime, &self.carried)?;
         copy.end_rebuild();
-        let chain = carry_chain(old_chain, runtime);
+        let chain = carry_chain(old_chain, runtime, copy)?;
         runtime.carry_answers(std::mem::take(&mut self.answers).finish());
         for notice in of_takeover(lacking, &chain).into_iter().flatten() {
             let (class, value) = (notice.class, notice.value);

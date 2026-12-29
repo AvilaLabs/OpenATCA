@@ -961,3 +961,183 @@ fn a_line_of_the_console_is_never_the_answer_to_another_entry() {
     session.served.close().unwrap();
     let _ = fs::remove_dir_all(dir);
 }
+
+type Source = crate::sectors::Source;
+
+fn source_of_sector1(runtime: &RegionalRuntime) -> Option<Source> {
+    let sector = crate::sectors::parse_name("SECTOR1").unwrap();
+    let positions = crate::runtime::regional_positions(runtime);
+    positions
+        .sectors
+        .and_then(|sectors| sectors.source(&sector))
+}
+
+/// A switch-over runtime of one sector, its orders from position 2.
+fn switching() -> RegionalRuntime {
+    let mut runtime = runtime();
+    let config = "sector SECTOR1\nposition POSA\nposition POSB\nassign SECTOR1 POSA\n";
+    let config = crate::sectors::parse_config(config.as_bytes()).unwrap();
+    let config = config.switching_over(2).unwrap();
+    crate::runtime::regional_enable_sectors(&mut runtime, &config).unwrap();
+    runtime
+}
+
+/// Enters `lines` at the console and waits out their records on two cutoffs.
+fn told_to(session: &mut Session, lines: &[&str]) {
+    for line in lines {
+        super::super::log_limit_tests::run_line(&mut session.served.runner, line);
+    }
+    session.cutoff(&[]);
+    session.cutoff(&[]);
+}
+
+/// Ends the engine `served`, which ran in `dir/old`, and leaves its log and chain in `dir/died`.
+fn die(served: Served<'static>, dir: &Path) -> PathBuf {
+    // A session whose log stopped says so at its close.
+    let _ = served.close();
+    let died = dir.join("died");
+    let log = oa_sealed::read(dir.join("old").join(LOG_FILE)).unwrap();
+    let chain = oa_sealed::read(dir.join("old").join(ENTRY_AUDIT_FILE)).unwrap();
+    leave(&died, &log, &chain);
+    died
+}
+
+/// What each of the first three frames of the standby that takes over from `died` shows: the source
+/// of SECTOR1 and the console lines.
+fn served_after(
+    dir: &Path,
+    died: &Path,
+    feed: &mut std::vec::IntoIter<ReceiptBatch>,
+) -> Vec<(Option<Source>, String)> {
+    let mut rebuilt = switching();
+    let mut take = |_: &mut Vec<FromDisplay>| std::thread::sleep(Duration::from_millis(150));
+    let model = crate::cli::ModelSource::Synthetic;
+    let console = Console::new(&mut rebuilt, model, None, &mut take).unwrap();
+    let (heard, from_feed) = std::sync::mpsc::channel();
+    for batch in feed.take(3) {
+        heard.send(batch).unwrap();
+    }
+    drop(heard);
+    let mut served = Vec::new();
+    crate::standby::test_clock::each_look_takes(Duration::from_secs(1));
+    let own = Own {
+        feed: from_feed,
+        at: &mut |_| (),
+        ordered: &AtomicBool::new(false),
+        closed: &AtomicBool::new(false),
+        taken: &mut || (),
+        shown: &mut |runtime, _| {
+            let entries = runtime.presentation_frame().map(|frame| &frame.entries);
+            served.push((source_of_sector1(runtime), format!("{entries:?}")));
+        },
+        old_chain: None,
+        cover: &|| None,
+        seat: None,
+    };
+    let standby = dir.join("standby");
+    let followed = stand_by_console(rebuilt, &died.join(LOG_FILE), &standby, own, console);
+    assert!(followed.unwrap().in_step());
+    served
+}
+
+// Derivation: the supervisor gives SECTOR1 to this system and the engine then dies. The standby
+// that takes over follows the log, so it serves the same source. Were the source not in the log it
+// would read LEGACY.
+// REQ: OA-MIG-503
+#[test]
+fn a_standby_that_takes_over_serves_the_same_sources() {
+    let dir = new_dir("sources");
+    fs::create_dir(dir.join("old")).unwrap();
+    let mut session = Session::over(switching(), &dir.join("old"), None);
+    session.cutoff(&[]);
+    told_to(&mut session, &["ACTOR 2", "CUTOVER SECTOR1"]);
+    let runtime = &session.served.runner.runtime;
+    assert_eq!(source_of_sector1(runtime), Some(Source::OpenAtca));
+    let died = die(session.served, &dir);
+    let served = served_after(&dir, &died, &mut session.feed);
+    let sources: Vec<_> = served.iter().map(|(source, _)| *source).collect();
+    assert_eq!(sources, vec![Some(Source::OpenAtca); 3]);
+}
+
+// Derivation: the input log stops with SECTOR1 on this system, the supervisor rolls it back and the
+// engine dies. Only the chain has the rollback. The standby gives it again, so it serves LEGACY,
+// says so, and its own chain has the order; were the chain not read it would serve OPENATCA while
+// legacy works the sector.
+// REQ: OA-MIG-503
+#[test]
+fn a_rollback_that_only_the_chain_holds_is_given_again_at_a_takeover() {
+    let dir = new_dir("chain-rollback");
+    fs::create_dir(dir.join("old")).unwrap();
+    let mut session = Session::over(switching(), &dir.join("old"), None);
+    session.cutoff(&[]);
+    told_to(&mut session, &["ACTOR 2", "CUTOVER SECTOR1"]);
+    let log = session.served.runner.log.as_mut().unwrap();
+    log.stop_for_test("the disk did not answer");
+    told_to(&mut session, &["ROLLBACK SECTOR1"]);
+    let died = die(session.served, &dir);
+    let served = served_after(&dir, &died, &mut session.feed);
+    let sources: Vec<_> = served.iter().map(|(source, _)| *source).collect();
+    assert_eq!(sources, vec![Some(Source::Legacy); 3]);
+    let said = "ROLLBACK SECTOR1 APPLIED FROM THE OLD CHAIN";
+    assert!(served[0].1.contains(said), "{}", served[0].1);
+    let chain = oa_sealed::read(dir.join("standby").join(ENTRY_AUDIT_FILE)).unwrap();
+    assert!(String::from_utf8_lossy(&chain).contains("op\trollback"));
+}
+
+// Derivation: the other way round. The cutover is given with the log stopped, so the log does not
+// hold it: it is not given again, and the standby says that SECTOR1 is on legacy.
+// REQ: OA-MIG-503
+#[test]
+fn a_cutover_that_only_the_chain_holds_is_not_given_at_a_takeover() {
+    let dir = new_dir("chain-cutover");
+    fs::create_dir(dir.join("old")).unwrap();
+    let mut session = Session::over(switching(), &dir.join("old"), None);
+    session.cutoff(&[]);
+    told_to(&mut session, &["ACTOR 2"]);
+    let log = session.served.runner.log.as_mut().unwrap();
+    log.stop_for_test("the disk did not answer");
+    told_to(&mut session, &["CUTOVER SECTOR1"]);
+    let died = die(session.served, &dir);
+    let served = served_after(&dir, &died, &mut session.feed);
+    let sources: Vec<_> = served.iter().map(|(source, _)| *source).collect();
+    assert_eq!(sources, vec![Some(Source::Legacy); 3]);
+    let said = "CUTOVER SECTOR1 NOT APPLIED; ON LEGACY";
+    assert!(served[0].1.contains(said), "{}", served[0].1);
+}
+
+// Derivation: a session with SECTOR1 on this system is restarted from its log. Before its first
+// frame the supervisor rolls it back. Were ACTOR or the rollback held for a frame, both would be
+// refused and the source would read OPENATCA.
+// REQ: OA-MIG-503
+#[test]
+fn a_rollback_is_taken_before_the_first_frame_of_a_restarted_session() {
+    let dir = new_dir("early-rollback");
+    fs::create_dir(dir.join("old")).unwrap();
+    let mut session = Session::over(switching(), &dir.join("old"), None);
+    session.cutoff(&[]);
+    told_to(&mut session, &["ACTOR 2", "CUTOVER SECTOR1"]);
+    let died = die(session.served, &dir);
+
+    let mut rebuilt = switching();
+    let mut take = |_: &mut Vec<FromDisplay>| {};
+    let model = crate::cli::ModelSource::Synthetic;
+    let console = Console::new(&mut rebuilt, model, None, &mut take).unwrap();
+    let own = dir.join("again");
+    fs::create_dir(&own).unwrap();
+    let adaptation = crate::runtime::regional_adaptation_sha256(&rebuilt);
+    let mut log = FileLog::create(&own.join(LOG_FILE), adaptation).unwrap();
+    log.side_mut().entry_audit_path = Some(own.join(ENTRY_AUDIT_FILE));
+    let old_chain = died.join(ENTRY_AUDIT_FILE);
+    let (log, resumed) =
+        crate::input_log_recover::resume(&died.join(LOG_FILE), Some(&old_chain), log, &mut rebuilt)
+            .unwrap();
+    let mut served = console.go_on(rebuilt, log, &own, resumed.console).unwrap();
+    assert!(served.runner.current_frame.is_none());
+    for line in ["ACTOR 2", "ROLLBACK SECTOR1"] {
+        super::super::log_limit_tests::run_line(&mut served.runner, line);
+    }
+    assert_eq!(
+        source_of_sector1(&served.runner.runtime),
+        Some(Source::Legacy)
+    );
+}

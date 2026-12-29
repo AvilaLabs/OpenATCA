@@ -141,3 +141,9 @@ fn text(centre: &[u8; 4]) -> String {
         .trim_end_matches('\0')
         .to_owned()
 }
+
+/// Puts the engine in the state a step that could not finish leaves it in.
+#[cfg(test)]
+pub(crate) fn regional_fail_for_test(runtime: &mut RegionalRuntime) {
+    runtime.failed = true;
+}

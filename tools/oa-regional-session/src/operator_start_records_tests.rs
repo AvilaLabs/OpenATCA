@@ -53,7 +53,7 @@ fn session_and_replay(dir: &Path, on: &[&str]) -> Result<String, String> {
         controllers,
         ..ConsoleFiles::default()
     };
-    let sectors = load_sector_config(files.sector_config)?;
+    let sectors = sector_entries::load_sector_config(&files)?;
     let bank = load_code_bank(files.code_bank)?;
     let areas = load_sua(files.sua_file)?;
     let acquisition = load_acquisition(files.acquisition_file)?;

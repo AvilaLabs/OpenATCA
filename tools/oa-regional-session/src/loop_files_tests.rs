@@ -297,13 +297,6 @@ const ALLOWED: &[(&str, &str, usize, When, &str)] = &[
     ),
     (
         "operator.rs",
-        "load_sector_config",
-        1,
-        When::Start,
-        "the file the run was given, read before the first frame",
-    ),
-    (
-        "operator.rs",
         "load_signin",
         1,
         When::Start,
@@ -364,6 +357,13 @@ const ALLOWED: &[(&str, &str, usize, When, &str)] = &[
         1,
         When::Start,
         "the report of a refused start",
+    ),
+    (
+        "operator_sectors.rs",
+        "load_sector_config",
+        1,
+        When::Start,
+        "the file the run was given, read before the first frame",
     ),
     (
         "operator_frames.rs",
@@ -436,8 +436,9 @@ const CALLS: &[&str] = &[
     "writeln!(evidence",
 ];
 
-const FILES: [&str; 11] = [
+const FILES: [&str; 12] = [
     "operator.rs",
+    "operator_sectors.rs",
     "operator_terminal.rs",
     "operator_frames.rs",
     "operator_journal.rs",
