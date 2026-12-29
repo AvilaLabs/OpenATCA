@@ -70,6 +70,7 @@ fn track(addr: u32, lat: f64, lon: f64, east: f32, alt_ft: f32, flags: u8) -> Ca
         tracker_rate_q4: 0,
         tracker_half_q4: NO_TRACKER_RANGE,
         range_ends_ds: NO_RANGE_END,
+        no_rvsm: false,
     }
 }
 

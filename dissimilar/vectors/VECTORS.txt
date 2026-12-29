@@ -125,3 +125,13 @@ ac 2 trk=270 gs=450 alt=35000 vr=0 pass=150 sq=4000
 vector C14 kind=clear duration=240 text=head-on, level, 450 kt each, loss begins at 130 s, both aircraft on code 1200
 ac 1 trk=090 gs=450 alt=35000 vr=0 pass=150 sq=1200
 ac 2 trk=270 gs=450 alt=35000 vr=0 pass=150 sq=1200
+
+# Added for DIS-30a: the geometry of P01 with the aircraft 1,500 ft apart above 41,300 ft (2,000 ft
+# holds, so the loss begins at 130 s) and 1,700 ft apart below it (1,000 ft holds, so there is none).
+vector P15 kind=positive duration=240 open_by=30 pair=1,2 text=head-on, 1500 ft apart above FL 410, loss by 2000 ft begins at 130 s
+ac 1 trk=090 gs=450 alt=42000 vr=0 pass=150
+ac 2 trk=270 gs=450 alt=43500 vr=0 pass=150
+
+vector C15 kind=clear duration=240 text=head-on, 1700 ft apart below 41300 ft
+ac 1 trk=090 gs=450 alt=39000 vr=0 pass=150
+ac 2 trk=270 gs=450 alt=40700 vr=0 pass=150

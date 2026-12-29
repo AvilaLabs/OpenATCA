@@ -30,6 +30,7 @@
 //! | 18 | an unconfirmed code join is not offered on the presentation interface where the track says another flight's callsign (OA-FLT-097) |
 //! | 19 | after a gap over 3 s a track takes the report's velocity where the update itself moved its speed far from the predicted one and left it far from the report's (OA-TRK-494) |
 //! | 20 | a session on a terminal facility's adaptation is that facility's and takes plans of its parent centers (OA-FLT-098), where it was a session of the first parent, which a replay of an earlier log keeps |
+//! | 21 | conflict probe: over budget, the pairs are taken by the earliest time at which they can be inside their minimum, and then the closest, where it was the closest alone; a track that conflict alert has coasting or uncertain widens its pairs' vertical minimum by 100 ft, and a pair the conflict alert list shows is listed as open where no loss is predicted (OA-REG-073) |
 //!
 //! The coast rule was in the program before its number: a log that names 4 to 6 can be of a run that had
 //! it, and its replay then says a change that is none.
@@ -46,7 +47,7 @@ use oa_ca::probe_minima::ProbeMinima;
 pub(crate) const KIND: u8 = 57;
 
 /// The rules of this build.
-pub const PRESENT: u16 = TERMINAL_PLANS;
+pub const PRESENT: u16 = PROBE_SOONEST;
 
 /// The first rules with the minima of the place ahead and the coast rule of an area inhibit.
 pub(crate) const MEETING: u16 = 7;
@@ -108,6 +109,10 @@ pub(crate) const GAP_SPEED: u16 = OFFER_NAMES + 1;
 /// The first rules under which a session on a terminal facility's adaptation is that facility's
 /// and not its first parent center's (OA-FLT-098).
 pub(crate) const TERMINAL_PLANS: u16 = GAP_SPEED + 1;
+
+/// The first rules under which a probe over budget takes the pairs by when they can first be inside
+/// their minimum, widens for a coasting track and lists a pair the alert list shows (OA-REG-073).
+pub(crate) const PROBE_SOONEST: u16 = TERMINAL_PLANS + 1;
 
 /// The center a runtime is built with: that of a session on the synthetic model, and of any session
 /// under rules before 10.
@@ -216,7 +221,7 @@ pub(crate) fn set_session_separation(
 
 /// What a replay says first when its log was run under earlier rules that can have judged this
 /// session otherwise, one text for each change; none when they are the present ones or cannot have.
-pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>; 19] {
+pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>; 20] {
     let rules = crate::runtime::regional_rules(runtime);
     let gap = (rules.named < 3 && rules.long_gap).then_some(GAP_RULE_CHANGED);
     let long = runtime.display_report_counts().long > 0;
@@ -250,10 +255,12 @@ pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>;
     // Said for any track updated: which updates followed a gap is in no state.
     let moved = runtime.tracks_updated();
     let gap_speed = (!unsaid && rules.named < GAP_SPEED && moved).then_some(GAP_SPEED_CHANGED);
+    // Likewise: which pairs a probe over budget left out is in no state.
+    let order = (!unsaid && rules.named < PROBE_SOONEST && moved).then_some(PROBE_ORDER_CHANGED);
     let Some(config) = crate::runtime::regional_ca_config_in_use(runtime) else {
         return [
             None, None, gap, report, sua, own, None, None, hold, full, name, tracks, sectors,
-            again, turn, code, other, offer, gap_speed,
+            again, turn, code, other, offer, gap_speed, order,
         ];
     };
     let (horizontal, vertical) = oa_ca::minima_differ(config);
@@ -279,6 +286,7 @@ pub(crate) fn changes_since(runtime: &RegionalRuntime) -> [Option<&'static str>;
         other,
         offer,
         gap_speed,
+        order,
     ]
 }
 
@@ -286,6 +294,12 @@ const GAP_SPEED_CHANGED: &str = "TRACK GAP SPEED RULE CHANGED: the log is of rul
 session updated tracks. The replay gives a track the report's velocity where, after a gap over 3 s, \
 the miss of position moved its speed by over 40 kt from the predicted one and left it that far from the \
 report's (OA-TRK-494). Its tracks and alerts may differ from the run's.";
+
+const PROBE_ORDER_CHANGED: &str = "CONFLICT PROBE RULES CHANGED: the log is of rules before 21. A probe \
+over its budget took the pairs closest first; the replay takes them by the earliest time at which they \
+can be inside their minimum, widens the vertical minimum for a coasting track as conflict alert does, \
+and lists a pair the conflict alert list shows (OA-REG-073). Its probe may list other conflicts and leave \
+other pairs out.";
 
 const CODE_NAMES_CHANGED: &str = "CODE JOIN NAME RULE CHANGED: the log is of rules before 16, whose \
 run confirmed a flight plan's join by beacon code from the place of the track alone. It is replayed \

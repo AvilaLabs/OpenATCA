@@ -37,6 +37,21 @@ is
       V : V_Min_T := 1_000_000;
    end record;
 
+   --  DIS-30a: the altitude from which a pair's vertical minimum is twice the run's, 41,300 ft in
+   --  1/60 thousandths of a foot.
+   Upper_From60 : constant := 60 * 41_300_000;
+
+   --  Whether an aircraft can be at or above 41,300 ft within the horizon: its altitude taken
+   --  forward where it climbs, plus its altitude interval then.
+   function Reaches_Upper (Alt60, Rate, Width60, Width_Rate : I64) return Boolean
+   is (Alt60 + I64'Max (Rate, 0) * Horizon_Ms + Width60 + Width_Rate * Horizon_Ms >= Upper_From60)
+   with Pre => Alt60 in -(2**52) .. 2**52 and then Rate in -(2**34) .. 2**34
+               and then Width60 in 0 .. 2**44 and then Width_Rate in 0 .. 2**20;
+
+   --  The minima of a pair: the run's, the vertical doubled when either aircraft Reaches_Upper.
+   function Pair_Minima (M : Minima; Upper : Boolean) return Minima
+   is ((H => M.H, V => (if Upper then I64'Min (2 * M.V, V_Min_T'Last) else M.V)));
+
    --  DIS-38: the options of a run are metres and feet inside the range the main alert accepts.
    function Minima_Ok (H_M, V_Ft : I64) return Boolean
    is (H_M in 926 .. 100_000 and then V_Ft in 200 .. 100_000);

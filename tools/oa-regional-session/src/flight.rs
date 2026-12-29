@@ -14,6 +14,7 @@ use oa_flight::{
 
 use crate::input::{EventKind, FlightOperation, HandoffOperation, NormalizedEvent, SourceKind};
 
+mod aircraft;
 mod feed_handoff;
 mod live;
 mod memory;
@@ -22,6 +23,8 @@ mod refusal;
 mod retire;
 mod silent;
 mod terminal;
+pub use aircraft::aircraft_types;
+pub(crate) use aircraft::{flight_aircraft_type, flight_rvsm, flight_unapproved};
 pub(crate) use silent::{flight_apply_entry, flight_apply_feed, flight_driver_drop_quiet};
 pub use silent::{Silence, PLAN_GONE_MS};
 pub(crate) mod state;
@@ -944,6 +947,10 @@ fn flight_apply_validated_event(
         FlightOperation::SetAircraftType { .. } => {
             (OP_TYPE, 0, [0; 12], None, [0; 8], [0; 8], None, None)
         }
+        FlightOperation::SetRvsm(said) => {
+            let state = aircraft::statement(said);
+            (OP_TYPE, state, [0; 12], None, [0; 8], [0; 8], None, None)
+        }
         FlightOperation::SetBeacon { .. } => {
             (OP_BEACON, 0, [0; 12], None, [0; 8], [0; 8], None, None)
         }
@@ -1530,39 +1537,6 @@ pub fn controlled_addresses(driver: &FlightDriver, centre: [u8; 4], out: &mut Ve
     out.sort_unstable();
 }
 
-/// The aircraft type designator of each flight live at `centre` with an address, as
-/// `(address, type)` sorted by address (OA-DSP-156). A flight is live at the centre as in
-/// [`controlled_addresses`]. A flight that states no type gives all zero bytes, which the wake table
-/// reads as no type. Two flights claiming one address with different types give all zero bytes
-/// too: the type of an aircraft is never picked between two. `out` is the caller's buffer.
-pub fn aircraft_types(driver: &FlightDriver, centre: [u8; 4], out: &mut Vec<(u32, [u8; 4])>) {
-    out.clear();
-    for flight in &driver.table.flights {
-        if flight.key.kind != oa_flight::KEY_GUFI
-            || flight.address == 0
-            || flight.address > ICAO_ADDRESS_MAX
-        {
-            continue;
-        }
-        let live = driver.view_at(flight, centre).is_some_and(|view| {
-            matches!(view.state, oa_flight::ST_ACTIVE | oa_flight::ST_DEPARTED)
-        });
-        if live {
-            out.push((flight.address, flight.aircraft_type));
-        }
-    }
-    out.sort_unstable();
-    out.dedup_by(|later, kept| {
-        if later.0 != kept.0 {
-            return false;
-        }
-        if later.1 != kept.1 {
-            kept.1 = [0; 4];
-        }
-        true
-    });
-}
-
 /// Looks up a GUFI by its full 128-bit value and freezes only the requested centre's current view.
 pub fn flight_view_for_gufi(
     driver: &mut FlightDriver,
@@ -1822,13 +1796,6 @@ pub(crate) fn flight_called_elsewhere(
             && view_for_flight(driver, flight, centre)
                 .is_some_and(|view| crate::emergency_marks::name_text(&view.callsign) == callsign)
     })
-}
-
-/// The aircraft type the flight table holds for a flight, `None` for none.
-pub(crate) fn flight_aircraft_type(driver: &FlightDriver, gufi: u128) -> Option<[u8; 4]> {
-    flight_get(&driver.table, &key_gufi(gufi))
-        .map(|flight| flight.aircraft_type)
-        .filter(|code| *code != [0; 4])
 }
 
 /// The ownership line the display draws for one flight, read from the authoritative table record

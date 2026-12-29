@@ -88,6 +88,23 @@ pub(crate) fn lookup_work(cfg: &CaConfig, among: VolumeSet) -> u64 {
         .sum()
 }
 
+/// The vertical minimum at and above FL 290 between an aircraft not approved for RVSM and any
+/// other, feet (JO 7110.65BB 4-5-1 b), and the lowest altitude judged to be at that flight level:
+/// FL 290 less the 300 ft a level aircraft may read off it, as at FL 410 (41,300 ft).
+pub const RVSM_SEPARATION_FT: f64 = 2000.0;
+pub const RVSM_FLOOR_FT: f64 = 29_000.0 - 300.0;
+
+/// `v_ft`, raised to [`RVSM_SEPARATION_FT`] when either of a pair is not approved and neither is
+/// below [`RVSM_FLOOR_FT`]. `highest` are the highest altitudes each is at in the time judged, NaN
+/// if unknown, which counts as not below (OA-CA-008).
+pub(crate) fn rvsm_vertical(v_ft: f64, not_approved: bool, highest: [f64; 2]) -> f64 {
+    if not_approved && !highest.iter().any(|alt| *alt < RVSM_FLOOR_FT) {
+        oa_math::max_f64(v_ft, RVSM_SEPARATION_FT)
+    } else {
+        v_ft
+    }
+}
+
 /// The largest minima, each by itself, that [`volume_minima`] gives at the point for any altitude from
 /// `low` to `high`, or for an unknown one, when only the volumes `among` can hold it. They change only where a
 /// band begins, or just over the end of one; the ends are whole

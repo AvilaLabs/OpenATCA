@@ -99,7 +99,8 @@ pub use types::{
 };
 pub use volume::{
     has_reduced_minimum, in_reduced_position, in_three_nm_area, minima_differ, pair_minima,
-    pair_minima_over, volume_maxima, volume_minima, widest_minima, Place,
+    pair_minima_over, volume_maxima, volume_minima, widest_minima, Place, RVSM_FLOOR_FT,
+    RVSM_SEPARATION_FT,
 };
 
 #[cfg(test)]
@@ -114,5 +115,9 @@ mod cycle_oracle;
 mod cycle_overflow_tests;
 #[cfg(test)]
 mod probe_minima_tests;
+#[cfg(test)]
+mod read_tests;
+#[cfg(test)]
+mod rvsm_tests;
 #[cfg(test)]
 mod standing_tests;

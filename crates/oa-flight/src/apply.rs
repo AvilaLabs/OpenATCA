@@ -16,10 +16,10 @@ use crate::types::{
     MAX_VIEWS, OP_ADDRESS, OP_ASSIGN, OP_BEACON, OP_CANCEL, OP_COMPLETE, OP_COUNT, OP_DEPART,
     OP_DOUBT, OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_FEED, OP_HO_INITIATE, OP_HO_RETRACT,
     OP_HO_TAKE, OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM, OP_LIVE, OP_OWNER, OP_REQUEST, OP_SET_PLAN,
-    OP_TYPE, R_BAD_KEY, R_BAD_TIME, R_BAD_TRANSITION, R_BAD_VALUE, R_COUNT, R_HANDOFF_PENDING,
-    R_NO_HANDOFF, R_NO_VIEW, R_SAME_STAMP_DIFFERENT, R_STALE, R_TABLE_FULL, R_TERMINAL,
-    R_UNKNOWN_FLIGHT, R_VIEWS_FULL, ST_ACTIVE, ST_CANCELLED, ST_COMPLETED, ST_DEPARTED, ST_DROPPED,
-    ST_NONE, ST_PROPOSED,
+    OP_TYPE, RVSM_NOT_STATED, RVSM_UNKNOWN, R_BAD_KEY, R_BAD_TIME, R_BAD_TRANSITION, R_BAD_VALUE,
+    R_COUNT, R_HANDOFF_PENDING, R_NO_HANDOFF, R_NO_VIEW, R_SAME_STAMP_DIFFERENT, R_STALE,
+    R_TABLE_FULL, R_TERMINAL, R_UNKNOWN_FLIGHT, R_VIEWS_FULL, ST_ACTIVE, ST_CANCELLED,
+    ST_COMPLETED, ST_DEPARTED, ST_DROPPED, ST_NONE, ST_PROPOSED,
 };
 
 /// An operation of this kind on this flight at these times, every other part blank.
@@ -802,22 +802,41 @@ pub fn type_designator_valid(code: &[u8; 4]) -> bool {
 }
 
 fn type_op(t: &mut FlightTable, slot: u32, op: &Op, avail: i64) -> Result<bool, u8> {
-    if !type_designator_valid(&op.aircraft_type) {
+    let equipment = op.state != RVSM_NOT_STATED;
+    let valid = if equipment {
+        op.state <= RVSM_UNKNOWN && op.aircraft_type == [0; 4]
+    } else {
+        type_designator_valid(&op.aircraft_type)
+    };
+    if !valid {
         return Err(R_BAD_VALUE);
     }
+    let rvsm = if op.state == RVSM_UNKNOWN {
+        RVSM_NOT_STATED
+    } else {
+        op.state
+    };
     let f = *t.flights.get(slot as usize).ok_or(R_UNKNOWN_FLIGHT)?;
     match gate(
         f.stamps.get(F_TYPE).ok_or(R_BAD_VALUE)?,
         op.ts_ms,
         op.msg,
-        f.aircraft_type == op.aircraft_type,
+        if equipment {
+            f.rvsm == rvsm
+        } else {
+            f.aircraft_type == op.aircraft_type
+        },
     ) {
         Gate::Same => return Ok(false),
         Gate::Refuse(r) => return Err(r),
         Gate::Go => {}
     }
     if let Some(g) = t.flights.get_mut(slot as usize) {
-        g.aircraft_type = op.aircraft_type;
+        if equipment {
+            g.rvsm = rvsm;
+        } else {
+            g.aircraft_type = op.aircraft_type;
+        }
         if let Some(s) = g.stamps.get_mut(F_TYPE) {
             *s = stamp_of(op, avail);
         }

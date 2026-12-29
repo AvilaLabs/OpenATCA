@@ -48,3 +48,32 @@ pub(super) fn level_came_late(
         stamp.avail_ms > stamp.ts_ms
     })
 }
+
+/// Gives each track joined to a flight this frame what that flight states of RVSM (OA-CA-008), for
+/// conflict alert from the next frame on.
+pub(super) fn note_rvsm(
+    runtime: &mut RegionalRuntime,
+    current: &[CurrentFlightView],
+    corroborated: &[SharedFlightView],
+) {
+    for row in current {
+        let view = row
+            .view
+            .and_then(|at| corroborated.get(usize::try_from(at).ok()?));
+        if let Some(view) = view {
+            let said = flight::flight_rvsm(&runtime.flights, view.gufi);
+            surveillance::surveillance_note_rvsm(&mut runtime.surveillance, row.address, said);
+        }
+    }
+}
+
+/// Every alert the conflict-alert service holds open, shown or only held.
+#[cfg(feature = "measure")]
+pub(crate) fn regional_ca_open_all(runtime: &RegionalRuntime) -> &[oa_ca::Alert] {
+    surveillance::surveillance_ca_open_all(&runtime.surveillance)
+}
+
+/// [`surveillance::surveillance_rvsm_unknown_rows`] of the session.
+pub(crate) fn rvsm_unknown_rows(runtime: &RegionalRuntime) -> u64 {
+    surveillance::surveillance_rvsm_unknown_rows(&runtime.surveillance)
+}

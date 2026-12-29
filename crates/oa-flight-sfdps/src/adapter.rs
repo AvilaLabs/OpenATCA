@@ -13,9 +13,10 @@
 
 use oa_fixm::{
     field_error, has_field, unit_code, Events, Field, ALT_FORM_AT_FIX, ALT_FORM_BLOCK,
-    ALT_FORM_SIMPLE, ALT_FORM_VFR, ALT_FORM_VFR_PLUS, FLAG_INTERIM_NIL, HANDOFF_ACCEPTANCE,
-    HANDOFF_FAILURE, HANDOFF_INITIATION, HANDOFF_RETRACTION, HANDOFF_TAKE_CONTROL, HANDOFF_UPDATE,
-    STATUS_ACTIVE, STATUS_CANCELLED, STATUS_COMPLETED, STATUS_DROPPED, STATUS_PROPOSED,
+    ALT_FORM_SIMPLE, ALT_FORM_VFR, ALT_FORM_VFR_PLUS, FLAG_EQUIPMENT_NOT_RVSM, FLAG_EQUIPMENT_RVSM,
+    FLAG_EQUIPMENT_UNKNOWN, FLAG_INTERIM_NIL, HANDOFF_ACCEPTANCE, HANDOFF_FAILURE,
+    HANDOFF_INITIATION, HANDOFF_RETRACTION, HANDOFF_TAKE_CONTROL, HANDOFF_UPDATE, STATUS_ACTIVE,
+    STATUS_CANCELLED, STATUS_COMPLETED, STATUS_DROPPED, STATUS_PROPOSED,
 };
 use oa_flight::{
     key_gufi, op_new, Alt, Op, ALT_AT_FIX, ALT_BLOCK, ALT_NIL, ALT_SIMPLE, ALT_VFR,
@@ -23,12 +24,13 @@ use oa_flight::{
     DOUBT_REQUESTED, DOUBT_STATUS, OP_ADDRESS, OP_ASSIGN, OP_BEACON, OP_CANCEL, OP_COMPLETE,
     OP_COUNT, OP_DEPART, OP_DOUBT, OP_DROP, OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE,
     OP_HO_RETRACT, OP_HO_TAKE, OP_HO_UPDATE, OP_IDENTITY, OP_INTERIM, OP_LIVE, OP_OWNER,
-    OP_REQUEST, OP_SET_PLAN, ST_ACTIVE, ST_PROPOSED,
+    OP_REQUEST, OP_SET_PLAN, OP_TYPE, RVSM_APPROVED, RVSM_NOT_APPROVED, RVSM_UNKNOWN, ST_ACTIVE,
+    ST_PROPOSED,
 };
 
 /// Operations one message can make: a plan, a departure, three altitudes, the owner, a handoff,
-/// the address, the beacon code, the identity, the liveness operation and the doubt operation
-/// (eleven from `row_ops`, twelve with the doubt).
+/// the address, the beacon code, the equipment statement, the liveness operation and the identity,
+/// twelve. A doubt is of a field that then makes no operation, so it adds no thirteenth.
 pub const MAX_OPS_PER_MESSAGE: usize = 12;
 
 /// What the adapter did, counted over every row. A7.2: cold struct, size guard waived.
@@ -440,6 +442,20 @@ fn identity_ops(c: &RowCtx<'_>, st: &mut AdapterStats, out: &mut Vec<Op>) {
             o.beacon = code;
             push(o, st, out);
         }
+    }
+    // The equipment suffix, as far as it speaks of RVSM.
+    let flags = ev.flags.get(row).copied().unwrap_or(0);
+    let spoken = FLAG_EQUIPMENT_RVSM | FLAG_EQUIPMENT_NOT_RVSM | FLAG_EQUIPMENT_UNKNOWN;
+    if flags & spoken != 0 {
+        let mut o = mk(c, OP_TYPE);
+        o.state = if flags & FLAG_EQUIPMENT_NOT_RVSM != 0 {
+            RVSM_NOT_APPROVED
+        } else if flags & FLAG_EQUIPMENT_UNKNOWN != 0 {
+            RVSM_UNKNOWN
+        } else {
+            RVSM_APPROVED
+        };
+        push(o, st, out);
     }
     let callsign = ok(c, Field::Callsign)
         .then(|| ev.callsign.get(row).copied())

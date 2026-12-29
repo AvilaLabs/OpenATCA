@@ -1,15 +1,31 @@
 //! The text forms of what the recorded feed states of a flight: `OWNER_PARTS` and `OWNER_FEED
 //! <unit> <sector or ->`, `STATUS_FEED <status> <plan or ->` (OA-FLT-089) and `TRACKED_FEED`
-//! (OA-FLT-096).
+//! (OA-FLT-096); and of `DOUBT <mask>` and `RVSM <0 or 1>`.
 
 use oa_flight::{ST_ACTIVE, ST_CANCELLED, ST_COMPLETED, ST_DROPPED, ST_PROPOSED};
 
 use super::{alphanumeric_field, part, unit_code_field, FlightOperation, InputError};
 
-/// The operation of an `OWNER_PARTS`, `OWNER_FEED`, `STATUS_FEED` or `TRACKED_FEED` line.
+/// The operation of a line of one of these words.
 pub(super) fn parse(parts: &[&str]) -> Result<FlightOperation, InputError> {
     if parts.len() == 10 && part(parts, 9)? == "TRACKED_FEED" {
         return Ok(FlightOperation::TrackedFromFeed);
+    }
+    if parts.len() == 11 && part(parts, 9)? == "DOUBT" {
+        return match part(parts, 10)?.parse::<u8>() {
+            Ok(mask) if mask != 0 && mask & !oa_flight::DOUBT_ALL == 0 => {
+                Ok(FlightOperation::SetDoubt { mask })
+            }
+            _ => Err(InputError::InvalidInteger),
+        };
+    }
+    if parts.len() == 11 && part(parts, 9)? == "RVSM" {
+        return match part(parts, 10)? {
+            "1" => Ok(FlightOperation::SetRvsm(Some(true))),
+            "0" => Ok(FlightOperation::SetRvsm(Some(false))),
+            "-" => Ok(FlightOperation::SetRvsm(None)),
+            _ => Err(InputError::InvalidInteger),
+        };
     }
     if parts.len() != 12 {
         return Err(InputError::InvalidOperation);

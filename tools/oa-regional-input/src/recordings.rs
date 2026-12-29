@@ -3166,6 +3166,9 @@ fn normalized_flight_operation(
         }
         OP_ADDRESS => FlightOperation::SetAddress,
         OP_LIVE => FlightOperation::Live,
+        OP_TYPE if state != 0 => FlightOperation::SetRvsm(
+            (state != oa_flight::RVSM_UNKNOWN).then_some(state == oa_flight::RVSM_APPROVED),
+        ),
         OP_TYPE if oa_flight::type_designator_valid(&aircraft_type) => {
             FlightOperation::SetAircraftType {
                 code: aircraft_type,
@@ -3488,32 +3491,6 @@ fn append_gufi_filed_route(
     Ok(())
 }
 
-/// Writes an owner-by-parts row of `name`: the unit code, then the sector code or `-`.
-fn write_owner_parts(
-    out: &mut String,
-    name: &str,
-    unit_code: [u8; 4],
-    sector_code: [u8; 4],
-) -> Result<core::fmt::Result, AdapterError> {
-    use core::fmt::Write;
-    if !valid_padded_unit_code(&unit_code)
-        || (sector_code != [0; 4] && !valid_padded_code(&sector_code))
-    {
-        return Err(AdapterError::InvalidField);
-    }
-    let sector = if sector_code == [0; 4] {
-        "-".to_owned()
-    } else {
-        ascii_trimmed(&sector_code)?
-    };
-    Ok(write!(
-        out,
-        "\t{name}\t{}\t{}",
-        ascii_trimmed(&unit_code)?,
-        sector
-    ))
-}
-
 /// The status column of an ADS-B emergency status row: one surveillance event with an address, no
 /// flight identity and a state of 0 to 7.
 fn append_emergency_payload(
@@ -3614,11 +3591,11 @@ fn append_recorded_event_payload(
                 FlightOperation::SetOwnerParts {
                     unit_code,
                     sector_code,
-                } => write_owner_parts(out, "OWNER_PARTS", unit_code, sector_code)?,
+                } => handoff::write_owner_parts(out, "OWNER_PARTS", unit_code, sector_code)?,
                 FlightOperation::SetOwnerFromFeed {
                     unit_code,
                     sector_code,
-                } => write_owner_parts(out, "OWNER_FEED", unit_code, sector_code)?,
+                } => handoff::write_owner_parts(out, "OWNER_FEED", unit_code, sector_code)?,
                 FlightOperation::SetAddress => write!(out, "\tADDRESS"),
                 FlightOperation::Live => write!(out, "\tLIVE"),
                 FlightOperation::SetAircraftType { code } => {
@@ -3626,6 +3603,10 @@ fn append_recorded_event_payload(
                         return Err(AdapterError::InvalidField);
                     }
                     write!(out, "\tTYPE\t{}", ascii_trimmed(&code)?)
+                }
+                FlightOperation::SetRvsm(said) => {
+                    let text = said.map_or("-", |yes| if yes { "1" } else { "0" });
+                    write!(out, "\tRVSM\t{text}")
                 }
                 FlightOperation::SetBeacon { code } => {
                     let text = crate::input::squawk_octal_text(code)

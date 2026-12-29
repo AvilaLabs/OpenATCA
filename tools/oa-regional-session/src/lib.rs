@@ -152,6 +152,7 @@ pub mod power_status;
 pub mod primary_paths;
 pub mod probe_cycle;
 mod probe_grid;
+mod probe_open;
 mod probe_segments;
 #[cfg(test)]
 mod procedure_set_tests;

@@ -23,12 +23,14 @@
 //! those), when either has no complete segment boxes, or when either is at a position the
 //! whole-horizon test always admits (near a pole or the antimeridian).
 
+use crate::conflict_probe::{RouteLegs, EMPTY_PROBE_TRAJECTORY, EMPTY_ROUTE_LEGS};
 use crate::probe_cycle::{
     r95_whole_m, reach_lat_e7, reach_lon_e7, span_lat_e7, span_lon_e7, spans_meet, FlightBox,
     PREFILTER_REACH_FT, PREFILTER_REACH_M,
 };
 use oa_ca::probe::{ProbeTrajectory, PROBE_HORIZON_MS, PROBE_MAX_GAP_MS, PROBE_VERTICAL_FT};
 use oa_ca::probe_minima::{ProbeMinima, Stretch};
+use oa_ca::{COAST_V_ALLOWANCE_FT, RVSM_FLOOR_FT, RVSM_SEPARATION_FT};
 use oa_flight::trajectory as t;
 
 /// Segment length: the probe's longest gap between samples, which its time axis requires.
@@ -226,16 +228,68 @@ pub(crate) fn widen_for_minima(
     }
 }
 
-/// True when the two flights are provably clear: in every segment their boxes, widened by the
-/// reach, are disjoint horizontally or in altitude. `a_box` and `b_box` are the whole-horizon boxes.
-pub(crate) fn provably_clear(
+/// Widen the boxes of a flight by what its pairs' vertical minimum can be over the prefilter's
+/// there, up and down, for its own part: the coasting allowance of a coasting track, and for a flight
+/// not approved for RVSM that comes to FL 290 the rest of the 2,000 ft, so that the other flight's
+/// boxes need nothing, whichever is higher.
+pub(crate) fn widen_vertical(
+    trajectory: &ProbeTrajectory,
+    extent: &mut FlightBox,
+    segments: Option<&mut FlightSegments>,
+) {
+    let unapproved = trajectory.no_rvsm != 0 && (extent.alt_max as f64) >= RVSM_FLOOR_FT;
+    let mut extra_ft = 0.0;
+    if unapproved {
+        extra_ft += RVSM_SEPARATION_FT - PROBE_VERTICAL_FT;
+    }
+    if trajectory.coasting != 0 {
+        extra_ft += COAST_V_ALLOWANCE_FT;
+    }
+    if extra_ft == 0.0 {
+        return;
+    }
+    let extra = (extra_ft * 1.1).ceil() as i64;
+    extent.alt_min = extent.alt_min.saturating_sub(extra);
+    extent.alt_max = extent.alt_max.saturating_add(extra);
+    let extra = i32::try_from(extra).unwrap_or(i32::MAX);
+    for slot in segments.into_iter().flatten() {
+        slot.alt_min = slot.alt_min.saturating_sub(extra);
+        slot.alt_max = slot.alt_max.saturating_add(extra);
+    }
+}
+
+/// Write the tables' entries up to and including `slot`, never more than the reserved capacity,
+/// so nothing is allocated. A slot is at most the number of entries already written.
+pub(crate) fn fill_to(
+    trajectories: &mut Vec<ProbeTrajectory>,
+    segments: &mut Vec<FlightSegments>,
+    legs: &mut Vec<RouteLegs>,
+    slot: usize,
+    capacity: usize,
+) {
+    let end = slot.saturating_add(1).min(capacity);
+    while trajectories.len() < end {
+        trajectories.push(EMPTY_PROBE_TRAJECTORY);
+    }
+    while segments.len() < end {
+        segments.push(EMPTY_SEGMENTS);
+    }
+    while legs.len() < end {
+        legs.push(EMPTY_ROUTE_LEGS);
+    }
+}
+
+/// The first segment in which the two flights' boxes, widened by the reach, are disjoint neither
+/// horizontally nor in altitude, so the pair cannot be inside its minimum before it starts. `None`
+/// when there is none: the pair is provably clear. `a_box` and `b_box` are the whole-horizon boxes.
+pub(crate) fn first_meeting(
     a: &FlightSegments,
     a_box: &FlightBox,
     b: &FlightSegments,
     b_box: &FlightBox,
-) -> bool {
+) -> Option<usize> {
     if a_box.always_admitted() || b_box.always_admitted() {
-        return false;
+        return Some(0);
     }
     let reach_lat = reach_lat_e7();
     let reach_lon = reach_lon_e7(
@@ -245,8 +299,8 @@ pub(crate) fn provably_clear(
             .saturating_add(reach_lat),
     );
     // Each segment is separated by latitude, by longitude or by altitude; the cheapest test first.
-    a.iter().zip(b).all(|(x, y)| {
-        disjoint(x.lat_min, x.lat_max, y.lat_min, y.lat_max, reach_lat)
+    a.iter().zip(b).position(|(x, y)| {
+        !(disjoint(x.lat_min, x.lat_max, y.lat_min, y.lat_max, reach_lat)
             || disjoint(x.lon_min, x.lon_max, y.lon_min, y.lon_max, reach_lon)
             || disjoint(
                 x.alt_min,
@@ -254,8 +308,19 @@ pub(crate) fn provably_clear(
                 y.alt_min,
                 y.alt_max,
                 PREFILTER_REACH_FT,
-            )
+            ))
     })
+}
+
+/// True when [`first_meeting`] finds no segment.
+#[cfg(test)]
+pub(crate) fn provably_clear(
+    a: &FlightSegments,
+    a_box: &FlightBox,
+    b: &FlightSegments,
+    b_box: &FlightBox,
+) -> bool {
+    first_meeting(a, a_box, b, b_box).is_none()
 }
 
 /// True when two closed spans stay more than `reach` apart (the complement of `spans_meet`).

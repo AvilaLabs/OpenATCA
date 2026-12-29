@@ -342,8 +342,11 @@ This is a bounded normalized-input composition, not facility, deadline or operat
 - **OA-REG-073** Every 5 frames the session runs the conflict probe over the active flights' 20-minute
   trajectories. It reports a pair in loss when the two flights are predicted within 9,260 m and the pair's vertical
   minimum, 1,000 ft or that of conflict alert's volumes where it is larger, at the same instant. One cycle does at most a fixed amount of work, set from the measured cost of the
-  worst pair with a twofold margin. Pairs are evaluated closest first, and a pair not evaluated in a
-  cycle is never reported clear. While any pair is left out, the safety banner shows
+  worst pair with a twofold margin. Pairs are evaluated in the order of the earliest time at which each
+  can be inside its minimum, taken from the two flights' boxes in each 30 s of the prediction, and of the
+  pairs that can be at the same time the closest now first; a pair not evaluated in a cycle is never
+  reported clear. The time is a lower bound, to 30 s: a pair ordered early may lose separation late or
+  never, and a later loss can still be left out. While any pair is left out, the safety banner shows
   `PROBE DEGRADED: <n> PAIRS NOT EVALUATED`. While special-use volumes are not loaded, it shows
   `PROBE: SUA NOT LOADED (<k>)`.
   - **The vertical minimum is conflict alert's, by segment.** For each segment of the prediction (30 s at most) it is the largest
@@ -356,15 +359,29 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     volume's edge crosses a segment, the larger minimum holds for the whole of it.
   - **The horizontal minimum is a constant.** 5 NM holds at every place, inside a 3 NM area too, where conflict alert may judge
     at 3 NM (OA-CA-070): the probe reports pairs there that the alert does not.
-  - **Limits: where the probe is clear and conflict alert alerts.** A flight without an altitude or a climb rate has no
-    prediction and is listed as not probed, never as clear. One the tracker has a rate for is predicted by that one rate,
-    however uncertain, where conflict alert tests a range of rates or goes by the horizontal alone. The probe takes no
-    account of an altitude that has aged. Conflict alert adds 100 ft to the vertical minimum for each coasting or uncertain
-    track (`COAST_V_ALLOWANCE_FT`), the probe nothing. A pair that leaves a volume with a larger minimum during the
-    look-ahead is judged by the minima of where it then is, where conflict alert keeps those of now as the least for its 120 s.
+  - **A pair the alert list shows is never answered clear.** The probe says nothing of a pair it finds clear, so
+    a pair that the conflict-alert list shows in that frame, and that the probe predicts no loss for or did not
+    evaluate, is listed on both flights as open, naming the other: `CA ALERT OPEN` on the presentation interface, with
+    no time to loss. An alert only held, and one suppressed, is not listed so. The probe knows only aircraft that have
+    a flight row, so it says nothing of an alert with any other
+    (`a_shown_alert_the_probe_does_not_report_is_listed_on_both_flights_as_open`,
+    `a_pair_conflict_alert_only_holds_is_not_listed_as_open`). A flight that is not probed is listed as not probed.
+    The trial-plan function (`probe_trial_plan`) is a library call with no conflict-alert state, and no surface of a
+    running session asks it.
+  - **The height allowance for a coasting track is conflict alert's.** For each of the two tracks that conflict
+    alert has coasting or uncertain, the vertical minimum is 100 ft larger (`COAST_V_ALLOWANCE_FT`)
+    (`the_probe_widens_for_a_coasting_track_as_conflict_alert_does`).
+  - **Limits: where the probe predicts no loss and conflict alert alerts.** Two differences stay, and both are meant.
+    A flight without an altitude or a climb rate has no prediction and is listed as not probed, never as clear. One
+    the tracker has a rate for is predicted by that one rate, however uncertain, where conflict alert tests a range
+    of rates or goes by the horizontal alone. And conflict alert keeps an alert, and the minima of the place a pair
+    is now, for 120 s, where the probe holds nothing from one cycle to the next: a pair that leaves a volume with a
+    larger minimum during the look-ahead is judged by the minima of where it then is. The probe takes no account of
+    an altitude that has aged beyond the allowance above.
   - **Limits: the budget (open item `CA-PROBE-BUDGET-WIDER-MINIMUM`).** A pair that needs the larger minimum takes work from
-    pairs further apart. The order is by present horizontal separation alone, so closing speed and time to loss play no
-    part, and the first pair that does not fit leaves every later one out. Each is counted as not evaluated.
+    pairs that could lose separation later. The order is by the earliest time at which each pair can be inside its
+    minimum, to 30 s, a lower bound: a pair ordered early may lose separation late or never. The first pair that does
+    not fit leaves every later one out. Each is counted as not evaluated.
   - **The oldest track the probe predicts from (Connor, 12 Dec 2026, replacing the fixed 5 s).** A track is stale, and the
     flight is not probed (`StaleTrack`), once its age at the cutoff (the cutoff less the newest source time) is over the
     larger of `MIN_TRACK_AGE_MS` (5 s) and `STALE_INTERVALS` (2) times the expected update interval of its source
@@ -3469,7 +3486,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   changing an output: the rate histograms (`note_baro_evidence`, fed from state the next statement changes) and the
   onset ledger are taken as the events are applied and the nets run, the description of an input set aside is made
   as the refusal is routed, and the conflict probe runs before the frame assembly, which reads its cycle
-  (`presentation.rs`, `probe_alerts`). The description of the ADS-B check is made after the last safety piece. A
+  (`presentation_probe.rs`, `probe_alerts`). The description of the ADS-B check is made after the last safety piece. A
   test names the pieces that begin early and fails on any other.
   - **Tests.** `tests/power_shed.rs` (`the_non_safety_work_that_runs_in_a_frame_runs_after_the_safety_work_but_for_the_two_that_cannot`).
 

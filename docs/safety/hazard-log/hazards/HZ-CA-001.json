@@ -173,6 +173,21 @@
     },
     {
       "requirement_id": "OA-CA-008",
+      "file": "crates/oa-ca/src/rvsm_tests.rs",
+      "test_name": "a_pair_at_fl290_with_an_aircraft_not_approved_is_held_to_2000_feet"
+    },
+    {
+      "requirement_id": "OA-CA-008",
+      "file": "crates/oa-ca/src/rvsm_tests.rs",
+      "test_name": "the_larger_minimum_is_looked_for_where_a_climb_will_be"
+    },
+    {
+      "requirement_id": "OA-CA-008",
+      "file": "tools/oa-regional-session/tests/conflict_probe.rs",
+      "test_name": "a_flight_not_approved_for_rvsm_alerts_1500_feet_from_another_above_fl290"
+    },
+    {
+      "requirement_id": "OA-CA-008",
       "file": "crates/oa-ca/tests/ca.rs",
       "test_name": "a_pair_with_one_aircraft_over_the_ceiling_of_the_three_mile_area_is_judged_at_five"
     },

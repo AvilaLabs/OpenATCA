@@ -3124,11 +3124,11 @@ fn write_recorded_hour_outputs(
         context.hour_summary.alerting_track_dropped_total,
         context.hour_summary.source_clock_regressions_total,
     ));
-    for (name, value) in
-        crate::track_counts::tracker_counters(&context.hour_summary.final_tracker_stats)
-    {
-        summary.push_str(&format!("tracker_final_{name}\t{value}\n"));
-    }
+    crate::track_counts::push_final_counts(
+        &mut summary,
+        &context.hour_summary.final_tracker_stats,
+        crate::runtime::conformance::rvsm_unknown_rows(context.runtime),
+    );
     // The onset ledger is started with the hour's frames; a caller that bypassed that has none.
     let onsets = crate::runtime::regional_take_ca_onsets(context.runtime);
     if let Some(onsets) = &onsets {

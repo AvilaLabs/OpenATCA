@@ -57,6 +57,7 @@ pub(crate) fn encode(s: &Surveillance, part: usize, enc: &mut Enc) {
         5 => {
             enc.i64(s.flight_heard_ns);
             level_bust_encode(&s.alt_conform, &s.alt_raised, &s.ground, enc);
+            s.row_notes.encode(enc);
         }
         6 => route_encode(s.route_conform.as_deref(), enc),
         _ => msaw_encode(s.msaw.as_ref(), enc),
@@ -106,6 +107,7 @@ pub(crate) fn decode(
             s.flight_heard_ns = dec.i64()?;
             level_bust_decode(max, &mut conform, &mut raised, &mut s.ground, dec)?;
             (s.alt_conform, s.alt_raised) = (conform, raised);
+            s.row_notes = ca_rows::RowNotes::decode(max, dec)?;
         }
         6 => {
             let held = s.route_conform.as_deref().map(RouteConform::setup);

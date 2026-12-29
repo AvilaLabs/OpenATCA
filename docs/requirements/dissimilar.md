@@ -40,7 +40,9 @@ certified or independently developed system.
   boxes of the two (relative-motion hulls over 2 s segments of the 120 s horizon, widened by the
   position intervals) are closer than 5 NM horizontally and 1,000 ft vertically, both strictly; with
   an altitude missing on either track only the horizontal test applies, so a missing altitude never
-  hides a conflict; a pair across a grid cell edge is found.
+  hides a conflict; a pair across a grid cell edge is found. A pair of which either can be at or above
+  41,300 ft within the horizon has twice the run's vertical minimum, 2,000 ft for 1,000 (SPEC.md DIS-30a); 2,000 ft for an
+  aircraft not approved for RVSM is not applied, since the input states no approval (DIS-30b).
 - **OA-DIS-009** An alert is held for 120 s after the last cycle its pair was in conflict and then
   closes; the edge is exact. A pair that returns inside the hold is the same alert.
 - **OA-DIS-010** The thread writes one cycle for each whole second of the input's own time (a report
@@ -89,7 +91,7 @@ certified or independently developed system.
   (OA-DIS-022); the contracts of `Dis_Rules` state it and the lemmas relating shown to held are proved.
 - **OA-DIS-028** In the SPARK thread a pair of two aircraft on code 1200 raises no alert, a code counting
   for 36 s after its report, the edge inclusive (OA-DIS-021); the contracts of `Dis_Rules` state it.
-- **OA-DIS-029** The SPARK thread passes all 28 frozen synthetic vectors of OA-DIS-012 (14 positive, 14
+- **OA-DIS-029** The SPARK thread passes all 30 frozen synthetic vectors of OA-DIS-012 (15 positive, 15
   control), checked by `dissimilar/spark/tests/test_vectors.py` and in CI on both architectures.
 - **OA-DIS-030** The SPARK thread's reader takes OAF1 frames and ADS payloads on the terms of OA-DIS-001
   and OA-DIS-002 with a parser of its own: a bad magic, kind, reserved field, length or CRC is never

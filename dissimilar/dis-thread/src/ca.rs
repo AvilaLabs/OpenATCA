@@ -14,6 +14,9 @@ use std::collections::BTreeMap;
 pub const H_MIN_MM: i64 = 9_260_000;
 /// Vertical minimum: 1,000 ft in thousandths of a foot.
 pub const V_MIN_MFT: i64 = 1_000_000;
+/// The altitude from which a pair's vertical minimum is twice the run's (DIS-30a): 41,300 ft, in
+/// thousandths of a foot.
+pub const UPPER_FROM_MFT: i64 = 41_300_000;
 /// The smallest horizontal minimum a run may be given: 926 m (0.5 NM); below it the value is taken
 /// for a unit error.
 pub const H_MIN_LOWEST_MM: i64 = 926_000;
@@ -97,6 +100,8 @@ struct Point {
     vel_eps: i64,
     alt_eps: i64,
     vz_eps_mfts: i64,
+    /// [`reaches_upper`] at the cycle time.
+    upper: bool,
 }
 
 impl Point {
@@ -116,6 +121,7 @@ impl Point {
             vel_eps: t.vel_eps_mmps,
             alt_eps: t.alt_eps_at(0),
             vz_eps_mfts: t.vrate_eps_fpm * 1000 / 60,
+            upper: reaches_upper(t, (now_ms - t.t_ms).max(0)),
         }
     }
 
@@ -129,6 +135,18 @@ impl Point {
     }
 }
 
+/// Whether the aircraft can be at or above 41,300 ft within the horizon (DIS-30a): exact, in 1/60
+/// thousandths of a foot, as the SPARK thread has it. A rate is not first cut to whole thousandths
+/// of a foot a second, which would leave a pair at the edge the smaller minimum.
+fn reaches_upper(t: &Track, age_ms: i64) -> bool {
+    t.alt_mft.is_some_and(|alt| {
+        let alt60 = 60 * (alt + t.vrate_fpm * age_ms / 60);
+        let width60 = 60 * t.alt_eps_mft + t.vrate_eps_fpm * age_ms;
+        let ahead = (t.vrate_fpm.max(0) + t.vrate_eps_fpm) * HORIZON_MS;
+        alt60 + width60 + ahead >= 60 * UPPER_FROM_MFT
+    })
+}
+
 /// The first conflicting segment of the pair, as its start in ms after now, or `None`.
 fn first_conflict(a: &Point, b: &Point, h_min_mm: i64, v_min_mft: i64) -> Option<i64> {
     let (n0, e0) = offset_mm(a.lat_e7, a.lon_e7, b.lat_e7, b.lon_e7);
@@ -136,6 +154,11 @@ fn first_conflict(a: &Point, b: &Point, h_min_mm: i64, v_min_mft: i64) -> Option
     let alt = match (a.alt_mft, b.alt_mft) {
         (Some(x), Some(y)) => Some((y - x, b.vz_mfts - a.vz_mfts)),
         _ => None,
+    };
+    let v_min_mft = if a.upper || b.upper {
+        (2 * v_min_mft).min(V_MIN_HIGHEST_MFT)
+    } else {
+        v_min_mft
     };
     let h2 = i128::from(h_min_mm) * i128::from(h_min_mm);
     let rel = |t: i64| (e0 + de * t / 1000, n0 + dn * t / 1000);
@@ -354,6 +377,70 @@ mod tests {
         assert!(run(vec![a.clone(), b.clone()]).pairs.is_empty());
         b.alt_mft = Some(35_999_000);
         assert_eq!(run(vec![a, b]).pairs.len(), 1);
+    }
+
+    // Derivation: a pair level 1,500 ft apart is clear by 1,000 ft. It is in conflict by 2,000 ft once
+    // one of the two is at 41,300 ft, either one, and not with that one a foot under it. The intervals
+    // are zeroed, so the edge is the altitude itself. A climb of 1,000 ft a minute takes an aircraft
+    // at 39,500 ft to 41,500 ft within the 120 s.
+    // REQ: OA-DIS-008
+    #[test]
+    fn a_pair_at_fl_410_is_held_to_two_thousand_feet() {
+        let pair = |high_ft: i64, low_ft: i64, climb: i64| {
+            let mut a = track(1, 0, 0, 0, 0, Some(low_ft), 0);
+            let mut b = track(2, 0, 5_000, 0, 0, Some(high_ft), climb);
+            a.no_intervals();
+            b.no_intervals();
+            let low_first = run(vec![a.clone(), b.clone()]).pairs.len();
+            (a.addr, b.addr) = (2, 1);
+            assert_eq!(run(vec![a, b]).pairs.len(), low_first);
+            low_first
+        };
+        assert_eq!(pair(36_500, 35_000, 0), 0);
+        assert_eq!(pair(41_300, 39_800, 0), 1);
+        assert_eq!(pair(41_299, 39_799, 0), 0);
+        assert_eq!(pair(43_500, 41_600, 0), 1);
+        assert_eq!(pair(39_500, 38_000, 1_000), 1);
+    }
+
+    // Derivation: a run given 300 ft holds 600 ft above 41,300 ft, so 500 ft apart is a conflict there and
+    // not below. Two aircraft at FL 410 and FL 430, 2,000 ft apart as they are to be, stay clear with
+    // the intervals of level aircraft (250 ft each at the horizon); by 2,000 ft they would not.
+    // REQ: OA-DIS-008
+    #[test]
+    fn a_run_of_smaller_minima_is_doubled_above_fl_410_too() {
+        let open = |low_ft: i64, high_ft: i64, exact: bool| {
+            let mut a = track(1, 0, 0, 0, 0, Some(low_ft), 0);
+            let mut b = track(2, 0, 5_000, 0, 0, Some(high_ft), 0);
+            if exact {
+                a.no_intervals();
+                b.no_intervals();
+            }
+            let tracks = [a, b].into_iter().map(|t| (t.addr, t)).collect();
+            let mut ca = Ca::with_minima(H_MIN_MM, 300_000).unwrap();
+            ca.cycle(0, &tracks);
+            ca.pairs.len()
+        };
+        assert_eq!(open(43_000, 43_500, true), 1);
+        assert_eq!(open(43_000, 43_600, true), 0);
+        assert_eq!(open(39_000, 39_500, true), 0);
+        assert_eq!(open(41_000, 43_000, false), 0);
+    }
+
+    // Derivation: at 40,850 ft climbing 100 ft a minute, age zero, the altitude 120 s on is 41,050 ft
+    // and its interval there 250 ft (50 ft and 100 ft a minute): 41,300 ft exactly, which reaches it.
+    // A thousandth of a foot lower does not. The SPARK thread's test has the same numbers.
+    // REQ: OA-DIS-008
+    #[test]
+    fn a_climb_that_just_reaches_41_300_ft_reaches_it() {
+        let reaches = |alt_mft: i64| {
+            let mut t = track(1, 0, 0, 0, 0, None, 100);
+            t.alt_mft = Some(alt_mft);
+            (t.alt_eps_mft, t.vrate_eps_fpm) = (50_000, 100);
+            reaches_upper(&t, 0)
+        };
+        assert!(reaches(40_850_000));
+        assert!(!reaches(40_849_999));
     }
 
     // Derivation: a pair stationary 9,262 m apart is clear and at 9,258 m it is in conflict (the

@@ -243,9 +243,24 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     a little over 41,000 ft, 1,925 to 2,038 ft apart, for 0, 17, 42 and 248 s. Volume from 41,300 ft: 127,112 and 127,148, and
     those four are not among the 36 added (3 level, 31 climbing, 2 without a rate). No added alert
     with recorded altitudes is of a pair 1,000 to 1,900 ft apart, so the hour holds no example of the fault itself. On the committed excerpt of 5 minutes: 526 and 526.
-  - **Not done.** Whether an aircraft is approved for RVSM is not given to conflict alert, so subparagraph b is not applied: a
-    pair between FL 290 and FL 410 of which one is not approved has the minimum of the volume, 1,000 ft in a preset
-    that states a. Para 2-1-29 keeps such aircraft out of that airspace unless excepted. The two exceptions of c are not applied.
+  - **Aircraft not approved for RVSM** (subparagraph b). A pair of which one is not approved, and neither is below FL 290
+    where it is or is predicted to be, has at least 2,000 ft, in conflict alert and in the probe, whatever the volumes give.
+    It only raises. FL 290 is judged from 28,700 ft of pressure altitude, the 300 ft the 41,300 ft rule above allows on
+    its side, so an aircraft level at FL 290 that reads a little low is held and one level at FL 280 gets nothing; an
+    unknown altitude counts as not below. An aircraft is **not
+    approved** only when its center states an equipment suffix that states no RVSM: of JO 7110.65BB TBL 2-3-10 (the edition
+    with changes 1 to 3), H, O, W, Z and L state RVSM and X, T, U, D, B, A, M, N, P, Y, C, I, V, S and G state none. With no
+    suffix, another value, or no plan, the aircraft is **unknown** and judged as before: in one hour of the 17 December 2026
+    center feed at two centers, more than half of the flights assigned FL 290 or above had no suffix stated, 2,000 ft for each
+    would fill the scope, and none of the rest stated one without RVSM. The run report counts the rows at or above FL 290
+    that conflict alert judged as unknown.
+  - **Where the statement comes from.** It belongs to the flight (`aircraftDescription equipmentQualifier`), and a track
+    takes what the flight it is joined to states, which can be nothing. A later suffix in neither list, or a description
+    that gives the aircraft type with no suffix, makes the flight unknown again. A track that loses its plan and has no
+    other keeps what was stated, until the track ends; conflict alert has it from the frame after the join, the probe by
+    the flight's own plan.
+  - **Limits.** A track whose plan was never joined to it is unknown. A statement does not follow a track that is given
+    another address. The two exceptions of c are not applied.
   - **Tests.** In `crates/oa-ca/tests/ca.rs`:
     `a_pair_with_one_aircraft_over_the_ceiling_of_the_three_mile_area_is_judged_at_five`,
     `a_pair_with_one_aircraft_under_the_floor_of_the_three_mile_area_is_judged_at_five`,
@@ -257,6 +272,16 @@ allocation after start; times are nanoseconds, positions 1e-7 degree, altitudes 
     `the_vertical_minimum_of_a_place_only_one_aircraft_is_in_holds_for_the_pair`,
     `a_climb_away_through_fl_410_is_judged_at_two_thousand_feet_a_look_ahead_before_the_level`; against the oracle,
     `the_minimum_of_a_pair_equals_the_oracles_over_overlapping_volumes_and_bands` (`crates/oa-ca/src/cycle_equiv.rs`).
+    For RVSM, `a_pair_at_fl290_with_an_aircraft_not_approved_is_held_to_2000_feet`,
+    `the_larger_minimum_is_looked_for_where_a_climb_will_be`,
+    `an_unapproved_aircraft_level_at_fl290_reading_25_feet_low_is_held_to_2000_feet`,
+    `a_low_pair_with_an_unapproved_aircraft_takes_no_look_ahead_work`,
+    `a_low_pair_with_an_unapproved_aircraft_does_not_cost_another_pair_its_alert` (`crates/oa-ca/src/read_tests.rs`)
+    and `the_probe_holds_the_same_pair_to_2000_feet`
+    (`crates/oa-ca/src/rvsm_tests.rs`), `a_statement_is_held_until_the_track_ends`
+    (`tools/oa-regional-session/src/surveillance/ca_rows.rs`), and end to end
+    `a_flight_not_approved_for_rvsm_alerts_1500_feet_from_another_above_fl290`
+    (`tools/oa-regional-session/tests/conflict_probe.rs`).
 - **OA-CA-009** The candidate grid finds every pair inside its radius (look-ahead times the closing speed
   bound, plus the largest horizontal minimum and both 95 % radii), the same pairs for any grid cell size and
   at least those a brute-force exact test finds; a pair with both altitudes and rates known that cannot come

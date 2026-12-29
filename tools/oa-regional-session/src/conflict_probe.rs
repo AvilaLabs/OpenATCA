@@ -72,7 +72,9 @@ pub const EMPTY_PROBE_TRAJECTORY: ProbeTrajectory = ProbeTrajectory {
     r95_mm: 0,
     state_ms: 0,
     sample_count: 0,
-    reserved_sample_count: [0; 6],
+    no_rvsm: 0,
+    coasting: 0,
+    reserved_sample_count: [0; 4],
     time_ms: [0; oa_ca::probe::PROBE_MAX_SAMPLES],
     lat_e7: [0; oa_ca::probe::PROBE_MAX_SAMPLES],
     lon_e7: [0; oa_ca::probe::PROBE_MAX_SAMPLES],
@@ -123,7 +125,9 @@ fn seed_trajectory(input: &t::TrajectoryIssueInput<'_>, output: &mut ProbeTrajec
     output.plan_id = input.key.plan_id;
     output.state_ms = input.track.state_ms;
     output.sample_count = 0;
-    output.reserved_sample_count = [0; 6];
+    output.no_rvsm = 0;
+    output.coasting = 0;
+    output.reserved_sample_count = [0; 4];
 }
 
 /// A predictor sample is usable when it is available, at the offset asked, at the time that offset
@@ -552,6 +556,10 @@ fn probe_sampled(
     // The merged pair keeps each flight's position radius, as the sampled flight holds it.
     buffers.trajectory_a.r95_mm = a.trajectory.r95_mm;
     buffers.trajectory_b.r95_mm = b.trajectory.r95_mm;
+    buffers.trajectory_a.no_rvsm = a.trajectory.no_rvsm;
+    buffers.trajectory_b.no_rvsm = b.trajectory.no_rvsm;
+    buffers.trajectory_a.coasting = a.trajectory.coasting;
+    buffers.trajectory_b.coasting = b.trajectory.coasting;
     probe_pair_counting_skips(buffers.trajectory_a, buffers.trajectory_b, minima)
 }
 
@@ -758,10 +766,15 @@ pub fn probe_sua_bands(
     floor_msl_ft: (i32, i32),
     ceiling_msl_ft: (i32, i32),
 ) -> SuaProbeResult {
+    // The volume probe's reserved bytes are all of ours, so a byte set in either is refused there.
+    let mut reserved = [0; 6];
+    for (out, byte) in reserved.iter_mut().zip(trajectory.reserved_sample_count) {
+        *out = byte;
+    }
     let knots = SuaTrajectoryKnots {
         state_ms: trajectory.state_ms,
         sample_count: trajectory.sample_count,
-        reserved_sample_count: trajectory.reserved_sample_count,
+        reserved_sample_count: reserved,
         time_ms: trajectory.time_ms,
         lat_e7: trajectory.lat_e7,
         lon_e7: trajectory.lon_e7,

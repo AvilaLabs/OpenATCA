@@ -6,7 +6,10 @@ use oa_flight::{
     OP_HO_ACCEPT, OP_HO_FAIL, OP_HO_INITIATE, OP_HO_RETRACT, OP_HO_TAKE, OP_HO_UPDATE,
 };
 
-use super::{ascii_trimmed, split_unit_parts, valid_handoff_unit, AdapterError};
+use super::{
+    ascii_trimmed, split_unit_parts, valid_handoff_unit, valid_padded_code, valid_padded_unit_code,
+    AdapterError,
+};
 use crate::input::{FlightOperation, HandoffOperation};
 
 /// The operation of an `OP_HO_FEED` of the step `step`; `None` when the unit the step needs is not
@@ -98,6 +101,31 @@ pub(super) fn entry_text(
             write!(out, "\t{name}\t{}", ascii_trimmed(&unit)?)
         },
     )
+}
+
+/// Writes an owner-by-parts row of `name`: the unit code, then the sector code or `-`.
+pub(super) fn write_owner_parts(
+    out: &mut String,
+    name: &str,
+    unit_code: [u8; 4],
+    sector_code: [u8; 4],
+) -> Result<core::fmt::Result, AdapterError> {
+    if !valid_padded_unit_code(&unit_code)
+        || (sector_code != [0; 4] && !valid_padded_code(&sector_code))
+    {
+        return Err(AdapterError::InvalidField);
+    }
+    let sector = if sector_code == [0; 4] {
+        "-".to_owned()
+    } else {
+        ascii_trimmed(&sector_code)?
+    };
+    Ok(write!(
+        out,
+        "\t{name}\t{}\t{}",
+        ascii_trimmed(&unit_code)?,
+        sector
+    ))
 }
 
 #[cfg(test)]

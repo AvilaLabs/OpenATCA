@@ -15,11 +15,13 @@
 
 use alloc::vec::Vec;
 
+use crate::ahead::rvsm_in_reach;
 use crate::solve::vertical_span;
 use crate::state::{CaState, Cand};
 use crate::types::{
     CaTrack, CycleStats, COAST_V_ALLOWANCE_FT, F_COAST, F_UNBACKED, F_UNCERTAIN, F_UNSCANNED,
 };
+use crate::volume::RVSM_SEPARATION_FT;
 
 /// Metres of a degree of latitude, a lower bound over the sphere the tool measures on.
 pub(crate) const M_PER_DEG_LOW: f64 = 110_900.0;
@@ -219,6 +221,9 @@ fn cannot_converge(st: &CaState, a: &crate::types::CaTrack, b: &crate::types::Ca
         return false;
     }
     let mut v = st.v_max_ft;
+    if rvsm_in_reach(st, (a, b)) {
+        v = oa_math::max_f64(v, RVSM_SEPARATION_FT);
+    }
     for t in [a, b] {
         if t.flags & (F_COAST | F_UNCERTAIN) != 0 {
             v += COAST_V_ALLOWANCE_FT;

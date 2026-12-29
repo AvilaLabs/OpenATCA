@@ -24,6 +24,17 @@ pub const MAX_LOST_ALERT_TRACKS: usize = 8;
 /// events instead (see [`NotShownBasis::Events`]).
 pub const MAX_LOSS_ADDRESSES: usize = 4096;
 
+/// The closing counts of a recorded hour: the rows at or above FL 290 judged with no RVSM
+/// statement (OA-CA-008), then the tracker's counters.
+pub(crate) fn push_final_counts(summary: &mut String, stats: &TrackerStats, rvsm_unknown: u64) {
+    summary.push_str(&format!(
+        "rvsm_unknown_rows_at_fl290_total\t{rvsm_unknown}\n"
+    ));
+    for (name, value) in tracker_counters(stats) {
+        summary.push_str(&format!("tracker_final_{name}\t{value}\n"));
+    }
+}
+
 /// Every counter of the tracker with its value, in a fixed order, as text. A7.2: cold, per frame.
 pub fn tracker_counters(stats: &TrackerStats) -> Vec<(String, String)> {
     let TrackerStats {

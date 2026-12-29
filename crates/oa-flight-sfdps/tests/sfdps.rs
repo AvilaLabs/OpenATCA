@@ -1293,3 +1293,55 @@ fn messages_the_decoder_could_not_fit_are_counted_in_the_report_and_the_audit() 
     assert_eq!((rep.lag.rows, rep.not_decoded), (4096, 0));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// REQ: OA-CA-008
+#[test]
+fn an_equipment_suffix_makes_the_statement_of_its_rvsm() {
+    let stated = |body: &str| -> Vec<u8> {
+        let xml = doc(&msg("TH", "2030-01-02T03:04:05.678Z", body));
+        let ops = ops_of(&xml, 1_000, &mut AdapterStats::default());
+        ops.iter()
+            .filter(|op| op.kind == oa_flight::OP_TYPE)
+            .map(|op| op.state)
+            .collect()
+    };
+    let described =
+        |suffix: &str| format!(r#"<aircraftDescription equipmentQualifier="{suffix}"/>"#);
+    assert_eq!(stated(&described("L")), [oa_flight::RVSM_APPROVED]);
+    assert_eq!(stated(&described("G")), [oa_flight::RVSM_NOT_APPROVED]);
+    assert_eq!(stated(FULL), [0u8; 0]);
+    // A suffix in neither list, and a type given with no suffix, make the statement unknown.
+    assert_eq!(stated(&described("Q")), [oa_flight::RVSM_UNKNOWN]);
+    let typed = "<aircraftDescription><aircraftType><icaoModelIdentifier>B738</icaoModelIdentifier></aircraftType></aircraftDescription>";
+    assert_eq!(stated(typed), [oa_flight::RVSM_UNKNOWN]);
+}
+
+// Derivation: every element that makes an operation, once each: a plan and its departure, three
+// altitudes, the owner, a handoff, the address, the beacon code, the equipment statement, the
+// liveness operation and the identity are twelve. With the requested altitude malformed the doubt
+// takes the place of its operation.
+// REQ: OA-FLT-017
+#[test]
+fn the_fullest_message_makes_no_more_operations_than_the_bound() {
+    let more = r#"<enRoute><beaconCodeAssignment><currentBeaconCode>1234</currentBeaconCode></beaconCodeAssignment><boundaryCrossings><handoff event="INITIATION"><receivingUnit unitIdentifier="ZYY" sectorIdentifier="1E"/><transferringUnit unitIdentifier="ZXX" sectorIdentifier="12"/></handoff></boundaryCrossings></enRoute>"#;
+    let described = FULL.replace(
+        r#"<aircraftDescription aircraftAddress="A1B2C3"/>"#,
+        r#"<aircraftDescription aircraftAddress="A1B2C3" equipmentQualifier="L"/>"#,
+    );
+    let at = |body: String| doc(&msg("TH", "2030-01-02T03:04:05.678Z", &body));
+    let ops = ops_of(
+        &at(format!("{described}{more}")),
+        1_000,
+        &mut AdapterStats::default(),
+    );
+    assert_eq!(
+        ops.len(),
+        oa_flight_sfdps::MAX_OPS_PER_MESSAGE,
+        "{:?}",
+        ops.iter().map(|o| o.kind).collect::<Vec<_>>()
+    );
+    let bad = described.replace("<vfr/>", r#"<simple uom="FEET">high</simple>"#);
+    let ops = doubt_ops_of(&at(format!("{bad}{more}")), &mut AdapterStats::default());
+    assert!(ops.iter().any(|o| o.kind == oa_flight::OP_DOUBT));
+    assert_eq!(ops.len(), oa_flight_sfdps::MAX_OPS_PER_MESSAGE);
+}

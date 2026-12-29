@@ -80,6 +80,22 @@ product IDs (`OA-DIS-nnn`) and the tests that trace to them.
   find, so it uses 5 NM everywhere and alerts for what the main alert clears in terminal areas). Both
   strict: a pass at exactly the minimum is not a loss. These are the defaults; DIS-38 lets a run state
   its own.
+* **DIS-30a** A pair of which either aircraft can be at or above 41,300 ft within the horizon has a
+  vertical minimum of twice the run's, 2,000 ft for the 1,000 ft of DIS-30 (JO 7110.65 4-5-1 c, 2,000 ft
+  above FL 410; 41,300 ft is what OA-CA-008 recommends, to let an aircraft level at FL 410 read a little
+  over it), and at most the 100,000 ft of DIS-38. A run given a smaller minimum than the paragraph's keeps
+  the same proportion: with 2,000 ft and the intervals of DIS-12, every pair at FL 410 and FL 430 would
+  alert in a run that is given 300 ft so as not to. Either can be there when its altitude, taken forward at its vertical rate where that
+  climbs, plus its altitude interval at the horizon, reaches 41,300 ft. The rule is judged once for the
+  pair, over the whole horizon. With an altitude missing on either track the vertical is not tested
+  (DIS-32), which is a larger minimum than either.
+* **DIS-30b** **Limit.** The paragraph's 2,000 ft at or above FL 290 for an aircraft not approved for RVSM
+  is not applied: the input states no approval. An ADS payload record has bits 5 to 7 of its flags free,
+  but a reader of this version drops a record that uses them (DIS-2), so one bit would need a new
+  version of the payload, and nothing in an ADS-B report says it.
+* **DIS-30c** **Limit.** The intervals are inside the test, so with the minima of DIS-30 two level aircraft
+  that cross exactly 1,000 ft apart, or 2,000 ft above FL 410, are in conflict: each altitude carries 50 ft
+  and 100 ft a minute. A run beside a main alert is to be given that alert's minima (DIS-38).
 * **DIS-31** The horizon is 120 s. The reason: it is the look-ahead of the main alert and of the design
   page, which makes the open pairs of the two comparable; the operational value is for the safety
   authority.
@@ -87,7 +103,8 @@ product IDs (`OA-DIS-nnn`) and the tests that trace to them.
   over a segment is the box that holds its two ends, widened by the sum of the two tracks' position
   intervals at the segment's end. The pair is in conflict in the segment when the horizontal distance
   from that box to the origin is under 5 NM and, when both altitudes are known, the relative altitude
-  box is within 1,000 ft of zero. A pair with either altitude missing is tested horizontally only.
+  box is within the vertical minimum (DIS-30, DIS-30a) of zero. A pair with either altitude missing is tested
+  horizontally only.
 * **DIS-33** Only confirmed, airborne tracks are tested. A pair far enough apart that the box of the
   whole horizon misses the minimum is skipped without a segment loop. Candidates come from a grid of
   1.5 degree cells and the eight neighbours.

@@ -235,6 +235,9 @@ pub enum FlightOperation {
     SetAircraftType {
         code: [u8; 4],
     },
+    /// Whether the equipment suffix the flight's center states says RVSM, `None` when what it
+    /// states now says neither (OA-CA-008).
+    SetRvsm(Option<bool>),
     /// The beacon (Mode 3/A) code assigned to the plan, as the number its four octal digits make
     /// (OA-FLT-083). The flight table refuses 0000 and counts it.
     SetBeacon {
@@ -810,7 +813,9 @@ fn parse_flight(parts: &[&str]) -> Result<EventKind, InputError> {
         "OWNER" if parts.len() == 11 => FlightOperation::SetOwner {
             unit: field::<8>(part(parts, 10)?)?,
         },
-        "OWNER_PARTS" | "OWNER_FEED" | "STATUS_FEED" | "TRACKED_FEED" => feed::parse(parts)?,
+        "OWNER_PARTS" | "OWNER_FEED" | "STATUS_FEED" | "TRACKED_FEED" | "DOUBT" | "RVSM" => {
+            feed::parse(parts)?
+        }
         "ADDRESS" if parts.len() == 10 => FlightOperation::SetAddress,
         "LIVE" if parts.len() == 10 => FlightOperation::Live,
         "TYPE" if parts.len() == 11 => FlightOperation::SetAircraftType {
@@ -818,12 +823,6 @@ fn parse_flight(parts: &[&str]) -> Result<EventKind, InputError> {
         },
         "BEACON" if parts.len() == 11 => FlightOperation::SetBeacon {
             code: parse_squawk(part(parts, 10)?)?,
-        },
-        "DOUBT" if parts.len() == 11 => FlightOperation::SetDoubt {
-            mask: match part(parts, 10)?.parse::<u8>() {
-                Ok(mask) if mask != 0 && mask & !oa_flight::DOUBT_ALL == 0 => mask,
-                _ => return Err(InputError::InvalidInteger),
-            },
         },
         "IDENTITY" if parts.len() == 13 => FlightOperation::SetIdentity {
             callsign: field::<8>(part(parts, 10)?)?,

@@ -53,7 +53,7 @@ python3 ../../.github/scripts/check_spark_proof.py --min-checks 900 obj/gnatprov
 alr -n exec -- gprbuild -q -P dis_tests.gpr && ./bin/dis_tests     # the Ada unit tests, assertions on
 ```
 
-The 28 frozen vectors, from the repository root (`dis-vectors` writes their inputs):
+The 30 frozen vectors, from the repository root (`dis-vectors` writes their inputs):
 
 ```
 cargo +1.89.0 run --release --manifest-path dissimilar/dis-thread/Cargo.toml --bin dis-vectors -- write dissimilar/vectors/VECTORS.txt /tmp/vec

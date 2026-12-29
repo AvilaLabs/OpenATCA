@@ -182,6 +182,7 @@ fn op_slot(op: &FlightOperation) -> usize {
         FlightOperation::SetAircraftType { .. } => 18,
         FlightOperation::Live => 19,
         FlightOperation::SetBeacon { .. } => 20,
+        FlightOperation::SetRvsm(_) => 28,
         FlightOperation::AssignAltitudeForm { .. } => 21,
         FlightOperation::AltitudeFormNotCarried { .. } => 22,
         FlightOperation::SetOwnerFromFeed { .. } => 23,
@@ -336,6 +337,8 @@ fn flight_ops() -> Vec<(FlightOperation, Vec<u8>)> {
             FlightOperation::SetBeacon { code: 0o4123 },
             B::default().u8(20).u16(0o4123).done(),
         ),
+        (FlightOperation::SetRvsm(Some(false)), vec![28, 0]),
+        (FlightOperation::SetRvsm(None), vec![28, 2]),
         (
             FlightOperation::SetAircraftType { code: *b"B738" },
             B::default().u8(18).raw(b"B738").done(),
@@ -387,7 +390,7 @@ fn every_flight_operation_and_handoff_operation_has_its_exact_bytes() {
         rows.iter()
             .map(|(op, _)| op_slot(op))
             .collect::<BTreeSet<_>>(),
-        (0..28).collect()
+        (0..29).collect()
     );
     for (op, bytes) in &rows {
         let framed = B::default().u8(3).raw(bytes).done();
@@ -794,9 +797,9 @@ fn unknown_tags_and_bad_flags_are_refused_with_their_names() {
         CodecError::UnknownTag("emergency status", 8),
     );
     refuses(
-        &at(&[3, 28]),
+        &at(&[3, 29]),
         decode_event,
-        CodecError::UnknownTag("flight operation", 28),
+        CodecError::UnknownTag("flight operation", 29),
     );
     refuses(
         &at(&[3, 16, 6]),

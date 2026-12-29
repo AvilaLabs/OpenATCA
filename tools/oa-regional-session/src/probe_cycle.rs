@@ -19,17 +19,17 @@
 
 use crate::conflict_probe::{
     probe_sampled_pair_counting_skips, probe_sua_bands, sample_active_trajectory_into,
-    ConflictProbeScratch, RouteLegs, SampledFlight, SuaRefusal, SuaStatus, EMPTY_PROBE_TRAJECTORY,
-    EMPTY_ROUTE_LEGS,
+    ConflictProbeScratch, RouteLegs, SampledFlight, SuaRefusal, SuaStatus,
 };
 use crate::flight::MAX_OFFLINE_DRIVER_FLIGHTS;
+use crate::flight::{flight_unapproved, FlightDriver};
 use crate::probe_grid::ProbeGrid;
 use crate::probe_segments::{
-    aside_of, provably_clear, segments_of, widen_for_minima, FlightSegments, EMPTY_SEGMENTS,
+    aside_of, fill_to, first_meeting, segments_of, widen_for_minima, widen_vertical, FlightSegments,
 };
 use crate::route;
 use crate::runtime::FlightEvidence;
-use crate::surveillance::ObservedTrack;
+use crate::surveillance::{ObservedTrack, ProbeMarks};
 use oa_airspace::core::conflict_probe::SUA_HORIZON_MS;
 use oa_airspace::core::geom::{boundary_area, Area};
 use oa_airspace::core::model::{self, Model};
@@ -86,7 +86,7 @@ const SKIPPED_UNITS: u64 = 1;
 /// case (every segment of its timeline solved) still fits what the cycle has already charged, so a
 /// cycle cannot overrun. A pair that skipped segments is charged what it did (a skipped segment
 /// costs a quarter of a solve), and the difference goes to the pairs after it. Pairs are
-/// evaluated closest first; the first one that does not fit and all after it are counted and
+/// evaluated soonest first (by when they can be inside their minimum, then closest); the first one that does not fit and all after it are counted and
 /// listed on their flights (`pairs_deferred`). The once-per-flight sampling and the bucket scan
 /// are outside this budget and are bounded by the flight table (see the measured cycle times).
 pub const MAX_PROBE_SOLVES_PER_CYCLE: usize =
@@ -331,6 +331,9 @@ pub enum AlertStatus {
     Unresolved(SuaRefusal),
     /// Pairs of this flight were not evaluated this cycle; none of them is reported clear.
     NotEvaluated,
+    /// The alert list shows the pair and the probe predicts no loss for it or did not evaluate
+    /// it: it is not clear.
+    AlertOpen,
 }
 
 /// One predicted loss of separation or airspace entry within the 20-minute horizon, or an
@@ -441,6 +444,10 @@ pub(crate) struct CycleFlight<'a> {
     /// The tracker's 95 percent position radius of the track at the cutoff, millimetres; zero when
     /// the track has none, and the flight is then not probed (`NotProbed::NoUncertainty`).
     pub r95_mm: u32,
+    /// The flight's center states it is not approved for RVSM (OA-CA-008).
+    pub no_rvsm: bool,
+    /// Its track is coasting or uncertain, as conflict alert has it.
+    pub coasting: bool,
 }
 
 /// The extent of one flight's sampled path over the horizon: fixed-point degrees and feet.
@@ -768,10 +775,14 @@ impl FlightNow {
     }
 }
 
-/// A pair that passed the prefilter. Ordered best first: smallest current separation, then the
+/// A pair that passed the prefilter. Ordered best first: the earliest segment in which it can be
+/// inside its minimum, then the smallest current separation, then the
 /// lower flight address, then the higher, then table order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Candidate {
+    /// The segment of the horizon from whose start the pair can be inside its minimum; 0 where
+    /// the two flights' segment boxes say nothing.
+    due: u32,
     key: u64,
     low: u32,
     high: u32,
@@ -1181,27 +1192,6 @@ fn defer_pair(deferred: &mut [u32], first: usize, second: usize) {
     }
 }
 
-/// Write the tables' entries up to and including `slot`, never more than the reserved capacity,
-/// so nothing is allocated. A slot is at most the number of entries already written.
-fn fill_to(
-    trajectories: &mut Vec<ProbeTrajectory>,
-    segments: &mut Vec<FlightSegments>,
-    legs: &mut Vec<RouteLegs>,
-    slot: usize,
-    capacity: usize,
-) {
-    let end = slot.saturating_add(1).min(capacity);
-    while trajectories.len() < end {
-        trajectories.push(EMPTY_PROBE_TRAJECTORY);
-    }
-    while segments.len() < end {
-        segments.push(EMPTY_SEGMENTS);
-    }
-    while legs.len() < end {
-        legs.push(EMPTY_ROUTE_LEGS);
-    }
-}
-
 /// Sample each flight once into the workspace table and test it against the volumes; list every
 /// flight on its aircraft row, with its reason when it cannot be probed.
 fn sample_flights(
@@ -1244,19 +1234,22 @@ fn sample_flights(
                 (Some(out), Some(leg_lengths)) => {
                     let sampled = sample_active_trajectory_into(input, scratch, out, leg_lengths);
                     out.r95_mm = flight.r95_mm;
+                    out.no_rvsm = u8::from(flight.no_rvsm);
+                    out.coasting = u8::from(flight.coasting);
                     sampled
                 }
                 _ => false,
             };
             match trajectories.get(slot) {
                 Some(trajectory) if sampled => {
-                    let extent = FlightBox::of(trajectory);
+                    let mut extent = FlightBox::of(trajectory);
                     probe_volumes(cycle, &mut row, trajectory, &extent, volumes);
                     probeable.push(u32::try_from(index).unwrap_or(u32::MAX));
                     let mut here = FlightNow::of(trajectory);
                     here.segments_ok = segments
                         .get_mut(slot)
                         .is_some_and(|out| segments_of(trajectory, out));
+                    widen_vertical(trajectory, &mut extent, segments.get_mut(slot));
                     boxes.push(extent);
                     now.push(here);
                 }
@@ -1282,8 +1275,8 @@ fn sample_flights(
     }
 }
 
-/// Screen the pairs by their boxes through the bucket index and keep the closest of those that
-/// pass, as many as the budget could hold if every one skipped all it could; count the rest as
+/// Screen the pairs by their boxes through the bucket index and keep the soonest of those that
+/// pass, by when they can first be inside their minimum and then the closest, as many as the budget could hold if every one skipped all it could; count the rest as
 /// deferred, on the cycle and on each of their two flights. `evaluate_pairs` admits them against the
 /// budget as it charges them.
 fn select_pairs(cycle: &mut ProbeCycle, workspace: &mut ProbeWorkspace) {
@@ -1310,6 +1303,7 @@ fn select_pairs(cycle: &mut ProbeCycle, workspace: &mut ProbeWorkspace) {
         let (Some(a), Some(b)) = (now.get(first), now.get(second)) else {
             return;
         };
+        let mut due = 0;
         if let (true, Some(a_segments), Some(b_segments), Some(a_box), Some(b_box)) = (
             a.segments_ok && b.segments_ok && a.state_ms == b.state_ms,
             segments.get(first),
@@ -1317,15 +1311,17 @@ fn select_pairs(cycle: &mut ProbeCycle, workspace: &mut ProbeWorkspace) {
             boxes.get(first),
             boxes.get(second),
         ) {
-            if provably_clear(a_segments, a_box, b_segments, b_box) {
+            let Some(segment) = first_meeting(a_segments, a_box, b_segments, b_box) else {
                 cleared += 1;
                 return;
-            }
+            };
+            due = u32::try_from(segment).unwrap_or(u32::MAX);
         }
         let timeline = (usize::from(a.samples) + usize::from(b.samples))
             .saturating_sub(MIN_PAIR_SAMPLES)
             .max(MIN_PAIR_SAMPLES);
         let candidate = Candidate {
+            due,
             key: separation_key(a, b),
             low: a.address.min(b.address),
             high: a.address.max(b.address),
@@ -1356,7 +1352,7 @@ fn select_pairs(cycle: &mut ProbeCycle, workspace: &mut ProbeWorkspace) {
     order.sort_unstable();
 }
 
-/// Evaluate the selected pairs, closest first, and add each loss to both flights' rows. A pair is
+/// Evaluate the selected pairs, soonest first, and add each loss to both flights' rows. A pair is
 /// admitted only when its worst case (every segment of its timeline solved) fits the budget left
 /// after what the pairs before it were charged; the first that does not fit and every pair after it
 /// are deferred. A pair is charged what it did: a skipped segment costs `SKIPPED_UNITS`, any other
@@ -1457,8 +1453,8 @@ fn evaluate_pairs(
 
 /// Probe each flight against every volume and every other flight. The first `workspace.capacity()`
 /// flights are probed; the rest are listed as over capacity. Pairs are evaluated in full up to
-/// `solve_budget` sample comparisons; over budget the pairs of smallest current separation are
-/// evaluated, and the rest are counted and listed on their flights as not evaluated.
+/// `solve_budget` sample comparisons; over budget the pairs that can soonest be inside their
+/// minimum are evaluated, of those the ones of smallest current separation, and the rest are counted and listed on their flights as not evaluated.
 pub(crate) fn probe_cycle(
     frame_sequence: u64,
     state_ms: i64,
@@ -1650,14 +1646,15 @@ fn tally_reasons(
 pub(crate) fn run_frame_cycle(
     store: &route::RouteStore,
     flights: &[FlightEvidence],
-    (observed, ground): (&[ObservedTrack], &[u8]),
+    (observed, (ground, coasting, open)): (&[ObservedTrack], ProbeMarks<'_>),
     cutoff_ns: i64,
     frame_sequence: u64,
-    (volumes, sua_not_loaded, leg_limit_m, ca): (
+    (volumes, sua_not_loaded, leg_limit_m, ca, driver): (
         &[SuaVolume],
         SuaNotLoaded,
         Option<f64>,
         &oa_ca::CaConfig,
+        &FlightDriver,
     ),
     workspace: &mut ProbeWorkspace,
 ) -> Result<Option<ProbeCycle>, String> {
@@ -1668,7 +1665,7 @@ pub(crate) fn run_frame_cycle(
     let mut prepared: Vec<(t::FlightKey, Option<route::PreparedRouteIssue>)> = Vec::new();
     let mut addresses: Vec<u32> = Vec::new();
     let mut newest_ns: Vec<i64> = Vec::new();
-    let mut r95_mm: Vec<u32> = Vec::new();
+    let mut r95_mm: Vec<(u32, bool)> = Vec::new();
     let mut leg_hold: BTreeMap<u32, ([u8; 32], usize)> = BTreeMap::new();
     let max_age_ms = route::max_track_age_ms(workspace.source_interval_ms);
     let mut on_ground = 0u32;
@@ -1758,7 +1755,7 @@ pub(crate) fn run_frame_cycle(
         }
         addresses.push(track.address);
         newest_ns.push(track.newest_source_ns);
-        r95_mm.push(track.r95_mm);
+        r95_mm.push((track.r95_mm, flight_unapproved(driver, view.gufi)));
         // The issue's own key (the track's address when the plan states none) is the cycle's.
         let key = issue
             .as_ref()
@@ -1778,15 +1775,8 @@ pub(crate) fn run_frame_cycle(
             }
         }
     }
-    let cycle_flights: Vec<CycleFlight<'_>> = prepared
-        .iter()
-        .zip(&r95_mm)
-        .map(|((key, issue), r95_mm)| CycleFlight {
-            key: *key,
-            input: issue.as_ref().map(route::prepared_input),
-            r95_mm: *r95_mm,
-        })
-        .collect();
+    let cycle_flights =
+        crate::probe_open::cycle_flights(&prepared, (&r95_mm, &addresses), coasting);
     let mut cycle = probe_cycle(
         frame_sequence,
         state_ms,
@@ -1796,6 +1786,7 @@ pub(crate) fn run_frame_cycle(
         workspace,
     );
     cycle.on_ground = on_ground;
+    crate::probe_open::list_open(&mut cycle.aircraft, &addresses, open);
     if let Some(tally) = workspace.tally.as_deref_mut() {
         for row in &workspace.probeable {
             if let Some(address) = addresses.get(*row as usize) {
@@ -2080,11 +2071,14 @@ mod tests {
     }
     use super::*;
     use crate::conflict_probe::{probe_active_pair, probe_sampled_pair, sample_active_trajectory};
+    use crate::conflict_probe::{EMPTY_PROBE_TRAJECTORY, EMPTY_ROUTE_LEGS};
+    use crate::probe_segments::{provably_clear, EMPTY_SEGMENTS};
     use crate::scale_resident::PAGE_BYTES;
     use oa_airspace::core::geom::build_area_e7;
     use oa_ca::probe::ProbeResult;
     use oa_flight::trajectory::*;
 
+    mod over_budget;
     mod upper_volume;
 
     const NO_VOLUMES: &[SuaVolume] = &[];
@@ -2244,6 +2238,8 @@ mod tests {
                 ..*input
             }),
             r95_mm: TEST_R95_MM,
+            no_rvsm: false,
+            coasting: false,
         }
     }
 
@@ -2286,6 +2282,8 @@ mod tests {
             key: inputs[0].key,
             input: None,
             r95_mm: TEST_R95_MM,
+            no_rvsm: false,
+            coasting: false,
         });
         let cycle = cycle_of(&flights, 8, NO_VOLUMES);
         assert_eq!(cycle.probed_flights, 2);
@@ -2504,6 +2502,8 @@ mod tests {
     fn entry_with_radius<'a>(input: &TrajectoryIssueInput<'a>, r95_mm: u32) -> CycleFlight<'a> {
         CycleFlight {
             r95_mm,
+            no_rvsm: false,
+            coasting: false,
             ..entry(input)
         }
     }
@@ -3338,56 +3338,6 @@ mod tests {
             assert_eq!(last.target, ProbeTarget::DeferredPairs { count: 1 });
             assert_eq!(last.time_to_loss_ms, None);
         }
-    }
-
-    // Over budget the pairs of smallest separation are evaluated first, wherever they are in the
-    // table.
-    // REQ: OA-REG-073
-    #[test]
-    fn over_budget_the_closest_pairs_are_evaluated_first_whatever_their_table_order() {
-        let points = [point(200_000_000)];
-        let inputs = row_of_flights(&[0, 40_000, 80_000, 80_500], &points);
-        let flights: Vec<_> = inputs.iter().map(entry).collect();
-        let one = cycle_with(&flights, 4, 1, NO_VOLUMES);
-        assert_eq!((one.pairs_probed, one.pairs_deferred), (1, 5));
-        // Flights 3 and 4 are the closest pair: they were evaluated, the others deferred.
-        assert_eq!(deferred_counts(&one), vec![3, 3, 2, 2]);
-        let three = cycle_with(&flights, 4, 3, NO_VOLUMES);
-        // The next closest are 1-2, 2-3 (4 million apart) and then 3-4 is first; flights 1-3 and
-        // 2-4 follow at about 8 and 4 million: the three nearest are 3-4, 2-3 and 2-4 or 1-2.
-        assert_eq!(three.pairs_probed, 3);
-        assert_eq!(three.pairs_deferred, 3);
-        assert_eq!(deferred_counts(&three).iter().sum::<u32>(), 6);
-    }
-
-    // Equal separations are broken by the lower flight address, then the higher.
-    // REQ: OA-REG-073
-    #[test]
-    fn equal_separations_are_broken_by_the_lower_address_then_the_higher() {
-        let points = [point(200_000_000)];
-        // Flight 1 in the middle; 2 and 3 equally far either side; 2 and 3 are twice as far apart.
-        let inputs = row_of_flights(&[0, 100_000, -100_000], &points);
-        let flights: Vec<_> = inputs.iter().map(entry).collect();
-        let cycle = cycle_with(&flights, 3, 1, NO_VOLUMES);
-        // Flights 1-2 (addresses 1, 2) beat 1-3 (1, 3), and both beat 2-3.
-        assert_eq!(deferred_counts(&cycle), vec![1, 1, 2]);
-        // Table order does not decide it: the same flights listed in another order.
-        let reordered = [flights[2].key, flights[0].key, flights[1].key];
-        let shuffled: Vec<_> = [&inputs[2], &inputs[0], &inputs[1]]
-            .into_iter()
-            .map(|input| entry(input))
-            .collect();
-        let cycle = cycle_with(&shuffled, 3, 1, NO_VOLUMES);
-        let by_key = |key| {
-            cycle
-                .aircraft
-                .iter()
-                .position(|row| row.key == key)
-                .unwrap()
-        };
-        assert_eq!(deferred_counts(&cycle)[by_key(reordered[0])], 2);
-        assert_eq!(deferred_counts(&cycle)[by_key(reordered[1])], 1);
-        assert_eq!(deferred_counts(&cycle)[by_key(reordered[2])], 1);
     }
 
     // A deferred pair is never reported clear: with no budget a converging pair has no alert and
@@ -4246,6 +4196,7 @@ mod tests {
     #[test]
     #[ignore]
     fn measure_cycle_time_at_capacity() {
+        use std::io::Write as _;
         use std::time::Instant;
         let mut rng = Lcg(0x71ae);
         // (label, flights, region side in degrees; 0 is one sector)
@@ -4259,6 +4210,9 @@ mod tests {
             ("spread 40 deg", 512, 40),
             ("spread 40 deg", 4_096, 40),
             ("spread 40 deg", 8_192, 40),
+            ("dense", 10_000, 0),
+            ("spread 12 deg", 10_000, 12),
+            ("spread 40 deg", 10_000, 40),
         ] {
             let specs: Vec<(Spec, [RoutePoint; 1])> = (0..count)
                 .map(|i| {
@@ -4305,6 +4259,8 @@ mod tests {
                         key: input.key,
                         input: Some(input),
                         r95_mm: TEST_R95_MM,
+                        no_rvsm: false,
+                        coasting: false,
                     }
                 })
                 .collect();
@@ -4329,7 +4285,9 @@ mod tests {
                 cycle = Some(run);
             }
             let cycle = cycle.unwrap();
-            eprintln!(
+            // To the stream itself, so a run that passes shows it.
+            let _ = writeln!(
+                std::io::stderr(),
                 "{label:13} flights {count:5}: cycle {full:8.1} ms (scan only {scan_only:8.1} ms); evaluated {} pairs ({} refused), deferred {}, prefiltered {} (by segments {}), off grid {}, {:?}",
                 cycle.pairs_probed,
                 cycle.pairs_refused,

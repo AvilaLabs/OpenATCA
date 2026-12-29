@@ -9,7 +9,8 @@ use crate::scalar::{
 use crate::{
     field_bit, truncate_events, Events, Field, FixmError, Limits, Reject, Stats, Summary,
     UnknownPath, ALT_FORM_AT_FIX, ALT_FORM_BLOCK, ALT_FORM_SIMPLE, ALT_FORM_VFR, ALT_FORM_VFR_PLUS,
-    FIELD_COUNT, FLAG_ASSIGNED_VFR, FLAG_ASSIGNED_VFR_PLUS, FLAG_INTERIM_NIL, FTYPE_GENERAL,
+    FIELD_COUNT, FLAG_ASSIGNED_VFR, FLAG_ASSIGNED_VFR_PLUS, FLAG_EQUIPMENT_NOT_RVSM,
+    FLAG_EQUIPMENT_RVSM, FLAG_EQUIPMENT_UNKNOWN, FLAG_INTERIM_NIL, FTYPE_GENERAL,
     FTYPE_NON_SCHEDULED, FTYPE_SCHEDULED, HANDOFF_ACCEPTANCE, HANDOFF_FAILURE, HANDOFF_INITIATION,
     HANDOFF_RETRACTION, HANDOFF_TAKE_CONTROL, HANDOFF_UPDATE, MAX_PATH_TEXT, REJECT_COUNT,
     STATUS_ACTIVE, STATUS_CANCELLED, STATUS_COMPLETED, STATUS_DROPPED, STATUS_PROPOSED,
@@ -619,6 +620,24 @@ fn parse_coast(s: &[u8]) -> Option<u8> {
 /// Letters and digits plus `/` for fix and point names.
 fn parse_point(s: &[u8]) -> Option<[u8; 12]> {
     parse_code::<12>(s, b"/")
+}
+
+/// The flag of an equipment suffix, by what it says of RVSM (JO 7110.65BB TBL 2-3-10).
+fn equipment_flag(suffix: &[u8]) -> u32 {
+    match suffix {
+        [b'H' | b'O' | b'W' | b'Z' | b'L'] => FLAG_EQUIPMENT_RVSM,
+        [b'X' | b'T' | b'U' | b'D' | b'B' | b'A' | b'M' | b'N' | b'P' | b'Y' | b'C' | b'I'
+        | b'V' | b'S' | b'G'] => FLAG_EQUIPMENT_NOT_RVSM,
+        _ => FLAG_EQUIPMENT_UNKNOWN,
+    }
+}
+
+/// A description that gives the type and no suffix states that the suffix is not known.
+fn note_equipment_absent(m: &mut Msg) {
+    let stated = FLAG_EQUIPMENT_RVSM | FLAG_EQUIPMENT_NOT_RVSM | FLAG_EQUIPMENT_UNKNOWN;
+    if seen(m, Field::AircraftType) && m.row.flags & stated == 0 {
+        m.row.flags |= FLAG_EQUIPMENT_UNKNOWN;
+    }
 }
 
 /// An aircraft-type code reads as at most four letters and digits.
@@ -1327,6 +1346,11 @@ impl Decoder {
                 field(m, Field::AircraftAddress, raw, parse_hex24, |r| {
                     &mut r.address
                 });
+                match attr(doc, i, b"equipmentQualifier", &mut b1) {
+                    Raw::Val(suffix) => m.row.flags |= equipment_flag(suffix),
+                    Raw::Bad => m.row.flags |= FLAG_EQUIPMENT_UNKNOWN,
+                    Raw::Absent => {}
+                }
             }
             P_HANDOFF => {
                 field(
@@ -1616,6 +1640,7 @@ impl Decoder {
             }
         }
         compose_forms(&mut m);
+        note_equipment_absent(&mut m);
         if out.len >= out.capacity {
             return Err(FixmError::RowCapacity {
                 capacity: out.capacity,

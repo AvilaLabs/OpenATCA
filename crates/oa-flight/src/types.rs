@@ -47,6 +47,13 @@ pub const fn key_tfms(callsign: [u8; 8], dep: [u8; 12], arr: [u8; 12]) -> Flight
     }
 }
 
+/// What a flight's equipment suffix states of RVSM ([`Flight::rvsm`], `Op::state` of [`OP_TYPE`]).
+pub const RVSM_NOT_STATED: u8 = 0;
+pub const RVSM_APPROVED: u8 = 1;
+pub const RVSM_NOT_APPROVED: u8 = 2;
+/// An operation only: the statement held no longer holds, and the record says nothing again.
+pub const RVSM_UNKNOWN: u8 = 3;
+
 /// The altitude forms. They are alternatives, and a number never stands for a state: VFR has no
 /// altitude, and an interim altitude that was cleared is [`ALT_NIL`], not zero.
 /// Not stated (the field was never given).
@@ -188,6 +195,8 @@ pub struct Flight {
     /// The step (`OP_HO_*`) of the feed's handoff event that last set the handoff; 0 when an
     /// entry or a change of owner did.
     pub ho_fed: u8,
+    /// `RVSM_*`, by the equipment suffix the flight's center states.
+    pub rvsm: u8,
     /// The 24-bit ICAO (Mode S) address; 0 when not stated.
     pub address: u32,
     /// The older flight (slot plus one, 0 for none) that claimed the same address, and the one
@@ -252,6 +261,7 @@ pub const FLIGHT_FREE: Flight = Flight {
     ho_to: [0; 8],
     ho_accepted_by: [0; 8],
     ho_fed: 0,
+    rvsm: RVSM_NOT_STATED,
     address: 0,
     addr_next: 0,
     tfms_next: 0,
@@ -379,7 +389,7 @@ pub struct Op {
     /// The message it came from; opaque here.
     pub msg: u64,
     /// [`ST_PROPOSED`] or [`ST_ACTIVE`] for [`OP_SET_PLAN`], zero or [`DOUBT_ENDS`] for
-    /// [`OP_DOUBT`].
+    /// [`OP_DOUBT`], and for [`OP_TYPE`] the `RVSM_*` an equipment statement gives, with no type.
     pub state: u8,
     pub alt: Alt,
     pub fix: [u8; 12],

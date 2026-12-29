@@ -171,6 +171,22 @@ procedure Dis_Tests is
       Report_Test ("minima are strict", Before);
    end Test_Minima_Are_Strict;
 
+   --  At 40,850 ft climbing 100 ft a minute, the altitude 120 s on is 41,050 ft and its interval
+   --  there 250 ft: 41,300 ft exactly, which reaches it (DIS-30a). A thousandth of a foot lower
+   --  does not. The Rust thread's test has the same numbers.
+   --  REQ: OA-DIS-008
+   procedure Test_Upper_Edge is
+      Before : constant Natural := Failures;
+   begin
+      Expect (Reaches_Upper (60 * 40_850_000, 100, 3_000_000, 100), "41,300 ft exactly reaches");
+      Expect (not Reaches_Upper (60 * 40_849_999, 100, 3_000_000, 100), "under it does not");
+      Expect (Pair_Minima ((others => <>), True).V = 2_000_000, "1,000 ft is 2,000 there");
+      Expect (Pair_Minima ((others => <>), False).V = 1_000_000, "and 1,000 below");
+      Expect (Pair_Minima ((H => 9_260_000, V => 300_000), True).V = 600_000, "300 ft is 600");
+      Expect (Pair_Minima ((H => 9_260_000, V => V_Min_T'Last), True).V = V_Min_T'Last, "the cap");
+      Report_Test ("the edge of FL 410", Before);
+   end Test_Upper_Edge;
+
    -- REQ: OA-DIS-026
    procedure Test_Segments_And_Intervals is
       Before : constant Natural := Failures;

@@ -69,7 +69,12 @@ pub struct ProbeTrajectory {
     pub r95_mm: u32,
     pub state_ms: i64,
     pub sample_count: u16,
-    pub reserved_sample_count: [u8; 6],
+    /// 1 when the flight's center states an equipment suffix with no RVSM (OA-CA-008).
+    pub no_rvsm: u8,
+    /// Nonzero: its track is coasting or uncertain, and its pairs' vertical minimum is wider by
+    /// conflict alert's allowance.
+    pub coasting: u8,
+    pub reserved_sample_count: [u8; 4],
     pub time_ms: [i64; PROBE_MAX_SAMPLES],
     pub lat_e7: [i32; PROBE_MAX_SAMPLES],
     pub lon_e7: [i32; PROBE_MAX_SAMPLES],
@@ -225,8 +230,8 @@ fn checked_count(a: &ProbeTrajectory, b: &ProbeTrajectory) -> Result<usize, Prob
         ));
     }
     let count = usize::from(a.sample_count);
-    if a.reserved_sample_count != [0; 6]
-        || b.reserved_sample_count != [0; 6]
+    if a.reserved_sample_count != [0; 4]
+        || b.reserved_sample_count != [0; 4]
         || !(2..=PROBE_MAX_SAMPLES).contains(&count)
         || a.sample_count != b.sample_count
         || a.state_ms != b.state_ms
@@ -819,7 +824,9 @@ mod tests {
             r95_mm: 0,
             state_ms: 1_000_000,
             sample_count: 41,
-            reserved_sample_count: [0; 6],
+            no_rvsm: 0,
+            coasting: 0,
+            reserved_sample_count: [0; 4],
             time_ms,
             lat_e7,
             lon_e7,
@@ -1434,7 +1441,7 @@ mod tests {
         let a = plain(1, 1);
         let cases: [(&str, Spoil); 9] = [
             ("spare count byte", |t| {
-                t.reserved_sample_count = [0, 0, 0, 0, 0, 1]
+                t.reserved_sample_count = [0, 0, 0, 1]
             }),
             ("one sample", |t| t.sample_count = 1),
             ("554 samples", |t| t.sample_count = 554),

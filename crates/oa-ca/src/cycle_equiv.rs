@@ -443,7 +443,7 @@ fn alert_bits(a: &Alert) -> [u64; 22] {
 }
 
 /// Every field of a row; a new one does not compile until it is here.
-fn row_bits(o: &CaTrack) -> [u64; 16] {
+fn row_bits(o: &CaTrack) -> [u64; 17] {
     let CaTrack {
         lat_deg,
         lon_deg,
@@ -461,6 +461,7 @@ fn row_bits(o: &CaTrack) -> [u64; 16] {
         tracker_rate_q4,
         tracker_half_q4,
         range_ends_ds,
+        no_rvsm,
     } = *o;
     [
         lat_deg.to_bits(),
@@ -479,6 +480,7 @@ fn row_bits(o: &CaTrack) -> [u64; 16] {
         tracker_rate_q4 as u64,
         u64::from(tracker_half_q4),
         u64::from(range_ends_ds),
+        u64::from(no_rvsm),
     ]
 }
 

@@ -64,9 +64,13 @@ pub use key_rename::KeyRename;
 mod fused_notes;
 mod level_bust;
 use level_bust::{altitude_deviation_marks, AltConformSlot};
+mod ca_rows;
 pub(crate) mod ground_records;
 mod publish;
 pub(crate) mod rest_state;
+use ca_rows::ca_row_flags;
+pub(crate) use ca_rows::surveillance_rvsm_unknown_rows;
+pub(crate) use ca_rows::{surveillance_note_rvsm, surveillance_probe_marks, ProbeMarks};
 mod strip_notices;
 use strip_notices::strip_notice_parts;
 pub(crate) use strip_notices::{
@@ -745,6 +749,7 @@ pub struct Surveillance {
     ground_transitions_applied: u64,
     ground_transitions_unmatched: u64,
     ground_transitions_stale: u64,
+    pub(crate) row_notes: ca_rows::RowNotes,
     /// The newest ADS-B emergency status of each address that sent one, at most one entry for each
     /// track the session can hold ([`ADSB_EMERGENCY_HOLD_NS`]); built only by the first such event.
     adsb_emergency: BTreeMap<u32, AdsbEmergencyStatus>,
@@ -1496,6 +1501,7 @@ pub(crate) fn checkpoint_clone(source: &Surveillance) -> Result<Surveillance, St
         ground_transitions_applied: source.ground_transitions_applied,
         ground_transitions_unmatched: source.ground_transitions_unmatched,
         ground_transitions_stale: source.ground_transitions_stale,
+        row_notes: source.row_notes.clone(),
         adsb_emergency: source.adsb_emergency.clone(),
         adsb_emergency_refused: source.adsb_emergency_refused,
         profile: source.profile,
@@ -3006,6 +3012,7 @@ pub fn surveillance_new_with_profile_and_ca(
         ground_transitions_applied: 0,
         ground_transitions_unmatched: 0,
         ground_transitions_stale: 0,
+        row_notes: Default::default(),
         adsb_emergency: BTreeMap::new(),
         adsb_emergency_refused: 0,
         track_measurement_seen_ns: None,
@@ -5879,6 +5886,7 @@ fn build_current_frame_rows(
     s.frame_index = Some(index);
     fill_ground_column(s, &prepared.tracks, time_ns);
     settle_first_reports(s, time_ns, &prepared.live_now);
+    s.row_notes.apply(&mut prepared.ca_rows, &prepared.live_now);
     Ok(prepared)
 }
 
@@ -6127,25 +6135,6 @@ fn append_current_track_row(
         append_msaw_track(s, time_ns, address, row, radius, prepared)?;
     }
     stage_clock::timed(Stage::RowCopy, || append(&mut prepared.snapshot, row))
-}
-
-/// The conflict-alert flags of the row of `address`: unbacked, coasting, uncertain, identity
-/// unconfirmed.
-fn ca_row_flags(s: &Surveillance, address: u32, time_ns: i64, out_flags: u16) -> u8 {
-    let mut ca_flags = 0;
-    if !tracker_is_backed(s.trk(), address) {
-        ca_flags |= oa_ca::F_UNBACKED;
-    }
-    if coasting_by_report_age(s, address, time_ns, out_flags) {
-        ca_flags |= F_COAST;
-    }
-    if out_flags & O_UNCERTAIN != 0 {
-        ca_flags |= F_UNCERTAIN;
-    }
-    if out_flags & O_IDENTITY_UNCONFIRMED != 0 {
-        ca_flags |= F_IDENTITY_UNCONFIRMED;
-    }
-    ca_flags
 }
 
 /// Counts a row whose rate conflict alert does not know, and the cause.

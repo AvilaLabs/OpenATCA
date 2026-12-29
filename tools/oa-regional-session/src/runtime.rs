@@ -37,7 +37,7 @@ use std::path::Path;
 use crate::stage_clock::{self, Stage};
 
 mod code_join;
-mod conformance;
+pub(crate) mod conformance;
 mod flight_refusals;
 use conformance::{conformance_levels, level_came_late};
 mod held;
@@ -426,12 +426,6 @@ fn known_flight_receipt(
 /// The most grid work one track's search spent in the last conflict-alert cycle.
 pub(crate) fn regional_ca_track_work_max(runtime: &RegionalRuntime) -> u64 {
     surveillance::surveillance_ca_track_work_max(&runtime.surveillance)
-}
-
-/// Every alert the conflict-alert service holds open, shown or only held.
-#[cfg(feature = "measure")]
-pub(crate) fn regional_ca_open_all(runtime: &RegionalRuntime) -> &[oa_ca::Alert] {
-    surveillance::surveillance_ca_open_all(&runtime.surveillance)
 }
 
 /// `surveillance::surveillance_measure_inhibit` of the runtime.
@@ -6407,6 +6401,7 @@ fn execute(
         )
     };
     runtime.frame_sequence = next_frame_sequence;
+    conformance::note_rvsm(runtime, &current_flight_views, &corroborated_views);
     {
         let mut workspace = runtime
             .probe_workspace
@@ -6793,7 +6788,7 @@ fn execute(
             &flights,
             (
                 &surveillance.tracks,
-                surveillance::surveillance_ground(&runtime.surveillance),
+                surveillance::surveillance_probe_marks(&runtime.surveillance, &surveillance),
             ),
             batch.receipt_ns,
             runtime.frame_sequence,
@@ -6802,6 +6797,7 @@ fn execute(
                 runtime.sua_not_loaded,
                 surveillance::route_conform_limit_m(&runtime.surveillance),
                 surveillance::surveillance_ca_config(&runtime.surveillance),
+                &runtime.flights,
             ),
             &mut workspace,
         )

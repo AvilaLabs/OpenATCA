@@ -203,6 +203,14 @@ pub const FLAG_ASSIGNED_VFR_PLUS: u32 = 2;
 /// The interim altitude is `xsi:nil`: ERAM states that there is none. Without this flag, a row
 /// that has the `InterimAlt` field carries a value in `interim_ft`.
 pub const FLAG_INTERIM_NIL: u32 = 4;
+/// `aircraftDescription@equipmentQualifier` is a suffix of JO 7110.65BB TBL 2-3-10 that states
+/// RVSM (H, O, W, Z, L).
+pub const FLAG_EQUIPMENT_RVSM: u32 = 8;
+/// It is one of the same table that states no RVSM.
+pub const FLAG_EQUIPMENT_NOT_RVSM: u32 = 16;
+/// The description's suffix is in neither list, or the description gives the aircraft type with no
+/// suffix: what was stated before no longer holds.
+pub const FLAG_EQUIPMENT_UNKNOWN: u32 = 32;
 
 /// `Events::assigned_form` and `Events::requested_form` codes (0 is "not present"). The forms
 /// are alternatives of one element; a number is never used to say VFR.

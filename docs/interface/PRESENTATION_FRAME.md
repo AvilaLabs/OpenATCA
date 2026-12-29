@@ -204,6 +204,12 @@ start_ns is the engine time of the first update that published the alert, and st
 as long as the alert stays open from update to update; an alert that is absent from one update and
 back in the next starts again. A final monitor alert has no start of its own and is the same.
 
+A conflict probe record is a planning answer and not a statement that a pair is safe. One with the text
+`CA ALERT OPEN` and no time to loss is a pair the conflict-alert list shows now for which the probe predicts
+no loss or did not evaluate it. A pair with no probe record can still alert: the probe predicts each aircraft by one climb rate,
+where conflict alert tests a range of rates, and it holds nothing from one cycle to the next, where
+conflict alert holds an alert and its minima for 120 s (OA-REG-073).
+
 Identity by net. Conflict alert, mode C: the two aircraft. Probe: the two aircraft. Special use
 airspace: key_a is the aircraft, key_b the area index and the text the area's designation. Final
 monitor: key_a the aircraft, key_b and key_c the two runway ids, the text `<end>/<end>`, the end

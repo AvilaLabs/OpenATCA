@@ -29,6 +29,7 @@ is
       Vr         : Rate_T := 0;
       Hz60       : I64 range 0 .. 2**30 := 0;       --  altitude half-width, 1/60 mft
       Rate_Hw    : I64 range 0 .. 1_000 := 0;
+      Upper      : Boolean := False;                --  can be at 41,300 ft (DIS-30a)
       Code_Ok    : Boolean := False;                --  the code counts at this cycle
       Code       : Natural range 0 .. 9_999 := 0;
       Cell       : Cell_T := 0;
@@ -84,6 +85,8 @@ is
       I.Vr := T.Vr;
       I.Rate_Hw := T.Rate_Hw;
       I.Hz60 := Hw_Alt60_At (T, Cycle);
+      I.Upper := I.Alt_Known
+        and then Reaches_Upper (I.Alt60, I.Vr, I.Hz60, I.Rate_Hw);
       I.Code_Ok := Code_Counts (T.Code_Known, T.Code_Time, Cycle);
       I.Code := T.Code;
       I.Cell := Cell_Of (I.Lat, I.Lon);
@@ -178,13 +181,14 @@ is
    procedure Test_One (A, B : Item; M : Minima; S : in out Stats)
    with Post => Conf_Count >= Conf_Count'Old
    is
-      P : constant Pair_In := Pair_Of (A, B);
+      P  : constant Pair_In := Pair_Of (A, B);
+      PM : constant Minima := Pair_Minima (M, A.Upper or else B.Upper);
    begin
       S.Considered := Inc (S.Considered);
-      if Horizon_Possible (P, M) then
+      if Horizon_Possible (P, PM) then
          S.Tested := Inc (S.Tested);
          declare
-            Res : constant Pair_Result := Test_Pair (P, M);
+            Res : constant Pair_Result := Test_Pair (P, PM);
          begin
             if Res.In_Conflict then
                S.In_Conflict := Inc (S.In_Conflict);

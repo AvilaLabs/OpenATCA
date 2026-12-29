@@ -201,6 +201,10 @@ fn encode_flight_op(enc: &mut Enc, op: &FlightOperation) {
             enc.u8(18);
             enc.raw(&code);
         }
+        FlightOperation::SetRvsm(said) => {
+            enc.u8(28);
+            enc.u8(said.map_or(2, u8::from));
+        }
         FlightOperation::SetBeacon { code } => {
             enc.u8(20);
             enc.u16(code);
@@ -303,6 +307,11 @@ fn decode_flight_op(dec: &mut Dec<'_>) -> Result<FlightOperation, CodecError> {
         },
         18 => FlightOperation::SetAircraftType { code: dec.arr()? },
         20 => FlightOperation::SetBeacon { code: dec.u16()? },
+        28 => FlightOperation::SetRvsm(match dec.u8()? {
+            said @ (0 | 1) => Some(said == 1),
+            2 => None,
+            other => return Err(CodecError::UnknownTag("RVSM statement", other)),
+        }),
         _ => return Err(CodecError::UnknownTag("flight operation", tag)),
     })
 }

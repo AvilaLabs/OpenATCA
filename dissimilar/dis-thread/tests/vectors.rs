@@ -99,13 +99,13 @@ fn the_vector_file_is_the_frozen_one() {
     assert_eq!(recorded.split_whitespace().next().unwrap(), sha256(&text));
 }
 
-// Derivation: the file has 14 positive vectors and 14 controls, as the freeze and its addition of 17 Dec 2026 say.
+// Derivation: the file has 15 positive vectors and 15 controls, as the freeze and its two additions say.
 // REQ: OA-DIS-012
 #[test]
 fn the_file_holds_the_vectors_it_names() {
     let v = parse(&std::fs::read_to_string(vectors_dir().join("VECTORS.txt")).unwrap()).unwrap();
-    assert_eq!(v.iter().filter(|x| x.id.starts_with('P')).count(), 14);
-    assert_eq!(v.iter().filter(|x| x.id.starts_with('C')).count(), 14);
+    assert_eq!(v.iter().filter(|x| x.id.starts_with('P')).count(), 15);
+    assert_eq!(v.iter().filter(|x| x.id.starts_with('C')).count(), 15);
     assert!(v.iter().all(|x| !x.aircraft.is_empty()));
     assert!(v
         .iter()

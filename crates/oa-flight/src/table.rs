@@ -10,8 +10,9 @@ use crate::types::{
     Flight, FlightConfig, FlightError, FlightKey, FlightStats, FlightTable, Removal, View,
     ALT_AT_FIX, ALT_BLOCK, ALT_NIL, ALT_NONE, ALT_SIMPLE, ALT_VFR, ALT_VFR_ON_TOP_PLUS, C_COUNT,
     FLIGHT_FREE, F_COUNT, HO_ACCEPTED, HO_NONE, HO_OFFERED, KEY_FREE, KEY_GUFI, KEY_TFMS,
-    MAX_VIEWS, OP_COUNT, OP_HO_INITIATE, OP_HO_TAKE, REM_RETIRED, REM_ROOM, REM_SILENT, R_COUNT,
-    ST_ACTIVE, ST_CANCELLED, ST_COMPLETED, ST_COUNT, ST_DEPARTED, ST_DROPPED, ST_NONE, ST_PROPOSED,
+    MAX_VIEWS, OP_COUNT, OP_HO_INITIATE, OP_HO_TAKE, REM_RETIRED, REM_ROOM, REM_SILENT,
+    RVSM_NOT_APPROVED, RVSM_NOT_STATED, R_COUNT, ST_ACTIVE, ST_CANCELLED, ST_COMPLETED, ST_COUNT,
+    ST_DEPARTED, ST_DROPPED, ST_NONE, ST_PROPOSED,
 };
 
 /// Flights a table may be asked to hold.
@@ -655,6 +656,10 @@ impl Digest {
         self.bytes(&f.dep);
         self.bytes(&f.arr);
         self.bytes(&f.aircraft_type);
+        // Only when stated, so a table that heard no equipment suffix digests as it did.
+        if f.rvsm != RVSM_NOT_STATED {
+            self.bytes(&[f.rvsm]);
+        }
         self.bytes(&u16::to_le_bytes(f.beacon));
         self.bytes(&[f.n_views, f.doubt]);
         for v in f.views.iter().take(usize::from(f.n_views)) {
@@ -906,6 +911,9 @@ pub fn flights_check(t: &FlightTable) -> Result<(), FlightError> {
         }
         if f.aircraft_type != [0; 4] && !crate::apply::type_designator_valid(&f.aircraft_type) {
             return Err(inv("an aircraft type is blank or a valid designator"));
+        }
+        if f.rvsm > RVSM_NOT_APPROVED {
+            return Err(inv("an equipment statement is none, approved or not"));
         }
         if f.beacon > crate::beacon::CODE_MAX {
             return Err(inv("a beacon code is none or four octal digits"));

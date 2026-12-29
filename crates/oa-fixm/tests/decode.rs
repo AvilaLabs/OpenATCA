@@ -12,8 +12,9 @@ use oa_fixm::{
     parse_scaled, parse_uuid, route_text, sector_code, track_ddeg, unit_code, unknown_text,
     Decoder, Events, Field, FixmError, Limits, Reject, RootClassification, Summary, ALL_FIELDS,
     ALT_FORM_AT_FIX, ALT_FORM_BLOCK, ALT_FORM_SIMPLE, ALT_FORM_VFR, ALT_FORM_VFR_PLUS, FIELD_COUNT,
-    FIELD_NAMES, FLAG_ASSIGNED_VFR, FLAG_ASSIGNED_VFR_PLUS, FLAG_INTERIM_NIL, FTYPE_SCHEDULED,
-    REJECT_COUNT, REJECT_NAMES, STATUS_ACTIVE, STATUS_CANCELLED, STATUS_PROPOSED,
+    FIELD_NAMES, FLAG_ASSIGNED_VFR, FLAG_ASSIGNED_VFR_PLUS, FLAG_EQUIPMENT_NOT_RVSM,
+    FLAG_EQUIPMENT_RVSM, FLAG_INTERIM_NIL, FTYPE_SCHEDULED, REJECT_COUNT, REJECT_NAMES,
+    STATUS_ACTIVE, STATUS_CANCELLED, STATUS_PROPOSED,
 };
 use oa_xml::{Doc, Limits as XmlLimits, Parser};
 
@@ -235,6 +236,10 @@ fn flight_plan_fh_with_route_and_aircraft() {
     assert_eq!(code_str(&e.aircraft_type[0]), "B38M");
     assert_eq!(e.status[0], STATUS_PROPOSED);
     assert_eq!(e.beacon[0], 2604);
+    assert_eq!(
+        e.flags[0] & (FLAG_EQUIPMENT_RVSM | FLAG_EQUIPMENT_NOT_RVSM),
+        FLAG_EQUIPMENT_RVSM
+    );
     assert_eq!(e.strings_used, e.route_len[0] as usize);
     assert!(!has_field(e, 0, Field::Position));
     assert_eq!(r.sum.field_errors, 0);
@@ -1870,4 +1875,23 @@ fn the_count_of_a_dropped_document_is_its_messages_and_at_least_one() {
     let (r, res) = run_with(&three, 64, 1 << 16, windowed());
     res.unwrap();
     assert_eq!(r.sum.sealed_window_dropped, 3);
+}
+
+// REQ: OA-CA-008
+#[test]
+fn an_equipment_suffix_sets_the_flag_of_what_it_states_of_rvsm() {
+    let flags = |suffix: &str| {
+        let body = format!(r#"<aircraftDescription equipmentQualifier="{suffix}"/>"#);
+        one("TH", &body).ev.flags[0] & (FLAG_EQUIPMENT_RVSM | FLAG_EQUIPMENT_NOT_RVSM)
+    };
+    for suffix in ["H", "O", "W", "Z", "L"] {
+        assert_eq!(flags(suffix), FLAG_EQUIPMENT_RVSM, "{suffix}");
+    }
+    for suffix in "X T U D B A M N P Y C I V S G".split(' ') {
+        assert_eq!(flags(suffix), FLAG_EQUIPMENT_NOT_RVSM, "{suffix}");
+    }
+    // In neither list: nothing is stated.
+    for suffix in ["", "Q", "LL", "l"] {
+        assert_eq!(flags(suffix), 0, "{suffix}");
+    }
 }

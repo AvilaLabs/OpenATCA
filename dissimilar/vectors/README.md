@@ -1,7 +1,7 @@
 # Frozen conflict vectors
 
-`VECTORS.txt` holds 14 positive vectors (`P01` to `P14`) and 14 paired clear controls (`C01` to
-`C14`; `C08` is both: a conflict that must not alert before it is inside the horizon, and must alert
+`VECTORS.txt` holds 15 positive vectors (`P01` to `P15`) and 15 paired clear controls (`C01` to
+`C15`; `C08` is both: a conflict that must not alert before it is inside the horizon, and must alert
 after). The file was written and its SHA-256 recorded in `VECTORS.sha256` before the first run of any
 vector through the thread, as `docs/design/DISSIMILAR_THREAD.md` asks (evidence gate 4). The commit
 that holds both is the freeze: a later change to the file is a new commit with a new hash, and the
@@ -14,6 +14,14 @@ the run's own minima) leave a vector with no code, the default minima and an ale
 conflict as it was. The hash of the first 26 vectors (the file as frozen) is
 `c18ee9a184c397c9f5b26bf4da709ed671871800bb8286939947dc83afe6c1f9`; `VECTORS.sha256` holds the hash of
 the file with the two added.
+
+`P15` and `C15` were added with DIS-30a (2,000 ft for a pair that can be at 41,300 ft). The 28 vectors
+above them are unchanged byte for byte, none of them is above 37,000 ft, and their expected results are
+the same. The hash of the file of those 28 is
+`f85b87c5c43af8d6ed4a6488c44d77e83a86a3bd88205fb87048e971f82c5041`. `C15` first stood at 1,500 ft and both
+threads alerted: each level aircraft's altitude carries up to 252 ft at the end of the horizon (50 ft and
+100 ft a minute), so the two can be 996 ft apart there, inside the 1,000 ft. The expected result was
+wrong and not the threads. At 1,700 ft they are clear of 1,000 ft and not of 2,000 ft.
 
 ## Reading a vector
 
@@ -34,7 +42,7 @@ multilateration source, `noposvel=1` drops the ground speed and track from the r
 
 By geometry, with exact flat-earth arithmetic at 0.1 s steps, without running the thread. The loss
 start of a positive vector is the first time the horizontal distance is under 5 NM (9,260 m) and
-the vertical distance under 1,000 ft. The thread is expected to open the alert once the loss start
+the vertical distance under 1,000 ft (2,000 ft for a pair of DIS-30a). The thread is expected to open the alert once the loss start
 is inside its 120 s horizon (the loss start less 120 s), and `open_by` allows for that with a
 margin of at least 8 s for confirmation and the cycle: a loss at 130 s gives `open_by` 30, not 10.
 A vector whose loss starts inside the horizon at once (the overtaking ones, loss at 90 s) is given
@@ -71,3 +79,5 @@ approach, at least 0.5 NM or 300 ft beyond the minimum.
 | C13 | none | one source is not ADS-B class (not read) |
 | P14 | 130.1 | as P01, one aircraft on code 1200 and the other on 4000 |
 | C14 | 130.1 (left out) | as P01, both aircraft on code 1200: no alert |
+| P15 | 130.1 | as P01, 1,500 ft apart at 42,000 and 43,500 ft |
+| C15 | none | as P01, 1,700 ft apart at 39,000 and 40,700 ft |

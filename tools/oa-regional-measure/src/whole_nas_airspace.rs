@@ -85,7 +85,7 @@ impl AirspaceAlerts {
                         self.unresolved += 1;
                         *self.refusals.entry(format!("{refusal:?}")).or_insert(0) += 1;
                     }
-                    AlertStatus::NotEvaluated => continue,
+                    AlertStatus::NotEvaluated | AlertStatus::AlertOpen => continue,
                 }
                 let entry = self
                     .by_volume

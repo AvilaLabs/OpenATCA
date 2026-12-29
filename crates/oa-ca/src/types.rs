@@ -146,6 +146,9 @@ pub struct CaTrack {
     /// below 5 NM, tenths of a second from now (OA-CA-089); [`NO_RANGE_END`] when it will not be in the
     /// look-ahead, or has no such minimum now ([`F_SEP_INELIGIBLE`]).
     pub range_ends_ds: u16,
+    /// The aircraft's center states an equipment suffix with no RVSM (OA-CA-008). False also when
+    /// nothing is stated.
+    pub no_rvsm: bool,
 }
 
 impl CaTrack {
@@ -168,6 +171,7 @@ impl CaTrack {
         tracker_rate_q4: 0,
         tracker_half_q4: NO_TRACKER_RANGE,
         range_ends_ds: NO_RANGE_END,
+        no_rvsm: false,
     };
 }
 
@@ -180,7 +184,8 @@ pub const NO_RANGE_END: u16 = 0;
 /// The step of [`CaTrack::tracker_rate_q4`] and [`CaTrack::tracker_half_q4`], feet per minute.
 pub const TRACKER_RANGE_STEP_FPM: f64 = 4.0;
 // Budget: one per live track per cycle, copied and sorted every cycle. 56 bytes since OA-CA-087
-// added the tracker's range (4 bytes and 4 of padding; it was 48); `range_ends_ds` is 2 of the padding.
+// added the tracker's range (4 bytes and 4 of padding; it was 48); `range_ends_ds` is 2 of the padding
+// and `no_rvsm` 1.
 const _: () = assert!(core::mem::size_of::<CaTrack>() == 56);
 
 /// Where a volume is.

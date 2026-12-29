@@ -121,6 +121,7 @@ fn flight_encode(flight: &Flight, enc: &mut Enc) {
         ho_to,
         ho_accepted_by,
         ho_fed,
+        rvsm,
         address,
         addr_next,
         tfms_next,
@@ -147,6 +148,7 @@ fn flight_encode(flight: &Flight, enc: &mut Enc) {
     enc.raw(ho_to);
     enc.raw(ho_accepted_by);
     enc.u8(*ho_fed);
+    enc.u8(*rvsm);
     enc.u32(*address);
     enc.u32(*addr_next);
     enc.u32(*tfms_next);
@@ -189,6 +191,7 @@ fn flight_decode(dec: &mut Dec<'_>) -> Result<Flight, CodecError> {
         ho_to: dec.arr()?,
         ho_accepted_by: dec.arr()?,
         ho_fed: dec.u8()?,
+        rvsm: dec.u8()?,
         address: dec.u32()?,
         addr_next: dec.u32()?,
         tfms_next: dec.u32()?,

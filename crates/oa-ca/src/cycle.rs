@@ -8,7 +8,7 @@ use oa_safety::inhibit::{
 };
 use oa_safety::net::{state_report, Area, NetId, NetReport, Reason, StateTable};
 
-use crate::ahead::{allowance_of, tall_band, widest_in_reach, Loss, Pair};
+use crate::ahead::{allowance_of, rvsm_in_reach, tall_band, widest_in_reach, Loss, Pair};
 use crate::area_hide::{all_loss_places, area_hides, Motion};
 use crate::grid::{exact_radius, grid_build, grid_scan, MAX_LAT_DEG};
 use crate::solve::{
@@ -24,7 +24,7 @@ use crate::types::{
     F_SEP_INELIGIBLE, F_UNCERTAIN, F_UNSCANNED, MAX_ABS_ALT_FT, MAX_ABS_VRATE_FPM, NO_RANGE_END,
     ON_GROUND,
 };
-use crate::volume::{pair_minima_over, Place};
+use crate::volume::{pair_minima_over, rvsm_vertical, Place, RVSM_SEPARATION_FT};
 
 /// What one cycle did and the state it published.
 // A7.2: cold struct, size guard waived
@@ -302,23 +302,31 @@ fn pair_volume_minima(
     let known = a.alt_ft.is_finite() && b.alt_ft.is_finite();
     let mid_alt = (f64::from(a.alt_ft) + f64::from(b.alt_ft)) / 2.0;
     let ineligible = (a.flags | b.flags) & F_SEP_INELIGIBLE != 0;
-    pair_minima_over(
+    let (h, v) = pair_minima_over(
         cfg,
         (lat_e7, lon_e7, known.then_some(mid_alt)),
         [place_of(a), place_of(b)],
         ineligible,
-    )
+    );
+    let at = [a, b].map(|o| f64::from(o.alt_ft));
+    (h, rvsm_vertical(v, a.no_rvsm || b.no_rvsm, at))
 }
 
-/// The widest minima of a pair anywhere (`widest_minima`): a track that is not eligible, or will be out
-/// of range, lifts the horizontal one to 5 NM.
-fn widest_of_pair(st: &CaState, either_at_five: bool) -> (f64, f64) {
+/// The widest horizontal minimum of a pair anywhere (`widest_minima`): a track that is not eligible, or
+/// will be out of range, lifts it to 5 NM. With it the widest vertical one of the volumes, or
+/// [`RVSM_SEPARATION_FT`] where the pair can be held to that (`rvsm`).
+fn widest_of_pair(st: &CaState, either_at_five: bool, rvsm: bool) -> (f64, f64) {
     let h_m = if either_at_five {
         st.h_max_m
     } else {
         st.h_eligible_m
     };
-    (h_m, st.v_max_ft)
+    let v_ft = if rvsm {
+        oa_math::max_f64(st.v_max_ft, RVSM_SEPARATION_FT)
+    } else {
+        st.v_max_ft
+    };
+    (h_m, v_ft)
 }
 
 /// Whether the track is held at 5 NM now or will be in the look-ahead: not eligible, or out of range.
@@ -587,7 +595,8 @@ fn evaluate(
     let lon_e7 = oa_ieee::round(mid_lon(oi.lon_deg, oj.lon_deg) * 1.0e7) as i32;
     let present = pair_volume_minima(&st.cfg, &oi, &oj, lat_e7, lon_e7);
     let allowance = allowance_of([&oi, &oj]);
-    let widest = widest_of_pair(st, at_five(&oi) || at_five(&oj));
+    let either = at_five(&oi) || at_five(&oj);
+    let widest = widest_of_pair(st, either, rvsm_in_reach(st, (&oi, &oj)));
     let widest = widest_in_reach(st, (&oi, &oj), present.1, tall, widest);
     let mut flags = track_flags(&oi) | track_flags(&oj);
     let rate_known = oi.vrate_fpm.is_finite() && oj.vrate_fpm.is_finite();
@@ -1267,7 +1276,7 @@ fn time_to_reach(st: &CaState, c: &Cand) -> f64 {
             .map_or(st.cfg.r95_cap_m, |o| f64::from(o.r95_m))
     };
     let held = |k: usize| st.obs.get(k).is_some_and(at_five);
-    let (limit, _) = widest_of_pair(st, held(i) || held(j));
+    let (limit, _) = widest_of_pair(st, held(i) || held(j), false);
     let wide = limit + radius(i) + radius(j);
     let gap = oa_ieee::sqrt(c.d2 as f64) - wide;
     let closing = speed(i) + speed(j);

@@ -600,7 +600,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/spark-records"
           start=$(date +%s%N)
           .github/scripts/dissimilar_spark_records.sh "$PWD/dissimilar/spark/bin/dis_spark" "$RUNNER_TEMP/dissimilar-target/release/dis-vectors" "$RUNNER_TEMP/spark-records/vectors.records" | tee "$RUNNER_TEMP/spark-records/vectors.sha256"
-          echo "28 vectors in $(( ($(date +%s%N) - start) / 1000000 )) ms on ${{ matrix.runner }} (all vectors, including the input writer; not a worst-case time)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "30 vectors in $(( ($(date +%s%N) - start) / 1000000 )) ms on ${{ matrix.runner }} (all vectors, including the input writer; not a worst-case time)" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Keep the binaries the QEMU check needs (arm64 thread, x86-64 vector writer)
         run: |
           set -euo pipefail

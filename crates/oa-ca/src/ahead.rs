@@ -21,7 +21,9 @@ use crate::types::{
     CaConfig, CaTrack, CycleStats, COAST_V_ALLOWANCE_FT, FIVE_NM_M, F_COAST, F_UNCERTAIN,
     NO_RANGE_END,
 };
-use crate::volume::{largest_minima_at, lookup_work, VolumeSet, ALL_VOLUMES};
+use crate::volume::{
+    largest_minima_at, lookup_work, rvsm_vertical, VolumeSet, ALL_VOLUMES, RVSM_FLOOR_FT,
+};
 
 /// A part of the look-ahead this long is not halved again, seconds: it has a loss when there is one at
 /// either end. A loss is found at most this much too early, and one that begins and ends inside is not found.
@@ -305,6 +307,7 @@ impl Pair<'_> {
         let e7 = |deg: f64| oa_ieee::round(deg * 1.0e7) as i32;
         let limit_ft = widest.1 + self.allowance.1;
         let bands = altitudes(self.st, self.tracks, (t, t), limit_ft);
+        let highest = [bands[0].1, bands[1].1];
         let places = [a, b, middle].into_iter().zip(bands);
         let least = self.raised(present, widest, t);
         let largest = places.fold(least, |(h, z), ((lat, lon), band)| {
@@ -312,7 +315,7 @@ impl Pair<'_> {
             let there = largest_minima_at(&self.st.cfg, among, (e7(lat), e7(lon)), known);
             (oa_math::max_f64(h, there.0), oa_math::max_f64(z, there.1))
         });
-        Some(largest)
+        Some((largest.0, self.rvsm(largest.1, highest)))
     }
 
     fn limits(&self, minima: (f64, f64)) -> (f64, f64) {
@@ -379,10 +382,17 @@ impl Pair<'_> {
             return widest;
         };
         let least = self.raised(present, widest, to_s);
-        stretches.iter().fold(least, |(h, z), stretch| {
+        let (h, v) = stretches.iter().fold(least, |(h, z), stretch| {
             let (there, _) = largest_minima(&self.st.cfg, among, stretch, edge_e7);
             (oa_math::max_f64(h, there.0), oa_math::max_f64(z, there.1))
-        })
+        });
+        let highest = [stretches[0].alt_ft.1, stretches[1].alt_ft.1];
+        (h, self.rvsm(v, highest.map(|alt| alt as f64)))
+    }
+
+    /// [`rvsm_vertical`] of the pair, `highest` the highest altitudes it is predicted at.
+    fn rvsm(&self, v_ft: f64, highest: [f64; 2]) -> f64 {
+        rvsm_vertical(v_ft, self.tracks.iter().any(|o| o.no_rvsm), highest)
     }
 
     /// Where the two aircraft and their midpoint are from `from_s` to `to_s`, and by how much their
@@ -461,6 +471,25 @@ pub(crate) fn tall_band(cfg: &CaConfig) -> (f64, f64) {
     )
 }
 
+/// Whether the pair can be held to [`RVSM_SEPARATION_FT`](crate::volume::RVSM_SEPARATION_FT)
+/// within the look-ahead: one is not approved for RVSM, and both are or can come to be at
+/// [`RVSM_FLOOR_FT`] or above, an unknown altitude counting as so. Only such a pair's widest minimum is
+/// raised for it, so that no other pair costs more work.
+pub(crate) fn rvsm_in_reach(st: &CaState, (a, b): (&CaTrack, &CaTrack)) -> bool {
+    if !(a.no_rvsm || b.no_rvsm) {
+        return false;
+    }
+    let unknown = track_ranges(st.cfg.vrate_bound_fpm, (a, b));
+    let below = |o: &CaTrack, range: (f64, f64)| {
+        let rate = f64::from(o.vrate_fpm);
+        let up = if rate.is_finite() { rate } else { range.1 };
+        let climb = oa_math::max_f64(up, 0.0) * st.look_ahead_s / 60.0;
+        // A foot more for the whole feet a predicted altitude is rounded to.
+        f64::from(o.alt_ft) + climb + 1.0 < RVSM_FLOOR_FT
+    };
+    !(below(a, unknown.0) || below(b, unknown.1))
+}
+
 /// An upper bound on the minima of the pair at any place it can be at in the look-ahead: `widest`, or with
 /// the vertical one of the default volume, at least `present_ft`, the one now, when no altitude between
 /// the lowest and the highest the two can come to is in `tall` ([`tall_band`]). Every pair asks, so no
@@ -472,7 +501,10 @@ pub(crate) fn widest_in_reach(
     tall: (f64, f64),
     widest: (f64, f64),
 ) -> (f64, f64) {
-    if !(a.alt_ft.is_finite() && b.alt_ft.is_finite()) || present_ft >= widest.1 {
+    if !(a.alt_ft.is_finite() && b.alt_ft.is_finite())
+        || present_ft >= widest.1
+        || rvsm_in_reach(st, (a, b))
+    {
         return widest;
     }
     let unknown = track_ranges(st.cfg.vrate_bound_fpm, (a, b));

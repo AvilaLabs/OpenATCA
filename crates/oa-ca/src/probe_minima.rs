@@ -11,7 +11,8 @@
 use crate::probe::{ProbeTrajectory, PROBE_VERTICAL_FT};
 pub use crate::stretch::Stretch;
 use crate::stretch::{between, largest_minima, stretch_of, Knot};
-use crate::types::CaConfig;
+use crate::types::{CaConfig, COAST_V_ALLOWANCE_FT};
+use crate::volume::rvsm_vertical;
 use crate::volume::{widest_minima, ALL_VOLUMES};
 
 /// A stretch is widened by this before it is laid on a volume's area, 1e-7 degree (222 m of
@@ -64,6 +65,20 @@ impl<'a> ProbeMinima<'a> {
     /// than the widest minimum is not one the pair can be in loss at, and is left out: no volume
     /// that far under the higher aircraft has a part in it.
     pub(crate) fn of_segment(&self, a: &ProbeTrajectory, b: &ProbeTrajectory, index: usize) -> f64 {
+        let volumes_ft = self.of_volumes(a, b, index);
+        let highest = [a, b].map(|t| {
+            let at = |i| knot(t, i).map(|k| k[2] as f64);
+            match (at(index), at(index + 1)) {
+                (Some(from), Some(to)) => oa_math::max_f64(from, to),
+                _ => f64::NAN,
+            }
+        });
+        let coasting = f64::from(u8::from(a.coasting != 0) + u8::from(b.coasting != 0));
+        rvsm_vertical(volumes_ft, a.no_rvsm != 0 || b.no_rvsm != 0, highest)
+            + COAST_V_ALLOWANCE_FT * coasting
+    }
+
+    fn of_volumes(&self, a: &ProbeTrajectory, b: &ProbeTrajectory, index: usize) -> f64 {
         if self.config.is_none() {
             return PROBE_VERTICAL_FT;
         }

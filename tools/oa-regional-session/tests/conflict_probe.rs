@@ -43,6 +43,8 @@ struct Spec {
     altitude_ft: i64,
     climb_fpm: i64,
     assigned_ft: i64,
+    /// Its plan states an equipment suffix with no RVSM.
+    no_rvsm: bool,
 }
 
 fn east_flight(number: u128, lat_deg: f64, lon_deg: f64) -> Spec {
@@ -58,6 +60,7 @@ fn east_flight(number: u128, lat_deg: f64, lon_deg: f64) -> Spec {
         altitude_ft: 10_000,
         climb_fpm: 0,
         assigned_ft: 12_000,
+        no_rvsm: false,
     }
 }
 
@@ -182,6 +185,11 @@ impl Feed {
             ] {
                 self.flight_sequence += 1;
                 plans.push(Self::event(t, self.flight_sequence, "FLIGHT", &spec, &body));
+            }
+            if spec.no_rvsm {
+                self.flight_sequence += 1;
+                let body = "FLIGHT\tRVSM\t0";
+                plans.push(Self::event(t, self.flight_sequence, "FLIGHT", &spec, body));
             }
             if let Some((route, _)) = spec.route {
                 self.route_sequence += 1;
@@ -433,7 +441,8 @@ fn runtime_on_preset(floor_ft: Option<i32>) -> RegionalRuntime {
 // Two flights head-on on one airway pass over each other about 14 minutes ahead. The vertical
 // minimum they are judged by is the preset's: 2,000 ft while either is in the upper volume, from
 // the floor the preset gives, and 1,000 ft below it. The two that climb at 200 ft/min start under
-// the floor and are 2,600 ft higher when they pass.
+// the floor and are 2,600 ft higher when they pass. These reports state no quality, so both tracks
+// are uncertain and each adds conflict alert's 100 ft: 2,100 ft apart is inside 2,200 and 2,300 is not.
 // REQ: OA-REG-073
 #[test]
 fn flights_in_the_presets_upper_volume_are_judged_at_its_vertical_minimum() {
@@ -444,7 +453,8 @@ fn flights_in_the_presets_upper_volume_are_judged_at_its_vertical_minimum() {
         (upper, [43_500, 42_000], 0, true),
         (upper, [40_300, 41_500], 0, true),
         (upper, [39_000, 40_500], 200, true),
-        (upper, [42_000, 44_100], 0, false),
+        (upper, [42_000, 44_100], 0, true),
+        (upper, [42_000, 44_300], 0, false),
         (upper, [39_000, 40_500], 0, false),
         (Some(38_500), [37_300, 38_800], 0, true),
         (Some(45_000), [42_000, 43_500], 0, false),
@@ -1398,4 +1408,55 @@ fn an_expiry_of_a_deferred_session_is_counted_when_the_outbox_or_the_flush_loses
         }
         let _ = std::fs::remove_dir_all(dir);
     }
+}
+
+// Head on at FL 310 and FL 325: clear by 1,000 ft, and in loss by 2,000 ft once the plan of one
+// states that it is not approved for RVSM, in conflict alert and in the probe.
+// REQ: OA-CA-008
+#[test]
+fn a_flight_not_approved_for_rvsm_alerts_1500_feet_from_another_above_fl290() {
+    let at = |spec: Spec, altitude_ft: i64| Spec {
+        altitude_ft,
+        assigned_ft: altitude_ft,
+        ..spec
+    };
+    let below = at(east_flight(1, 41.0, -86.15), 31_000);
+    let above = at(west_flight(2, 41.0, -85.85), 32_500);
+    for no_rvsm in [false, true] {
+        let mut engine = runtime();
+        let frames = run(&mut engine, &[below, Spec { no_rvsm, ..above }], 5);
+        let open = &frames.last().unwrap().surveillance.ca_open;
+        assert_eq!(!open.is_empty(), no_rvsm, "conflict alert: {open:?}");
+        let alerts = &row(cycle_frame(&frames), below.address).alerts;
+        let cycle = cycle_frame(&frames);
+        assert_eq!(
+            !alerts.is_empty(),
+            no_rvsm,
+            "probe: {:?} probed {} refused {} prefiltered {} by segments {}",
+            row(cycle, below.address),
+            cycle.pairs_probed,
+            cycle.pairs_refused,
+            cycle.pairs_prefiltered,
+            cycle.pairs_prefiltered_by_segments
+        );
+    }
+}
+
+// Head on at one level, 1 km apart, so conflict alert opens at once; 54 s later they are past each
+// other and 9.8 km apart. The probe predicts no loss from there, and conflict alert still holds the
+// alert: each flight's probe answer says the pair is open, by name, and not clear.
+// REQ: OA-REG-073
+#[test]
+fn a_pair_conflict_alert_only_holds_is_not_listed_as_open() {
+    let (a, b) = (east_flight(1, 41.0, -86.001), west_flight(2, 41.0, -85.999));
+    let mut engine = runtime();
+    let frames = run(&mut engine, &[a, b], 55);
+    let open = &frames[9].surveillance.ca_open;
+    assert_eq!(open.len(), 1, "conflict alert: {open:?}");
+    // The alert is held, and the alert list no longer shows it.
+    let shown = &frames.last().unwrap().surveillance.ca_open;
+    assert!(shown.is_empty(), "{shown:?}");
+    let rows = &cycle_frame(&frames).aircraft;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(rows.iter().all(|row| row.alerts.is_empty()), "{rows:?}");
 }

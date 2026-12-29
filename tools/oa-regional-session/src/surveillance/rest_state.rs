@@ -67,7 +67,7 @@ fn every_field_is_decided(s: &Surveillance) {
         // Another part's: the alert nets. The wake cues drawn are set again before each frame.
         msaw: _, wake: _,
         ca: _, alerts: _, events: _, states: _, inhibits: _, ended_controls: _,
-        emergency_marks: _, alt_conform: _, alt_raised: _, ground: _, route_conform: _,
+        emergency_marks: _, alt_conform: _, alt_raised: _, ground: _, route_conform: _, row_notes: _,
         flight_heard_ns: _,
         // Another part's: the presentation.
         frame_unshown: _, published: _, standalone: _,
