@@ -509,12 +509,55 @@ impl Run {
     fn frozen(&mut self) -> i64 {
         let serving = self.two.pair();
         let held = Instant::now();
-        let gap = self.switch("disk frozen", |two| {
-            two.guests().unwrap().freeze(serving, true);
-        });
+        let from = [1, 2].map(|m| self.two.node(m).lines().len());
+        let had = self.screen.taken().len();
+        let done = wall_ms();
+        self.two.guests().unwrap().freeze(serving, true);
+        let froze = wall_ms() - done;
+        let gap = self.switch_from("disk frozen", had, done);
+        self.apart(serving, (had, done, froze), from);
         std::thread::sleep(CUT_FOR.saturating_sub(held.elapsed()));
         self.two.guests().unwrap().freeze(serving, false);
         gap
+    }
+
+    /// What the time of one switch from a stopped disk went into, in ms from the freeze: from the lines
+    /// each machine has said since it had said `from`.
+    fn apart(&mut self, serving: usize, at: (usize, i64, i64), from: [usize; 2]) {
+        let (had, done, froze) = at;
+        let [old, new] = self.switched(had).unwrap();
+        let said = [serving, 3 - serving].map(|m| {
+            let node = self.two.node(m);
+            let ahead = node.ahead.load(Ordering::SeqCst);
+            (node.lines().split_off(from[m - 1]), ahead + done)
+        });
+        let stamp = |of: usize, word: &str| {
+            let (lines, zero) = &said[of];
+            let line = lines.iter().position(|line| line.contains(word))?;
+            let ms: i64 = lines[line].rsplit('\t').next()?.parse().ok()?;
+            Some((line, ms - zero))
+        };
+        let gave = stamp(0, "\tDISK STUCK\t");
+        let taken = stamp(1, "\ttaken\t").map(|taken| taken.1);
+        let ran = said[0].0.iter().find_map(|line| {
+            let (_, ran) = line.split_once("a call has run ")?;
+            ran.strip_suffix(" ms")?.parse::<i64>().ok()
+        });
+        let killed = (said[0].0.iter()).position(|line| line.contains("is silent and is ended"));
+        let first = match (gave, killed) {
+            (Some((gave, _)), Some(killed)) if killed < gave => "the supervisor's kill",
+            (Some(_), _) => "the give-up",
+            (None, Some(_)) => "the supervisor's kill",
+            (None, None) => "neither",
+        };
+        let gave = gave.map(|gave| gave.1);
+        let began = gave.zip(ran).map(|(gave, ran)| gave - ran);
+        say(format!(
+            "pair-drill\tFROZEN\tmachine {serving}\tfreeze returned {froze}\tlast picture {}\tcall began {began:?}\t\
+             gave up {gave:?} after {ran:?}\ttaken {taken:?}\tfirst picture {}\tfirst: {first}",
+            old.1 - done,
+            new.1 - done
+        ));
     }
 
     /// The disk of the guest that serves takes nothing, and what both guests' threads wait in is written

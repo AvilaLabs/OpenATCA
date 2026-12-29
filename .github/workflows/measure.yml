@@ -640,7 +640,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: ${{ fromJSON(inputs.view_ranges == 'vm-drill-round' && '["round"]' || inputs.view_ranges == 'vm-drill-frozen' && '["frozen"]' || inputs.view_ranges == 'vm-drill-stick' && '["stick"]' || inputs.view_ranges == 'vm-drill-short' && '["short"]' || inputs.view_ranges == 'vm-drill-rest' && '["order","killed","lost","cut","paused","clock","cables"]' || '["order","killed","lost","cut","frozen","paused","clock","cables"]') }}
+        kind: ${{ fromJSON(inputs.view_ranges == 'vm-drill-round' && '["round"]' || inputs.view_ranges == 'vm-drill-frozen' && '["frozen"]' || inputs.view_ranges == 'vm-drill-stick' && '["stick"]' || inputs.view_ranges == 'vm-drill-frozen-4' && '["frozen-1","frozen-2","frozen-3","frozen-4"]' || inputs.view_ranges == 'vm-drill-short' && '["short"]' || inputs.view_ranges == 'vm-drill-rest' && '["order","killed","lost","cut","paused","clock","cables"]' || '["order","killed","lost","cut","frozen","paused","clock","cables"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:

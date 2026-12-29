@@ -63,8 +63,15 @@ pub(crate) fn watch_disk(
                     let _ = writeln!(std::io::stdout(), "SWITCH REFUSED: {why}");
                 }
             }
-            let stuck = longest_running_call().is_some_and(|ran| ran >= SILENT) && chair.serves();
-            let stays = stuck.then(|| chair.give_up().map(|()| end_given_up(&chair, "DISK STUCK")));
+            let ran = longest_running_call().filter(|ran| *ran >= SILENT);
+            let stuck = ran.filter(|_| chair.serves());
+            let stays = stuck.map(|ran| {
+                chair.give_up().map(|()| {
+                    let ran = ran.as_millis();
+                    let _ = writeln!(std::io::stdout(), "disk\ta call has run {ran} ms");
+                    end_given_up(&chair, "DISK STUCK")
+                })
+            });
             let stays = stays.and_then(Result::err);
             if let Some(held) = &held {
                 held.wait_for_none(stays.is_some());
