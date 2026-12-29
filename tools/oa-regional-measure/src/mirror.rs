@@ -82,6 +82,13 @@ impl Mirror {
         }
     }
 
+    /// Has the frames go without the copy, or wait for it again (`FrameHold::wait_for_none`).
+    pub(crate) fn wait_for_none(&self, none: bool) {
+        if let Some(hold) = lock(&self.held).hold.as_mut() {
+            hold.wait_for_none(none);
+        }
+    }
+
     /// Whether a frame made now could go at once.
     pub(crate) fn frames_may_go(&self) -> bool {
         self.copy().is_some_and(|copy| copy.frames_may_go())

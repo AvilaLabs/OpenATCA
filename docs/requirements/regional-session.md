@@ -1302,6 +1302,8 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **ALONE ends** only while it has a lease, both others answered in the last 1 s, and the other engine names it in a record of the same generation
     and has the whole log: one that has not taken the record of an order is not in step, so it ends no ALONE and is handed no session. With a copy
     of its log it ends only when the copy also has caught up (OA-REG-157), and a copy silent for 1 s keeps it.
+  - **Given up** (OA-REG-157). An engine whose disk takes nothing serves no more for as long as its program runs, asks nobody and answers on: to the
+    standby's question it says what an engine that serves no more says. It gives up only when an ordered switch would not be refused.
   - **An ordered switch** writes the next term with the other's name. Not while either engine's record says ALONE, or unless the other answered in the
     last 1 s, names this one in the same generation and has the whole log.
   - **Limits.** What the other engine said of its log may be 1 s old. Between two machines what it lacks is held back by the waits for its copy (OA-REG-157). Whoever can open a socket can
@@ -1319,13 +1321,19 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     whole ticks, and up to two orders past the rule, at either engine. The bounds below are counts of ticks, terms, faults and entries, not seconds.
     - **Searched to the end, with no state where two engines serve.** A fault is one link cut, a machine cut off, a machine that stops and
       keeps its record, one that loses its record, or an engine's process that ends; links are mended and what stopped is started again at any time.
-      - Any two faults: a yes serves 2 ticks and binds 3, terms to 4, no entry, one clock at a time may lose a tick.
-      - Any two faults: a yes serves 1 tick and binds 1, terms to 3, one entry, clocks alike. Here also no state where the engine that serves
+      The engine that serves giving its right up, with its disk stuck, is counted as its end.
+      - Any two faults, but for the one part named below: a yes serves 2 ticks and binds 3, terms to 4, no entry, one clock at a time may lose a
+        tick.
+      - Any two faults, but for that part: a yes serves 1 tick and binds 1, terms to 3, one entry, clocks alike. Here also no state where the engine that serves
         lacks a confirmed entry.
       - One fault, any message may wait any time: a yes serves 1 tick and binds 1, terms to 2, no entry, clocks alike.
       - One fault, messages prompt and no question given up for waiting: a yes serves 2 ticks and binds 3, terms to 4, one entry, a clock
         may lose a tick, once from a record of term 1 and once from no record. Also no confirmed entry lacking, and from a record of term 1
         never more than 3 ticks with nobody serving.
+    - **Not searched to the end: two faults, a machine cut off and an engine's end, with the giving up** (part `cut+end` of both searches). Each
+      stopped at its limit of 5 h with no state that breaks what it asks: the first after 451,763,354 distinct states, with 38,334,466 still queued,
+      at depth 35; the second after 390,177,159, with 13,235,783 queued, at depth 37. The other fourteen parts of each were searched to the end with
+      the giving up, those of an engine's end with another fault among them, and so were the searches of one fault and those with orders.
     - **With orders past the rule**, at small bounds (a yes serves 1 tick and binds 1): three stopped machines and two orders, with an entry, no
       two engines serve and nothing confirmed is lacking but by an order; an order given while the other is cut off and runs, two faults, no entry,
       two serve only until they can talk. Weakened settings that fail: only one that is ALONE waits after a start, the witness's answer ends the wait,
@@ -1753,6 +1761,16 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     A frame is held 1.5 s at the most; past that the engine sends no frame until the other has what is needed or it is alone, and says so on a
     line, since it does not know whether it may serve. An outcome that a stopped log did not take is never had by the other, so nothing is shown
     after it unless the engine is alone.
+  - **A disk that takes nothing** (`serving_seat::watch_disk`). When a call of the log on the disk has run 2.5 s while the engine serves, the engine gives
+    its right to serve up for good and ends, closing nothing, if a hand over would not be refused (OA-REG-144): it does not serve ALONE, and the standby
+    answered in the last 1 s and is in step with a disk that took a write in the last 1 s. It says to the standby and the witness that its run has ended, goes on
+    answering until 2 s after the standby has the session, 5 s at the most before that, and its yes is what the standby takes it by: the witness is not
+    needed. If it may not give up it stays and says why, and while the call runs its frames wait for no copy. Nothing the copy lacks is shown accepted:
+    that waits for the other's disk as before.
+  - **Limits of that.** Without a seat nothing is done. With the witness unheard for about 1 s the engine serves ALONE, and an engine that is ALONE stays.
+    The standby's place is as it last judged it at a new cutoff of the live log, so a feed of its own that died after the disk stuck is not seen. A standby
+    tries its disk in its seat's folder, not in the log's. An engine writes its yes to its seat folder first: with that folder on the stuck disk no yes goes
+    out. No display is told that the log stands. A sync that has run 10 s still stops the log, and the standby that follows it with it.
   - **The programs.** `regional-scale-load --serve` and `--standby` with a seat take `--other-copy SOCKET.answers`, the socket at which the sender
     of this engine's own log on its own machine says the keeper's two numbers (OA-REG-151); refused without `--seat`. For a standby it is the
     link of the log it writes, which it serves from. A thread sets the numbers, the seat is told of the copy, and frames are held by `FrameHold`,
@@ -1764,6 +1782,7 @@ This is a bounded normalized-input composition, not facility, deadline or operat
   - **Source.** Ours.
   - **Hazard.** HZ-DISPLAY-004.
   - **Tests.** `tools/oa-regional-session/src/entry_wait_tests.rs`, `tools/oa-regional-session/src/frame_hold_tests.rs`,
+    `tools/oa-serve-witness/tests/chair.rs`, `tools/oa-regional-measure/tests/serving_seat/stuck.rs`,
     `crates/oa-display-stream/tests/stream.rs` (`a_display_is_told_how_many_frames_the_engine_held_and_never_sent`).
 - **OA-REG-158** The state of the radar fusion is read back into a fusion made with the same configuration and radars,
   which then does with every later plot and report what the written one does. It is a part of a session state.

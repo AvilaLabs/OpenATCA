@@ -109,7 +109,8 @@ pub struct ServingArgs {
     /// The seconds between two states inside a file of the log; none are taken when not given, so
     /// that a measurement or a drill writes no more than its log.
     state_every: Option<u32>,
-    /// For the tests of a supervisor: the engine stops at a frame once this file is there.
+    /// For the tests of a supervisor: the engine stops at a frame once this file is there. A file that is
+    /// not empty sticks its disk instead: from then on no sync of a log under the file's folder returns.
     hang_if: Option<PathBuf>,
 }
 
@@ -483,13 +484,16 @@ impl ServingArgs {
             return;
         };
         offer.by_seat(&seated.chair);
+        let mut held = None;
         if let Some(socket) = &self.other_copy {
             let mirror = Mirror::start(socket.clone());
             seated
                 .chair
                 .copy(Arc::clone(&mirror) as Arc<dyn oa_serve_witness::chair::LogCopy>);
             offer.hold(&mirror);
+            held = Some(mirror);
         }
+        serving_seat::watch_disk(Arc::clone(&seated.chair), held);
     }
 
     /// What stands behind the engine that serves; none for a session that is run without a standby on purpose.
@@ -746,14 +750,25 @@ impl Says {
         self.hang_if_told();
     }
 
-    /// This thread stops and the seat's go on, when the file of [`ServingArgs::hang_if`] is there. The file
-    /// is taken, so that one engine hangs.
+    /// This thread stops and the seat's go on, or its disk sticks, when the file of
+    /// [`ServingArgs::hang_if`] is there. The file is taken, so that it happens to one engine.
     fn hang_if_told(&self) {
-        let hang = self.hang_if.as_ref();
-        if hang.is_some_and(|path| std::fs::remove_file(path).is_ok()) {
-            loop {
-                std::thread::park();
+        let Some(path) = self.hang_if.as_ref() else {
+            return;
+        };
+        // seal-allow: asks only the length of the file a test made for its own engine
+        let disk = std::fs::metadata(path).is_ok_and(|file| file.len() > 0);
+        if std::fs::remove_file(path).is_err() {
+            return;
+        }
+        if disk {
+            if let Some(under) = path.parent() {
+                oa_regional_session::step_io::arm_held_after(under, "input-log-sync", 0);
             }
+            return;
+        }
+        loop {
+            std::thread::park();
         }
     }
 }

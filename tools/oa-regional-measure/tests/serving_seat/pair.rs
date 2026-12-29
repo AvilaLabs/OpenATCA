@@ -4,6 +4,7 @@
 
 mod drill;
 mod order;
+mod stuck;
 
 use super::*;
 use oa_display_kit::{DisplayUnderTest, Reply};

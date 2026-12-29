@@ -8,7 +8,10 @@
 (* binds who gave it for Lv, counted from when it was asked; the one that *)
 (* asked counts La, from when it sent. The other engine takes the next    *)
 (* term with a yes: once its own yes has run out, or at once from the     *)
-(* engine that served, which says it only when it serves no more.         *)
+(* engine that served, which says it only when it serves no more. One    *)
+(* that serves and finds its disk stuck may give its right up for good   *)
+(* (Quit), while the other is heard and in step: it says that its run has *)
+(* ended, and goes on answering.                                          *)
 (*                                                                        *)
 (* What is abstracted: a tick is a unit of every monotonic clock, and the *)
 (* clock of one engine may lose one tick in Lv; a message may wait for    *)
@@ -126,17 +129,18 @@ VARIABLES
     stale,   \* whether an engine's machine has started again and nothing has been heard since
     ord,     \* the orders given
     dropped, \* whether an order left confirmed entries behind
-    both     \* 1 once time went on with two that serve and can talk
-past == <<stale, ord, dropped, both>>
+    both,    \* 1 once time went on with two that serve and can talk
+    quit     \* whether an engine has given its right up, for as long as its process runs
+past == <<stale, ord, dropped, both, quit>>
 vars == <<rec, lease, prom, up, link, ch, faults, log, conf, dark, slow, run, on, bound, word, late,
-          stale, ord, dropped, both>>
+          stale, ord, dropped, both, quit>>
 Max(x,y) == IF x > y THEN x ELSE y
 Dec(x) == IF x > 0 THEN x - 1 ELSE 0
 Linked(x,y) == up[x] /\ up[y] /\ L(x,y) \in link
 On(x) == IF x \in Eng THEN on[x] ELSE TRUE
 Reach(x,y) == Linked(x,y) /\ On(x) /\ On(y)
 Gated(e) == Past /\ stale[e] /\ (GateAll \/ (rec[e].h = e /\ rec[e].alone))
-Serving(e) == up[e] /\ on[e] /\ rec[e].h = e /\ (rec[e].alone \/ lease[e] > 0) /\ ~Gated(e)
+Serving(e) == up[e] /\ on[e] /\ ~quit[e] /\ rec[e].h = e /\ (rec[e].alone \/ lease[e] > 0) /\ ~Gated(e)
 
 \* The question `c` of e as it is once e waits for it no more.
 Left(c, e) == [t |-> c.t, alone |-> c.alone, enrol |-> c.enrol, run |-> run[e]]
@@ -159,6 +163,7 @@ Init ==
   /\ bound = IF FromBlank THEN [n \in Node |-> 0] ELSE [a |-> 0, b |-> 1, w |-> 1]
   /\ word = [e \in Eng |-> [v \in Node |-> 0]] /\ late = NoneLate
   /\ stale = [e \in Eng |-> FALSE] /\ ord = 0 /\ dropped = FALSE /\ both = 0
+  /\ quit = [e \in Eng |-> FALSE]
 
 \* The generation of a term: an order begins a later one.
 Span == MaxT + 1
@@ -180,7 +185,7 @@ Yes(v, e, t, enrol) ==
 
 \* The one that holds the session asks v again; a higher term when v knows one.
 Ask(e, v) ==
-  /\ Reach(e,v) /\ ch[e][v].ph = "none" /\ rec[e].h = e /\ (rec[v].h = "none" => Serving(e))
+  /\ Reach(e,v) /\ ch[e][v].ph = "none" /\ rec[e].h = e /\ ~quit[e] /\ (rec[v].h = "none" => Serving(e))
   /\ Gated(e) => v = Oth(e)
   /\ \E t \in rec[e].t..Top(e), want \in BOOLEAN :
       /\ Gated(e) => t = rec[e].t
@@ -199,7 +204,7 @@ Ask(e, v) ==
 \* is not ready then). It may ask the engine that serves though its own yes to that one still binds it,
 \* with that one's whole log: an ordered standby does.
 Want(e, v) ==
-  /\ Reach(e,v) /\ ch[e][v].ph = "none" /\ rec[e].h = Oth(e) /\ log[e] >= conf /\ ~Gated(e)
+  /\ Reach(e,v) /\ ch[e][v].ph = "none" /\ rec[e].h = Oth(e) /\ log[e] >= conf /\ ~Gated(e) /\ ~quit[e]
   /\ prom[e] = 0 \/ (v = Oth(e) /\ log[e] = log[Oth(e)])
   /\ Barred => ~rec[e].alone
   /\ \E t \in (rec[e].t+1)..Top(e) :
@@ -248,8 +253,8 @@ GiveUp(e, v) ==
 Back(e, v) ==
   /\ Reach(e,v) /\ ch[e][v].ph = "back"
   /\ LET m == ch[e][v]
-         holds == rec[e].h = e /\ m.t >= rec[e].t
-         takes == rec[e].h = Oth(e) /\ m.t > rec[e].t /\ m.left > 0
+         holds == rec[e].h = e /\ m.t >= rec[e].t /\ ~quit[e]
+         takes == rec[e].h = Oth(e) /\ m.t > rec[e].t /\ m.left > 0 /\ ~quit[e]
                   /\ (rec[e].h = v \/ (prom[e] = 0 /\ (Barred => ~rec[e].alone)))
          begins == rec[e].h = "none"    \* only Begin asks without a record
      IN IF holds \/ takes \/ begins
@@ -283,11 +288,11 @@ Clear(e, v) ==
      THEN rec' = [rec EXCEPT ![e] = rec[v]] /\ lease' = [lease EXCEPT ![e] = 0]
      ELSE UNCHANGED <<rec, lease>>
   /\ stale' = [stale EXCEPT ![e] = FALSE]
-  /\ UNCHANGED <<prom, up, link, ch, faults, log, conf, dark, slow, run, on, bound, word, late, ord, dropped, both>>
+  /\ UNCHANGED <<prom, up, link, ch, faults, log, conf, dark, slow, run, on, bound, word, late, ord, dropped, both, quit>>
 
 \* A person's order past the rule, at the machine of e.
 Order(e) ==
-  /\ Past /\ ord < 2 /\ up[e] /\ on[e] /\ ~Serving(e) /\ rec[e].h # "none"
+  /\ Past /\ ord < 2 /\ up[e] /\ on[e] /\ ~Serving(e) /\ rec[e].h # "none" /\ ~quit[e]
   /\ IF Mistake THEN ~Reach(e, Oth(e)) ELSE ~up[Oth(e)]
   /\ LET g == IF ByClock THEN ord + 1 ELSE Gen(rec[e].t) + 1
      IN rec' = [rec EXCEPT ![e] = [t |-> g * Span + 1, h |-> e, alone |-> TRUE]]
@@ -295,7 +300,7 @@ Order(e) ==
   /\ ord' = ord + 1
   /\ dropped' = (dropped \/ log[e] < conf)
   /\ conf' = IF log[e] < conf THEN log[e] ELSE conf
-  /\ UNCHANGED <<prom, up, link, ch, faults, log, dark, slow, run, on, bound, word, late, both>>
+  /\ UNCHANGED <<prom, up, link, ch, faults, log, dark, slow, run, on, bound, word, late, both, quit>>
 
 \* An ordered switch.
 Hand(e) ==
@@ -325,13 +330,14 @@ Confirm(e) == /\ Serving(e) /\ log[e] > conf
 Drop(S) == [e \in Eng |-> [v \in Node |-> IF L(e,v) \in S THEN None ELSE ch[e][v]]]
 Down(S) == /\ link' = link \ S /\ ch' = Drop(S)
            /\ LET cut(x,y) == L(x,y) \in S IN late' = Leave(cut)
-           /\ UNCHANGED <<rec, lease, prom, up, log, conf, dark, slow, run, on, bound, word>>
+           /\ UNCHANGED <<rec, lease, prom, up, log, conf, dark, slow, run, on, bound, word, quit>>
 Crash(n, lost) ==
   /\ up[n] /\ (lost => n \in Wiped)
   /\ up' = [up EXCEPT ![n] = FALSE]
   /\ rec' = IF lost THEN [rec EXCEPT ![n] = Blank] ELSE rec
   /\ log' = IF lost /\ n \in Eng THEN [log EXCEPT ![n] = 0] ELSE log
   /\ lease' = IF n \in Eng THEN [lease EXCEPT ![n] = 0] ELSE lease
+  /\ quit' = IF n \in Eng THEN [quit EXCEPT ![n] = FALSE] ELSE quit
   /\ ch' = Drop({l \in Links : n \in l})
   \* What it had asked may still arrive; what was on its way to it is gone with it.
   /\ LET its(x,y) == x = n IN
@@ -342,6 +348,7 @@ Crash(n, lost) ==
 End(e) ==
   /\ up[e] /\ on[e]
   /\ on' = [on EXCEPT ![e] = FALSE] /\ lease' = [lease EXCEPT ![e] = 0]
+  /\ quit' = [quit EXCEPT ![e] = FALSE]
   /\ word' = [word EXCEPT ![e] = [v \in Node |-> IF v = e THEN 0 ELSE run[e]]]
   /\ ch' = [x \in Eng |-> [v \in Node |-> IF e \in {x,v} THEN None ELSE ch[x][v]]]
   /\ LET its(x,y) == x = e IN
@@ -352,8 +359,17 @@ Hear(e, v) ==
   /\ prom' = IF rec[v].h = e /\ (bound[v] = word[e][v] \/ ~RunNamed) THEN [prom EXCEPT ![v] = 0] ELSE prom
   /\ word' = [word EXCEPT ![e][v] = 0]
   /\ UNCHANGED <<rec, lease, up, link, ch, faults, log, conf, dark, slow, run, on, bound, late>>
+\* The disk of the engine that serves takes nothing: it gives its right up for as long as it runs, while the
+\* other is heard and in step and neither record says ALONE. It goes on answering, and says yes to the other
+\* as one that serves no more.
+Quit(e) ==
+  /\ Serving(e) /\ ~rec[e].alone /\ Reach(e, Oth(e)) /\ Names(e) /\ ~rec[Oth(e)].alone
+  /\ quit' = [quit EXCEPT ![e] = TRUE] /\ lease' = [lease EXCEPT ![e] = 0]
+  \* It says that its run has ended, as a supervisor does of one whose process has.
+  /\ word' = [word EXCEPT ![e] = [v \in Node |-> IF v = e THEN 0 ELSE run[e]]]
+  /\ UNCHANGED <<rec, prom, up, link, ch, log, conf, dark, slow, run, on, bound, late>>
 \* The kinds of fault: one link cut, a machine cut off, a machine that stops and keeps its record, one that loses
-\* it, an engine that ends.
+\* it, an engine that ends; or one whose disk is stuck gives up, which is counted as its end.
 Kind == {"link", "cut", "stop", "lose", "end"}
 ASSUME Only \subseteq Kind /\ Cardinality(Only) <= 2
 \* A fault of kind k may happen, and is counted.
@@ -364,7 +380,7 @@ Fault == \/ Count("link") /\ \E l \in link : Down({l})
          \/ Count("cut") /\ \E n \in Node : {l \in link : n \in l} # {} /\ Down({l \in Links : n \in l})
          \/ Count("stop") /\ \E n \in Node : Crash(n, FALSE)
          \/ Count("lose") /\ \E n \in Node : Crash(n, TRUE)
-         \/ Count("end") /\ \E e \in Eng : End(e)
+         \/ Count("end") /\ \E e \in Eng : End(e) \/ Quit(e)
 Starts(n) == /\ prom' = [prom EXCEPT ![n] = IF WaitAfterStart THEN Lv ELSE 0]
              /\ bound' = [bound EXCEPT ![n] = 0]
              /\ run' = IF n \in Eng THEN [run EXCEPT ![n] = @ + 1] ELSE run
@@ -393,7 +409,7 @@ Tick ==
   /\ prom' = [n \in Node |-> Dec(prom[n])]
   /\ both' = IF Mistake /\ Serving("a") /\ Serving("b") /\ Reach("a","b") THEN 1 ELSE both
   /\ dark' = IF ~Prompt \/ \E e \in Eng : Serving(e) THEN 0 ELSE IF dark < 9 THEN dark + 1 ELSE dark
-  /\ UNCHANGED <<rec, up, link, faults, log, conf, run, on, bound, word, stale, ord, dropped>>
+  /\ UNCHANGED <<rec, up, link, faults, log, conf, run, on, bound, word, stale, ord, dropped, quit>>
 Next == \/ Work
         \/ (\E e \in Eng : Write(e) \/ \E v \in Voters(e) : Late(e,v) \/ GiveUp(e,v)) /\ UNCHANGED past
         \/ /\ Fault /\ UNCHANGED <<ord, dropped, both>>
@@ -415,6 +431,7 @@ NeverOrdered == ord = 0
 NeverOrderedTwice == ord < 2
 NeverLostByOrder == ~dropped
 NeverTakesOver == ~Serving("b")
+NeverTakenFromQuit == ~(quit["a"] /\ Serving("b"))
 NeverAlone == ~(Serving("a") /\ rec["a"].alone)
 \* For the reach checks of a part: its first fault happens, and its second.
 NeverOne == faults.n < 1

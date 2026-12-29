@@ -55,6 +55,25 @@ fn with_no_word_of_the_other_for_a_second_and_a_half_no_frame_leaves_and_the_lin
     assert_eq!(hold.offer(b"d", later), Offered::Send { missed: true });
 }
 
+// Derivation: an engine whose disk takes nothing and that cannot go keeps its picture up: nothing waits for the
+// copy while that lasts, and the copy is waited for again after.
+// REQ: OA-REG-157
+#[test]
+fn told_to_wait_for_none_the_held_frame_goes_and_the_next_until_it_waits_again() {
+    let (other, mut hold) = held();
+    let now = Instant::now();
+    other.need(5);
+    assert_eq!(hold.offer(b"a", now), Offered::Kept { missed: false });
+    assert_eq!(hold.look(now), Looked::Nothing);
+    hold.wait_for_none(true);
+    assert_eq!(hold.look(now), Looked::Send(b"a".to_vec()));
+    assert_eq!(hold.offer(b"b", now), Offered::Send { missed: false });
+    assert!(!other.frames_may_go(), "the copy still lacks it");
+    hold.wait_for_none(false);
+    assert_eq!(hold.offer(b"c", now), Offered::Kept { missed: false });
+    assert_eq!(hold.look(now), Looked::Nothing);
+}
+
 // Derivation: entries go on while a frame waits, so where the log has to be moves on all the time. A frame
 // that waited for the newest place would wait for ever at a busy center with a standby that confirms all.
 // REQ: OA-REG-157

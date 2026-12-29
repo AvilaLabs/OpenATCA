@@ -15,7 +15,7 @@ use crate::serve::{self, Door, Voter};
 use crate::wire::{Answer, Request, ANSWERS, GREETS};
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -32,6 +32,11 @@ const TELLS_WITHIN: Duration = Duration::from_secs(2);
 /// How long what a standby said of its place holds. It says it at each look at the log it follows, so one
 /// that has said nothing for this long hangs, and the session is not asked for.
 const READY_HOLDS: Duration = Duration::from_millis(2_500);
+/// How often a standby tries its disk, and for how long one write that it took counts.
+const TRIES_DISK_EVERY: Duration = Duration::from_millis(400);
+const DISK_HOLDS: Duration = Duration::from_secs(1);
+/// The file of a seat's folder that a standby writes to try its disk.
+const DISK_TRIED: &str = "disk";
 /// How often the lease is looked at, and whether a question has become due.
 const LOOKS_EVERY: Duration = Duration::from_millis(20);
 /// How long a yes holds by `/proc/uptime`, which counts in steps of 10 ms.
@@ -109,6 +114,9 @@ struct State {
     over: bool,
     /// And that was by its own hand-over.
     handed: bool,
+    /// Opened as a standby, which tries its disk, and when that last took a write.
+    tries: bool,
+    disk_took: Option<Duration>,
     copy: Option<Arc<dyn LogCopy>>,
     lost: Option<WhenLost>,
     /// It was started to begin a session.
@@ -199,6 +207,8 @@ pub struct Chair {
     engine: u8,
     run: u64,
     start: Instant,
+    /// The sockets of the other engine and the witness.
+    others: [PathBuf; 2],
     state: Mutex<State>,
 }
 
@@ -271,6 +281,7 @@ impl Chair {
             engine,
             run,
             start: Instant::now(),
+            others: [other.to_path_buf(), witness.to_path_buf()],
             state: Mutex::new(State {
                 seat,
                 folder: held,
@@ -282,6 +293,8 @@ impl Chair {
                 readied: Duration::ZERO,
                 over: false,
                 handed: false,
+                tries: opened_for == For::Standby,
+                disk_took: None,
                 copy: None,
                 lost: None,
                 beginning: false,
@@ -297,7 +310,27 @@ impl Chair {
         }
         let theirs = Arc::clone(&chair);
         thread("lease", move || theirs.watches())?;
+        if opened_for == For::Standby {
+            let (theirs, path) = (Arc::clone(&chair), folder.join(DISK_TRIED));
+            theirs.tries_disk(&path);
+            thread("disk", move || {
+                while !theirs.serves() {
+                    std::thread::sleep(TRIES_DISK_EVERY);
+                    theirs.tries_disk(&path);
+                }
+            })?;
+        }
         Ok(chair)
+    }
+
+    /// One write of a standby to its disk, outside the lock: a disk that takes none is what this finds.
+    fn tries_disk(&self, path: &Path) {
+        let began = self.now().awake;
+        let took = std::fs::File::create(path)
+            .and_then(|mut file| file.write_all(b".").and_then(|()| file.sync_data()));
+        if let (Ok(()), Ok(mut state)) = (took, self.lock()) {
+            state.disk_took = Some(began);
+        }
     }
 
     /// For the first engine of a session, on an empty folder: it asks the witness to take a new session,
@@ -388,13 +421,17 @@ impl Chair {
     }
 
     /// As the standby: whether it is in step with its feed and lacks nothing that was confirmed. It asks
-    /// for the session only while it is.
+    /// for the session only while it is. One opened as a standby is whole to the other engine only while its
+    /// disk, too, has taken a write lately.
     pub fn set_ready(&self, ready: bool) {
         let now = self.now();
         if let Ok(mut state) = self.lock() {
             state.readied = now.awake;
             state.seat.ready = ready;
-            state.seat.whole = ready;
+            let took = state.disk_took;
+            let lately = |at| now.awake.saturating_sub(at) < DISK_HOLDS;
+            let disk = !state.tries || took.is_some_and(lately);
+            state.seat.whole = ready && disk;
         }
     }
 
@@ -507,6 +544,40 @@ impl Chair {
             return Err(state.failed.clone().unwrap_or_default());
         }
         Ok(())
+    }
+
+    /// As the engine that serves: `Seat::give_up`, when its disk takes nothing. Once it has given up it says
+    /// to both others that its run has ended, which frees the standby's yes to it. It has then lost the right
+    /// as by any other loss, so the closure of `when_lost` runs.
+    pub fn give_up(&self) -> Result<(), &'static str> {
+        let mut state = self.lock().map_err(|_| "its seat has failed")?;
+        let now = self.now();
+        if !state.look(self.engine, now) {
+            return Err("this engine does not serve");
+        }
+        state.seat.give_up(now.awake)?;
+        state.over = true;
+        let session = state.seat.record().map(|r| r.session);
+        drop(state);
+        let (engine, number, run) = (self.engine, self.run, self.run);
+        for (path, session) in self.others.iter().cloned().zip([session; 2]) {
+            let Some(session) = session else { continue };
+            let word = Ended {
+                session,
+                number,
+                engine,
+                run,
+            };
+            // A thread that cannot be made leaves the standby to wait out its yes.
+            let _ = thread("gives-up", move || {
+                tell_ended(&path, word);
+            });
+        }
+        Ok(())
+    }
+
+    pub fn gave_up(&self) -> bool {
+        self.lock().is_ok_and(|state| state.seat.gave_up())
     }
 
     /// An ordered switch: writes the next term with the other engine's name, and serves no more. False

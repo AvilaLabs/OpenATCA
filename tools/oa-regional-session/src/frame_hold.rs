@@ -39,6 +39,8 @@ pub struct FrameHold {
     since: Option<Instant>,
     /// The wait passed its limit, and that was said: nothing is sent until the other has what a frame needs.
     silent: bool,
+    /// Frames wait for no copy: this disk takes nothing and the engine cannot go, so the picture goes on.
+    none: bool,
 }
 
 impl FrameHold {
@@ -48,13 +50,20 @@ impl FrameHold {
             held: None,
             since: None,
             silent: false,
+            none: false,
         }
+    }
+
+    /// Has the frames go without waiting for the other (`none`), or wait again. What the other lacks is
+    /// still nowhere shown as accepted: that is decided by the entry itself.
+    pub fn wait_for_none(&mut self, none: bool) {
+        self.none = none;
     }
 
     /// The frame just made, at `now`.
     pub fn offer(&mut self, frame: &[u8], now: Instant) -> Offered {
         let needs = self.other.needed();
-        if self.other.may_show(needs) {
+        if self.none || self.other.may_show(needs) {
             let missed = self.held.take().is_some();
             (self.since, self.silent) = (None, false);
             return Offered::Send { missed };
@@ -70,7 +79,11 @@ impl FrameHold {
             return Looked::Nothing;
         }
         let other = &self.other;
-        if let Some((frame, _)) = self.held.take_if(|(_, needs)| other.may_show(*needs)) {
+        let none = self.none;
+        if let Some((frame, _)) = self
+            .held
+            .take_if(|(_, needs)| none || other.may_show(*needs))
+        {
             (self.since, self.silent) = (None, false);
             return Looked::Send(frame);
         }

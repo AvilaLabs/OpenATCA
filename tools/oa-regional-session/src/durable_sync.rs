@@ -39,7 +39,7 @@
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use crate::loop_wake::LoopWake;
@@ -458,6 +458,17 @@ pub struct SyncWriter {
     waited: (u64, Duration),
 }
 
+/// The writers this process has started, for [`longest_running_call`].
+static WRITERS: Mutex<Vec<Weak<Shared>>> = Mutex::new(Vec::new());
+
+/// How long the call on the disk that has run longest, of any writer of this process, has run; none while
+/// none of them runs one. A writer given up counts while its call has not returned.
+pub fn longest_running_call() -> Option<Duration> {
+    let writers = WRITERS.lock().unwrap_or_else(PoisonError::into_inner);
+    let running = writers.iter().filter_map(Weak::upgrade);
+    running.filter_map(|writer| writer.running_for()).max()
+}
+
 impl SyncWriter {
     /// Starts the thread. `Err` when the system gives no thread: the caller keeps its own sync.
     pub fn start() -> io::Result<Self> {
@@ -487,6 +498,11 @@ impl SyncWriter {
             abandoned: AtomicBool::new(false),
             wake,
         });
+        {
+            let mut writers = WRITERS.lock().unwrap_or_else(PoisonError::into_inner);
+            writers.retain(|writer| writer.strong_count() > 0);
+            writers.push(Arc::downgrade(&shared));
+        }
         let (send, receive) = sync_channel::<Item>(QUEUE_ITEMS);
         let theirs = Arc::clone(&shared);
         let handle = std::thread::Builder::new()

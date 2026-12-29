@@ -235,7 +235,7 @@ run ServingLease_WeakStart "$spec/ServingLease_WeakStart.cfg" OneServes ServingL
 run ServingLease_WeakRun "$spec/ServingLease_WeakRun.cfg" OneServes ServingLease
 run ServingLease_WeakBlank "$spec/ServingLease_WeakBlank.cfg" OneServes ServingLease
 run ServingLease_WeakEntry "$spec/ServingLease_WeakEntry.cfg" NoConfirmedLost ServingLease
-for reach in NeverTakesOver NeverAlone AloneNeverBehind; do
+for reach in NeverTakesOver NeverAlone AloneNeverBehind NeverTakenFromQuit; do
   sed "s/^INVARIANTS.*/INVARIANTS $reach/" "$spec/ServingLease.cfg" > "$spec/lease-$reach.cfg"
   run "lease-reach-$reach" "$spec/lease-$reach.cfg" "$reach" ServingLease
 done

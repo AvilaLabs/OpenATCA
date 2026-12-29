@@ -9,6 +9,7 @@ use crate::scale_recovery::second_stamp;
 use crate::spare_rebuild::tests::{bytes_of, end_of, runtime, training_log, written};
 use std::cell::Cell;
 use std::io::Write;
+use std::sync::atomic::AtomicI64;
 use std::time::Instant;
 
 /// Follows `log` on a thread of its own, with the standby's files in `dir/standby`.
@@ -970,4 +971,111 @@ fn a_log_seen_closed_after_an_ordered_switch_is_seen_with_the_order() {
     let look = || written.replace(true);
     let (closed, ordered) = crate::standby_seat::closed_then_ordered(look, look);
     assert!(!closed || ordered);
+}
+
+/// What a standby with a feed says while it follows: the last receipt time it applied from the live log, and
+/// what its seat was last told of its being in step. The session is its own once `handed_over`.
+#[derive(Default)]
+struct Watched {
+    applied: AtomicI64,
+    in_step: AtomicBool,
+    handed_over: AtomicBool,
+}
+
+impl Seat for Watched {
+    fn follows(&self, in_step: bool) {
+        self.in_step.store(in_step, Ordering::Release);
+    }
+    fn ordered(&self) {}
+    fn mine(&self) -> Result<bool, String> {
+        Ok(self.handed_over.load(Ordering::Acquire))
+    }
+}
+
+fn waited(what: &str, done: impl Fn() -> bool) {
+    let began = Instant::now();
+    while !done() {
+        assert!(began.elapsed().as_secs() < 30, "{what}");
+        std::thread::sleep(TAIL_POLL);
+    }
+}
+
+// Derivation: the disk of the live engine takes no sync from its fourth cutoff on, and a switch is ordered.
+// The close of the live log waits the writer's 10 s, gives the writer up and marks the log stopped, and the
+// standby, which has the order, goes on with nothing: no engine serves. With a seat the standby is moreover
+// still in step for its seat 8 cutoffs after the log gave its last, so nothing refuses the order before the
+// live engine stops serving.
+// REQ: OA-REG-139, OA-REG-144
+#[test]
+fn a_switch_ordered_away_from_a_disk_that_takes_no_sync_leaves_no_engine_serving() {
+    for (name, seated) in [("stuck-no-seat", false), ("stuck-seat", true)] {
+        let (dir, _) = written(&format!("standby-{name}"));
+        let mut live = Live::new(&dir);
+        let watched = std::sync::Arc::new(Watched::default());
+        let (heard, feed) = std::sync::mpsc::channel();
+        let (log, own_dir, seen) = (live.path.clone(), dir.join("standby"), watched.clone());
+        let standby = std::thread::spawn(move || {
+            let mut frames = 0;
+            let own = Own {
+                feed,
+                at: &mut |at| seen.applied.store(at.unwrap_or(0), Ordering::Release),
+                ordered: &AtomicBool::new(true),
+                closed: &AtomicBool::new(false),
+                shown: &mut |_, _| frames += 1,
+                taken: &mut || (),
+                old_chain: None,
+                cover: &|| Some(Cover::FULL),
+                seat: seated.then_some(&*seen as &dyn Seat),
+            };
+            let ended = stand_by(runtime(LoadVariant::Conus), &log, &own_dir, Some(own));
+            (ended, frames)
+        });
+        let applied = |load: &ScaleLoad, second| {
+            watched.applied.load(Ordering::Acquire) == fed(load, second).receipt_ns
+        };
+        for second in 1..=3 {
+            heard.send(fed(&live.load, second)).unwrap();
+            live.step(second);
+        }
+        waited("the standby follows", || applied(&live.load, 3));
+        let disk = crate::step_io::arm_held_after(&live.path, "input-log-sync", 0);
+        live.step(4);
+        waited("the disk is met", || disk.held());
+        heard.send(fed(&live.load, 4)).unwrap();
+        waited("the standby has cutoff 4", || applied(&live.load, 4));
+        // The live engine goes on serving; nothing more reaches its file.
+        for second in 5..=12 {
+            live.step(second);
+            heard.send(fed(&live.load, second)).unwrap();
+        }
+        std::thread::sleep(TAIL_POLL * 50);
+        assert!(
+            applied(&live.load, 4),
+            "{name}: a record was written behind a held sync"
+        );
+        if seated {
+            assert!(
+                watched.in_step.load(Ordering::Acquire),
+                "in step for its seat, 8 behind"
+            );
+        }
+        let closing = Instant::now();
+        let summary = live.log.finish();
+        let closed_in = closing.elapsed().as_secs();
+        assert!((5..30).contains(&closed_in), "{name}: {closed_in} s");
+        assert!(summary.stop.is_some(), "{name}");
+        watched.handed_over.store(true, Ordering::Release);
+        drop(heard);
+        let (ended, frames) = standby.join().unwrap();
+        let ended = ended.unwrap();
+        assert_eq!(
+            (ended.took_over, frames),
+            (None, 0),
+            "{name} {}",
+            ended.text()
+        );
+        assert!(ended.stopped.is_some(), "{name} {}", ended.text());
+        disk.release();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

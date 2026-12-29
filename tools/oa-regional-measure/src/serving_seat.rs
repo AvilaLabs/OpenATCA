@@ -2,7 +2,10 @@
 //! WITNESS_SOCKET` the process makes no frame, takes no entry and takes no successor's name unless its
 //! seat says at that moment that it may serve. Shell (B1, B3, B7).
 
+use crate::mirror::Mirror;
+use crate::supervisor::SILENT;
 use oa_regional_session::commands::read_stamp;
+use oa_regional_session::durable_sync::longest_running_call;
 use oa_regional_session::standby::{leave_unmarked, mark_served, Seat};
 use oa_serve_witness::chair::Chair;
 use oa_serve_witness::rule::{generation, order_of, order_time, utc};
@@ -23,6 +26,55 @@ const HANDS_OVER_WITHIN: Duration = Duration::from_secs(1);
 const SAYS_UNHEARD_EVERY: Duration = Duration::from_secs(60);
 /// How long an engine that has handed over goes on answering.
 const ANSWERS_ON: Duration = Duration::from_secs(2);
+
+/// How often the writer's call on the disk is looked at.
+const LOOKS_AT_DISK_EVERY: Duration = Duration::from_millis(20);
+/// The longest an engine that has given up answers before the other has the session.
+const GIVEN_UP_WITHIN: Duration = Duration::from_secs(5);
+
+/// Watches, for as long as the process runs, the calls its log makes on the disk. One that has run
+/// [`SILENT`] while this engine serves, as long as a hang is waited for, has the engine give its right up
+/// and end (OA-REG-157), when the standby could take the session. When it could not the engine stays, and
+/// its frames wait for no copy in `held`.
+pub(crate) fn watch_disk(chair: Arc<Chair>, held: Option<Arc<Mirror>>) {
+    std::thread::spawn(move || {
+        let mut said = None;
+        loop {
+            std::thread::sleep(LOOKS_AT_DISK_EVERY);
+            let stuck = longest_running_call().is_some_and(|ran| ran >= SILENT) && chair.serves();
+            let stays = stuck.then(|| chair.give_up().map(|()| end_given_up(&chair)));
+            let stays = stays.and_then(Result::err);
+            if let Some(held) = &held {
+                held.wait_for_none(stays.is_some());
+            }
+            if stays != said {
+                if let Some(why) = stays {
+                    let _ = writeln!(
+                        std::io::stdout(),
+                        "disk\tstuck, and this engine goes on without its log: {why}"
+                    );
+                }
+                said = stays;
+            }
+        }
+    });
+}
+
+/// Ends the process of an engine that has given its right up, once the other has the session and has been
+/// answered for [`ANSWERS_ON`]. It closes nothing: a close would wait for the disk that takes nothing, and
+/// would mark the log as stopped under the standby that goes on with it.
+fn end_given_up(chair: &Chair) -> ! {
+    // Its supervisor then does not take the frames that stop for a hang.
+    let at = read_stamp().wall_ms;
+    let _ = writeln!(std::io::stdout(), "stopped\tDISK STUCK\t{at}");
+    let given = Instant::now();
+    let mine = || chair.record().is_some_and(|r| r.engine == chair.engine());
+    while mine() && given.elapsed() < GIVEN_UP_WITHIN {
+        std::thread::sleep(LOOKS_AT_DISK_EVERY);
+    }
+    std::thread::sleep(ANSWERS_ON);
+    std::process::exit(i32::from(NOT_MINE))
+}
 
 /// The seat of this process, and what it has been told on its input of a switch.
 pub(crate) struct Seated<'a> {
@@ -243,11 +295,14 @@ impl<'a> Seated<'a> {
     /// Runs `close` and says `stopped` at the moment the right to serve is lost. From then on the logs
     /// of this process are not marked closed.
     pub(crate) fn when_lost(&self, close: impl FnOnce() + Send + 'static) {
-        let said = Arc::clone(&self.said);
+        let (said, chair) = (Arc::clone(&self.said), Arc::downgrade(&self.chair));
         self.chair.when_lost(move || {
             leave_unmarked();
             close();
-            say_stopped(&said);
+            // One that gave its right up has said why itself.
+            if !chair.upgrade().is_some_and(|chair| chair.gave_up()) {
+                say_stopped(&said);
+            }
         });
     }
 
@@ -261,9 +316,13 @@ impl<'a> Seated<'a> {
         lost
     }
 
-    /// Whether it may serve at this moment.
+    /// Whether it may serve at this moment. For an engine that has given its right up it does not answer:
+    /// the serving thread then waits here, and closes nothing, until [`end_given_up`] ends the process.
     pub(crate) fn may_serve(&self) -> bool {
         self.chair.serves() || {
+            while self.chair.gave_up() {
+                std::thread::park();
+            }
             self.lost();
             false
         }

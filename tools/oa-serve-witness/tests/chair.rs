@@ -119,6 +119,13 @@ struct Three {
 }
 
 fn three(name: &str) -> Three {
+    three_with(name, Chair::open)
+}
+
+type Opens = fn(&Path, u8, &Path, &Path) -> Result<Arc<Chair>, String>;
+
+/// [`three`] with engine 2 opened by `open`.
+fn three_with(name: &str, open: Opens) -> Three {
     let dir = Fresh::new(name);
     let witness = witness(dir.join("w"));
     let (engines, far) = (Link::new(), Link::new());
@@ -132,7 +139,7 @@ fn three(name: &str) -> Three {
     a.begin().unwrap();
     assert_eq!(a.wait_mine(LIMIT), Ok(true));
     assert!(a.record().unwrap().alone);
-    let b = Chair::open(&dir.join("b"), 2, &to_a, &witness).unwrap();
+    let b = open(&dir.join("b"), 2, &to_a, &witness).unwrap();
     until("engine 2 is enrolled", || b.record().is_some());
     // A standby says its place at each look, or it is no longer taken to be ready.
     let says = Arc::new(Mutex::new(Some(true)));
@@ -255,6 +262,44 @@ fn a_hand_over_gives_the_other_the_session_and_is_no_loss() {
     // Never told: what would have told it is dropped.
     assert!(three.lost.recv_timeout(Duration::from_millis(200)).is_err());
     assert!(!three.a.hand_over(), "it has nothing to give");
+}
+
+// REQ: OA-REG-157
+#[test]
+fn an_engine_that_gives_up_is_followed_by_the_standby_with_the_witness_just_lost() {
+    let three = three("gave");
+    three.far.cut(true);
+    assert_eq!(three.a.give_up(), Ok(()));
+    assert!(!three.a.serves() && three.a.gave_up());
+    assert_eq!(three.b.wait_mine(LIMIT), Ok(true));
+    // It goes on answering, which is what the other serves by while the witness is unheard.
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(three.b.serves() && !three.a.serves());
+    // Its displays are closed as for any loss.
+    assert!(three.lost.recv_timeout(LIMIT).is_ok());
+}
+
+// REQ: OA-REG-157
+#[test]
+fn an_engine_that_serves_alone_does_not_give_up() {
+    let three = three("alone-stays");
+    three.far.cut(true);
+    until("ALONE", || three.a.record().is_some_and(|r| r.alone));
+    assert_eq!(three.a.give_up(), Err("this engine serves ALONE"));
+    assert!(three.a.serves());
+}
+
+// REQ: OA-REG-157
+#[test]
+fn a_standby_whose_disk_takes_no_write_is_not_given_the_session() {
+    let three = three_with("no-disk", Chair::open_standby);
+    let tried = three.dir.join("b").join("disk");
+    std::fs::remove_file(&tried).unwrap();
+    std::fs::create_dir(&tried).unwrap();
+    // Past the second one write counts for, and the answers that say what came of it.
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(three.a.give_up(), Err("the other engine is not in step"));
+    assert!(three.a.serves() && !three.a.gave_up());
 }
 
 // REQ: OA-REG-144

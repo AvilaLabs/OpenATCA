@@ -71,6 +71,8 @@ pub struct Seat {
     pub copy_silent: bool,
     /// The other engine's last answer said that it has the whole log.
     other_is_whole: bool,
+    /// It has given its right up for as long as this program runs (`Seat::give_up`).
+    given_up: bool,
     number: u64,
     /// The number of the session this engine was started to begin.
     begins: Option<[u8; 16]>,
@@ -102,6 +104,7 @@ impl Seat {
             whole: false,
             copy_silent: false,
             other_is_whole: false,
+            given_up: false,
             number: 0,
             begins: None,
             stands_by: false,
@@ -120,6 +123,7 @@ impl Seat {
     /// Whether it may serve the displays at `now`.
     pub fn serves(&self, now: Duration) -> bool {
         !self.gated
+            && !self.given_up
             && self
                 .mine()
                 .is_some_and(|held| held.alone || now < self.lease_until)
@@ -341,7 +345,7 @@ impl Seat {
 
     /// The next question to `peer`, if one is due: there is at most one on its way to each.
     pub fn ask(&mut self, peer: Peer, now: Duration) -> Option<Question> {
-        if self.other(peer).asked.is_some() {
+        if self.given_up || self.other(peer).asked.is_some() {
             return None;
         }
         let (session, term, alone, enrol) = match self.voter.record {
@@ -550,6 +554,25 @@ impl Seat {
         } else {
             None
         }
+    }
+
+    /// For the engine that serves and whose disk takes nothing: gives its right to serve up for as long as
+    /// this program runs, when the standby could take the session (as for a hand over). Nothing is written,
+    /// and from here its yes is what the standby takes the session by. An error is why it may not, and then
+    /// nothing has changed.
+    pub fn give_up(&mut self, now: Duration) -> Result<(), &'static str> {
+        if let Some(why) = self.hand_over_refused(now) {
+            return Err(why);
+        }
+        self.given_up = true;
+        (self.lease_until, self.ready) = (Duration::ZERO, false);
+        self.other_engine.asked = None;
+        self.witness.asked = None;
+        Ok(())
+    }
+
+    pub fn gave_up(&self) -> bool {
+        self.given_up
     }
 
     /// An ordered switch: the next term, with the other engine's name. `Some` is the record to write,
@@ -928,6 +951,27 @@ mod tests {
 
         let mut alone = Seat::new(1, 8, Some(record(1, 1, true)));
         assert!(alone.serves(ms(0)) && alone.stands_by().is_err());
+    }
+
+    // REQ: OA-REG-157
+    #[test]
+    fn given_up_it_serves_and_asks_no_more_and_says_yes_to_the_standby() {
+        let mut seat = holder();
+        // The other answers and is not in step: it stays.
+        let asked = seat.ask(Peer::Engine, ms(0)).unwrap();
+        if let Some(write) = seat.answered(Peer::Engine, &yes(asked, false), ms(0), ms(10)) {
+            seat.written(write, ms(0));
+        }
+        assert_eq!(seat.give_up(ms(20)), Err("the other engine is not in step"));
+        assert!(seat.serves(ms(20)) && !seat.gave_up());
+        let asked = agreed(&mut seat, Peer::Engine, ms(30), ms(40));
+        let next = from_other(2, asked.term + 1);
+        assert_eq!(seat.judge(&next, ms(50)), Err(No::Bound));
+        assert_eq!(seat.give_up(ms(50)), Ok(()));
+        assert!(!seat.serves(ms(50)) && seat.gave_up());
+        assert!(seat.ask(Peer::Engine, ms(300)).is_none());
+        assert!(seat.ask(Peer::Witness, ms(300)).is_none());
+        assert_eq!(seat.judge(&next, ms(50)).map(|r| r.is_some()), Ok(true));
     }
 
     // REQ: OA-REG-144
