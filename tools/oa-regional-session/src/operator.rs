@@ -302,6 +302,13 @@ const CONTROL_FOR_ANOTHER: &str =
 const MISSING_OPTION: &str = "missing option; give the option a value and start again";
 const ARGUMENT_OVERFLOW: &str = "argument index overflow; REPORT TO TECHNICIAN";
 
+fn needs_controllers(preferences: Option<&Path>, registry: Option<&Path>) -> Result<(), String> {
+    if preferences.is_some() && registry.is_none() {
+        return Err("--preferences needs --controllers".into());
+    }
+    Ok(())
+}
+
 /// Parse the minimal explicit console CLI. Exactly one model and one operating mode are required.
 pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
     let (mut input, mut output) = (None, None);
@@ -313,8 +320,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
     let (mut drm, mut tty, mut connector, mut input_device) = (None, None, None, None);
     let mut idle = DEFAULT_IDLE_LIMIT_SECONDS;
     let (mut hold_warn_ns, mut hold_ahead_ns, mut sector_config) = (None, None, None);
-    let mut cutover = None;
-    let (mut code_bank, mut sua_file, mut terrain_volumes) = (None, None, None);
+    let (mut code_bank, mut sua_file, mut terrain_volumes, mut cutover) = (None, None, None, None);
     let (mut weather_dir, mut weather_mode) = (None, None);
     let (mut acquisition_file, mut power_status, mut scope) = (None, None, None);
     let (mut controllers, mut preferences) = (None, None);
@@ -429,9 +435,7 @@ pub fn parse_args(args: &[String]) -> Result<ConsoleOptions, String> {
         (drm, tty, connector, input_device),
         idle,
     )?;
-    if preferences.is_some() && controllers.is_none() {
-        return Err("--preferences needs --controllers".into());
-    }
+    needs_controllers(preferences.as_deref(), controllers.as_deref())?;
     let options = ConsoleOptions {
         input,
         output,

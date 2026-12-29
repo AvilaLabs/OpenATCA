@@ -2187,7 +2187,7 @@ id = "MSG-161"
 text = "SECTORS PLAN REFUSED: {reason}"
 condition = "a sector move cannot be planned; the reason is the sectors module's, each of which names its next action"
 next_action = "the reason names it (see the sectors rows)"
-source = "tools/oa-regional-session/src/operator.rs"
+source = "tools/oa-regional-session/src/operator_sectors.rs"
 failure = true
 in_text = true
 changed = false
@@ -2200,7 +2200,7 @@ id = "MSG-162"
 text = "SECTORS requires a completed current frame; enter NEXT"
 condition = "SECTORS is entered before the first frame"
 next_action = "enter NEXT"
-source = "tools/oa-regional-session/src/operator.rs"
+source = "tools/oa-regional-session/src/operator_sectors.rs"
 failure = true
 in_text = false
 changed = true
@@ -2213,7 +2213,7 @@ id = "MSG-163"
 text = "SECTORS requires an ACTOR; enter ACTOR 1 or ACTOR 2"
 condition = "SECTORS is entered before ACTOR is set"
 next_action = "enter ACTOR 1 or ACTOR 2"
-source = "tools/oa-regional-session/src/operator.rs"
+source = "tools/oa-regional-session/src/operator_sectors.rs"
 failure = true
 in_text = false
 changed = true
@@ -8655,6 +8655,126 @@ changed = false
 no_action = false
 held = false
 technician = false
+
+[[message]]
+id = "MSG-914"
+text = " NOT IN THE INPUT LOG; REPORT TO TECHNICIAN"
+condition = "a rollback takes effect after the input log has stopped"
+next_action = "REPORT TO TECHNICIAN"
+source = "tools/oa-regional-session/src/operator_sectors.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = true
+why = "the cause is an internal, configuration or audit fault, and no facility procedure for it is known to us, so the text sends the user to the technician"
+
+[[message]]
+id = "MSG-915"
+text = "--cutover needs --sector-config"
+condition = "a console is started with --cutover and no sector config"
+next_action = "start with a sector config"
+source = "tools/oa-regional-session/src/operator_sectors.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-916"
+text = "CUTOVER and ROLLBACK take one sector"
+condition = "CUTOVER or ROLLBACK is entered with no sector or more than one"
+next_action = "enter the order with one sector"
+source = "tools/oa-regional-session/src/sector_console.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-917"
+text = "--cutover {supervisor}: the supervisor's position is a number from 1 to {count}"
+condition = "--cutover names a position the session does not have"
+next_action = "the text gives the numbers"
+source = "tools/oa-regional-session/src/sectors/source.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-918"
+text = "ROLLBACK {} TAKEN EFFECT, {}"
+condition = "the record of a rollback that took effect is lost"
+next_action = "the text ends with it"
+source = "tools/oa-regional-session/src/sectors/source.rs"
+failure = true
+in_text = true
+changed = false
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-919"
+text = "this session was not started with --cutover"
+condition = "CUTOVER or ROLLBACK is entered in a session that is no switch-over"
+next_action = "none: the order has nothing to act on"
+source = "tools/oa-regional-session/src/sectors/source.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[message]]
+id = "MSG-920"
+text = "{} is not a sector in the sector config"
+condition = "CUTOVER or ROLLBACK names a sector the config does not have"
+next_action = "enter a sector the SECTORS list names"
+source = "tools/oa-regional-session/src/sectors/source.rs"
+failure = true
+in_text = false
+changed = true
+no_action = false
+held = false
+technician = false
+
+[[message]]
+id = "MSG-921"
+text = "{} is on OPENATCA already"
+condition = "CUTOVER names a sector that is on this system"
+next_action = "none: the sector is where the order would put it"
+source = "tools/oa-regional-session/src/sectors/source.rs"
+failure = true
+in_text = false
+changed = false
+no_action = true
+held = false
+technician = false
+
+[[label]]
+source = "tools/oa-regional-session/src/sectors.rs"
+text = "cutover"
+why = "the operation of an audit record, never drawn on the scope or the console"
+
+[[label]]
+source = "tools/oa-regional-session/src/sectors.rs"
+text = "rollback"
+why = "the operation of an audit record, never drawn on the scope or the console"
+
+[[label]]
+source = "tools/oa-regional-session/src/sectors.rs"
+text = "switchover"
+why = "the operation of an audit record, never drawn on the scope or the console"
 
 [[label]]
 source = "tools/oa-regional-session/src/alert_control.rs"

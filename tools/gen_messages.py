@@ -124,6 +124,8 @@ SOURCES = {
     S + "hold_console.rs": ("err",),
     S + "entry_request.rs": ("const",),
     S + "sector_console.rs": ("err",),
+    S + "sectors/source.rs": ("err", "const", "bare"),
+    S + "operator_sectors.rs": ("refusal", "err", "ok_or", "notice", "limit", "bare", "const"),
     S + "crda_session.rs": ("refusal", "err"),
     S + "mci_session.rs": ("refusal", "err"),
     S + "emergency_alerts.rs": ("arm",),
