@@ -40,7 +40,7 @@ use std::fs::File;
 use std::io;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
@@ -274,6 +274,7 @@ impl Shared {
             Err(_) => Err("the sync worker panicked".into()),
         };
         self.running_since.store(0, Ordering::SeqCst);
+        LOG_CALLS.add(started.elapsed());
         if matches!(work, Work::Cutoff { .. }) && outcome.is_ok() {
             took_a_write();
         }
@@ -490,6 +491,60 @@ pub fn longest_running_call() -> Option<Duration> {
     writing.max(trying.max())
 }
 
+/// What calls on the disk that returned have taken, for a measurement: how many, their sum, the longest,
+/// and how many took each millisecond, the last for all longer.
+struct CallTimes {
+    by_ms: [AtomicU32; 1024],
+    sum_us: AtomicU64,
+    longest_us: AtomicU64,
+}
+
+impl CallTimes {
+    const fn new() -> Self {
+        Self {
+            by_ms: [const { AtomicU32::new(0) }; 1024],
+            sum_us: AtomicU64::new(0),
+            longest_us: AtomicU64::new(0),
+        }
+    }
+
+    fn add(&self, took: Duration) {
+        let us = u64::try_from(took.as_micros()).unwrap_or(u64::MAX);
+        self.sum_us.fetch_add(us, Ordering::Relaxed);
+        self.longest_us.fetch_max(us, Ordering::Relaxed);
+        let at = usize::try_from(us / 1000).unwrap_or(1023).min(1023);
+        if let Some(count) = self.by_ms.get(at) {
+            count.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn text(&self) -> String {
+        let counts: Vec<u64> = (self.by_ms.iter())
+            .map(|count| u64::from(count.load(Ordering::Relaxed)))
+            .collect();
+        let all: u64 = counts.iter().sum();
+        let mut below = 0;
+        let p99 = counts.iter().position(|count| {
+            below += count;
+            below * 100 >= all * 99
+        });
+        let mean = self.sum_us.load(Ordering::Relaxed) / all.max(1);
+        let longest = self.longest_us.load(Ordering::Relaxed);
+        format!(
+            "{all} made, mean {mean} us, p99 under {} ms, longest {longest} us",
+            p99.unwrap_or(0) + 1
+        )
+    }
+}
+
+static LOG_CALLS: CallTimes = CallTimes::new();
+static TRY_CALLS: CallTimes = CallTimes::new();
+
+/// The times of the calls of the logs of this process and of its tries of the disk.
+pub fn call_times() -> String {
+    format!("log {}; tries {}", LOG_CALLS.text(), TRY_CALLS.text())
+}
+
 /// How long after the last synced write that returned the disk is tried (OA-REG-157).
 pub const TRIED_EVERY: Duration = Duration::from_millis(250);
 /// How soon a try that was not made for a call under way is looked at again.
@@ -558,7 +613,9 @@ impl DiskTry {
     /// log's own writes are what a disk that refuses is found by.
     fn try_once(&mut self) {
         *self.began.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+        let began = Instant::now();
         let done = self.write();
+        TRY_CALLS.add(began.elapsed());
         *self.began.lock().unwrap_or_else(PoisonError::into_inner) = None;
         if done.is_ok() {
             took_a_write();

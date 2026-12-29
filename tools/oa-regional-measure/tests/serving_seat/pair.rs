@@ -272,6 +272,8 @@ impl Two {
             args.extend([*option, path.as_str()]);
         }
         args.extend(begin.then_some("--begin"));
+        let untried = std::env::var_os("OA_NO_DISK_TRIES").is_some();
+        args.extend(untried.then_some("--no-disk-tries"));
         let program = Path::new(env!("CARGO_BIN_EXE_regional-scale-load"));
         let mut command = match &self.nets {
             None => Command::new(program),

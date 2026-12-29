@@ -112,6 +112,8 @@ pub struct ServingArgs {
     /// For the tests of a supervisor: the engine stops at a frame once this file is there. A file that is
     /// not empty sticks its disk instead: from then on no sync of a log under the file's folder returns.
     hang_if: Option<PathBuf>,
+    /// For a measurement: its disk is not tried between the writes of its log.
+    untried: bool,
 }
 
 /// The options of a supervisor of one of two machines (`supervisor_pair`).
@@ -156,6 +158,7 @@ impl ServingArgs {
             "--begin" => self.pair.begin = true,
             // Not in the usage text: for the tests of a supervisor.
             "--hang-if" => self.hang_if = Some(path()?),
+            "--no-disk-tries" => self.untried = true,
             "--supervise" => self.supervise = Some(path()?),
             "--standby" => self.standby = Some((path()?, path()?)),
             // Not in the usage text: the seconds between states inside a file, none without it.
@@ -519,6 +522,7 @@ impl ServingArgs {
         let told = Arc::clone(told);
         let folder = log.parent().filter(|folder| !folder.as_os_str().is_empty());
         let folder = folder.unwrap_or(Path::new("."));
+        let folder = (!self.untried).then_some(folder);
         serving_seat::watch_disk(Arc::clone(&seated.chair), folder, held, move || {
             told.hand_over.swap(false, Ordering::AcqRel)
         });
@@ -588,6 +592,7 @@ impl ServingArgs {
         if let Some(seconds) = self.state_every {
             options.extend(["--state-every".to_owned(), seconds.to_string()]);
         }
+        options.extend(self.untried.then(|| "--no-disk-tries".to_owned()));
         options.push("--supervised".to_owned());
         options.extend(render.then(|| "--render".to_owned()));
         if let Some(path) = &self.hang_if {
