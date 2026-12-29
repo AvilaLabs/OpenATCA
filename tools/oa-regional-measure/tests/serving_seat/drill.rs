@@ -424,7 +424,7 @@ impl Run {
 
     /// Where the standby stood when it took the session, in seconds after the last picture's, and when
     /// it then stepped its first cutoffs.
-    fn took(&self, kind: &str, done: i64, (old, new): (u64, u64)) {
+    fn took(&mut self, kind: &str, done: i64, (old, new): (u64, u64)) {
         let said = [1, 2].map(|m| {
             let node = self.two.node(m);
             (node.lines(), node.ahead.load(Ordering::SeqCst) + done)
