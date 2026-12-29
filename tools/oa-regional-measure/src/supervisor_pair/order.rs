@@ -190,9 +190,10 @@ impl Machine<'_> {
 }
 
 /// Whether a copy's log can be gone on with: not one whose session was closed with no switch ordered, nor
-/// one that stopped.
+/// one that stopped. Closed is looked at first, as the other two are written before it.
 fn goes_on(log: &Path) -> bool {
-    !stop_path(log).exists() && (!durable_path(log).exists() || ordered_path(log).exists())
+    let closed = durable_path(log).exists();
+    !stop_path(log).exists() && (!closed || ordered_path(log).exists())
 }
 
 #[cfg(test)]

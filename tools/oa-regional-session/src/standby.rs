@@ -25,7 +25,7 @@ use crate::operator::ENTRY_AUDIT_FILE;
 use crate::runtime::{regional_adaptation_sha256, RegionalRuntime};
 use crate::session_change::record_order_past;
 use crate::spare_rebuild::{named, refuse_training, Mode};
-use crate::standby_seat::{closed_then_ordered, Judged, Seated};
+use crate::standby_seat::{closed_then, Judged, Seated};
 pub use crate::standby_seat::{
     leave_order, leave_unmarked, mark_served, ordered_path, served_path, Seat,
 };
@@ -330,10 +330,12 @@ impl Read for Tail<'_, '_> {
                 Some(live) => live.engine_gone()?,
                 None => false,
             };
-            // The stop first: a log that stopped is closed as well when its session ends.
-            if self.stopped.exists() {
+            // A log that stopped is closed as well when its session ends, and then it is one that stopped.
+            let (finished, stopped) =
+                closed_then(|| self.finished.exists(), || self.stopped.exists());
+            if stopped {
                 self.end.set(Some(End::Stopped));
-            } else if self.finished.exists() {
+            } else if finished {
                 self.end.set(Some(End::Finished));
             } else if self.successor.exists() {
                 self.end.set(Some(End::Succeeded));
@@ -351,8 +353,7 @@ impl Tail<'_, '_> {
     /// no standby goes on from; else the seat alone says when the session is this standby's. The order is
     /// given to this standby, or left beside the log by the engine that serves.
     fn end_by(&self, seat: &Seated<'_>) -> std::io::Result<Option<End>> {
-        let (finished, left) =
-            closed_then_ordered(|| self.finished.exists(), || self.order.exists());
+        let (finished, left) = closed_then(|| self.finished.exists(), || self.order.exists());
         if left {
             seat.seat.ordered();
         }

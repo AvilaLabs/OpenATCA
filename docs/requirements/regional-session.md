@@ -1052,6 +1052,9 @@ This is a bounded normalized-input composition, not facility, deadline or operat
     its input). One function decides it (`goes_on`). A session that is closed with no order is over. The session a standby went on with is closed the
     same way. A standby that is not in step never goes on: when the live
     log had stopped (OA-REG-078), an order is answered `SWITCH REFUSED: the standby is not in step`.
+    An engine states that its log stopped before it marks the log closed, waiting up to half of what is left of the time for its close, and a
+    standby looks for the close first and then for the stop, so it does not take a stopped log for a whole one. Limit: a disk that does not take
+    the stop file in that time.
   - **From when it is the one.** As soon as it has made itself the successor (OA-REG-138) it calls `Own::taken`, before its first frame, which can be a second later: a program opens there what
     displays connect to. `--standby` says `taken` and the time.
   - **Its first frame.** The standby ends its rebuild as a restart does (OA-REG-109): the frame has a number past any the live engine showed, and says how long the

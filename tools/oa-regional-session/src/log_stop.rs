@@ -294,6 +294,17 @@ impl StopFile {
         }
     }
 
+    /// The wait of the one who marks the log closed for the file to be written or to have failed, for half
+    /// of what is left until `deadline`: who sees the log closed is to see that it stopped (OA-REG-139).
+    pub(crate) fn settled(&self, deadline: Instant) -> impl FnOnce() + Send + 'static {
+        let shared = Arc::clone(&self.shared);
+        let left = deadline.saturating_duration_since(Instant::now()) / 2;
+        move || {
+            let writing = |progress: &mut Progress| matches!(progress, Progress::Writing(_));
+            drop(shared.done.wait_timeout_while(shared.lock(), left, writing));
+        }
+    }
+
     /// Waits until `deadline` for the thread to have written the file or failed, and no longer than
     /// [`WRITE_LATE`] after it began: a write that began when the log stopped, long ago, is not
     /// waited for again. One that has just begun has [`WRITE_GRACE`] whatever the deadline, so that a

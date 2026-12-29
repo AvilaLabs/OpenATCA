@@ -154,6 +154,8 @@ fn three_with(name: &str, open: Opens) -> Three {
     });
     let alone = |chair: &Chair| chair.record().is_some_and(|r| r.alone);
     until("ALONE is over", || !alone(&a) && !alone(&b));
+    // Engine 1 learns that of engine 2 by its next answer, up to a question's time later.
+    until("engine 1 has heard it", || a.hand_over_refused().is_none());
     assert!(!b.serves());
     Three {
         dir,

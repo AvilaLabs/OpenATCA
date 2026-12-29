@@ -1411,10 +1411,10 @@ impl FileLog {
                 drained.durable_records, drained.seconds_waiting
             ));
         }
-        // A stop first met here has its file as one met before has.
         self.state_stop(true);
         // The durable line is a file of its own: its call starts with the evidence's and neither
-        // waits for the other.
+        // waits for the other. It marks the log closed, so a stop is stated before it.
+        let stated = self.stop_file.settled(deadline);
         // With no writer the records after the last cutoff are put on disk here, and all of the log
         // is; a rolling log's sync can begin a chunk, so one with no writer leaves no line.
         let tail = Arc::clone(&self.session.sink().file);
@@ -1424,9 +1424,9 @@ impl FileLog {
         let durable_call = durable.as_ref().or(left.as_ref());
         let durable_call = durable_call.filter(|_| crate::standby_seat::marks_closed());
         let durable_call = durable_call.map(|drained| {
-            let path = self.durable_path.clone();
-            let line = durable_line(drained);
+            let (path, line) = (self.durable_path.clone(), durable_line(drained));
             Call::start(deadline, "durable", move || {
+                stated();
                 crate::step_io::stall_point(&path, "durable-write");
                 if beside {
                     lock(&tail)

@@ -129,6 +129,29 @@ fn a_stop_file_whose_write_hangs_holds_no_one() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// Derivation: the standby takes a log that is marked closed and not stopped for a whole one and goes on from
+// it. The stop file is held up while the log closes: until it is there the log is not marked closed.
+// REQ: OA-REG-139
+#[test]
+fn a_log_that_stopped_is_not_marked_closed_before_it_says_so() {
+    let dir = scratch("order");
+    let path = dir.join("run.log");
+    let held = arm_held_after(&stop_path(&path), "log-stop-write", 0);
+    let mut log = crate::input_log_file::FileLog::create(&path, [0; 32]).unwrap();
+    log.stop_for_test("the disk is full");
+    let closed = crate::input_log_file::durable_path(&path);
+    let closing = std::thread::spawn(move || log.finish().stop_file_missing);
+    while !held.held() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!closed.exists() && !stop_path(&path).exists());
+    held.release();
+    assert_eq!(closing.join().unwrap(), None);
+    assert!(closed.exists() && stop_path(&path).exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // Derivation: the folder is not there, so the file cannot be made: that is a failure with its
 // reason, tried again at the close, which finds the folder made since.
 // REQ: OA-REG-078

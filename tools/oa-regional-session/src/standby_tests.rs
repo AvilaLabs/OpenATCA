@@ -962,15 +962,16 @@ fn a_standby_refuses_a_log_with_a_fault_and_one_of_a_training_session() {
 #[path = "standby_state_tests.rs"]
 mod from_state;
 
-// Derivation: the engine writes its order and then closes its log, and both come between the two looks of
-// its standby, here at the first of them. However they fall, a log seen closed is seen with its order.
-// REQ: OA-REG-144
+// Derivation: the engine writes its order, or that its log stopped, and then closes its log, and both come
+// between the two looks of its standby, here at the first of them. However they fall, a log seen closed is
+// seen with the other.
+// REQ: OA-REG-139, OA-REG-144
 #[test]
-fn a_log_seen_closed_after_an_ordered_switch_is_seen_with_the_order() {
+fn a_log_seen_closed_is_seen_with_the_order_and_with_the_stop() {
     let written = std::cell::Cell::new(false);
     let look = || written.replace(true);
-    let (closed, ordered) = crate::standby_seat::closed_then_ordered(look, look);
-    assert!(!closed || ordered);
+    let (closed, other) = crate::standby_seat::closed_then(look, look);
+    assert!(!closed || other);
 }
 
 /// What a standby with a feed says while it follows: the last receipt time it applied from the live log, and

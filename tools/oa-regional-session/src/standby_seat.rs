@@ -100,14 +100,14 @@ pub fn mark_served(log: &std::path::Path) -> std::io::Result<()> {
     oa_sealed::open(folder)?.sync_all()
 }
 
-/// Looks whether a log is closed and then whether a switch was ordered, in that order: the order is written
-/// first, so one who sees the log closed sees the order too.
-pub(crate) fn closed_then_ordered(
+/// Looks whether a log is closed and then for another mark of its end, in that order: the order of a switch
+/// and the stop are written before the log is marked closed, so one who sees it closed sees them too.
+pub(crate) fn closed_then(
     closed: impl FnOnce() -> bool,
-    ordered: impl FnOnce() -> bool,
+    other: impl FnOnce() -> bool,
 ) -> (bool, bool) {
     let closed = closed();
-    (closed, ordered())
+    (closed, other())
 }
 
 /// Set once the engine of this process has lost the right to serve.
