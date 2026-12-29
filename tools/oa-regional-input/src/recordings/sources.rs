@@ -179,11 +179,8 @@ mod tests {
             assert_eq!(event.sequence, sequence as u64);
             assert_eq!(event.receipt_ns, (AT_S + after + 1) * 1_000_000_000);
             assert_eq!(event.source_ns, (AT_S + after) * 1_000_000_000);
-            let EventKind::Meter(meter) = event.kind else {
-                panic!("not a meter row");
-            };
-            assert_eq!(&meter.source, b"ZAU\0");
-            assert_eq!(meter.sta_s, AT_S + 3600);
+            assert!(matches!(event.kind, EventKind::Meter(meter)
+                if meter.source == *b"ZAU\0" && meter.sta_s == AT_S + 3600));
             let mut row = String::new();
             append_recorded_event_row(&mut row, event, &crate::input::RouteTexts::new()).unwrap();
             assert_eq!(parse_event_line(row.trim_end()).unwrap(), *event);
