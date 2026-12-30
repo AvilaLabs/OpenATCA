@@ -41,6 +41,8 @@ pub mod source_contract;
 mod time_gate;
 mod tracker;
 pub mod types;
+#[cfg(feature = "velocity-trace")]
+pub mod velocity_trace;
 mod vfilter;
 
 pub use filter::{Filter, StoredFilter};

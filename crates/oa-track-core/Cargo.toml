@@ -21,6 +21,8 @@ oa-ieee = { path = "../oa-ieee" }
 [features]
 # Test-only hooks for the layer above: never enabled outside a dev-dependency.
 test-hooks = []
+# Writes what the tracker made of each report; only the measurement harness asks for it.
+velocity-trace = []
 
 [package.metadata.openatca]
 class = "core"

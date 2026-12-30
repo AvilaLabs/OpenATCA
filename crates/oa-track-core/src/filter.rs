@@ -780,6 +780,35 @@ fn radar_latched(f: &Filter, m: &Measurement, stats: &mut TrackerStats) -> bool 
     latched
 }
 
+/// Gives the trace what the update is about to test `m` against.
+#[cfg(feature = "velocity-trace")]
+#[allow(clippy::too_many_arguments)]
+fn trace_tested(
+    m: &Measurement,
+    dt: f64,
+    plain: &HFilter,
+    used: &HFilter,
+    vel: Option<VelMeas>,
+    z: [f64; 2],
+    r: &[f64; 3],
+    cfg: &TrackerConfig,
+) {
+    let r_gate = gate_variance(r, cfg.gate_manoeuvre_mps2, dt, m, used);
+    crate::velocity_trace::tested(
+        m,
+        &crate::velocity_trace::Tested {
+            dt,
+            plain,
+            used,
+            extra_q: accel_extra_q(dt, vel, plain, cfg.vel_gate_chi2),
+            vel,
+            d2_first: vel.map_or(f64::NAN, |(v, vr, lag)| h_vel_gate_d2(plain, &v, &vr, lag)),
+            miss_m: pred_miss_m(used, z[0], z[1]),
+            pos_gate_d2: h_gate_d2(used, &z, &r_gate),
+        },
+    );
+}
+
 fn apply(
     f: &mut Filter,
     m: &Measurement,
@@ -804,11 +833,24 @@ fn apply(
     // A velocity that has changed by more than the covariance allows asks for the process noise
     // that change needs: the step is predicted again with it, so the gate and the update both
     // test against the uncertainty the model now admits to.
+    #[cfg(feature = "velocity-trace")]
+    let plain = pred;
     let Some(pred) = predict_for_velocity(f, dt, u, vel_of(m, &from_true), pred, cfg) else {
         stats.numerical_refused = stats.numerical_refused.saturating_add(1);
         return Applied::NumericalRefused;
     };
     let r = pos_cov(m, &from_true);
+    #[cfg(feature = "velocity-trace")]
+    trace_tested(
+        m,
+        dt,
+        &plain,
+        &pred,
+        vel_of(m, &from_true),
+        [zx, zy],
+        &r,
+        cfg,
+    );
     if gated {
         let nis = h_pos_nis(&pred, &[zx, zy], &r);
         let a = cfg.gate_manoeuvre_mps2;
@@ -841,6 +883,8 @@ fn apply(
             mu: pred.mu,
         };
         let d2 = h_vel_gate_d2(if f.h_mode == 0 { &pred } else { &one }, &v, &vr, lag);
+        #[cfg(feature = "velocity-trace")]
+        crate::velocity_trace::gated(m, d2, d2.is_nan() || d2 > cfg.vel_gate_chi2);
         if d2.is_nan() || d2 > cfg.vel_gate_chi2 {
             vel = None;
             if gated {

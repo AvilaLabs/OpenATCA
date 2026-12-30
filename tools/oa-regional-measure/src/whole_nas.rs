@@ -969,6 +969,7 @@ impl Stepper<'_> {
         if second < self.config.from_s {
             return Ok(());
         }
+        oa_track_core::velocity_trace::cutoff(receipt_ns);
         let batch = ReceiptBatch {
             receipt_ns,
             source_clock_regressions: 0,

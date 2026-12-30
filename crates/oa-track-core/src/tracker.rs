@@ -2952,6 +2952,19 @@ fn step_back(t: &mut Tracker, to_ns: i64) {
 /// the rows that follow carry earlier times than rows already emitted: a consumer must expect
 /// the time of the output to go backwards once, by as much as the clock had been moved ahead.
 pub fn tracker_update(t: &mut Tracker, m: &Measurement, out: &mut TrackOutput) {
+    #[cfg(feature = "velocity-trace")]
+    {
+        let now = |t: &Tracker| lookup(t, m.addr).map(|slot| load(&t.cur, slot));
+        let (before, f) = (t.stats, now(t));
+        crate::velocity_trace::begin(m, f.as_ref());
+        update(t, m, out);
+        crate::velocity_trace::end(m, &before, &t.stats, now(t).as_ref());
+    }
+    #[cfg(not(feature = "velocity-trace"))]
+    update(t, m, out);
+}
+
+fn update(t: &mut Tracker, m: &Measurement, out: &mut TrackOutput) {
     t.stats.offered += 1;
     if let Err(why) = measurement_check(m) {
         if let Some(c) = t.stats.refused.get_mut(why) {

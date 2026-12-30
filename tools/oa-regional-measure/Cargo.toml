@@ -22,7 +22,7 @@ oa-sealed = { path = "../../crates/oa-sealed" }
 oa-airspace = { path = "../../crates/oa-airspace" }
 oa-sha256 = { path = "../../crates/oa-sha256" }
 oa-msaw = { path = "../../crates/oa-msaw" }
-oa-track-core = { path = "../../crates/oa-track-core" }
+oa-track-core = { path = "../../crates/oa-track-core", features = ["velocity-trace"] }
 oa-hold = { path = "../../crates/oa-hold" }
 oa-safety = { path = "../../crates/oa-safety" }
 oa-geo = { path = "../../crates/oa-geo" }
@@ -59,6 +59,10 @@ path = "src/bin/meter-figure.rs"
 [[bin]]
 name = "regional-scale-load"
 path = "src/bin/regional-scale-load.rs"
+
+[[bin]]
+name = "velocity-heard"
+path = "src/bin/velocity-heard.rs"
 
 [[bin]]
 name = "regional-nuisance"
