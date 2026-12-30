@@ -5,7 +5,8 @@
 //! gates with oa-truth's rules, as below. **Live** (the regional session's tracker input) never
 //! removes a report for quality: every report with a valid position is tracked, whatever its
 //! source type, its own NACp, NIC, SIL and version only set its measurement noise and the
-//! [`M_LOW_QUALITY`] flag (a report that fails the 14 CFR 91.227 bar). Truth building does not
+//! [`M_LOW_QUALITY`] flag (a report that fails the 14 CFR 91.227 bar); the accuracy an aircraft
+//! states in a report that ADS-R repeats is kept for its next reports. Truth building does not
 //! use this adapter and keeps oa-truth's gate unchanged.
 //!
 //! Gating is oa-truth's, not a copy: [`oa_truth::quality_check`] applies the same rules (valid
@@ -463,6 +464,20 @@ pub fn adsb_measurements_with_cache_indexed(
     (out, stats)
 }
 
+/// `row` as the carried quality is to read it. An ADS-R report repeats what the aircraft itself
+/// said, so in live mode the values in it are kept for the reports after it as a direct report's
+/// are (OA-TRK-019): the rules read it as one. Quality mode reads the source it came with and keeps
+/// nothing of it, as truth does. A TIS-B report is a ground system's own and never vouches for the
+/// aircraft's.
+fn vouching_row(cfg: &AdsbConfig, kind: ReportKind, row: &oa_adsb::Row) -> oa_adsb::Row {
+    let source = if cfg.admit == AdmitMode::Live && kind == ReportKind::Adsr {
+        oa_adsb::NONE_U8
+    } else {
+        row.source
+    };
+    oa_adsb::Row { source, ..*row }
+}
+
 /// One report as a measurement of its kind's sensor, or `None` if it is removed (counted in
 /// `stats`).
 fn adapt_report(
@@ -480,7 +495,8 @@ fn adapt_report(
         }
         return None;
     };
-    let (v, capacity_refused, order_refused) = quality.update(row.icao, &row, t, &cfg.gates);
+    let vouching = vouching_row(cfg, kind, &row);
+    let (v, capacity_refused, order_refused) = quality.update(row.icao, &vouching, t, &cfg.gates);
     if capacity_refused {
         stats.quality_state_capacity_refused += 1;
     }

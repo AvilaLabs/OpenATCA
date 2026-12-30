@@ -664,6 +664,109 @@ fn live_mode_takes_a_carried_nacp_and_a_stale_or_unlisted_source_by_the_rules() 
     assert!(m.iter().any(|x| x.addr == 0x400021));
 }
 
+/// One report of the aircraft: time in s, source, NACv, and what else is changed in it.
+type Said<'a> = (i64, u8, u8, &'a dyn Fn(&mut Row));
+
+/// The reports `said` of one aircraft through `cfg`: the velocity variance of each that was
+/// admitted, by time.
+fn variances(cfg: &AdsbConfig, said: &[Said]) -> Vec<(i64, f64)> {
+    let rows: Vec<Row> = said
+        .iter()
+        .map(|&(t_s, source, nac_v, edit)| {
+            let mut r = row(t_s, 0x400030, 41.9, -88.3);
+            (r.source, r.nac_v) = (source, nac_v);
+            edit(&mut r);
+            r
+        })
+        .collect();
+    let (m, _) = adsb_measurements(&reports(&rows), cfg);
+    m.iter()
+        .map(|x| (x.toa_ns / 1_000_000_000, f64::from(x.vel_cov_m2s2[0])))
+        .collect()
+}
+
+const ADSR: u8 = 2;
+const TISB: u8 = 3;
+
+// REQ: OA-TRK-019
+#[test]
+fn live_mode_keeps_the_accuracy_an_aircraft_states_in_a_rebroadcast_report_for_60_s() {
+    // Derivation: ADS-R repeats the aircraft's own words. NACv 2 at 0 s stands at 30 s and at 60 s,
+    // the carry's last second, and at 61 s nothing is stated: 100 (10 m/s squared). A direct report at 5 s
+    // is served too, its position by the NACp 9 (30 m) of the rebroadcast one; the rebroadcast
+    // report's own position keeps the bound of a source that is not ADS-B, 926 m.
+    let table = NACV_VEL_SIGMA_MPS[2].powi(2);
+    let plain: &dyn Fn(&mut Row) = &|_| {};
+    let got = variances(
+        &LIVE_ADSB_CONFIG,
+        &[
+            (0, ADSR, 2, plain),
+            (30, ADSR, NONE_U8, plain),
+            (60, ADSR, NONE_U8, plain),
+            (61, ADSR, NONE_U8, plain),
+        ],
+    );
+    assert_eq!(got.len(), 4);
+    for (t_s, var) in &got[..3] {
+        assert!((var - table).abs() < 1e-4, "{t_s} s: {var}");
+    }
+    assert!((got[3].1 - 100.0).abs() < 1e-3, "{}", got[3].1);
+
+    let mut repeated = row(0, 0x400031, 41.9, -88.3);
+    repeated.source = ADSR;
+    let mut direct = row(5, 0x400031, 41.9, -88.3);
+    (direct.nac_p, direct.nac_v) = (NONE_U8, NONE_U8);
+    let (m, _) = adsb_measurements(&reports(&[repeated, direct]), &LIVE_ADSB_CONFIG);
+    let radius = |x: &oa_track::Measurement| S95 * f64::from(x.pos_cov_m2[0]).sqrt();
+    assert!((radius(&m[0]) - 926.0).abs() < 0.01, "{}", radius(&m[0]));
+    assert!((radius(&m[1]) - 30.0).abs() < 0.01, "{}", radius(&m[1]));
+    assert!((f64::from(m[1].vel_cov_m2s2[0]) - table).abs() < 1e-4);
+}
+
+// REQ: OA-TRK-019
+#[test]
+fn a_tis_b_a_stale_or_a_misplaced_rebroadcast_report_leaves_no_accuracy_and_quality_mode_none_of_adsr(
+) {
+    // Derivation: each first report states NACv 2 and may not vouch for the aircraft: TIS-B is a
+    // ground system's own estimate, a stale row is old, and a latitude over 90 degrees is no
+    // position (that row is removed). The report 10 s later states nothing: 100. A NACv of 0 is a
+    // statement too: it takes the place of the 2 before it, and the next report has no known accuracy.
+    // Quality mode removes the ADS-R report by its source and keeps nothing of it, so the direct
+    // report after it has no quality in the carry age and is removed as well.
+    let plain: &dyn Fn(&mut Row) = &|_| {};
+    let stale: &dyn Fn(&mut Row) = &|r| r.flags |= F_STALE;
+    let misplaced: &dyn Fn(&mut Row) = &|r| r.lat_e7 = 900_000_001;
+    for (name, source, edit) in [
+        ("TIS-B", TISB, plain),
+        ("stale", ADSR, stale),
+        ("misplaced", ADSR, misplaced),
+    ] {
+        let said = [(0, source, 2, edit), (10, ADSR, NONE_U8, plain)];
+        let got = variances(&LIVE_ADSB_CONFIG, &said);
+        let last = got.last().unwrap();
+        assert!(
+            last.0 == 10 && (last.1 - 100.0).abs() < 1e-3,
+            "{name}: {last:?}"
+        );
+    }
+    let said = [
+        (0, ADSR, 2, plain),
+        (5, ADSR, 0, plain),
+        (10, ADSR, NONE_U8, plain),
+    ];
+    let got = variances(&LIVE_ADSB_CONFIG, &said);
+    assert!((got[2].1 - 100.0).abs() < 1e-3, "{}", got[2].1);
+
+    let mut repeated = row(0, 0x400032, 41.9, -88.3);
+    repeated.source = ADSR;
+    let mut direct = row(5, 0x400032, 41.9, -88.3);
+    (direct.nac_p, direct.nic, direct.sil, direct.version) = (NONE_U8, NONE_U8, NONE_U8, NONE_U8);
+    let (kept, s) = adsb_measurements(&reports(&[repeated, direct]), &AdsbConfig::default());
+    assert_eq!(kept.len(), 0);
+    assert_eq!(s.removed[oa_truth::REM_SOURCE], 1);
+    assert_eq!(s.removed[oa_truth::REM_NO_QUALITY], 1);
+}
+
 // REQ: OA-TRK-020
 #[test]
 fn the_truth_gate_still_removes_below_bar_rows_as_before() {
