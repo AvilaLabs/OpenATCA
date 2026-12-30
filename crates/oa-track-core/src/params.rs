@@ -190,7 +190,7 @@ pub const GAP_SPEED_MPS: f64 = 20.6;
 /// by the aircraft's other reports, 171 with none near enough to tell and none shown false; of 1,000
 /// reports given a velocity turned by 40 or by 90 degrees it begins the track again at 0.61 and 0.62,
 /// and of 1,000 moved by 100 m at 0.14.
-pub const EXPLAINED_MIN_COS: f64 = 0.707_106_781_186_547_6;
+pub const EXPLAINED_MIN_COS: f64 = core::f64::consts::FRAC_1_SQRT_2;
 /// See [`EXPLAINED_MIN_COS`]; near the 5.25 sigma of [`GATE_CHI2`].
 pub const EXPLAINED_ERRORS: f64 = 5.0;
 /// A report that passes the position gate but lies farther than this, metres, from the track's
