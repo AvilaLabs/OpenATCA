@@ -784,8 +784,10 @@ fn radar_latched(f: &Filter, m: &Measurement, stats: &mut TrackerStats) -> bool 
 #[cfg(feature = "velocity-trace")]
 #[allow(clippy::too_many_arguments)]
 fn trace_tested(
+    f: &Filter,
     m: &Measurement,
     dt: f64,
+    u: f64,
     plain: &HFilter,
     used: &HFilter,
     vel: Option<VelMeas>,
@@ -794,6 +796,16 @@ fn trace_tested(
     cfg: &TrackerConfig,
 ) {
     let r_gate = gate_variance(r, cfg.gate_manoeuvre_mps2, dt, m, used);
+    let turned = |deg: f64| {
+        let (s, c) = oa_math::sin_cos(deg.to_radians());
+        let v = vel.map(|(v, vr, lag)| ([c * v[0] + s * v[1], c * v[1] - s * v[0]], vr, lag));
+        predict_for_velocity(f, dt, u, v, *plain, cfg).map_or(f64::NAN, |p| {
+            let r = gate_variance(r, cfg.gate_manoeuvre_mps2, dt, m, &p);
+            h_gate_d2(&p, &z, &r)
+        })
+    };
+    let (s, c) = oa_math::sin_cos(((m.toa_ns / 1_000_000 % 360) as f64).to_radians());
+    let moved = [100.0 * s, 100.0 * c];
     crate::velocity_trace::tested(
         m,
         &crate::velocity_trace::Tested {
@@ -805,6 +817,10 @@ fn trace_tested(
             d2_first: vel.map_or(f64::NAN, |(v, vr, lag)| h_vel_gate_d2(plain, &v, &vr, lag)),
             miss_m: pred_miss_m(used, z[0], z[1]),
             pos_gate_d2: h_gate_d2(used, &z, &r_gate),
+            miss: [z[0] - plain.m[0].x[0], z[1] - plain.m[0].x[1]],
+            gate_turned: [turned(40.0), turned(90.0)],
+            gate_moved: h_gate_d2(used, &[z[0] + moved[0], z[1] + moved[1]], &r_gate),
+            moved,
         },
     );
 }
@@ -842,8 +858,10 @@ fn apply(
     let r = pos_cov(m, &from_true);
     #[cfg(feature = "velocity-trace")]
     trace_tested(
+        f,
         m,
         dt,
+        u,
         &plain,
         &pred,
         vel_of(m, &from_true),

@@ -20,7 +20,7 @@ use std::sync::Mutex;
 use std::vec::Vec;
 
 /// The numbers of a record, in order.
-pub const COLUMNS: [&str; 41] = [
+pub const COLUMNS: [&str; 51] = [
     "dt_s",
     "d2_first",
     "d2",
@@ -62,6 +62,16 @@ pub const COLUMNS: [&str; 41] = [
     "after_turn_rate",
     "after_turn_share",
     "after_refusals",
+    "miss_east",
+    "miss_north",
+    "straight_pred_pos_var_e",
+    "straight_pred_pos_cov",
+    "straight_pred_pos_var_n",
+    "gate_d2_velocity_turned_40",
+    "gate_d2_velocity_turned_90",
+    "gate_d2_moved_100",
+    "moved_east",
+    "moved_north",
 ];
 /// Bytes of a record.
 pub const RECORD_BYTES: usize = 28 + 4 * COLUMNS.len();
@@ -174,6 +184,12 @@ pub(crate) struct Tested<'a> {
     pub d2_first: f64,
     pub miss_m: f64,
     pub pos_gate_d2: f64,
+    /// The report's place from the straight model's, and the gate's word on the same report with
+    /// its velocity turned by 40 and 90 degrees and with its place moved by `moved`.
+    pub miss: [f64; 2],
+    pub gate_turned: [f64; 2],
+    pub gate_moved: f64,
+    pub moved: [f64; 2],
 }
 
 pub(crate) fn tested(m: &Measurement, t: &Tested<'_>) {
@@ -210,6 +226,26 @@ pub(crate) fn tested(m: &Measurement, t: &Tested<'_>) {
                 ut.p[2][2],
                 ut.p[3][3],
                 ut.p[4][4],
+            ],
+        );
+        let [east, north] = t.miss;
+        let [g40, g90] = t.gate_turned;
+        let [me, mn] = t.moved;
+        let p = &ps.p;
+        set(
+            &mut open.n,
+            41,
+            &[
+                east,
+                north,
+                p[0][0],
+                p[0][1],
+                p[1][1],
+                g40,
+                g90,
+                t.gate_moved,
+                me,
+                mn,
             ],
         );
     });
