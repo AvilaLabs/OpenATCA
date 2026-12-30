@@ -44,6 +44,7 @@ use crate::types::{
 };
 use crate::vfilter::{v_alt_innovation, v_combine, v_init, v_predict, v_update, VFilter};
 
+mod explained;
 mod hold;
 pub(crate) mod state;
 mod velocity;
@@ -780,6 +781,14 @@ fn radar_latched(f: &Filter, m: &Measurement, stats: &mut TrackerStats) -> bool 
     latched
 }
 
+/// Begins the filter again at `m`, where an update came to no usable state.
+fn begin_again(f: &mut Filter, m: &Measurement, stats: &mut TrackerStats) -> Applied {
+    *f = filter_init(m, f.h_mode);
+    f.reacq = 1;
+    stats.resyncs += 1;
+    Applied::Resync
+}
+
 fn apply(
     f: &mut Filter,
     m: &Measurement,
@@ -821,7 +830,8 @@ fn apply(
             nis
         };
         if gate.is_nan() || gate > GATE_CHI2 {
-            return reject_jump(f, m, stats, cfg);
+            let seen = (&pred, [zx, zy], r, vel_of(m, &from_true), dt);
+            return explained::refuse(f, m, &seen, stats, cfg);
         }
         // A fixed distance, not the covariance's: the gate widens with the gap, this does not.
         if cfg.confirm_moves && move_is_large(pred_miss_m(&pred, zx, zy), cfg.confirm_move_m) {
@@ -860,31 +870,19 @@ fn apply(
         x.get(1).copied().unwrap_or(0.0),
     );
     if !(px.is_finite() && py.is_finite() && x.iter().all(|v| v.is_finite())) {
-        *f = filter_init(m, f.h_mode);
-        f.reacq = 1;
-        stats.resyncs += 1;
-        return Applied::Resync;
+        return begin_again(f, m, stats);
     }
     let Some(fix) = unproject_fix(&frame, px, py) else {
-        *f = filter_init(m, f.h_mode);
-        f.reacq = 1;
-        stats.resyncs += 1;
-        return Applied::Resync;
+        return begin_again(f, m, stats);
     };
     let (la, lo) = (fix.lat_deg, fix.lon_deg);
     let (Some(lat_e7), Some(lon_e7)) = (to_e7(la), to_e7(lo)) else {
-        *f = filter_init(m, f.h_mode);
-        f.reacq = 1;
-        stats.resyncs += 1;
-        return Applied::Resync;
+        return begin_again(f, m, stats);
     };
     let frame2 = frame_at_fix(&fix, deg(lat_e7), deg(lon_e7));
     let (sx, sy) = project(&frame2, la, lo);
     let Some(d) = try_frame_change(&frame, px, py, &frame2, sx, sy) else {
-        *f = filter_init(m, f.h_mode);
-        f.reacq = 1;
-        stats.resyncs += 1;
-        return Applied::Resync;
+        return begin_again(f, m, stats);
     };
     h_change_frame(&mut h, [px, py], [sx, sy], &d);
     // Vertical: always advanced to the update time; updated when the report has an altitude.

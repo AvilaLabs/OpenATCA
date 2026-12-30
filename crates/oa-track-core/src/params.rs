@@ -182,6 +182,17 @@ pub const ACCEL_MAX_GAP_S: f64 = 3.0;
 /// the predicted one and left it this far from the report's, the report's velocity is taken
 /// (OA-TRK-494).
 pub const GAP_SPEED_MPS: f64 = 20.6;
+/// A report the position gate refuses begins the track again where its velocity explains its place:
+/// the miss from the straight forecast points within 45 degrees (this is the cosine) of the way the
+/// velocity has changed, and is no longer than that change flown since the last update plus
+/// [`EXPLAINED_ERRORS`] times the error of the two places. Measured on an hour of 17 Dec 2026 at ZDC
+/// and ZLA: it takes 346 of 2,407 refused reports whose accuracies are stated, 175 of them borne out
+/// by the aircraft's other reports, 171 with none near enough to tell and none shown false; of 1,000
+/// reports given a velocity turned by 40 or by 90 degrees it begins the track again at 0.61 and 0.62,
+/// and of 1,000 moved by 100 m at 0.14.
+pub const EXPLAINED_MIN_COS: f64 = 0.707_106_781_186_547_6;
+/// See [`EXPLAINED_MIN_COS`]; near the 5.25 sigma of [`GATE_CHI2`].
+pub const EXPLAINED_ERRORS: f64 = 5.0;
 /// A report that passes the position gate but lies farther than this, metres, from the track's
 /// predicted position is applied but marked unconfirmed, with the state from before it kept for a
 /// rollback, until the track's next report decides it (RT-239). A fixed distance: it does not
