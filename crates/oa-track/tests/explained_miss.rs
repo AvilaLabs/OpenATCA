@@ -12,13 +12,14 @@ use oa_track::{
 
 /// The last report of a track that flew 200 m/s east for 20 s, `gap` s after it: `miss` metres (east,
 /// north) from where the track expects it, flying `vel`. What the tracker then has of
-/// `(jump_rejected, resyncs)`, and the velocity and flags of its newest row.
+/// `(jump_rejected, resyncs)`, the velocity of its newest row, and whether a row since the report
+/// says the track was found again.
 fn after(
     gap: f64,
     miss: [f64; 2],
     vel: [f64; 2],
     edit: impl Fn(&mut Measurement),
-) -> ((u64, u64), [f64; 2], u16) {
+) -> ((u64, u64), [f64; 2], bool) {
     let cfg = big_config();
     let mut t = tracker_new(&cfg).unwrap();
     let mut out = output_new(cfg.out_capacity);
@@ -64,7 +65,10 @@ fn after(
         f64::from(out.vel_north_mps[i]),
     ];
     let s = tracker_stats(&t);
-    ((s.jump_rejected, s.resyncs), newest, out.flags[i])
+    // The mark of a track found again is on the row of the update alone.
+    let mut rows = out.t_ns.iter().zip(&out.flags);
+    let again = rows.any(|(&t, f)| t >= (at * 1e9) as i64 && f & O_REACQUIRED != 0);
+    ((s.jump_rejected, s.resyncs), newest, again)
 }
 
 /// 200 m/s turned from east to north: the change is 200 m/s to the west and 200 to the north.
@@ -79,10 +83,10 @@ const NOTHING: fn(&mut Measurement) = |_| {};
 // REQ: OA-TRK-342
 #[test]
 fn a_refused_report_whose_velocity_explains_its_place_begins_the_track_again_there() {
-    let (counts, v, flags) = after(3.0, [-300.0, 300.0], NORTH, NOTHING);
+    let (counts, v, again) = after(3.0, [-300.0, 300.0], NORTH, NOTHING);
     assert_eq!(counts, (0, 1));
     assert!(v[0].abs() < 5.0 && (v[1] - 200.0).abs() < 5.0, "{v:?}");
-    assert_ne!(flags & O_REACQUIRED, 0);
+    assert!(again);
 }
 
 /// What a case is called, its gap, miss and velocity, and what else is changed in the report.
