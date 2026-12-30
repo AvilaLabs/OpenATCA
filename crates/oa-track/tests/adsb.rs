@@ -664,9 +664,12 @@ fn live_mode_takes_a_carried_nacp_and_a_stale_or_unlisted_source_by_the_rules() 
     assert!(m.iter().any(|x| x.addr == 0x400021));
 }
 
-/// Reports of one aircraft, each `(time s, source, NACv, edit)`, through `cfg`: the velocity
-/// variance of each that was admitted, by time.
-fn variances(cfg: &AdsbConfig, said: &[(i64, u8, u8, &dyn Fn(&mut Row))]) -> Vec<(i64, f64)> {
+/// One report of the aircraft: time in s, source, NACv, and what else is changed in it.
+type Said<'a> = (i64, u8, u8, &'a dyn Fn(&mut Row));
+
+/// The reports `said` of one aircraft through `cfg`: the velocity variance of each that was
+/// admitted, by time.
+fn variances(cfg: &AdsbConfig, said: &[Said]) -> Vec<(i64, f64)> {
     let rows: Vec<Row> = said
         .iter()
         .map(|&(t_s, source, nac_v, edit)| {
