@@ -241,16 +241,16 @@ fn a_silence_shows_the_last_velocity_heard() {
     }
 }
 
-// Derivation: 200 m/s east, then 3 s later a report 600 m to the left of the way, which the
-// gate refuses. The way flown to it is 200 m/s east and 200 north, which bears out the velocity it
-// states (45 degrees), and that is shown. The same report from a TIS-B station, or with a
+// Derivation: 200 m/s east, then 4 s later (past 3 s no velocity widens the gate) a report 760 m to
+// the left of the way, which the gate refuses. The way flown to it is 200 m/s east and 190 north,
+// which bears out the velocity it states (45 degrees), and that is shown. The same report from a TIS-B station, or with a
 // velocity the other way, leaves the last one heard, east.
 // REQ: OA-TRK-493
 #[test]
 fn a_velocity_whose_position_the_filter_refused_is_shown() {
     let man = Manoeuvre::straight(200.0, 90.0);
     let left = |m: &mut Measurement| {
-        m.lat_e7 += 54_000;
+        m.lat_e7 += 68_000;
         (m.vel_east_mps, m.vel_north_mps) = (190.0, 190.0);
     };
     let tisb = |m: &mut Measurement| {
@@ -265,9 +265,9 @@ fn a_velocity_whose_position_the_filter_refused_is_shown() {
         [(&left, 45.0), (&tisb, 90.0), (&away, 90.0)];
     for (edit, heading) in cases {
         let mut f = Flight::heard(&man, 60, SIGMA_VEL);
-        f.own(&man, 63, SIGMA_VEL, edit);
+        f.own(&man, 64, SIGMA_VEL, edit);
         assert_eq!(tracker_stats(&f.t).jump_rejected, 1);
-        let shown = f.shown(63);
+        let shown = f.shown(64);
         assert!(turned(heading, shown.1).abs() < 4.0, "{heading}: {shown:?}");
     }
 }
