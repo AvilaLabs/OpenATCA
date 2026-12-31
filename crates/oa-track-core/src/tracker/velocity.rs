@@ -86,8 +86,10 @@ fn contradicted(m: &Measurement, from: &Measurement) -> bool {
 /// before the track takes `m`. `None` where it says nothing newer than what was heard.
 pub(super) fn heard_of(t: &Tracker, slot: usize, m: &Measurement) -> Option<Heard> {
     let last = col(&t.heard, slot, Heard::NONE).t_ns;
-    // One of a clock since set back is no longer the newest.
-    let newest = m.toa_ns > last || last > t.clock_ns;
+    let states = m.flags & M_HAS_VEL != 0;
+    // Of two of one time that state a velocity the later given counts, or a forged one would
+    // outlast the true one beside it. One of a clock since set back is no longer the newest.
+    let newest = m.toa_ns > last || (states && m.toa_ns == last) || last > t.clock_ns;
     if !(is_own(m) && newest) {
         return None;
     }
@@ -101,7 +103,7 @@ pub(super) fn heard_of(t: &Tracker, slot: usize, m: &Measurement) -> Option<Hear
     let velocity = (f64::from(m.vel_east_mps), f64::from(m.vel_north_mps));
     let way = earlier(HEARD_WAY_LEAST_NS, HEARD_WAY_MOST_NS, 0);
     // One that states no velocity ends the one before all the same: it is the next report.
-    if m.flags & M_HAS_VEL == 0 || way.is_some_and(|from| contradicted(m, &from)) {
+    if !states || way.is_some_and(|from| contradicted(m, &from)) {
         return Some(Heard::new(m.toa_ns, velocity, f64::NAN));
     }
     let pair = earlier(HEARD_PAIR_LEAST_NS, HEARD_PAIR_MOST_NS, M_HAS_VEL);
