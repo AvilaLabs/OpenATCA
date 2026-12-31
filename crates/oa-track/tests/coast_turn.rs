@@ -16,6 +16,8 @@ use oa_track::{
 const ADDR: u32 = 0xABC123;
 /// The velocity sigma live input gives a report of unknown accuracy, m/s.
 const LOOSE: f64 = 10.0;
+/// What a case changes of a report.
+type Edit<'a> = &'a dyn Fn(&mut Measurement);
 
 struct Flight {
     t: Tracker,
@@ -261,8 +263,7 @@ fn a_velocity_whose_position_the_filter_refused_is_shown() {
         left(m);
         (m.vel_east_mps, m.vel_north_mps) = (-200.0, 0.0);
     };
-    let cases: [(&dyn Fn(&mut Measurement), f64); 3] =
-        [(&left, 45.0), (&tisb, 90.0), (&away, 90.0)];
+    let cases: [(Edit, f64); 3] = [(&left, 45.0), (&tisb, 90.0), (&away, 90.0)];
     for (edit, heading) in cases {
         let mut f = Flight::heard(&man, 60, SIGMA_VEL);
         f.own(&man, 64, SIGMA_VEL, edit);
@@ -307,8 +308,7 @@ fn a_report_with_no_velocity_or_the_plots_of_a_radar_end_what_was_heard() {
         m.flags |= M_RADAR_PLOT;
         m.sensor = 1;
     };
-    let cases: [(&dyn Fn(&mut Measurement), u32, bool); 3] =
-        [(&bare, 62, false), (&plot, 63, true), (&plot, 65, false)];
+    let cases: [(Edit, u32, bool); 3] = [(&bare, 62, false), (&plot, 63, true), (&plot, 65, false)];
     for (edit, at, stands) in cases {
         let mut f = Flight::heard(&man, 60, SIGMA_VEL);
         f.own(&man, 61, SIGMA_VEL, |_| {});
