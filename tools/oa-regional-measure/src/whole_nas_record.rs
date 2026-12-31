@@ -6,6 +6,10 @@
 //!   track count u32, all little-endian) and then one 28-byte record per live track: address u32,
 //!   latitude and longitude (1e-7 degree) i32, altitude (feet) i32, east and north velocity
 //!   (millimetres a second) i32, both `i32::MIN` (not provided) when the track's `O_VELOCITY_UNKNOWN` is set (OA-TRK-453), the track's flags u16 (`O_*` of the tracker) and two zero bytes.
+//!   The velocity is the one shown (OA-TRK-493).
+//! * `own-velocity-HHHH.bin.gz`, beside each: for every one of those records in turn the east and
+//!   north velocity of the row itself, which the alerts read, as two i32 of the same kind. With no
+//!   header: the counts are the track file's.
 //! * `alerts.tsv`, a line for every conflict-alert episode the session closed (and, at the end of
 //!   the run, those still open, state `open`, and those the session still holds after their
 //!   conflict lapsed, state `held`, which a longer session would finish later): the two
@@ -90,7 +94,8 @@ fn joins_text(join: &oa_regional_session::plan_join::JoinTally) -> String {
 /// The grader's files, as the record writer holds them. A7.2: cold struct.
 struct Files {
     dir: PathBuf,
-    gz: Option<(GzipWriter, File, u32)>,
+    /// The track file and the file of the rows' own velocities, and their hour.
+    gz: Option<([(GzipWriter, File); 2], u32)>,
     alerts: File,
     flights: File,
     /// The open alerts of each update, when asked for.
@@ -111,7 +116,7 @@ pub struct DayRecorder {
     last_ns: i64,
     /// For each flight of the table the hash of the fields of its last `flights.tsv` line.
     flights_seen: HashMap<u128, u64>,
-    /// The bytes a track compressor holds, which never change; 0 before the first update.
+    /// The bytes the two track compressors hold, which never change; 0 before the first update.
     compressor: u64,
 }
 
@@ -234,39 +239,47 @@ fn alert_line(state: &str, a: &oa_ca::Alert) -> String {
 }
 
 impl Files {
-    /// Writes the block of one update, in the track file of `hour`, and the alerts it closed.
+    /// Writes the block of one update in the files of `hour`: its first `tracks` bytes in the track
+    /// file, the rest in that of the rows' own velocities. Then the alerts it closed.
     fn update(
         &mut self,
         hour: u32,
         block: &[u8],
+        tracks: usize,
         closed: &str,
         flights: &str,
         open: &str,
     ) -> Result<(), String> {
-        if self.gz.as_ref().is_none_or(|(_, _, h)| *h != hour) {
+        if self.gz.as_ref().is_none_or(|(_, h)| *h != hour) {
             self.close_hour()?;
             stall_point(&self.dir, "tracks-create");
-            let file = create(&self.dir.join(format!("tracks-{hour:04}.bin.gz")))?;
-            self.gz = Some((GzipWriter::new(1), file, hour));
+            let new = |name: &str| -> Result<_, String> {
+                let file = create(&self.dir.join(format!("{name}-{hour:04}.bin.gz")))?;
+                Ok((GzipWriter::new(1), file))
+            };
+            self.gz = Some(([new("tracks")?, new("own-velocity")?], hour));
         }
-        let Some((gz, file, _)) = self.gz.as_mut() else {
+        let Some((files, _)) = self.gz.as_mut() else {
             return Err("no track file".into());
         };
         let mut written = 0u64;
         let dir = &self.dir;
-        gz.write(block, &mut |b| {
-            written += b.len() as u64;
-            stall_point(dir, "tracks-write");
-            file.write_all(b)
-        })
-        .map_err(|e| format!("track file: {e}"))?;
-        // A sync flush each second, so a run that stops loses at most the second it was in.
-        gz.flush(&mut |b| {
-            written += b.len() as u64;
-            stall_point(dir, "tracks-write");
-            file.write_all(b)
-        })
-        .map_err(|e| format!("track file: {e}"))?;
+        let (shown, own) = block.split_at_checked(tracks).unwrap_or((block, &[]));
+        for ((gz, file), part) in files.iter_mut().zip([shown, own]) {
+            gz.write(part, &mut |b| {
+                written += b.len() as u64;
+                stall_point(dir, "tracks-write");
+                file.write_all(b)
+            })
+            .map_err(|e| format!("track file: {e}"))?;
+            // A sync flush each second, so a run that stops loses at most the second it was in.
+            gz.flush(&mut |b| {
+                written += b.len() as u64;
+                stall_point(dir, "tracks-write");
+                file.write_all(b)
+            })
+            .map_err(|e| format!("track file: {e}"))?;
+        }
         self.track_bytes += written;
         if let Some(file) = self.open.as_mut() {
             stall_point(&self.dir, "alerts-write");
@@ -289,7 +302,8 @@ impl Files {
     }
 
     fn close_hour(&mut self) -> Result<(), String> {
-        if let Some((mut gz, mut file, _)) = self.gz.take() {
+        let files = self.gz.take().into_iter().flat_map(|(files, _)| files);
+        for (mut gz, mut file) in files {
             let mut written = 0u64;
             gz.finish(&mut |b| {
                 written += b.len() as u64;
@@ -381,7 +395,7 @@ impl DayRecorder {
     ) -> Result<(), String> {
         let s = &frame.surveillance;
         if self.compressor == 0 {
-            self.compressor = GzipWriter::new(1).reserved_bytes() as u64;
+            self.compressor = 2 * GzipWriter::new(1).reserved_bytes() as u64;
         }
         self.block.clear();
         self.block.extend_from_slice(&index.to_le_bytes());
@@ -412,6 +426,13 @@ impl DayRecorder {
             self.block.extend_from_slice(&flags.to_le_bytes());
             self.block.extend_from_slice(&[0, 0]);
         }
+        let tracks = self.block.len();
+        for (i, t) in s.tracks.iter().enumerate() {
+            let flags = s.flags.get(i).copied().unwrap_or(0);
+            let own = oa_track_core::published_velocity_mmps(flags, t.east_mmps, t.north_mmps);
+            self.block.extend_from_slice(&own.0.to_le_bytes());
+            self.block.extend_from_slice(&own.1.to_le_bytes());
+        }
         let mut closed = String::new();
         for a in &s.ca_closed {
             closed.push_str(&alert_line("closed", a));
@@ -432,7 +453,7 @@ impl DayRecorder {
         let (files, spare) = (Arc::clone(&self.files), Arc::clone(&self.spare));
         let hour = index / self.hour;
         writer.send(move || {
-            lock(&files).update(hour, &block, &closed, &flights, &open)?;
+            lock(&files).update(hour, &block, tracks, &closed, &flights, &open)?;
             *lock(&spare) = block;
             Ok(())
         })

@@ -93,7 +93,7 @@ use crate::vfilter::{VFilter, VModel};
 pub(crate) mod state;
 pub(crate) mod velocity;
 pub use state::{tracker_checkpoint, tracker_decode, tracker_encode};
-use velocity::{as_kept, velocity_known};
+use velocity::{as_kept, heard_of, note_heard, velocity_known, Heard};
 
 const FREE: u8 = 0;
 const TENTATIVE: u8 = 1;
@@ -170,6 +170,8 @@ pub struct Tracker {
     /// (its rows carry [`O_CODE_CONFLICT`]), bit 1 while two radars' plots lie apart
     /// (its rows carry [`O_RADARS_SPLIT`]).
     code_conflict: Vec<u8>,
+    /// The velocity the aircraft last reported of itself, for the display only (OA-TRK-493).
+    heard: Vec<Heard>,
     /// The track's own expected update interval; 0 for the configuration's (the fusion layer sets
     /// it from the scan periods of the radars that update the track).
     expected_ns: Vec<i64>,
@@ -321,6 +323,7 @@ pub fn tracker_new(cfg: &TrackerConfig) -> Result<Tracker, TrackError> {
         last_ns: vec![0; n],
         disagree_until_ns: vec![i64::MIN; n],
         code_conflict: vec![0; n],
+        heard: vec![Heard::NONE; n],
         expected_ns: vec![0; n],
         updates: vec![0; n],
         hits: vec![0; n],
@@ -489,7 +492,7 @@ pub fn tracker_buffers(t: &Tracker) -> TrackerBuffers<'_> {
 /// is provided by the separate counting-allocator gate. Test-only because allocator-selected
 /// capacities are not a pure algorithm output (RULESET B8).
 #[cfg(test)]
-fn tracker_buffer_capacities(t: &Tracker) -> [usize; 37] {
+fn tracker_buffer_capacities(t: &Tracker) -> [usize; 38] {
     [
         t.held.capacity(),
         t.key.capacity(),
@@ -502,6 +505,7 @@ fn tracker_buffer_capacities(t: &Tracker) -> [usize; 37] {
         t.last_ns.capacity(),
         t.disagree_until_ns.capacity(),
         t.code_conflict.capacity(),
+        t.heard.capacity(),
         t.expected_ns.capacity(),
         t.updates.capacity(),
         t.hits.capacity(),
@@ -545,6 +549,7 @@ fn tracker_payload_bytes_theoretical(t: &Tracker) -> usize {
         + t.last_ns.len() * core::mem::size_of::<i64>()
         + t.disagree_until_ns.len() * core::mem::size_of::<i64>()
         + t.code_conflict.len() * core::mem::size_of::<u8>()
+        + t.heard.len() * core::mem::size_of::<Heard>()
         + t.expected_ns.len() * core::mem::size_of::<i64>()
         + t.updates.len() * core::mem::size_of::<u32>()
         + t.hits.len() * core::mem::size_of::<u8>()
@@ -2934,6 +2939,10 @@ fn step_back(t: &mut Tracker, to_ns: i64) {
             end_track(t, slot, END_DROPPED);
             t.stats.time_future_dropped += 1;
         }
+        // One the filter refused can be later than the track's newest update.
+        if col(&t.heard, slot, Heard::NONE).t_ns > to_ns {
+            put(&mut t.heard, slot, Heard::NONE);
+        }
     }
     // The kept bound on the newest live update, from what is left.
     let mut newest = i64::MIN;
@@ -3080,6 +3089,7 @@ fn apply(t: &mut Tracker, m: &Measurement, out: &mut TrackOutput) {
             };
             let slot = slot as usize;
             put(&mut t.key, slot, m.addr);
+            put(&mut t.heard, slot, Heard::NONE);
             index_insert(t, m.addr, slot as u32);
             t.high = t.high.max(slot + 1);
             t.active += 1;
@@ -3089,6 +3099,8 @@ fn apply(t: &mut Tracker, m: &Measurement, out: &mut TrackOutput) {
                 t.stats.numerical_refused += 1;
                 return;
             }
+            let said = heard_of(t, slot, m);
+            note_heard(t, slot, m, said);
             emit_if_confirmed(t, slot, out);
         }
         Some(slot) => {
@@ -3096,6 +3108,7 @@ fn apply(t: &mut Tracker, m: &Measurement, out: &mut TrackOutput) {
                 corroborate(t, slot);
             }
             let applied = t.stats.applied;
+            let (said, refused) = (heard_of(t, slot, m), t.stats.numerical_refused);
             let last = col(&t.last_ns, slot, 0);
             if toa > last {
                 update_in_order_held(t, slot, m, out);
@@ -3105,6 +3118,9 @@ fn apply(t: &mut Tracker, m: &Measurement, out: &mut TrackOutput) {
                 update_in_order_held(t, slot, m, out);
             } else {
                 update_late_marked(t, slot, m, out);
+            }
+            if t.stats.numerical_refused == refused {
+                note_heard(t, slot, m, said);
             }
             if m.flags & M_RADAR_PLOT == 0 && t.stats.applied > applied {
                 // An ADS-B report that was applied ends the silence of the address (OA-TRK-440).

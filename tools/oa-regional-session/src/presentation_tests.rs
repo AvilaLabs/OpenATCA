@@ -1146,8 +1146,10 @@ fn a_coasting_turn_is_published_as_held_while_the_row_the_alerts_read_turns_on()
         let published = runtime.shown_velocity_mmps(frame.surveillance.time_ns, &row);
         assert_eq!((shown.east_mmps, shown.north_mmps), published);
         if second == 30 {
-            // Heard this second: what is published is the row's own.
-            assert_eq!(published, (row.east_mmps, row.north_mmps));
+            // Heard this second: what is published is the 90 degrees it reported, and the turn of the
+            // second its velocity is old at most.
+            let ahead = turned(90.0, heading(published.0, published.1));
+            assert!((-0.1..4.0).contains(&ahead), "{ahead:.1}");
             last = heading(row.east_mmps, row.north_mmps);
         }
         if second == 36 {

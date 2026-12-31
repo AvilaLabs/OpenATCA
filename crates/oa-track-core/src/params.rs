@@ -309,6 +309,26 @@ pub const COAST_TURN_HOLD_NS: i64 = 3 * NS_PER_S / 2;
 /// Where the held velocity and the row's can differ by less than this, m/s, the row's is shown
 /// (OA-TRK-493): nothing a display draws or a controller reads tells the two apart.
 pub const HELD_VELOCITY_LEAST_MPS: f64 = 0.1;
+/// The velocity an aircraft's own report states is checked by the way flown from its newest report
+/// this long before it, ns (OA-TRK-493): nearer, the errors of the two places say nothing of a
+/// velocity; further, the aircraft may have turned and turned back.
+pub const HEARD_WAY_LEAST_NS: i64 = 2 * NS_PER_S;
+/// See [`HEARD_WAY_LEAST_NS`].
+pub const HEARD_WAY_MOST_NS: i64 = 10 * NS_PER_S;
+/// The way contradicts the velocity where the two differ by more than this many standard
+/// deviations of their difference and what [`GATE_MANOEUVRE_MPS2`] changes in half the time
+/// between the reports. Ours, on the 2026-12-17 ZDC and ZLA hour: 1 velocity in 100 is refused, and of
+/// those turned by 40 degrees that have a way to be checked by 91 and 87 in 100.
+pub const HEARD_ERRORS: f64 = 3.0;
+/// The aircraft's own turn rate is taken from two of its velocities this far apart, ns.
+pub const HEARD_PAIR_LEAST_NS: i64 = 4 * NS_PER_S / 5;
+/// See [`HEARD_PAIR_LEAST_NS`].
+pub const HEARD_PAIR_MOST_NS: i64 = 5 * NS_PER_S;
+/// The velocity heard is turned on for at most this long past its report, ns.
+pub const HEARD_TURN_NS: i64 = NS_PER_S;
+/// A report of another kind applied this long after the aircraft's own says more of its velocity
+/// than that does, ns: the filter's is shown.
+pub const HEARD_OTHERS_NS: i64 = 3 * NS_PER_S;
 /// Velocity standard deviation of a track held on the ground, m/s (a held track is still).
 pub const GROUND_HOLD_VEL_STD: f64 = 1.0;
 /// The position of the report that ends a hold (OA-TRK-454) is spread, an axis and one standard

@@ -85,20 +85,24 @@ fn the_grade_files_hold_a_block_per_update_with_every_live_track_and_change_no_d
     .unwrap();
     assert_eq!(with.safety_sha256, plain.safety_sha256);
     assert!(with.track_bytes > 0);
-    // seal-allow: test reads the track file it wrote in its temp dir
-    let bytes = std::fs::read(dir.join("tracks-0000.bin.gz")).unwrap();
-    let mut reader = GzipReader::new(InflateLimits {
-        max_output: 1 << 30,
-        max_ratio: u64::MAX,
-        ratio_exempt_bytes: u64::MAX,
-    });
-    let mut raw = Vec::new();
-    reader
-        .push::<()>(&bytes, &mut |b| {
-            raw.extend_from_slice(b);
-            Ok(())
-        })
-        .unwrap();
+    let unpacked = |name: &str| {
+        // seal-allow: test reads a track file it wrote in its temp dir
+        let bytes = std::fs::read(dir.join(name)).unwrap();
+        let mut reader = GzipReader::new(InflateLimits {
+            max_output: 1 << 30,
+            max_ratio: u64::MAX,
+            ratio_exempt_bytes: u64::MAX,
+        });
+        let mut raw = Vec::new();
+        reader
+            .push::<()>(&bytes, &mut |b| {
+                raw.extend_from_slice(b);
+                Ok(())
+            })
+            .unwrap();
+        raw
+    };
+    let raw = unpacked("tracks-0000.bin.gz");
     // Every update is a block: a header and one 28-byte record for each live track.
     let mut at = 0usize;
     let mut blocks = 0usize;
@@ -125,6 +129,9 @@ fn the_grade_files_hold_a_block_per_update_with_every_live_track_and_change_no_d
         .collect();
     let live: Vec<usize> = rows.iter().map(|r| r[2].parse().unwrap()).collect();
     assert_eq!(tracks, live);
+    // And beside each record the two velocities of its row.
+    let own = unpacked("own-velocity-0000.bin.gz");
+    assert_eq!(own.len(), 8 * live.iter().sum::<usize>());
     let seconds: Vec<u32> = rows.iter().map(|r| r[0].parse().unwrap()).collect();
     assert_eq!(indexes, seconds);
     // seal-allow: test reads the alerts file it wrote in its temp dir

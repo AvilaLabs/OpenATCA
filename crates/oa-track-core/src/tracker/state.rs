@@ -48,6 +48,7 @@ pub fn tracker_checkpoint(t: &Tracker) -> Option<Tracker> {
         last_ns: crate::checkpoint_vec(&t.last_ns, t.last_ns.len())?,
         disagree_until_ns: crate::checkpoint_vec(&t.disagree_until_ns, t.disagree_until_ns.len())?,
         code_conflict: crate::checkpoint_vec(&t.code_conflict, t.code_conflict.len())?,
+        heard: crate::checkpoint_vec(&t.heard, t.heard.len())?,
         expected_ns: crate::checkpoint_vec(&t.expected_ns, t.expected_ns.len())?,
         updates: crate::checkpoint_vec(&t.updates, t.updates.len())?,
         hits: crate::checkpoint_vec(&t.hits, t.hits.len())?,
@@ -564,6 +565,29 @@ fn log_decode(log: &mut TrackLog, dec: &mut Dec<'_>) -> Result<(), CodecError> {
     column_decode(dec, &mut log.reason, n, "log.reason", Dec::u8)
 }
 
+/// What was last heard of a track's velocity.
+fn heard_encode(h: &Heard, enc: &mut Enc) {
+    let Heard {
+        t_ns,
+        rate,
+        east,
+        north,
+    } = *h;
+    enc.i64(t_ns);
+    enc.f32(rate);
+    enc.u16(east as u16);
+    enc.u16(north as u16);
+}
+
+fn heard_decode(dec: &mut Dec<'_>) -> Result<Heard, CodecError> {
+    Ok(Heard {
+        t_ns: dec.i64()?,
+        rate: dec.f32()?,
+        east: dec.u16()? as i16,
+        north: dec.u16()? as i16,
+    })
+}
+
 /// Appends the tracker's state. Not written: the configuration, which the reader is given, and
 /// what the state column and the keys say again (the key index and the list of confirmed slots).
 pub fn tracker_encode(t: &Tracker, enc: &mut Enc) {
@@ -599,6 +623,7 @@ pub fn tracker_encode(t: &Tracker, enc: &mut Enc) {
         last_ns,
         disagree_until_ns,
         code_conflict,
+        heard,
         expected_ns,
         updates,
         hits,
@@ -653,6 +678,7 @@ pub fn tracker_encode(t: &Tracker, enc: &mut Enc) {
     column_encode(enc, last_ns, Enc::i64);
     column_encode(enc, disagree_until_ns, Enc::i64);
     column_encode(enc, code_conflict, Enc::u8);
+    column_encode(enc, heard, |e, h| heard_encode(&h, e));
     column_encode(enc, expected_ns, Enc::i64);
     column_encode(enc, updates, Enc::u32);
     column_encode(enc, hits, Enc::u8);
@@ -744,6 +770,7 @@ fn columns_decode(t: &mut Tracker, dec: &mut Dec<'_>) -> Result<(), CodecError> 
         "code_conflict",
         Dec::u8,
     )?;
+    column_decode(dec, &mut t.heard, all.clone(), "heard", heard_decode)?;
     column_decode(
         dec,
         &mut t.expected_ns,

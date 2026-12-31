@@ -7,6 +7,11 @@ use crate::params::{NS_PER_S, OMEGA_MAX};
 use oa_geo::aeqd::{frame_from_trig, mat2_apply, try_frame_to_true};
 
 impl StoredFilter {
+    /// The turn rate of the two models together, rad/s, counterclockwise.
+    pub(crate) fn turn_rate(&self) -> f64 {
+        self.mu[1] * self.x[1][4]
+    }
+
     /// The horizontal filter taken out, as [`StoredFilter::get`] gives it.
     pub(super) fn horizontal(&self) -> HFilter {
         let [xa, xb] = self.x;

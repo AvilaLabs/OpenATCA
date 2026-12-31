@@ -7,6 +7,7 @@
 
 use super::super::*;
 use super::*;
+use crate::tracker_shown_velocity;
 use crate::types::{output_clear, output_new, DEFAULT_CONFIG};
 
 const S: i64 = NS_PER_S;
@@ -169,4 +170,40 @@ fn bytes_that_do_not_fit_the_tables_are_refused_by_field_name() {
         let refused = decode(&encode(&bad)).err();
         assert_eq!(refused, Some(CodecError::BadValue(field)), "{field}");
     }
+}
+
+// The velocity heard is a part of the state: refused by the filter or not, a tracker read back shows
+// it, and what follows it, as the written one does.
+// REQ: OA-REG-150, OA-TRK-493
+#[test]
+fn a_tracker_read_back_shows_the_velocity_the_written_one_does() {
+    let cfg = config();
+    let mut out = output_new(cfg.out_capacity);
+    let own = |s: i64, dlat_e7: i32| Measurement {
+        vel_east_mps: 100.0 + s as f32,
+        vel_north_mps: 60.0,
+        vel_cov_m2s2: [100.0, 0.0, 100.0],
+        flags: M_HAS_VEL | M_CORROBORATED,
+        ..report(
+            A,
+            s * 1_000,
+            dlat_e7,
+            crate::source_contract::ReportKind::Direct.sensor(),
+        )
+    };
+    let mut t = tracker_new(&cfg).unwrap();
+    for s in 0..=20 {
+        tracker_update(&mut t, &own(s, 0), &mut out);
+    }
+    // 14 s on and 9 km off: the filter refuses the place, and nothing is near enough to check by.
+    tracker_update(&mut t, &own(34, 810_000), &mut out);
+    assert_eq!(t.stats.jump_rejected, 1, "{:?}", t.stats);
+    let mut back = decode(&encode(&t)).unwrap();
+    let shown = |t: &Tracker, s: i64| tracker_shown_velocity(t, A, (1_000 + s) * S);
+    assert_eq!(shown(&t, 40), Some((134.0, 60.0)));
+    assert_eq!(shown(&back, 40), shown(&t, 40));
+    for t in [&mut t, &mut back] {
+        tracker_update(t, &own(41, 0), &mut out);
+    }
+    assert_eq!(shown(&back, 42), shown(&t, 42));
 }
