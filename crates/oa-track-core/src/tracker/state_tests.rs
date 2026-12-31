@@ -197,7 +197,7 @@ fn a_tracker_read_back_shows_the_velocity_the_written_one_does() {
     // 14 s on and 9 km off: the filter refuses the place, and nothing is near enough to check by.
     tracker_update(&mut t, &own(34, 810_000), &mut out);
     assert_eq!(t.stats.jump_rejected, 1, "{:?}", t.stats);
-    let mut back = decode(&encode(&t)).unwrap();
+    let back = decode(&encode(&t)).unwrap();
     let shown = |t: &Tracker, s: i64| tracker_shown_velocity(t, A, (1_000 + s) * S);
     assert_eq!(shown(&t, 40), Some((134.0, 60.0)));
     assert_eq!(shown(&back, 40), shown(&t, 40));
