@@ -93,7 +93,8 @@ use crate::vfilter::{VFilter, VModel};
 pub(crate) mod state;
 pub(crate) mod velocity;
 pub use state::{tracker_checkpoint, tracker_decode, tracker_encode};
-use velocity::{as_kept, heard_of, note_heard, velocity_known, Heard};
+use velocity::{as_kept, begin_heard, heard_of, note_heard};
+use velocity::{track_is_coasting, velocity_known, Heard};
 
 const FREE: u8 = 0;
 const TENTATIVE: u8 = 1;
@@ -1391,20 +1392,6 @@ fn set_reacq(t: &mut Tracker, slot: usize, reacq: u8) {
     if let Some(f) = t.cur.get_mut(slot) {
         f.reacq = reacq;
     }
-}
-
-fn track_is_coasting(t: &Tracker, slot: usize, at_ns: i64) -> bool {
-    let own = col(&t.expected_ns, slot, 0);
-    let limit = if own > 0 {
-        t.cfg.coast_after_intervals.saturating_mul(own)
-    } else {
-        t.cfg
-            .coast_after_intervals
-            .saturating_mul(t.cfg.expected_interval_ns)
-    };
-    at_ns
-        .checked_sub(col(&t.last_ns, slot, 0))
-        .is_none_or(|age| age > limit)
 }
 
 /// Scales the row's position covariance so that its 95% radius is just over `floor_m` if it was
@@ -2939,10 +2926,6 @@ fn step_back(t: &mut Tracker, to_ns: i64) {
             end_track(t, slot, END_DROPPED);
             t.stats.time_future_dropped += 1;
         }
-        // One the filter refused can be later than the track's newest update.
-        if col(&t.heard, slot, Heard::NONE).t_ns > to_ns {
-            put(&mut t.heard, slot, Heard::NONE);
-        }
     }
     // The kept bound on the newest live update, from what is left.
     let mut newest = i64::MIN;
@@ -3089,7 +3072,6 @@ fn apply(t: &mut Tracker, m: &Measurement, out: &mut TrackOutput) {
             };
             let slot = slot as usize;
             put(&mut t.key, slot, m.addr);
-            put(&mut t.heard, slot, Heard::NONE);
             index_insert(t, m.addr, slot as u32);
             t.high = t.high.max(slot + 1);
             t.active += 1;
@@ -3099,8 +3081,7 @@ fn apply(t: &mut Tracker, m: &Measurement, out: &mut TrackOutput) {
                 t.stats.numerical_refused += 1;
                 return;
             }
-            let said = heard_of(t, slot, m);
-            note_heard(t, slot, m, said);
+            begin_heard(t, slot, m);
             emit_if_confirmed(t, slot, out);
         }
         Some(slot) => {
@@ -3108,7 +3089,7 @@ fn apply(t: &mut Tracker, m: &Measurement, out: &mut TrackOutput) {
                 corroborate(t, slot);
             }
             let applied = t.stats.applied;
-            let (said, refused) = (heard_of(t, slot, m), t.stats.numerical_refused);
+            let said = heard_of(t, slot, m);
             let last = col(&t.last_ns, slot, 0);
             if toa > last {
                 update_in_order_held(t, slot, m, out);
@@ -3119,9 +3100,7 @@ fn apply(t: &mut Tracker, m: &Measurement, out: &mut TrackOutput) {
             } else {
                 update_late_marked(t, slot, m, out);
             }
-            if t.stats.numerical_refused == refused {
-                note_heard(t, slot, m, said);
-            }
+            note_heard(t, slot, m, said);
             if m.flags & M_RADAR_PLOT == 0 && t.stats.applied > applied {
                 // An ADS-B report that was applied ends the silence of the address (OA-TRK-440).
                 let marks = col(&t.code_conflict, slot, 0);

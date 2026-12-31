@@ -84,8 +84,10 @@ fn contradicted(m: &Measurement, from: &Measurement) -> bool {
 
 /// What `m` says of its aircraft's velocity, with the turn rate of its own last two; to be asked
 /// before the track takes `m`. `None` where it says nothing newer than what was heard.
-pub(super) fn heard_of(t: &Tracker, slot: usize, m: &Measurement) -> Option<Heard> {
-    let newest = m.toa_ns > col(&t.heard, slot, Heard::NONE).t_ns;
+fn said_by(t: &Tracker, slot: usize, m: &Measurement) -> Option<Heard> {
+    let last = col(&t.heard, slot, Heard::NONE).t_ns;
+    // One of a clock since set back is no longer the newest.
+    let newest = m.toa_ns > last || last > t.clock_ns;
     if !(is_own(m) && newest) {
         return None;
     }
@@ -117,10 +119,30 @@ pub(super) fn heard_of(t: &Tracker, slot: usize, m: &Measurement) -> Option<Hear
     Some(Heard::new(m.toa_ns, velocity, rate))
 }
 
+/// [`said_by`], and the count of updates refused as numbers before this one.
+pub(super) fn heard_of(t: &Tracker, slot: usize, m: &Measurement) -> (Option<Heard>, u64) {
+    (said_by(t, slot, m), t.stats.numerical_refused)
+}
+
+/// The velocity heard of the track just begun in `slot` from `m`.
+pub(super) fn begin_heard(t: &mut Tracker, slot: usize, m: &Measurement) {
+    put(&mut t.heard, slot, Heard::NONE);
+    let said = heard_of(t, slot, m);
+    note_heard(t, slot, m, said);
+}
+
 /// Keeps what [`heard_of`] made of `m`, once the track has taken or refused it: at the smaller of
 /// the aircraft's turn rate and the filter's, none where they turn apart, and brought up by the lag
 /// of the velocity. A later report of another kind that the track took ends what was heard.
-pub(super) fn note_heard(t: &mut Tracker, slot: usize, m: &Measurement, said: Option<Heard>) {
+pub(super) fn note_heard(
+    t: &mut Tracker,
+    slot: usize,
+    m: &Measurement,
+    (said, refused): (Option<Heard>, u64),
+) {
+    if t.stats.numerical_refused != refused {
+        return;
+    }
     let Some(said) = said else {
         let mut heard = col(&t.heard, slot, Heard::NONE);
         let took = col(&t.last_ns, slot, 0) == m.toa_ns;
@@ -162,6 +184,16 @@ fn expected_ns(t: &Tracker, slot: usize) -> i64 {
     }
 }
 
+pub(super) fn track_is_coasting(t: &Tracker, slot: usize, at_ns: i64) -> bool {
+    let limit = t
+        .cfg
+        .coast_after_intervals
+        .saturating_mul(expected_ns(t, slot));
+    at_ns
+        .checked_sub(col(&t.last_ns, slot, 0))
+        .is_none_or(|age| age > limit)
+}
+
 /// The velocity to show (east and north, m/s) for the track of `key` in a row of the time `at_ns`
 /// where it is not the row's own (OA-TRK-493): the one the aircraft's newest own report states,
 /// turned on for [`HEARD_TURN_NS`] at most and then held, unless the way flown contradicts it, reports
@@ -173,7 +205,7 @@ pub fn tracker_shown_velocity(t: &Tracker, key: u32, at_ns: i64) -> Option<(f32,
     let slot = lookup(t, key).filter(|&slot| col(&t.state, slot, FREE) != FREE)?;
     let f = t.cur.get(slot)?;
     let heard = col(&t.heard, slot, Heard::NONE);
-    if !heard.rate.is_nan() && !f.is_held() {
+    if !heard.rate.is_nan() && heard.t_ns <= t.clock_ns && !f.is_held() {
         let on_ns = at_ns.saturating_sub(heard.t_ns).clamp(0, HEARD_TURN_NS);
         let (east, north) = turned(heard.velocity(), f64::from(heard.rate) * seconds(on_ns));
         return Some((east as f32, north as f32));

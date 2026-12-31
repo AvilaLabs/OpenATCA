@@ -24,9 +24,10 @@ use oa_sha256::{sha256, to_hex, Sha256};
 use oa_track::adsb::{adsb_measurements_with_cache_indexed, AdsbQualityCache, LIVE_ADSB_CONFIG};
 use oa_track::scoring::{interval_stats, scoring_config};
 use oa_track::{
-    output_clear, output_hash_into, output_len, output_new, tracker_advance, tracker_flush,
-    tracker_log, tracker_new, tracker_predict, tracker_stats, tracker_update, DEFAULT_CONFIG,
-    END_FLUSHED, END_TENTATIVE, REFUSE_NAMES,
+    output_clear, output_hash_into, output_len, output_new, source_contract::ReportKind,
+    tracker_advance, tracker_flush, tracker_log, tracker_new, tracker_predict,
+    tracker_shown_velocity, tracker_stats, tracker_update, DEFAULT_CONFIG, END_FLUSHED,
+    END_TENTATIVE, M_HAS_VEL, REFUSE_NAMES,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -612,4 +613,60 @@ fn five_minutes_of_real_adsb_traffic_track_with_every_loss_counted() {
         // (OA-TRK-494): no count, error or share above moves, only what rows state.
         "digest of every tracker output row"
     );
+}
+
+/// Gives 1,000 real reports of confirmed tracks a velocity turned by `by` degrees: how many of them
+/// are shown at once, and how many still after the aircraft's next own report.
+fn forged_shown(reports: &Reports, by: f64) -> (usize, usize) {
+    let mut quality = AdsbQualityCache::new(usize::MAX);
+    let (indexed, _) =
+        adsb_measurements_with_cache_indexed(reports, &LIVE_ADSB_CONFIG, &mut quality);
+    let mut t = tracker_new(&DEFAULT_CONFIG).unwrap();
+    let mut out = output_new(DEFAULT_CONFIG.out_capacity);
+    let heading = |(e, n): (f32, f32)| f64::from(e).atan2(f64::from(n)).to_degrees();
+    let apart = |a: f64, b: f64| ((a - b + 540.0).rem_euclid(360.0) - 180.0).abs();
+    // The heading each aircraft's newest report was forged to, until its next one.
+    let mut open: BTreeMap<u32, f64> = BTreeMap::new();
+    let (mut offered, mut forged, mut at_once, mut still) = (0, 0, 0, 0);
+    let own = [ReportKind::Direct.sensor(), ReportKind::Adsr.sensor()];
+    for (_, real) in indexed.iter().filter(|(_, m)| own.contains(&m.sensor)) {
+        let mut m = *real;
+        let stated = (m.vel_east_mps, m.vel_north_mps);
+        let before = open.remove(&m.addr);
+        let confirmed = tracker_predict(&t, m.addr, m.toa_ns).is_some_and(|(_, sure, _)| sure);
+        let moving = m.flags & M_HAS_VEL != 0 && stated.0.hypot(stated.1) > 30.0;
+        if before.is_none() && confirmed && moving {
+            offered += 1;
+            if offered % 15 == 0 && forged < 1_000 {
+                let (sin, cos) = by.to_radians().sin_cos();
+                let (e, n) = (f64::from(stated.0), f64::from(stated.1));
+                m.vel_east_mps = (e * cos + n * sin) as f32;
+                m.vel_north_mps = (n * cos - e * sin) as f32;
+                forged += 1;
+                open.insert(m.addr, heading((m.vel_east_mps, m.vel_north_mps)));
+            }
+        }
+        tracker_update(&mut t, &m, &mut out);
+        output_clear(&mut out);
+        let row = tracker_predict(&t, m.addr, m.toa_ns);
+        let shown = tracker_shown_velocity(&t, m.addr, m.toa_ns)
+            .or(row.map(|(row, ..)| (row.vel_east_mps, row.vel_north_mps)))
+            .map(heading);
+        let near = |to: f64| shown.is_some_and(|s| apart(s, to) < 15.0);
+        at_once += usize::from(open.get(&m.addr).is_some_and(|&to| near(to)));
+        still +=
+            usize::from(before.is_some_and(|to| near(to) && apart(heading(stated), to) > 20.0));
+    }
+    assert_eq!(forged, 1_000);
+    (at_once, still)
+}
+
+// REQ: OA-TRK-493
+#[test]
+fn a_velocity_forged_on_a_real_track_is_not_shown_past_the_next_report() {
+    let reports = load_excerpt();
+    for by in [40.0, 90.0] {
+        let (at_once, still) = forged_shown(&reports, by);
+        assert!(at_once < 500 && still <= 1, "{by}: {at_once} {still}");
+    }
 }
