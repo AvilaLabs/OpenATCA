@@ -179,19 +179,20 @@ fn a_tracker_read_back_shows_the_velocity_the_written_one_does() {
     let cfg = config();
     let mut out = output_new(cfg.out_capacity);
     let direct = crate::source_contract::ReportKind::Direct.sensor();
-    let own = |s: i64, dlat_e7: i32| Measurement {
-        vel_east_mps: 100.0 + s as f32,
-        vel_north_mps: 60.0,
+    let own = |s: i64, dlat_e7: i32, (vel_east_mps, vel_north_mps)| Measurement {
+        vel_east_mps,
+        vel_north_mps,
         vel_cov_m2s2: [100.0, 0.0, 100.0],
         flags: M_HAS_VEL | M_CORROBORATED,
         ..report(A, s * 1_000, dlat_e7, direct)
     };
     let mut t = tracker_new(&cfg).unwrap();
+    // North at 130 m/s, 11,757 units of latitude a second.
     for s in 0..=20 {
-        tracker_update(&mut t, &own(s, 0), &mut out);
+        tracker_update(&mut t, &own(s, s as i32 * 11_757, (0.0, 130.0)), &mut out);
     }
-    // 14 s on and 9 km off: the filter refuses the place, and nothing is near enough to check by.
-    tracker_update(&mut t, &own(34, 810_000), &mut out);
+    // 14 s on and 4.5 km off: the filter refuses the place, and nothing is near enough to check by.
+    tracker_update(&mut t, &own(34, 810_000, (134.0, 60.0)), &mut out);
     assert_eq!(t.stats.jump_rejected, 1, "{:?}", t.stats);
     let back = decode(&encode(&t)).unwrap();
     let shown = |t: &Tracker, s: i64| tracker_shown_velocity(t, A, (1_000 + s) * S);

@@ -4413,7 +4413,7 @@ mod tests {
         assert!(t.log.overflow > 0);
         assert!(t.stats.capacity_refused > 0);
         assert!(t.stats.refiltered > 0);
-        assert_eq!(before.len(), 37);
+        assert_eq!(before.len(), 38);
         assert_eq!(before, tracker_buffer_capacities(&t));
     }
 
