@@ -79,9 +79,9 @@ A pair is judged at the largest minimum of three lookups in the preset's volumes
 
 | Name | Value | Unit | Why it matters | Source |
 | --- | ---: | --- | --- | --- |
-| `oa_track_core::MAX_TRACKS` | 4,096 | tracks | Track table capacity of the tracker. | `crates/oa-track-core/src/params.rs:362` |
-| `oa_track_core::DROP_AFTER_NS` | 60,000,000,000 (60 s) | ns | A track with no update for this long is dropped. | `crates/oa-track-core/src/params.rs:344` |
+| `oa_track_core::MAX_TRACKS` | 4,096 | tracks | Track table capacity of the tracker. | `crates/oa-track-core/src/params.rs:360` |
+| `oa_track_core::DROP_AFTER_NS` | 60,000,000,000 (60 s) | ns | A track with no update for this long is dropped. | `crates/oa-track-core/src/params.rs:342` |
 | `oa_track_core::CONFIRM_WINDOW_NS` | 5,000,000,000 (5 s) | ns | Floor of the time within which the next report decides whether a move is real. | `crates/oa-track-core/src/params.rs:204` |
 | `oa_track_core::OOO_WINDOW_NS` | 10,000,000,000 (10 s) | ns | A report older than the newest time seen by more than this is dropped and counted. | `crates/oa-track-core/src/params.rs:256` |
-| `oa_track_core::REACQUIRE_GAP_NS` | 15,000,000,000 (15 s) | ns | An update after a longer gap than this is flagged as re-acquired. | `crates/oa-track-core/src/params.rs:353` |
-| `oa_track_core::COAST_MAX_R95_M` | 926 | m | Largest position uncertainty a coasting track may reach. | `crates/oa-track-core/src/params.rs:350` |
+| `oa_track_core::REACQUIRE_GAP_NS` | 15,000,000,000 (15 s) | ns | An update after a longer gap than this is flagged as re-acquired. | `crates/oa-track-core/src/params.rs:351` |
+| `oa_track_core::COAST_MAX_R95_M` | 926 | m | Largest position uncertainty a coasting track may reach. | `crates/oa-track-core/src/params.rs:348` |
