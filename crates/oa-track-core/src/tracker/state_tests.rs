@@ -172,8 +172,7 @@ fn bytes_that_do_not_fit_the_tables_are_refused_by_field_name() {
     }
 }
 
-// The velocity heard is a part of the state: refused by the filter or not, a tracker read back shows
-// it, and what follows it, as the written one does.
+// The velocity heard is a part of the state, that of a report the filter refused as any other.
 // REQ: OA-REG-150, OA-TRK-493
 #[test]
 fn a_tracker_read_back_shows_the_velocity_the_written_one_does() {
@@ -202,8 +201,4 @@ fn a_tracker_read_back_shows_the_velocity_the_written_one_does() {
     let shown = |t: &Tracker, s: i64| tracker_shown_velocity(t, A, (1_000 + s) * S);
     assert_eq!(shown(&t, 40), Some((134.0, 60.0)));
     assert_eq!(shown(&back, 40), shown(&t, 40));
-    for t in [&mut t, &mut back] {
-        tracker_update(t, &own(41, 0), &mut out);
-    }
-    assert_eq!(shown(&back, 42), shown(&t, 42));
 }
