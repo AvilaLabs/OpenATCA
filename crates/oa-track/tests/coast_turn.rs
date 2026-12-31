@@ -234,15 +234,10 @@ fn a_silence_shows_the_last_velocity_heard() {
     for at in [77, 85, 95] {
         let (row, shown) = f.row_at(at);
         let (speed, heading) = polar(shown.unwrap());
-        let by = turned(said.1, heading);
-        assert!(
-            (speed - said.0).abs() < 0.1 && (-0.1..8.0).contains(&by),
-            "{at}: {by:.1}"
-        );
-        assert!(
-            at < 85 || turned(said.1, polar(row).1) > 15.0,
-            "{at}: {row:?}"
-        );
+        let [by, on] = [heading, polar(row).1].map(|heading| turned(said.1, heading));
+        assert!((speed - said.0).abs() < 0.1, "{at}: {speed:.2}");
+        assert!((-0.1..8.0).contains(&by), "{at}: {by:.1}");
+        assert!(at < 85 || on > 15.0, "{at}: {on:.1}");
     }
 }
 

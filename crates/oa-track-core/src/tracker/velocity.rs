@@ -84,7 +84,7 @@ fn contradicted(m: &Measurement, from: &Measurement) -> bool {
 
 /// What `m` says of its aircraft's velocity, with the turn rate of its own last two; to be asked
 /// before the track takes `m`. `None` where it says nothing newer than what was heard.
-fn said_by(t: &Tracker, slot: usize, m: &Measurement) -> Option<Heard> {
+pub(super) fn heard_of(t: &Tracker, slot: usize, m: &Measurement) -> Option<Heard> {
     let last = col(&t.heard, slot, Heard::NONE).t_ns;
     // One of a clock since set back is no longer the newest.
     let newest = m.toa_ns > last || last > t.clock_ns;
@@ -99,12 +99,9 @@ fn said_by(t: &Tracker, slot: usize, m: &Measurement) -> Option<Heard> {
             .filter(|r| m.toa_ns - r.toa_ns <= most)
     };
     let velocity = (f64::from(m.vel_east_mps), f64::from(m.vel_north_mps));
-    if m.flags & M_HAS_VEL == 0 {
-        // What the aircraft said before stands until its next report, and this is it.
-        return Some(Heard::new(m.toa_ns, velocity, f64::NAN));
-    }
     let way = earlier(HEARD_WAY_LEAST_NS, HEARD_WAY_MOST_NS, 0);
-    if way.is_some_and(|from| contradicted(m, &from)) {
+    // One that states no velocity ends the one before all the same: it is the next report.
+    if m.flags & M_HAS_VEL == 0 || way.is_some_and(|from| contradicted(m, &from)) {
         return Some(Heard::new(m.toa_ns, velocity, f64::NAN));
     }
     let pair = earlier(HEARD_PAIR_LEAST_NS, HEARD_PAIR_MOST_NS, M_HAS_VEL);
@@ -119,11 +116,6 @@ fn said_by(t: &Tracker, slot: usize, m: &Measurement) -> Option<Heard> {
     Some(Heard::new(m.toa_ns, velocity, rate))
 }
 
-/// [`said_by`], and the count of updates refused as numbers before this one.
-pub(super) fn heard_of(t: &Tracker, slot: usize, m: &Measurement) -> (Option<Heard>, u64) {
-    (said_by(t, slot, m), t.stats.numerical_refused)
-}
-
 /// The velocity heard of the track just begun in `slot` from `m`.
 pub(super) fn begin_heard(t: &mut Tracker, slot: usize, m: &Measurement) {
     put(&mut t.heard, slot, Heard::NONE);
@@ -134,15 +126,7 @@ pub(super) fn begin_heard(t: &mut Tracker, slot: usize, m: &Measurement) {
 /// Keeps what [`heard_of`] made of `m`, once the track has taken or refused it: at the smaller of
 /// the aircraft's turn rate and the filter's, none where they turn apart, and brought up by the lag
 /// of the velocity. A later report of another kind that the track took ends what was heard.
-pub(super) fn note_heard(
-    t: &mut Tracker,
-    slot: usize,
-    m: &Measurement,
-    (said, refused): (Option<Heard>, u64),
-) {
-    if t.stats.numerical_refused != refused {
-        return;
-    }
+pub(super) fn note_heard(t: &mut Tracker, slot: usize, m: &Measurement, said: Option<Heard>) {
     let Some(said) = said else {
         let mut heard = col(&t.heard, slot, Heard::NONE);
         let took = col(&t.last_ns, slot, 0) == m.toa_ns;
@@ -154,12 +138,11 @@ pub(super) fn note_heard(
     };
     let own = f64::from(said.rate);
     let filter = t.cur.get(slot).map_or(0.0, |f| f.turn_rate());
-    let rate = if own.is_nan() || own.abs() <= filter.abs() {
-        own
-    } else {
-        filter
+    let rate = match own * filter {
+        both if both < 0.0 => 0.0,
+        _ if own.abs() > filter.abs() => filter,
+        _ => own,
     };
-    let rate = if own * filter < 0.0 { 0.0 } else { rate };
     let velocity = turned(said.velocity(), rate * f64::from(m.vel_lag_s));
     put(&mut t.heard, slot, Heard::new(m.toa_ns, velocity, rate));
 }

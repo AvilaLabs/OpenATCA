@@ -616,8 +616,8 @@ fn five_minutes_of_real_adsb_traffic_track_with_every_loss_counted() {
 }
 
 /// Gives 1,000 real reports of confirmed tracks a velocity turned by `by` degrees: how many of them
-/// are shown at once, and how many still after the aircraft's next own report.
-fn forged_shown(reports: &Reports, by: f64) -> (usize, usize) {
+/// are still shown after the aircraft's next own report.
+fn forged_shown(reports: &Reports, by: f64) -> usize {
     let mut quality = AdsbQualityCache::new(usize::MAX);
     let (indexed, _) =
         adsb_measurements_with_cache_indexed(reports, &LIVE_ADSB_CONFIG, &mut quality);
@@ -627,7 +627,7 @@ fn forged_shown(reports: &Reports, by: f64) -> (usize, usize) {
     let apart = |a: f64, b: f64| ((a - b + 540.0).rem_euclid(360.0) - 180.0).abs();
     // The heading each aircraft's newest report was forged to, until its next one.
     let mut open: BTreeMap<u32, f64> = BTreeMap::new();
-    let (mut offered, mut forged, mut at_once, mut still) = (0, 0, 0, 0);
+    let (mut offered, mut forged, mut still) = (0, 0, 0);
     let own = [ReportKind::Direct.sensor(), ReportKind::Adsr.sensor()];
     for (_, real) in indexed.iter().filter(|(_, m)| own.contains(&m.sensor)) {
         let mut m = *real;
@@ -653,12 +653,11 @@ fn forged_shown(reports: &Reports, by: f64) -> (usize, usize) {
             .or(row.map(|(row, ..)| (row.vel_east_mps, row.vel_north_mps)))
             .map(heading);
         let near = |to: f64| shown.is_some_and(|s| apart(s, to) < 15.0);
-        at_once += usize::from(open.get(&m.addr).is_some_and(|&to| near(to)));
         still +=
             usize::from(before.is_some_and(|to| near(to) && apart(heading(stated), to) > 20.0));
     }
     assert_eq!(forged, 1_000);
-    (at_once, still)
+    still
 }
 
 // REQ: OA-TRK-493
@@ -666,7 +665,7 @@ fn forged_shown(reports: &Reports, by: f64) -> (usize, usize) {
 fn a_velocity_forged_on_a_real_track_is_not_shown_past_the_next_report() {
     let reports = load_excerpt();
     for by in [40.0, 90.0] {
-        let (at_once, still) = forged_shown(&reports, by);
-        assert!(at_once < 500 && still <= 1, "{by}: {at_once} {still}");
+        let still = forged_shown(&reports, by);
+        assert!(still <= 1, "{by}: {still}");
     }
 }

@@ -178,17 +178,13 @@ fn bytes_that_do_not_fit_the_tables_are_refused_by_field_name() {
 fn a_tracker_read_back_shows_the_velocity_the_written_one_does() {
     let cfg = config();
     let mut out = output_new(cfg.out_capacity);
+    let direct = crate::source_contract::ReportKind::Direct.sensor();
     let own = |s: i64, dlat_e7: i32| Measurement {
         vel_east_mps: 100.0 + s as f32,
         vel_north_mps: 60.0,
         vel_cov_m2s2: [100.0, 0.0, 100.0],
         flags: M_HAS_VEL | M_CORROBORATED,
-        ..report(
-            A,
-            s * 1_000,
-            dlat_e7,
-            crate::source_contract::ReportKind::Direct.sensor(),
-        )
+        ..report(A, s * 1_000, dlat_e7, direct)
     };
     let mut t = tracker_new(&cfg).unwrap();
     for s in 0..=20 {
@@ -199,6 +195,5 @@ fn a_tracker_read_back_shows_the_velocity_the_written_one_does() {
     assert_eq!(t.stats.jump_rejected, 1, "{:?}", t.stats);
     let back = decode(&encode(&t)).unwrap();
     let shown = |t: &Tracker, s: i64| tracker_shown_velocity(t, A, (1_000 + s) * S);
-    assert_eq!(shown(&t, 40), Some((134.0, 60.0)));
-    assert_eq!(shown(&back, 40), shown(&t, 40));
+    assert_eq!([&t, &back].map(|t| shown(t, 40)), [Some((134.0, 60.0)); 2]);
 }
